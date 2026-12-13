@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 扫网盘分享二维码（只在点「扫二维码」时才申请；没有相机的设备也能装） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- 判断是不是 Wi-Fi：只在不按流量计费的网络下自动更新解析内核 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 后台下载：前台服务 + 通知栏进度 + 锁屏时保持 CPU 运行 -->
@@ -15,6 +18,15 @@
          只有 Android 10 需要这个权限（配合 requestLegacyExternalStorage） -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
+    <!-- 看一下默认浏览器是不是 Edge（用它下的安装包在 vivo、OPPO 上装不上，见 openDownload） -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <application
         android:name="com.chaquo.python.android.PyApplication"
         android:label="链接解析下载器"
@@ -25,7 +37,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="false">
+        android:networkSecurityConfig="@xml/network_security_config">
 
         <activity
             android:name=".MainActivity"
@@ -42,12 +54,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
-            <!-- 点网页里的磁力链接、在文件管理里点种子文件：可以选本应用打开（BT 下载） -->
+            <!-- 点网页里的磁力链接（或包着它的迅雷链接）、在文件管理里点种子文件：可以选本应用打开（BT 下载） -->
             <intent-filter android:label="BT 下载">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="magnet" />
+                <data android:scheme="thunder" />
             </intent-filter>
             <intent-filter android:label="BT 下载">
                 <action android:name="android.intent.action.VIEW" />
@@ -57,6 +70,18 @@
                 <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
         </activity>
+        <!-- 相册里「分享 → 识别二维码」：识别网盘分享海报、截图里的二维码（MainActivity.handleShare 认这个别名） -->
+        <activity-alias
+            android:name=".QrShare"
+            android:exported="true"
+            android:label="识别二维码"
+            android:targetActivity=".MainActivity">
+            <intent-filter android:label="识别二维码">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
         <activity
             android:name=".BiliLoginActivity"
             android:exported="false"

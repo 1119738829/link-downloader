@@ -26,6 +26,8 @@ import kotlinx.coroutines.launch
 class DownloadService : Service() {
     companion object {
         private const val ONGOING_ID = 1
+        /** 通知里的「继续用流量下载」 */
+        const val ACTION_METERED_CONTINUE = "com.videodl.app.METERED_CONTINUE"
 
         fun start(ctx: Context) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
@@ -58,8 +60,10 @@ class DownloadService : Service() {
             var idle = 0
             while (true) {
                 delay(1000)
+                if (NetGuard.blocked) NetGuard.check()      // 在移动数据下新开始的网盘 / BT / Telegram 任务也先暂停
                 val active = DownloadRepo.activeTasks
-                if (active.isEmpty() && PanEngine.activeCount == 0 && !CloudKeepAlive.active) {
+                // 流量保护暂停着任务时也保持运行：连回 Wi-Fi 时才能自动继续（进程不会被系统收掉）
+                if (active.isEmpty() && PanEngine.activeCount == 0 && !CloudKeepAlive.active && !NetGuard.holding) {
                     if (++idle >= 2) break            // 连续 2 秒没有任务才停，避免刚加入的任务还没登记
                     continue
                 }
@@ -73,7 +77,10 @@ class DownloadService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_METERED_CONTINUE) NetGuard.continueOnMetered()
+        return START_NOT_STICKY
+    }
 
     override fun onDestroy() {
         job?.cancel()
@@ -103,10 +110,14 @@ object Notifier {
         val running = active.filter { it.status != "queued" }
         val pan = PanEngine.tasks.values.filter { it.active }
         val total = active.sumOf { it.total } + pan.sumOf { maxOf(0L, it.size) }
-        val done = active.sumOf { if (it.status in setOf("merging", "converting", "burning", "saving", "finishing")) it.total else it.done } +
-            pan.sumOf { maxOf(0L, it.downloaded) }
+        // 还不知道多大的（比如只下载一段、正在定位）：有别的任务时它不算进合计，不然「已下」会比总数还大
+        val done = active.sumOf {
+            if (it.status in setOf("merging", "converting", "burning", "saving", "finishing")) it.total
+            else if (it.total > 0 || total == 0L) it.done else 0L
+        } + pan.sumOf { if (it.size > 0 || total == 0L) maxOf(0L, it.downloaded) else 0L }
         val speed = running.sumOf { it.speed } + PanEngine.totalSpeed
         if (active.isEmpty() && pan.isEmpty() && CloudKeepAlive.active) return cloudProgress(ctx)
+        if (active.isEmpty() && pan.isEmpty() && NetGuard.holding) return heldProgress(ctx)
         val title = when {
             active.isEmpty() && pan.isEmpty() -> "准备下载…"
             pan.isEmpty() && active.size == 1 -> active[0].title
@@ -118,12 +129,12 @@ object Notifier {
         val one = if (pan.isEmpty()) active.singleOrNull() else null
         val text = when {
             one?.status == "merging" -> "合并音视频…"
-            one?.status == "converting" -> "转换为 MP4…"
+            one?.status == "converting" -> if (one.stage == "转成 GIF") "转成 GIF…" else "转换为 MP4…"
             one?.status == "burning" -> "生成弹幕版 ${(one.progress * 100).toInt()}%"
             one?.status == "saving" -> "保存到下载文件夹…"
             one?.status == "finishing" -> "正在收尾…"
             else -> listOfNotNull(
-                if (total > 0) "${fmtSize(done)} / ${fmtSize(total)}" else null,
+                if (total > 0) "${fmtSize(done)} / ${fmtSize(total)}" else if (done > 0) "已下 ${fmtSize(done)}" else null,
                 if (speed > 0) "${fmtSize(speed)}/s" else null,
                 active.count { it.status == "burning" }.takeIf { it > 0 }?.let { "$it 个正在生成弹幕版" },
             ).joinToString("  ·  ").ifEmpty { "等待中" }
@@ -164,7 +175,42 @@ object Notifier {
             .setAutoCancel(true))
     }
 
-    /** 只在上传到谷歌云盘时的进度通知 */
+    private const val METERED_ID = 9001
+
+    private fun meteredContinue(ctx: Context): PendingIntent = PendingIntent.getForegroundService(
+        ctx, 9001, Intent(ctx, DownloadService::class.java).setAction(DownloadService.ACTION_METERED_CONTINUE),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    /** 流量保护把下载暂停了：提醒一次（App 在后台时也能看到），可以直接点「继续用流量下载」 */
+    fun metered(ctx: Context, remaining: Long) {
+        notify(ctx, METERED_ID, NotificationCompat.Builder(ctx, CH_RESULT)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle("正在用移动数据，下载已暂停")
+            .setContentText((if (remaining > 0) "还剩约 ${fmtSize(remaining)} · " else "") + "连上 Wi-Fi 后自动继续")
+            .setContentIntent(openApp(ctx))
+            .addAction(0, "继续用流量下载", meteredContinue(ctx))
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true))
+    }
+
+    fun cancelMetered(ctx: Context) = NotificationManagerCompat.from(ctx).cancel(METERED_ID)
+
+    /** 只有流量保护暂停着的任务时，常驻通知显示「等连上 Wi-Fi」 */
+    private fun heldProgress(ctx: Context): Notification {
+        val left = NetGuard.remaining()
+        return NotificationCompat.Builder(ctx, CH_PROGRESS)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle("等连上 Wi-Fi 再下载")
+            .setContentText("${NetGuard.heldCount()} 个下载已暂停" + if (left > 0) "，还剩约 ${fmtSize(left)}" else "")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(openApp(ctx))
+            .addAction(0, "继续用流量下载", meteredContinue(ctx))
+            .build()
+    }
+
+    /** 只在上传到谷歌云盘（或者等着在浏览器里授权登录）时的通知 */
     private fun cloudProgress(ctx: Context): Notification {
         val k = CloudKeepAlive
         val titles = k.titles
@@ -172,12 +218,13 @@ object Notifier {
             k.busy && titles.isEmpty() -> "正在连接谷歌云盘…"
             titles.size == 1 -> "上传到谷歌云盘 · ${titles[0]}"
             titles.isNotEmpty() -> "正在上传 ${titles.size} 项到谷歌云盘"
+            k.pending == 0 && k.waitingSignIn -> "正在登录 ${k.signIn}…"
             else -> "正在上传到谷歌云盘…"
         }
         val text = listOfNotNull(
             if (k.total > 0) "${fmtSize(k.done)} / ${fmtSize(k.total)}" else null,
             if (k.speed > 0) "${fmtSize(k.speed)}/s" else null,
-        ).joinToString("  ·  ").ifEmpty { if (k.busy) "在浏览器里完成授权后回到 App" else "准备上传…" }
+        ).joinToString("  ·  ").ifEmpty { if (k.busy || k.waitingSignIn) "在浏览器里完成授权后回到 App" else "准备上传…" }
         val pct = if (k.total > 0) (k.done * 100 / k.total).toInt().coerceIn(0, 100) else 0
         return NotificationCompat.Builder(ctx, CH_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_download)

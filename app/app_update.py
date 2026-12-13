@@ -4,7 +4,7 @@
 所以不看发布的标签，而是看附件文件名里的版本号：
   LinkDownloader-2.1.1-android.apk / LinkDownloader-2.1.0-windows-setup.exe / LinkDownloader-2.1.0-windows.zip
 
-发布说明的格式约定（README「发布流程」里也写了）：
+发布说明的格式约定（使用文档/开发说明.md「发布流程」里也写了）：
 
     ## 更新内容
     ### 新功能
@@ -22,12 +22,16 @@ import hashlib
 import json
 import os
 import re
+import time
 import urllib.request
 
 from . import APP_VERSION
 
 REPO = 'MoyerZhang-Claude/link-downloader'
 RELEASES_PAGE = f'https://github.com/{REPO}/releases/latest'
+# 下载镜像：发布正式版时 GitHub 会自动把安装包同步过去（.github/workflows/r2-release.yml），文件名一样。
+# 只有完整的文件地址能打开；刚发布的几分钟里可能还没有新版本
+MIRROR = 'https://dl.moyerzhang.com/'
 _API = f'https://api.github.com/repos/{REPO}/releases/latest'
 
 _ASSET = {
@@ -99,12 +103,15 @@ def parse_notes(body, platform):
 
 def parse_release(data, platform, current=APP_VERSION):
     """从 GitHub API 返回的发布信息里找这个平台比 current 新的版本。没有新版返回 None。
-    返回 {'version', 'page', 'download', 'notes', 'sections', 'published', 'size', 'digest', 'name'}：
+    返回 {'version', 'page', 'download', 'notes', 'sections', 'published', 'size', 'digest', 'name', 'mirror', 'mirror_zip'}：
     sections 是分好组的更新内容（见 parse_notes），published 发布时间（ISO 格式），
-    size 安装包字节数，digest 安装包的 sha256（GitHub 给的，没有就是空），name 安装包文件名。"""
+    size 安装包字节数，digest 安装包的 sha256（GitHub 给的，没有就是空），name 安装包文件名，
+    mirror 镜像上同一个安装包的地址，mirror_zip 镜像上免安装版的地址（这次发布没有免安装版就是空）。"""
     rx = _ASSET[platform]
     best, asset = None, None
+    names = set()
     for a in data.get('assets') or []:
+        names.add(a.get('name') or '')
         m = rx.match(a.get('name') or '')
         if not m:
             continue
@@ -116,11 +123,13 @@ def parse_release(data, platform, current=APP_VERSION):
         return None
     digest = asset.get('digest') or ''
     body = data.get('body') or ''
+    zip_name = f'LinkDownloader-{best}-windows.zip'
     return {'version': best, 'page': data.get('html_url') or RELEASES_PAGE,
             'download': asset.get('browser_download_url') or '', 'notes': body[:4000],
             'sections': parse_notes(body, platform), 'published': data.get('published_at') or '',
             'size': int(asset.get('size') or 0), 'digest': digest[7:].lower() if digest.startswith('sha256:') else '',
-            'name': asset.get('name') or ''}
+            'name': asset['name'], 'mirror': MIRROR + asset['name'],
+            'mirror_zip': MIRROR + zip_name if platform == 'windows' and zip_name in names else ''}
 
 
 def _opener(proxy=''):
@@ -164,29 +173,33 @@ def download_installer(rel, folder, progress=None, cancelled=None, timeout=60, p
             return path
     except OSError:
         pass
-    part = path + '.part'
-    h = hashlib.sha256()
+    # 每次下载各写各的文件：取消以后线程可能还卡在连接那一步，这时换个地方重新下，两次不能互相清空、互相删掉
+    part = f'{path}.{time.time_ns()}.part'
     req = urllib.request.Request(rel['download'], headers={'User-Agent': 'LinkDownloader-update'})
+
+    def check_cancel():
+        if cancelled and cancelled():
+            raise InterruptedError('已取消')
     try:
-        with _opener(proxy).open(req, timeout=timeout) as r, open(part, 'wb') as f:
-            total = int(r.headers.get('Content-Length') or 0) or rel.get('size') or 0
-            done = 0
-            while chunk := r.read(256 * 1024):
-                if cancelled and cancelled():
-                    raise InterruptedError('已取消')
-                f.write(chunk)
-                h.update(chunk)
-                done += len(chunk)
-                if progress and total:
-                    progress(min(1.0, done / total))
-        if h.hexdigest().lower() != rel['digest']:
+        with _opener(proxy).open(req, timeout=timeout) as r:
+            check_cancel()
+            with open(part, 'wb') as f:
+                total = int(r.headers.get('Content-Length') or 0) or rel.get('size') or 0
+                done = shown = 0
+                while chunk := r.read1(256 * 1024):     # read1：来了多少先给多少，网速很慢时取消也能马上停
+                    check_cancel()
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress and total and (done - shown >= total / 1000 or done >= total):
+                        shown = done
+                        progress(min(1.0, done / total))
+        if _sha256(part) != rel['digest']:              # 从磁盘上读回来核对：要运行的就是这个文件
             raise RuntimeError('下载的安装包校验不通过（可能没下完整，或者被改动过），已经删除、没有运行。可以重试，或到下载页下载')
         os.replace(part, path)
     except BaseException:
-        for x in (part, path):
-            try:
-                os.remove(x)
-            except OSError:
-                pass
+        try:
+            os.remove(part)
+        except OSError:
+            pass
         raise
     return path
