@@ -1,5 +1,6 @@
 package com.videodl.app
 
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -41,6 +45,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 
 /** 时、分、秒三格，用数字键盘就能填（手机输入法里打冒号要切好几次键盘） */
 private class ClipTime(sec: Int, long: Boolean) {
@@ -69,6 +74,7 @@ internal fun ClipDialog(item: VideoItem, vm: MainViewModel) {
     AlertDialog(onDismissRequest = { vm.clipItem = null }, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
         title = { Text("只下载其中一段", color = P.text, fontSize = 18.sp) },
         text = {
+            FitAboveKeyboard()
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (total > 0) Text("视频总长 ${Clip.clock(total)}，填开始和结束的时间：", color = P.text2, fontSize = 14.sp, lineHeight = 20.sp)
                 Spacer(Modifier.height(12.dp))
@@ -90,6 +96,19 @@ internal fun ClipDialog(item: VideoItem, vm: MainViewModel) {
             }
         },
         dismissButton = { TextButton(onClick = { vm.clipItem = null }) { Text("取消", color = P.text2) } })
+}
+
+/** 放在弹窗里面：键盘弹出来时，弹窗缩到键盘上面，按钮一直看得见，中间放不下的可以滚动。
+ *  Compose 的弹窗默认只往上挪、不变矮，系统字体很大时，下面的按钮会被键盘盖住。
+ *  横屏、分屏时键盘上面只剩一条，缩了连正在填的那一格都看不见，照原来的 */
+@Suppress("DEPRECATION")             // 系统说新写法是自己算键盘多高，弹窗里这个照样管用
+@Composable
+private fun FitAboveKeyboard() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val tall = LocalConfiguration.current.screenHeightDp >= 480
+    SideEffect {
+        window.setSoftInputMode(if (tall) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED)
+    }
 }
 
 @Composable
