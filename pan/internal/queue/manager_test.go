@@ -27,9 +27,13 @@ import (
 type fileServer struct {
 	data   []byte
 	name   string
-	slow   time.Duration // 每 32KB 睡多久
+	slow   time.Duration // 每 32KB 睡多久。开始用以后要改，用 setSlow
 	status int
+	mu     sync.Mutex // 管 slow：测试改它的时候，上一个请求可能还没收尾
 }
+
+func (s *fileServer) setSlow(d time.Duration) { s.mu.Lock(); s.slow = d; s.mu.Unlock() }
+func (s *fileServer) nap() time.Duration      { s.mu.Lock(); defer s.mu.Unlock(); return s.slow }
 
 func (s *fileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.status != 0 {
@@ -62,12 +66,12 @@ func (s *fileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if _, err := w.Write(body[off:e]); err != nil {
 			return
 		}
-		if s.slow > 0 {
+		if nap := s.nap(); nap > 0 {
 			w.(http.Flusher).Flush()
 			select {
 			case <-r.Context().Done():
 				return
-			case <-time.After(s.slow):
+			case <-time.After(nap):
 			}
 		}
 	}
@@ -225,7 +229,7 @@ func TestPauseResume(t *testing.T) {
 	if paused.Downloaded <= 0 || paused.Downloaded >= int64(len(fs.data)) {
 		t.Fatalf("暂停时的进度不对：%d", paused.Downloaded)
 	}
-	fs.slow = 0
+	fs.setSlow(0)
 	if err := m.Resume(v.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +250,7 @@ func TestResumeAfterRestart(t *testing.T) {
 	m.Close() // 模拟关闭软件
 
 	// 重新打开：任务应该还在，并且自动从断点继续
-	fs.slow = 0
+	fs.setSlow(0)
 	m2 := newManager(t, dataDir, dlDir, newRecorder(), nil)
 	defer m2.Close()
 	list := m2.List()

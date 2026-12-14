@@ -210,6 +210,9 @@ func (c *cloud) handle(pattern string, f http.HandlerFunc) {
 	})
 }
 
+// settle 等假网盘手上的请求做完。回答丢了（lose）的时候，测试这边先看到断线，那边可能还没收尾。
+func (c *cloud) settle() { c.mu.Lock(); defer c.mu.Unlock() }
+
 // drive 是网盘的接口。
 func (c *cloud) drive() {
 	c.handle("GET /drive/v1/about", func(w http.ResponseWriter, _ *http.Request) {

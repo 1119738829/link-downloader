@@ -174,6 +174,7 @@ func TestTransferLostAnswer(t *testing.T) {
 		if _, err := r.Resolve(k.ctx(), k.raw, false); err == nil || engine.IsPermanent(err) {
 			t.Fatalf("断网时应该报错、等会儿自动重试：%v", err)
 		}
+		c.settle()
 		if ts := k.source(); ts.Asked == 0 || ts.Temp != "" || len(c.restores) != 1 {
 			t.Fatalf("要记下请求过转存：%+v %v", ts, c.restores)
 		}
@@ -431,6 +432,7 @@ func TestNoRepeat(t *testing.T) {
 	if _, err := c.p.Resolver().Resolve(k.ctx(), k.raw, false); err == nil {
 		t.Fatal("回答丢了应该报错")
 	}
+	c.settle()
 	if len(c.restores) != 1 {
 		t.Fatalf("转存了 %d 次", len(c.restores))
 	}
