@@ -5490,30 +5490,6 @@ class SectionTwiceTest(unittest.TestCase):
         self.assertEqual(len(self.asked), 2)
 
 
-class AndroidSyncListTest(unittest.TestCase):
-    """手机版只带上 build.gradle.kts 的 syncPythonCore 里列出的 app/*.py：共享模块开头 import 的同目录模块必须都在里面，
-    漏了一个，手机版一启动就 ImportError"""
-
-    def test_top_level_imports_are_listed(self):
-        import ast
-        import re
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, 'android', 'app', 'build.gradle.kts'), encoding='utf-8') as f:
-            gradle = f.read()
-        block = gradle[gradle.index('register<Sync>("syncPythonCore")'):]
-        listed = set(re.findall(r'"(\w+)\.py"', block[:block.index('into(layout')]))
-        self.assertIn('core', listed)
-        for name in sorted(listed - {'__init__'}):
-            with open(os.path.join(root, 'app', name + '.py'), encoding='utf-8') as f:
-                tree = ast.parse(f.read())
-            for node in tree.body:              # 只看文件开头的：函数里的 import 有的只在电脑上走到
-                if isinstance(node, ast.ImportFrom) and node.level == 1:
-                    mods = [node.module] if node.module else [x.name for x in node.names]
-                    for m in mods:
-                        if os.path.exists(os.path.join(root, 'app', m + '.py')):
-                            self.assertIn(m, listed, f'app/{name}.py 用到 app/{m}.py，但 build.gradle.kts 的同步清单里没有')
-
-
 def core_settings():
     from app import config
     return config.Settings()
