@@ -10,6 +10,10 @@ import tempfile
 import traceback
 import unittest
 
+if os.environ.get('VD_BARE'):
+    # 装作没装这些：GitHub 上有一项（Linux）只装了解析用的。用到它们又没写 @needs 的测试，在这里先露馅（release_check.py 会这样跑一遍）
+    sys.modules.update(dict.fromkeys(('PySide6', 'shiboken6', 'zxingcpp', 'segno', 'PyInstaller', 'fontTools')))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRIDGE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')       # 手机版的 Python（android_bridge、cloud_bridge）
 _box = None
