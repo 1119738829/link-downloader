@@ -1,5 +1,6 @@
 package com.videodl.app
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Environment
 import android.os.Handler
@@ -52,6 +53,7 @@ data class PanTask(val id: String, val provider: String, val name: String, val s
  * 负责百度网盘、夸克网盘、123云盘、Mega、PikPak 的分享解析、扫码登录和多连接下载；文件直接写进「下载/链接解析下载器/网盘」。
  * 数据（任务列表、加密的账号）在 App 私有目录 files/pan，加密密钥由 Android Keystore 保管。
  */
+@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object PanEngine {
     private const val TAG = "pan-engine"
 

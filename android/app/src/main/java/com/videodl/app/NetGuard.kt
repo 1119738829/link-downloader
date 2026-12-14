@@ -1,5 +1,6 @@
 package com.videodl.app
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -24,6 +25,7 @@ import org.json.JSONObject
  * 只恢复「流量保护暂停的」任务，用户自己暂停的不动；用户在移动数据下自己点了「继续」的任务不再拦。
  * 状态只在主线程改。
  */
+@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object NetGuard {
     private const val TAG = "net-guard"
 
@@ -61,7 +63,11 @@ object NetGuard {
     }
 
     /** 现在不该用流量下载 */
-    val blocked get() = metered && when (mode) { "continue" -> false; "wifi" -> true; else -> !allowMetered }
+    val blocked get() = blocks(mode, metered, allowMetered)
+
+    /** 拦不拦，只看这三样：设置、在不在用流量、这段时间里选过「继续用流量下载」没有（判定表见 NetGuardTest） */
+    internal fun blocks(mode: String, metered: Boolean, allowed: Boolean) =
+        metered && when (mode) { "continue" -> false; "wifi" -> true; else -> !allowed }
 
     /** 有流量保护暂停着的任务（前台服务据此保持运行：连回 Wi-Fi 时才能自动继续） */
     val holding get() = DownloadRepo.tasks.any { it.status == "paused" && it.heldByNet } ||

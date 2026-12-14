@@ -1,5 +1,6 @@
 package com.videodl.app
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -94,6 +95,7 @@ data class AppRelease(val version: String, val page: String, val download: Strin
  * 下载由前台服务保持运行（切到别的 App、锁屏也继续），也归流量保护管（[NetGuard]）。没下完的留着，下次接着下。
  * 状态只在主线程改。
  */
+@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object AppUpdate {
     private const val TAG = "app-update"
     /** 通知「新版本已经下好」点了以后发给 MainActivity 的 */
@@ -186,7 +188,7 @@ object AppUpdate {
 
     private fun version() = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull().orEmpty()
 
-    private fun newer(a: String, b: String): Boolean {
+    internal fun newer(a: String, b: String): Boolean {
         val x = a.split('.').map { it.toIntOrNull() ?: 0 }
         val y = b.split('.').map { it.toIntOrNull() ?: 0 }
         for (i in 0 until maxOf(x.size, y.size)) {

@@ -1,5 +1,6 @@
 package com.videodl.app
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -73,6 +74,7 @@ class DownloadTask(val id: Long, val item: VideoItem, val optIndex: Int, val bur
  * 下载队列：独立于界面存在（界面关掉、切到后台也继续），由 DownloadService 保持前台运行并在通知栏显示进度。
  * 所有 Compose 状态只在主线程修改。
  */
+@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object DownloadRepo {
     val tasks = mutableStateListOf<DownloadTask>()
     var onMessage: ((String) -> Unit)? = null

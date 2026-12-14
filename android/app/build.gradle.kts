@@ -53,6 +53,14 @@ android {
     buildFeatures {
         compose = true
     }
+    // 单元测试（src/test）在电脑的 Java 里跑：安卓自己的接口都是空壳，调了返回 null / 0，不报错
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+    // 把界面存进 object 会一直占着内存，当成错误。确实只放 applicationContext 的，在那里标 @SuppressLint 写清楚
+    lint {
+        error += "StaticFieldLeak"
+    }
     // 网盘引擎是一个可执行文件（libpanengine.so）：安装时要解压到 nativeLibraryDir 才能运行
     packaging {
         jniLibs {
@@ -145,6 +153,21 @@ chaquopy {
     }
 }
 
+// 单元测试跑完说一声跑了几个（和 Python 的测试写法一样，tools/release_check.py 认得）
+tasks.withType<Test>().configureEach {
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL      // 没过的说清楚是哪一行、差在哪
+    addTestListener(object : TestListener {
+        override fun beforeSuite(suite: TestDescriptor) = Unit
+        override fun beforeTest(test: TestDescriptor) = Unit
+        override fun afterTest(test: TestDescriptor, result: TestResult) = Unit
+        override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+            if (suite.parent != null) return
+            val bad = result.failedTestCount
+            println("Ran ${result.testCount} tests in testDebugUnitTest\n" + if (bad > 0) "FAILED (failures=$bad)" else "OK")
+        }
+    })
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
@@ -169,4 +192,5 @@ dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     // YouTube 的 JS 验证：借用系统 WebView 的 V8 引擎（手机上没有 Node.js）
     implementation("androidx.javascriptengine:javascriptengine:1.1.1")
+    testImplementation("junit:junit:4.13.2")
 }

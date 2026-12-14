@@ -5,10 +5,12 @@
   --race   Go 的测试加上竞争检查（PATH 里要有 gcc，慢几倍）
   --net    README 和使用文档里外面的网址也真的打开看
 
-每一项的完整输出在 %TEMP%\\vd_check\\ 里。缺了要用的东西（Go、pyflakes……）算不过，不会悄悄跳过。
+每一项的完整输出在 %TEMP%\\vd_check\\ 里。缺了要用的东西（Go、Java、安卓 SDK、pyflakes……）算不过，不会悄悄跳过。
 以后加了新的检查，接进下面的 checks()。安装包打好以后，用 pkg_check.py 查安装包。"""
+import contextlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOGS = os.path.join(tempfile.gettempdir(), 'vd_check')
 TAGS = ['-tags', 'nowebtorrent,purego_utp']             # 和正式编译一样的标签
 LIMIT = 30 * 60                                         # 一项最多跑几秒
+EARLY = re.compile(r'e: |.+ > .+ FAILED$|\s+(java\.lang\.AssertionError|org\.junit\.\w+): ')        # Gradle 把真正的错写在很前面
 
 
 def checks(race=False, net=False):
@@ -27,6 +30,11 @@ def checks(race=False, net=False):
 
     def go(*a, **env):
         return ['go', a[0], *TAGS, *a[1:], './...'], 'pan', env
+
+    def gradle(*a):         # --no-daemon：用完就退，不去碰别处正在用的；--continue：一样不过，后面的照样跑完
+        name = 'gradlew.bat' if os.name == 'nt' else 'gradlew'
+        return ([os.path.join(ROOT, 'android', name), *a, '--continue', '--no-daemon', '--console=plain'], 'android',
+                {'GRADLE_OPTS': '-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8', **java()})
     return {
         '两端一致性': py('tools/test_consistency.py'),
         '没用到的变量和拼错的名字': py('-m', 'pyflakes', 'app', 'tools', 'android/app/src/main/python', 'main.py'),
@@ -42,7 +50,17 @@ def checks(race=False, net=False):
         'Go vet': go('vet'),
         'Go vet（安卓）': go('vet', GOOS='android', GOARCH='arm64'),
         'Go 测试': go('test', *['-race'] * race, **({'CGO_ENABLED': '1', 'CC': 'gcc'} if race else {})),
+        '安卓编译、代码检查、单元测试': gradle(':app:compileDebugKotlin', ':app:lintDebug', ':app:testDebugUnitTest', '--rerun'),
     }
+
+
+def java():
+    """编译安卓要的 Java：自己设了 JAVA_HOME、PATH 里有 java 就用那个，不然用 Android Studio 自带的"""
+    if not os.environ.get('JAVA_HOME') and not shutil.which('java') and os.name == 'nt':
+        import winreg
+        with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Android Studio') as k:
+            return {'JAVA_HOME': os.path.join(winreg.QueryValueEx(k, 'Path')[0], 'jbr')}
+    return {}
 
 
 def environment(more):
@@ -53,6 +71,9 @@ def environment(more):
 
 def summary(text):
     """从输出里挑一句话"""
+    broken = re.findall(r"^Execution failed for task '([^']+)'", text, re.M)                 # Gradle 的
+    if broken:
+        return '没过的：' + '、'.join(dict.fromkeys(broken))
     tests = re.findall(r'^Ran (\d+) tests? in', text, re.M)
     lines = [x.strip() for x in text.splitlines() if x.strip()]
     if tests:
@@ -101,7 +122,9 @@ def main():
         if not ok:
             failed.append(name)
             with open(log, encoding='utf-8', errors='replace') as f:
-                print(''.join('    ' + x for x in f.readlines()[-25:]).rstrip() + f'\n    完整的输出：{log}', flush=True)
+                lines = f.readlines()
+            show = [x for x in lines[:-25] if EARLY.match(x)][:30] + lines[-25:]
+            print(''.join('    ' + x for x in show).rstrip() + f'\n    完整的输出：{log}', flush=True)
     print(f'\n{len(todo)} 项，{len(todo) - len(failed)} 项过，用了 {(time.monotonic() - start) / 60:.1f} 分钟。日志在 {LOGS}')
     if failed:
         sys.exit('没过的：' + '、'.join(failed))

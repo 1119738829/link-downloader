@@ -32,6 +32,14 @@ data class QualityOpt(val label: String, val tag: String, val kind: String, val 
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }
+
+/** 0 = 最高；否则选不超过该清晰度里最高的一个 */
+internal fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
+    if (res <= 0 || opts.firstOrNull()?.kind == "image") return 0       // X 的动图：默认就是存成 GIF
+    val videos = opts.withIndex().filter { it.value.kind == "video" }
+    return videos.firstOrNull { it.value.res in 1..res }?.index ?: videos.lastOrNull()?.index ?: 0
+}
+
 data class HistoryHit(val quality: String, val uri: String, val ts: Double)
 data class CollectionInfo(val kind: String, val title: String, val current: Int, val count: Int, val pos: String = "")
 /** invalid：B站 收藏夹里已经失效（被删 / 下架）的视频，灰着显示、不能勾 */
@@ -1295,13 +1303,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             item.selected = pickByRes(item.options, res)
             if (item.history.none { it.quality == effectiveTag(item) }) startDownload(item)
         }
-    }
-
-    /** 0 = 最高；否则选不超过该清晰度里最高的一个 */
-    private fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
-        if (res <= 0 || opts.firstOrNull()?.kind == "image") return 0       // X 的动图：默认就是存成 GIF
-        val videos = opts.withIndex().filter { it.value.kind == "video" }
-        return videos.firstOrNull { it.value.res in 1..res }?.index ?: videos.lastOrNull()?.index ?: 0
     }
 
     fun remove(item: VideoItem) {
