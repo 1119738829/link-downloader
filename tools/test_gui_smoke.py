@@ -11,17 +11,22 @@
 看样子：设环境变量 VD_SHOTS=某个文件夹，看过的每一页、每个弹窗都存一张图。
 """
 import ast
+import collections
 import contextlib
 import dataclasses
+import inspect
 import json
 import os
+import subprocess
+import sys
+import tempfile
 import time
 import types
 import unittest
 from unittest import mock
 
 import guikit as kit
-from testkit import needs
+from testkit import BRIDGE, ROOT, needs
 
 if kit.HAVE_QT:
     from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
@@ -449,7 +454,7 @@ def open_update():
         d._go_mirror()
         d._download(REL, 'GitHub')
         d._on_progress(d._run, 0.5)
-        kit.look(d, 'update-downloading')
+        kit.look(d, 'update-downloading', now=True)
         kit.spin(lambda: not d._busy, why='下不动')
         kit.look(d, 'update-failed')
         d._download(REL, '镜像')
@@ -1041,7 +1046,7 @@ class CardTest(kit.Smoke):
                 kit.spin(least=10)
             card.tree.set_all(True)
             kit.clean('搜索、勾选')
-            card.download()
+            kit.tap(card.dl_btn)
             ENGINE.event('addProgress', {'sessionId': 's1', 'folders': 2, 'files': 10})
             kit.spin(lambda: WIN.pan_batches, why='开始下载')
             kit.spin(least=10)
@@ -1052,7 +1057,7 @@ class CardTest(kit.Smoke):
             card = kit.pan_card()
             for why in ('没有网络', '打开的分享过期了'):
                 ENGINE.fails['addShareTasks'] = why
-                card.download()
+                kit.tap(card.dl_btn)
                 kit.spin(lambda: not card.adding and card.state == 'list', why='添加完')
                 kit.look(WIN, 'pan-add-failed')
 
@@ -1098,7 +1103,7 @@ class CardTest(kit.Smoke):
         ENGINE.event('tgScanProgress', {'sessionId': 'tg1', 'kind': 'video', 'loaded': 5, 'total': 40})
         kit.spin(lambda: not card.scan_req, why='扫描完')
         kit.clean('频道里的文件')
-        card.download()
+        kit.tap(card.dl_btn)
         kit.spin(lambda: WIN.pan_batches, why='开始下载')
         for t in ENGINE.known.values():
             t['status'] = 'completed'
@@ -1328,7 +1333,7 @@ class QuitTest(kit.Smoke):
 
         self.reopen()
         self.assertEqual(WIN.settings.nickname, '改过的名字')
-        self.assertEqual(sorted(t.video.title for t in WIN.manager.tasks), ['任务 ' + core.PAUSED, '任务 ' + core.RUNNING])
+        self.assertEqual(sorted(t.video.title for t in WIN.manager.tasks), ['任务 v1', '任务 v2'])
         self.assertEqual({t.status for t in WIN.manager.tasks}, {core.PAUSED})
         self.assertEqual(len(WIN.pan_batches), 1)
         WIN._go('tasks')
@@ -1340,6 +1345,8 @@ class QuitTest(kit.Smoke):
         self.assertTrue(WIN.settings.tray_hint_shown)
         QGuiApplication.clipboard().setText('https://example.com/page')
         for a in WIN.tray.contextMenu().actions():
+            if not a.isSeparator():
+                kit.must_work(a)
             if a.text() in ('显示主窗口', '解析剪贴板里的链接'):
                 a.trigger()
                 kit.spin()
@@ -1363,20 +1370,62 @@ class QuitTest(kit.Smoke):
         self.assertEqual([(r.url, r.state) for r in WIN.rows.values()], [('https://example.com/video', 'ok')])
 
 
-# ------------------------------------------------------------ 名字都对得上
+START = '''
+import runpy, socket, sys
+def no(*a, **k): raise OSError('测试里不许连网')
+socket.socket.connect = socket.socket.connect_ex = socket.getaddrinfo = no
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from app import pan
+pan.Engine.start = lambda self, _dir: None
+real = QApplication.exec
+def wait_and_quit(*_a):
+    win, = [w for w in QApplication.topLevelWidgets() if type(w).__name__ == 'MainWindow' and w.isVisible()]
+    QTimer.singleShot(1500, win._quit)
+    print('主窗口出来了', flush=True)
+    return real()
+QApplication.exec = wait_and_quit
+sys.argv = ['main.py']
+runpy.run_path('main.py', run_name='__main__')
+'''
+
+
+@needs('PySide6')
+class StartTest(unittest.TestCase):
+    def test_start_and_quit(self):
+        """真的从 main.py 启动（上面的窗口是 guikit 自己搭的，不走 main.py 和 gui.run()，那几行改坏了看不出来）：
+        不用屏幕、不连网、不开网盘引擎，数据放在另一个临时文件夹，窗口出来 1.5 秒后退出"""
+        with tempfile.TemporaryDirectory(prefix='vd-test-') as box, mock.patch.object(subprocess.Popen, '__init__', kit.POPEN):
+            data = os.path.join(box, 'VideoDownloader')
+            os.mkdir(data)
+            with open(os.path.join(data, 'config.json'), 'w', encoding='utf-8') as f:
+                json.dump(kit.QUIET, f)
+            env = {**os.environ, 'APPDATA': box, 'QT_QPA_PLATFORM': 'offscreen', 'PYTHONIOENCODING': 'utf-8'}
+            r = subprocess.run([sys.executable, '-c', START], cwd=ROOT, env=env, capture_output=True, timeout=120)
+            said = (r.stdout + r.stderr).decode('utf-8', 'replace')
+            self.assertEqual((r.returncode, '主窗口出来了' in said), (0, True), said)
+            with open(os.path.join(data, 'logs', 'app.log'), encoding='utf-8') as f:
+                log = f.read()
+            self.assertNotRegex(log, r' (WARNING|ERROR|CRITICAL) ', log)
+
+
+# ------------------------------------------------------------ 名字、参数都对得上
+BRIDGES = [os.path.join(BRIDGE, n) for n in ('android_bridge.py', 'cloud_bridge.py')]
+
+
 def app_code():
     """app/ 里的代码：模块名 → 语法树"""
-    out = {}
-    for name in sorted(os.listdir(kit.APPDIR)):
-        if name.endswith('.py') and name != '__main__.py':
-            with open(os.path.join(kit.APPDIR, name), encoding='utf-8') as f:
-                out[name[:-3]] = ast.parse(f.read())
-    return out
+    return {n[:-3]: parsed_file(kit.APPDIR, n) for n in sorted(os.listdir(kit.APPDIR)) if n.endswith('.py') and n != '__main__.py'}
+
+
+def parsed_file(*path):
+    with open(os.path.join(*path), encoding='utf-8') as f:
+        return ast.parse(f.read())
 
 
 def self_names(node):
-    """一个类的代码里：(给 self.xxx 赋过值的名字, [(用到的 self.xxx, 第几行)])"""
-    made, used = set(), []
+    """一个类的代码里：(给 self.xxx 赋过值的名字, [(用到的 self.xxx, 第几行)], [(叫的 self.xxx, 那一句)])"""
+    made, used, called = set(), [], []
     for fn in node.body:
         if isinstance(fn, ast.AnnAssign):               # dataclass 的字段
             made.add(fn.target.id)
@@ -1392,13 +1441,86 @@ def self_names(node):
                     made.add(n.attr)
                 else:
                     used.append((n.attr, n.lineno))
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and getattr(n.func.value, 'id', '') == me:
+                called.append((n.func.attr, n))
             todo += ast.iter_child_nodes(n)
-    return made, used
+    return made, used, called
+
+
+class Names:
+    """一份代码里的名字、式子是 app/ 的什么：模块、函数、类，或者 (类,) = 这个类造出来的一个；看不出来是 None。here：这份代码自己的模块。
+    同一个名字在别处又当成别的用（参数、循环变量），就不认它；模块例外，没有人这么写"""
+
+    def __init__(self, tree, here, mods):
+        self.known, self.gives = {}, {}
+        sure, later = collections.defaultdict(list), []         # 名字 → 每一处给它的是什么；还有「名字 = 式子」
+        methods = {id(f) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for f in c.body}
+        stored = {id(n): n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        for n in ast.walk(tree):
+            mod = from_app(n)
+            if mod is not None:
+                for a in n.names:
+                    sure[a.asname or a.name].append(mods[a.name] if not mod and a.name in mods else getattr(mods.get(mod or '__init__'), a.name, None))
+            elif isinstance(n, (ast.FunctionDef, ast.ClassDef)) and id(n) not in methods:
+                sure[n.name].append(getattr(here, n.name, None) if n in tree.body else None)
+                if isinstance(n.body[-1], ast.Return):
+                    self.gives[n.name] = n.body[-1].value
+            elif isinstance(n, ast.arg):
+                sure[n.arg].append(None)
+            elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                name = stored.pop(id(n.targets[0]))
+                if not (isinstance(n.value, ast.Constant) and n.value.value is None):
+                    later.append((name, n.value))
+        for name in stored.values():
+            sure[name].append(None)
+        for _ in range(4):              # 一处写 _core = core，另一处写 core = _core，再一处 h = core.X()：多认几遍
+            got = {k: list(v) for k, v in sure.items()}
+            for name, value in later:
+                got.setdefault(name, []).append(self(value))
+            self.known = {k: w[0] for k, v in got.items() if (w := [x for x in v if x is not None]) and all(x == w[0] for x in w)
+                          and (len(w) == len(v) or isinstance(w[0], types.ModuleType))}
+
+    def __call__(self, x):
+        if isinstance(x, ast.Name):
+            return self.known.get(x.id)
+        if isinstance(x, ast.Attribute):
+            base = self(x.value)
+            return getattr(base, x.attr, None) if isinstance(base, types.ModuleType) else None
+        if isinstance(x, ast.Call):
+            what = self(x.func)
+            if isinstance(what, type):
+                return (what,)
+            what = self(self.gives.get(getattr(x.func, 'id', '')))          # def _gd(): from app import gdrive; return gdrive
+            return what if isinstance(what, types.ModuleType) else None
+
+
+def from_app(n):
+    """from app.x import …、from .x import …：返回 x，整个 app 是空的；别的返回 None"""
+    if isinstance(n, ast.ImportFrom):
+        if n.level == 1:
+            return n.module or ''
+        if n.module and n.module.split('.')[0] == 'app':
+            return n.module[4:]
+
+
+def wrong_call(f, call, bound=0):
+    """照 f 的参数表，这样叫行不行：不行就返回为什么。带 *args、**kw 的看不出来，C 写的函数没有参数表，都不管"""
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+        return ''
+    try:
+        want = inspect.signature(f)
+    except (TypeError, ValueError):
+        return ''
+    try:
+        want.bind(*[None] * (bound + len(call.args)), **{k.arg: None for k in call.keywords})
+    except TypeError as e:
+        return str(e)
 
 
 @needs('PySide6')
 class NameTest(unittest.TestCase):
-    """点不到的地方兜底：代码里用到的每个 self.xxx、模块.xxx 真的要有（搬了家、改了名，漏改一处就在这里露馅）"""
+    """点不到的地方兜底：代码里用到的每个 self.xxx、模块.xxx 真的要有，叫的时候参数也要对（搬了家、改了名，漏改一处就在这里露馅）。
+    手机版的两个桥、main.py 也查：它们用的是同一份 app/，电脑上点不到"""
 
     @classmethod
     def setUpClass(cls):
@@ -1406,57 +1528,120 @@ class NameTest(unittest.TestCase):
         cls.mods = kit.app_modules()
         cls.classes = {getattr(cls.mods[m], n.name): (m, *self_names(n)) for m, t in cls.trees.items() for n in t.body
                        if isinstance(n, ast.ClassDef)}
+        cls.files = {f'app/{m}.py': (t, cls.mods[m]) for m, t in cls.trees.items()}
+        cls.files.update({os.path.basename(p): (parsed_file(p), None) for p in (*BRIDGES, os.path.join(ROOT, 'main.py'))})
+        cls.owners = {'win': [gui.MainWindow], 'bridge': [gui.Bridge, comment_ui._Bridge], 'settings': [config.Settings],
+                      'manager': [core.DownloadManager], 'history': [history.History], 'pan': [pan.Engine], 'engine': [pan.Engine],
+                      'settings_panel': [settings_dialog.SettingsPanel], 'composer': [ui.Composer]}
+
+    def none(self, bad):
+        self.assertFalse(bad, '\n' + '\n'.join(bad))
+
+    def whole(self, cls):
+        """主窗口是几个类拼起来的：拼在一起的都算"""
+        return [k for k in self.classes if issubclass(k, cls)]
 
     def has(self, cls, name):
-        """cls 的东西上有没有 name：类里有的、哪个方法里给 self.name 赋过值的。主窗口是几个类拼起来的，拼在一起的都算"""
-        whole = [k for k in self.classes if issubclass(k, cls)]
-        return any(hasattr(k, name) for k in whole) or any(name in self.classes[k][1] for w in whole for k in w.__mro__ if k in self.classes)
+        """cls 的东西上有没有 name：类里有的、哪个方法里给 self.name 赋过值的"""
+        return any(hasattr(k, name) for k in self.whole(cls)) or \
+            any(name in self.classes[k][1] for w in self.whole(cls) for k in w.__mro__ if k in self.classes)
+
+    def wrong_method(self, cls, name, call):
+        """在 cls 的东西上叫 name：没有这个方法、参数不对，返回为什么；看不出来的返回空的"""
+        why = ''
+        for k in self.whole(cls):
+            f = inspect.getattr_static(k, name, None)
+            if any(name in self.classes[c][1] for c in k.__mro__ if c in self.classes):
+                return ''                       # self.name = 一个函数：不知道是哪个
+            bound = not isinstance(f, staticmethod)
+            f = getattr(f, '__func__', f)
+            if not inspect.isfunction(f) or not f.__module__.startswith('app'):
+                return ''
+            why = wrong_call(f, call, bound)
+            if not why:
+                return ''
+        return why
+
+    def shared(self, n):
+        """win.xxx、self.settings.xxx 这种：是哪一样东西"""
+        what, at = (n.value.attr, n.value.value) if isinstance(n.value, ast.Attribute) else (getattr(n.value, 'id', ''), None)
+        mine = what == 'win' or getattr(at, 'id', '') in ('self', 'win') or getattr(at, 'attr', '') == 'win'
+        return what if what in self.owners and mine else ''
 
     def test_self(self):
-        bad = [f'app/{m}.py:{line} {cls.__name__} 里没有 self.{name}' for cls, (m, _made, used) in self.classes.items()
-               for name, line in used if not self.has(cls, name)]
-        self.assertFalse(bad, '\n' + '\n'.join(bad))
+        self.none([f'app/{m}.py:{line} {cls.__name__} 里没有 self.{name}' for cls, (m, _made, used, _called) in self.classes.items()
+                   for name, line in used if not self.has(cls, name)])
 
     def test_shared_objects(self):
         """各处都在用的几样东西：win.xxx、self.settings.xxx、self.pan.xxx 这些"""
-        owners = {'win': [gui.MainWindow], 'bridge': [gui.Bridge, comment_ui._Bridge], 'settings': [config.Settings],
-                  'manager': [core.DownloadManager], 'history': [history.History], 'pan': [pan.Engine], 'engine': [pan.Engine],
-                  'settings_panel': [settings_dialog.SettingsPanel], 'composer': [ui.Composer]}
         used, made = [], set()
         for m, tree in self.trees.items():
             for n in ast.walk(tree):
-                if not isinstance(n, ast.Attribute):
-                    continue
-                what, at = (n.value.attr, n.value.value) if isinstance(n.value, ast.Attribute) else (getattr(n.value, 'id', ''), None)
-                mine = what == 'win' or getattr(at, 'id', '') in ('self', 'win') or getattr(at, 'attr', '') == 'win'
-                if what in owners and mine:
-                    made.add((what, n.attr)) if isinstance(n.ctx, ast.Store) else used.append((m, n.lineno, what, n.attr))
-        bad = [f'app/{m}.py:{line} {what} 上没有 {name}' for m, line, what, name in used
-               if (what, name) not in made and not any(self.has(cls, name) for cls in owners[what])]
+                if isinstance(n, ast.Attribute) and self.shared(n):
+                    made.add((self.shared(n), n.attr)) if isinstance(n.ctx, ast.Store) else used.append((m, n.lineno, self.shared(n), n.attr))
         self.assertGreater(len(used), 400)
-        self.assertFalse(bad, '\n' + '\n'.join(bad))
+        self.none([f'app/{m}.py:{line} {what} 上没有 {name}' for m, line, what, name in used
+                   if (what, name) not in made and not any(self.has(cls, name) for cls in self.owners[what])])
 
     def test_modules(self):
-        """from .模块 import 名字、模块.名字"""
+        """from .模块 import 名字、模块.名字（给它赋值的也算：名字不对就白赋了），还有「x = 模块.类()」以后的 x.名字"""
         bad = []
-        for m, tree in self.trees.items():
-            alias = {}
+        for at, (tree, here) in self.files.items():
+            who = Names(tree, here, self.mods)
             for n in ast.walk(tree):
-                if isinstance(n, ast.ImportFrom) and n.level == 1 and n.module != '_bundled':         # 安卓版构建时才有
-                    for a in n.names:
-                        if n.module:
-                            ok = hasattr(self.mods[n.module], a.name)
-                        else:
-                            ok = a.name in self.mods or hasattr(self.mods['__init__'], a.name)
-                            if a.name in self.mods:
-                                alias[a.asname or a.name] = a.name
-                        if not ok:
-                            bad.append(f'app/{m}.py:{n.lineno} {n.module or "app"} 里没有 {a.name}')
-            for n in ast.walk(tree):
-                if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in alias and isinstance(n.ctx, ast.Load):
-                    if not hasattr(self.mods[alias[n.value.id]], n.attr):
-                        bad.append(f'app/{m}.py:{n.lineno} {alias[n.value.id]} 里没有 {n.attr}')
-        self.assertFalse(bad, '\n' + '\n'.join(bad))
+                mod = from_app(n)
+                if mod is not None and mod != '_bundled':           # 安卓版构建时才有
+                    bad += [f'{at}:{n.lineno} {mod or "app"} 里没有 {a.name}' for a in n.names
+                            if not hasattr(self.mods[mod or '__init__'], a.name) and (mod or a.name not in self.mods)]
+                base = who(n.value) if isinstance(n, ast.Attribute) else None
+                if isinstance(base, types.ModuleType) and not hasattr(base, n.attr) or \
+                        isinstance(base, tuple) and base[0] in self.classes and not self.has(base[0], n.attr):
+                    bad.append(f'{at}:{n.lineno} {ast.unparse(n.value)} 里没有 {n.attr}')
+        self.none(bad)
+
+    def wrong_calls(self, at, tree, here):
+        """一份代码里参数对不上的：(查了几处, [问题])"""
+        who, n, bad = Names(tree, here, self.mods), 0, []
+        for x in ast.walk(tree):
+            if not isinstance(x, ast.Call):
+                continue
+            f, why = x.func, ''
+            what, base = who(f), who(f.value) if isinstance(f, ast.Attribute) else None
+            if what is not None:
+                why = wrong_call(what, x)
+            elif isinstance(base, tuple) and base[0] in self.classes:
+                why = self.wrong_method(base[0], f.attr, x)
+            elif isinstance(base, type) and isinstance(inspect.getattr_static(base, f.attr, None), (classmethod, staticmethod)):
+                why = self.wrong_method(base, f.attr, x)
+            elif isinstance(f, ast.Attribute) and self.shared(f):
+                whys = [self.wrong_method(cls, f.attr, x) for cls in self.owners[self.shared(f)] if self.has(cls, f.attr)]
+                why = whys[0] if whys and all(whys) else ''
+            else:
+                continue
+            n += 1
+            if why:
+                bad.append(f'{at}:{x.lineno} {ast.unparse(x)[:90]}：{why}')
+        return n, bad
+
+    def test_calls(self):
+        """叫 app/ 里的函数、方法，参数个数、名字都对得上。冒烟测试里外面的东西是假的，点不到的地方又没人叫，只有这里看得出来"""
+        n, bad = 0, []
+        for at, (tree, here) in self.files.items():
+            count, wrong = self.wrong_calls(at, tree, here)
+            n, bad = n + count, bad + wrong
+        for cls, (m, _made, _used, called) in self.classes.items():
+            n += len(called)
+            bad += [f'app/{m}.py:{x.lineno} self.{name}：{why}' for name, x in called if (why := self.wrong_method(cls, name, x))]
+        self.assertGreater(n, 5000)
+        self.none(bad)
+
+    def test_catches_wrong_calls(self):
+        """真的查得出来：模块里的函数、直接 import 的、造出来的东西、类上的、主窗口上的"""
+        for line in ('from app import core\n_core = core\ndef f():\n    core = _core\n    core.friendly_error()',
+                     'from app.history import History\nh = None\ndef f():\n    global h\n    h = History("a")\n    h.record(1, 2, 3)',
+                     'def g():\n    from app import gdrive\n    return gdrive\ng().Drive().account(1)',
+                     'from app.config import Settings\nSettings.load(1)', 'from app import pan\npan.engine_path(x=1)', 'def f(win):\n    win._go()'):
+            self.assertEqual(1, len(self.wrong_calls('x', ast.parse(line), None)[1]), line)
 
 
 if __name__ == '__main__':

@@ -9,20 +9,27 @@
     if __name__ == '__main__': kit.main()       # 不用 unittest.main()，见 main 的说明
 
 Qt 会把槽函数、画图、后台线程里的错吞掉：软件不崩，只是点了没反应。所以这里把没接住的异常、WARNING 以上的日志、Qt 自己的报错
-都记进 TROUBLE，clean() 看到有就算没过。想连网、想开别的程序也会被拦下来记进去。
+都记进 TROUBLE，clean() 看到有就算没过。想连网、想开别的程序、点了一个什么都没接的按钮、给假函数的参数和真的对不上，也记进去。
+
+看得见的字（按钮、菜单项、标签）另外有一份名单 gui_items.txt：少了一样、多了一样、灰了，那个测试就不过。
+界面真的改了：设 VD_ITEMS=save 把 test_gui_smoke.py 整份跑一遍，名单会重新写，再用 git diff 看一眼变的是不是你改的。
 """
 import base64
 import contextlib
+import copy
 import ctypes
 import faulthandler
 import functools
 import importlib.util
+import inspect
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -30,6 +37,7 @@ import time
 import traceback
 import types
 import unittest
+from concurrent.futures import thread as thread_pool
 from unittest import mock
 
 from testkit import ROOT, sandbox
@@ -41,12 +49,19 @@ APPDIR = os.path.join(ROOT, 'app')
 SHOTS = os.environ.get('VD_SHOTS', '')          # 设成一个文件夹：看过的每一页、每个弹窗都存一张图（改界面前后各跑一遍可以对着看）
 HAVE_QT = bool(importlib.util.find_spec('PySide6'))     # 没装时这个模块也能 import，用它的测试自己写 @needs('PySide6') 跳过
 
+QUIET = {'hotkey': '', 'tour_shown': True, 'check_app_update': False, 'check_core_update': False, 'download_dir': SAVE,
+         'close_to_tray': False}                # 不抢快捷键、不弹新手引导；点关闭就是退出，不缩到托盘里
+POPEN = subprocess.Popen.__init__               # 搭台以后不许开程序；真的要开的测试用它换回来
+
 APP = WIN = ENGINE = None
 TROUBLE = []            # 冒出来的毛病
 OPENED = []             # 想用别的程序打开的文件、网页（只记下来，不真的打开）
 FILES = []              # 选文件的窗口要「选中」哪些
 BILI_QR = ['waiting']   # 问 B站「扫了没有」时回什么
 SEEN = set()            # 真的开过的弹窗：模块.类名
+LIST = os.path.join(ROOT, 'tools', 'gui_items.txt')         # 每个测试里应当看得见哪些字
+SAVE_LIST = os.environ.get('VD_ITEMS') == 'save'
+WORDS = {}              # 这一条测试里看得见的：(在哪一类东西上, 按钮 / 菜单 / 文字……, 字)。用字典，记得先后
 
 if HAVE_QT:
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
@@ -54,18 +69,21 @@ if HAVE_QT:
         os.environ['QT_QPA_FONTDIR'] = os.path.join(os.environ.get('WINDIR', ''), 'Fonts')      # 存图时要有中文字
     os.makedirs(DATA, exist_ok=True)
     os.makedirs(SAVE, exist_ok=True)
-    # 先写好设置再 import app：不抢快捷键、不弹新手引导；有了这个文件，也不会去别处找旧版的数据搬进来
+    # 先写好设置再 import app
     with open(os.path.join(DATA, 'config.json'), 'w', encoding='utf-8') as _f:
-        json.dump({'hotkey': '', 'tour_shown': True, 'check_app_update': False, 'check_core_update': False,
-                   'download_dir': SAVE}, _f)
+        json.dump(QUIET, _f)
     import requests
     import shiboken6
     from PySide6.QtCore import (
-        QBuffer, QEvent, QEventLoop, QIODevice, QPoint, QPointF, QProcess, Qt, QTimer, QtMsgType, qInstallMessageHandler,
+        SIGNAL, QBuffer, QEvent, QEventLoop, QIODevice, QMetaMethod, QObject, QPoint, QPointF, QProcess, Qt, QTimer, QtMsgType, Signal,
+        qInstallMessageHandler,
     )
     from PySide6.QtGui import QColor, QDesktopServices, QEnterEvent, QGuiApplication, QImage, QMouseEvent, QWheelEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractButton, QDialog, QFileDialog, QWidget
+    from PySide6.QtWidgets import (
+        QAbstractButton, QAbstractSlider, QAbstractSpinBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QTextEdit,
+        QWidget,
+    )
 
     from app import (
         app_update, bili_lists, bilibili, browser, collection, comments, core, core_update, explain, gui, library_ui,
@@ -157,6 +175,24 @@ def opened(what):
     return lambda *a, **k: OPENED.append((what, *map(str, a))) or True
 
 
+def same_args(obj, name, new):
+    """假的也按真的那个的参数表来：多给、少给、名字写错，真的会报错，假的什么都收，就看不出来了"""
+    old = getattr(obj, name)
+    if not inspect.isfunction(old) or not old.__module__.startswith('app.'):
+        return new
+    want, where = inspect.signature(old), f'{old.__module__}.{old.__qualname__}'
+    run = new.__func__ if isinstance(new, staticmethod) else new
+
+    @functools.wraps(old)           # 看它的参数表，看到的也是真的那份
+    def call(*a, **k):
+        try:
+            want.bind(*a, **k)
+        except TypeError as e:
+            trouble('参数对不上', f'{where}{want}：{e}\n  {_who()}')
+        return run(*a, **k)
+    return staticmethod(call) if isinstance(new, staticmethod) else call
+
+
 def png(w=320, h=200, color='#c96442'):
     img = QImage(w, h, QImage.Format_RGB32)
     img.fill(QColor(color))
@@ -239,6 +275,7 @@ def guard():
         (QProcess, 'start', deny('想开程序', lambda *a: a[1:])),
         (os, 'startfile', opened('startfile')), (QDesktopServices, 'openUrl', opened('openUrl')),
         (gui, 'reveal_in_explorer', opened('reveal')), (pan_ui, 'reveal', opened('reveal')),
+        (gui, 'greeting', lambda name='', now=None: f'问候语，{name}' if name else '问候语'),        # 真的是随机挑一句
         (QFileDialog, 'getOpenFileName', lambda *_a, **_k: (FILES[0] if FILES else '', '')),
         (QFileDialog, 'getOpenFileNames', lambda *_a, **_k: (list(FILES), '')),
         (QFileDialog, 'getExistingDirectory', lambda *_a, **_k: FILES[0] if FILES else ''),
@@ -554,6 +591,8 @@ def spin(until=None, limit=20.0, least=2, why=''):
         APP.sendPostedEvents(None, QEvent.DeferredDelete)
         n += 1
         if n >= least and (until is None or until()):
+            if until is not None:
+                APP.processEvents()         # 刚加进来的按钮，下一圈才显示出来
             return
         if until is not None and time.monotonic() > end:
             raise AssertionError(f'等了 {limit:g} 秒还没好：{why}')
@@ -579,26 +618,104 @@ def in_loop(how):
         raise errors[0]
 
 
+_IDLE = threading.Condition.wait.__code__, thread_pool._worker.__code__         # 线程停在这两处：在等，手上没有活
+
+
+def _working():
+    """手上还有活的后台线程（打开浏览器、查登录、找新版、下封面……）。停着等的不算：线程池里闲着的，扫码登录隔一会儿才问一次的"""
+    at = sys._current_frames()
+    return [t.name for t in threading.enumerate() if t is not threading.main_thread() and t.ident in at and at[t.ident].f_code not in _IDLE]
+
+
 def settle():
-    """等后台查历史库的那条线程也忙完（侧边栏、历史记录页是后台查好再画的）"""
+    """等后台的活忙完：查历史库的那条线程（侧边栏、历史记录页、搜索是后台查好再画的），和软件临时开的线程"""
     for _ in range(2):
         spin()
         WIN._io.submit(lambda: None).result(20)
-        spin()
+        spin(lambda: not _working(), why=f'后台线程还没做完：{_working()}')
 
 
 _shots = []
 
 
-def look(w, name=''):
-    """真的画一遍：paintEvent 里的错这时候才会出来"""
+def look(w, name='', now=False):
+    """真的画一遍：paintEvent 里的错这时候才会出来。看得见的字记进 WORDS。now：看的就是后台还没做完时的样子（正在下载……），不等"""
+    if not now:
+        settle()                # 等后台查好的画上去，不然慢的电脑上看见的是空的、或者上一页的
+    if w is WIN:
+        WIN._refresh_status()   # 「下载中 N · 等待 N」那一行 0.6 秒才刷新一次，不等它
     pm = w.grab()
     if pm.isNull():
         raise AssertionError(f'{w} 画不出来')
+    WORDS.update(dict.fromkeys((type(w).__name__, *x) for x in words(w)))
+    for x in loose(w):
+        trouble('没接线', f'{type(w).__name__} 上的{x}：动了没反应')
     if SHOTS:
         _shots.append(name or type(w).__name__)
         os.makedirs(SHOTS, exist_ok=True)
         pm.save(os.path.join(SHOTS, f'{len(_shots):03d}-{_shots[-1]}.png'))
+
+
+def _plain(text):
+    """每次不一样的去掉：数字写成 N，路径写成 <路径>，几分钟前都算「刚刚」；太长的只留前面"""
+    text = re.sub(r'\b[A-Za-z]:[\\/]\S*', '<路径>', re.sub(r'<[^>]+>', '', text))
+    text = re.sub(r'\d+ (分钟|小时)前|昨天 \d+:\d+', '刚刚', text)
+    text = ' '.join(re.sub(r'\d+', 'N', text).split())
+    return text[:60] + '…' * (len(text) > 60)
+
+
+def words(w):
+    """w 里面看得见的字：[(按钮 / 菜单 / 文字 / 下拉 / 输入, 字)]，灰着的注明。
+    一张卡片、一个弹窗上的按钮合成一条，一个菜单合成一条：哪种状态下少了哪个、先后换了，都看得出来"""
+    def say(x):
+        text = _plain(x.text() or x.toolTip())
+        return text and text + ' [灰]' * (not x.isEnabled())
+    if isinstance(w, QMenu):
+        return [('菜单', ' ¦ '.join(filter(None, map(say, w.actions()))))]
+    seen = [x for x in w.findChildren(QWidget) if x.isVisible()]
+    push = [t for x in seen if isinstance(x, QAbstractButton) and (t := say(x))]
+    out = [('按钮', t) for t in (push if w is WIN else [' ¦ '.join(push)])]         # 主窗口里什么都有，合成一条太长，一个一个记
+    out += [('文字', _plain(x.text())) for x in seen if isinstance(x, QLabel)]
+    out += [('下拉', ' ¦ '.join(_plain(x.itemText(i)) for i in range(x.count()))) for x in seen if isinstance(x, QComboBox)]
+    out += [('输入', _plain(x.placeholderText())) for x in seen if isinstance(x, QLineEdit)]
+    return [x for x in out if x[1]]
+
+
+def listed():
+    """名单：{哪个测试: {看得见的}}。一样东西只写在第一个看见它的测试下面"""
+    out, now = {}, None
+    with contextlib.suppress(FileNotFoundError), open(LIST, encoding='utf-8') as f:
+        for line in f.read().splitlines():
+            if line.startswith('['):
+                now = out.setdefault(line[1:-1], set())
+            elif line and not line.startswith('#'):
+                now.add(tuple(line.split('\t')))
+    return out
+
+
+def same_as_list(test):
+    """这一条测试里看得见的，和名单上的一样不一样"""
+    if SAVE_LIST:
+        _new[test] = [x for x in WORDS if not any(x in had for had in _new.values())]
+        return
+    want = listed()
+    gone = [x for x in sorted(want.get(test, ())) if x not in WORDS]
+    more = [x for x in WORDS if not any(x in had for had in want.values())]
+    if gone or more:
+        raise AssertionError('看得见的东西和 tools/gui_items.txt 不一样（界面真的改了的话，怎么重新写见 guikit.py 开头）：'
+                             + ''.join(f'\n  少了  {"  ".join(x)}' for x in gone) + ''.join(f'\n  多了  {"  ".join(x)}' for x in more))
+
+
+_new = {}
+
+
+def save_list():
+    with open(LIST, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('# test_gui_smoke.py 的每个测试里应当看得见哪些字，是它自己写的，不要手改。怎么来的、怎么重新写，见 guikit.py 开头。\n'
+                '# 一样东西只写在第一个看见它的测试下面。N 是数字。\n')
+        for test, items in _new.items():
+            if items:
+                f.write(f'\n[{test}]\n' + ''.join('\t'.join(x) + '\n' for x in sorted(items)))
 
 
 def shown(w):
@@ -741,6 +858,8 @@ def _menu_exec(m):
             look(a.menu(), 'submenu')
     acts = list(_menu_items(m))
     MENU.items = [a.text() for a in acts]
+    for a in acts:
+        must_work(a)
     pick, MENU.pick = MENU.pick, None
     chosen = acts[pick] if pick is not None and pick < len(acts) else None
     m.hide()
@@ -775,8 +894,83 @@ def menu(how, skip=(), wait=0.0):
     return names
 
 
+# ------------------------------------------------------------ 有没有接线
+# 不接线也对的：在哪个窗口里的什么（填好、勾好以后，按「确定」才去读）
+READ_LATER = {('CommentDialog', '保存头像'), ('EpisodeDialog', '解析完自动下载'), ('SectionDialog', '精确剪切'), ('SectionDialog', 'Combo'),
+              ('TextDialog', 'QLineEdit'), ('TgLoginDialog', 'QLineEdit')}
+# 软件自己写的信号，有的地方用不着
+SPARE = {'CoverView.clicked', '_Row.menu', 'Engine.list_progress', 'GalleryImages.loaded', 'LibraryCovers.ready', '_CloudSignals.login_done',
+         'GalleryPicker.closed', 'ImagePreview.closed', 'SearchPanel.closed', 'SettingsPanel.closed'}
+_NOT_USE = {'destroyed', 'objectNameChanged', 'windowTitleChanged', 'windowIconChanged', 'windowIconTextChanged', 'customContextMenuRequested'}
+
+
+def _wires(x):
+    """这个东西的每个信号接了几根线：{信号名: 几根}。改名、删掉这类和「动了有没有反应」无关的不看"""
+    mo, out = x.metaObject(), {}
+    for m in map(mo.method, range(mo.methodCount())):
+        name = m.name().data().decode()
+        if m.methodType() == QMetaMethod.MethodType.Signal and name not in _NOT_USE:
+            out[name] = out.get(name, 0) + x.receivers(SIGNAL(m.methodSignature().data().decode()))
+    return out
+
+
+@functools.cache
+def _born_with(kind, button=False):
+    """一个谁都没接过的 kind，身上已经有几根线"""
+    x = kind()
+    if button:
+        x.setClearButtonEnabled(True)
+    return sum(_wires(x).values())
+
+
+def _self_wires(x):
+    """控件自己给自己接的线，不算：开关拨一下要播放滑动的动画；输入框里带着「×」「放大镜」的，有字没字样子不一样"""
+    if isinstance(x, ui.Toggle):
+        return _born_with(ui.Toggle)
+    return _born_with(QLineEdit, True) if isinstance(x, QLineEdit) and x.actions() else 0
+
+
+def _above(x):
+    while x:
+        yield type(x).__name__
+        x = x.parent()
+
+
+def loose(w):
+    """w 上能动、但一根线都没接的（软件不报错，只是动了没反应）：看得见、没灰的按钮、开关、下拉框、数字框、输入框，
+    定时器，还有软件自己写的信号"""
+    inputs = (QAbstractButton, QComboBox, QAbstractSpinBox, QAbstractSlider, QLineEdit, QPlainTextEdit, QTextEdit)
+    for x in w.findChildren(QWidget):
+        if not isinstance(x, inputs) or not x.isVisible() or not x.isEnabled() or isinstance(x.parent(), (QComboBox, QAbstractSpinBox, QLineEdit)):
+            continue
+        what = isinstance(x, QAbstractButton) and _plain(x.text() or x.toolTip()) or type(x).__name__
+        if getattr(x, 'isReadOnly', bool)() or sum(_wires(x).values()) > _self_wires(x):
+            continue
+        if not any((where, part) in READ_LATER for where in _above(x) for _w, part in READ_LATER if what.startswith(part)):
+            yield f'「{what}」'
+    for t in w.findChildren(QTimer):
+        if not _wires(t)['timeout']:
+            yield f'定时器（{type(t.parent()).__name__}，{t.interval()} 毫秒）'
+    things = [w, *w.findChildren(QObject)]
+    things += [v for x in things if type(x).__module__.startswith('app.') for v in vars(x).values() if isinstance(v, QObject)]
+    for x in {id(x): x for x in things}.values():
+        own = {n for k in type(x).__mro__ if k.__module__.startswith('app.') for n, v in vars(k).items() if isinstance(v, Signal)}
+        with contextlib.suppress(RuntimeError):         # 界面已经删掉、只剩个名字的
+            for name, n in _wires(x).items() if own else ():
+                if name in own and not n and f'{type(x).__name__}.{name}' not in SPARE:
+                    yield f'信号 {type(x).__name__}.{name}'
+
+
 # ------------------------------------------------------------ 点按钮
 _MOUSE = ('mousePressEvent', 'mouseReleaseEvent', 'mouseDoubleClickEvent')
+_SAYS = ('clicked(bool)', 'toggled(bool)', 'pressed()', 'released()', 'triggered(bool)')
+
+
+def must_work(x):
+    """按钮、菜单项：能点，却什么都没接（点了没反应），算毛病"""
+    own = _self_wires(x) if isinstance(x, QAbstractButton) else sum(isinstance(w, QMenu) for w in x.associatedObjects())       # 菜单自己也接了一下
+    if x.isEnabled() and sum(x.receivers(SIGNAL(s)) for s in _SAYS) <= own:
+        trouble('点了没反应', f'「{x.text() or x.toolTip() or type(x).__name__}」什么都没接')
 
 
 def _own(w, names):
@@ -832,11 +1026,19 @@ def drag(w, dx, dy=0):
 def press(w):
     """点一下；能双击的再双击一下"""
     if isinstance(w, QAbstractButton):
+        must_work(w)
         w.click()
     else:
         QTest.mouseClick(w, Qt.LeftButton)
     if shown(w) and _own(w, _MOUSE[2:]):
         QTest.mouseDClick(w, Qt.LeftButton)
+
+
+def tap(b):
+    """点这一个按钮。看不见、灰着，也算没过"""
+    if not shown(b) or not b.isEnabled():
+        raise AssertionError(f'「{b.text() or b.toolTip()}」点不了：{"灰着" if shown(b) else "看不见"}')
+    press(b)
 
 
 GONE = re.compile('移除|删除|清空|清除|重试|重新|取消|退出|再看一遍')       # 点了以后这一块可能就没了、重画了：留到最后点
@@ -865,7 +1067,7 @@ def click_all(make, skip=(), wait=0.0):
     done = set()
     while True:
         root, before = make(), len(done)
-        while spin() or shown(root):            # 先转一下：刚重画过的话，旧的那些按钮还没删掉
+        while settle() or shown(root):          # 等画完再挑：刚重画过的话，旧的那些按钮还没删掉；后台还没画完的话，挑好的会被换掉
             key, w = _next(root, done, skip)
             if w is None:
                 break
@@ -874,7 +1076,7 @@ def click_all(make, skip=(), wait=0.0):
                 raise AssertionError(f'点不完：一直有新的按钮冒出来，最后一个是「{key[0]}」')
             hover(w)
             if shown(w):
-                look(w)
+                look(w, now=True)
                 st = step(lambda: press(w), loose=True, wait=wait)
                 clean(f'点「{key[0]}」')
                 if st.asked and shown(w):
@@ -884,6 +1086,8 @@ def click_all(make, skip=(), wait=0.0):
                     step(w.click, loose=True)
                     clean(f'「{key[0]}」点回来')
             leave(w)
+            if GONE.search(key[0]):
+                break                   # 比如「重新解析」：电脑快的话这时已经解析好、换成另一张卡片了，慢的还没有。接着点就看运气了
         if len(done) == before:
             if not shown(root):
                 raise AssertionError('要点的这一块看不见，里面的没法点')
@@ -980,9 +1184,9 @@ def picture():
 
 
 def download(status, vid='v1', live=False, **k):
-    """下载页里放一个任务（不真的下）。k：任务上别的属性"""
+    """下载页里放一个任务（不真的下），标题是「任务 <vid>」。k：任务上别的属性"""
     info = {'id': vid, 'subtitles': {}, 'extractor_key': 'BiliBili', 'is_live': live, 'webpage_url': VIDEO['webpage_url']}
-    v = core.ParsedVideo(VIDEO['webpage_url'], info=info, title='任务 ' + status, platform='B站', duration=100, uploader='作者', options=[])
+    v = core.ParsedVideo(VIDEO['webpage_url'], info=info, title=f'任务 {vid}', platform='B站', duration=100, uploader='作者', options=[])
     t = core.DownloadTask(v, core.QualityOption('1080P', '1080P', 'x', 'video', size=50 << 20, streams=[('a', 0), ('b', 0)]), SAVE)
     t.status = status
     for name, value in k.items():
@@ -1092,10 +1296,13 @@ def open_window():
         _closed.append(WIN)         # 留着不删：真的用的时候，退出以后整个进程就没了，不会有「窗口删了、程序还在跑」
         for t in WIN.findChildren(QTimer):
             t.stop()
-    WIN = gui.MainWindow()
+    late, resume = [], gui.MainWindow._resume_retry
+    with mock.patch.object(gui.MainWindow, '_resume_retry', lambda self: (resume(self), late.append(1))):
+        WIN = gui.MainWindow()
     WIN.resize(1280, 860)
     WIN.show()
     spin(lambda: WIN.pan.alive and WIN.pan.tasks_loaded, why='引擎准备好')
+    spin(lambda: late, why='读「重启以后要重新解析的链接」（启动后 0.7 秒）')         # 不等它，后面的测试写的会被它拿走
     spin(least=20)
     return WIN
 
@@ -1130,8 +1337,10 @@ def start():
     ENGINE = FakeEngine()
     APP = gui.setup_app(sys.argv[:1])
     APP.setQuitOnLastWindowClosed(False)
+    # 问系统信息，电脑忙的时候等不到回答，Python 会改成运行「ver」。换成什么都不运行：它会改用别的办法
+    platform._syscmd_ver = lambda system='', release='', version='', *_a, **_k: (system, release, version)
     for obj, name, new in guard():
-        mock.patch.object(obj, name, new).start()
+        mock.patch.object(obj, name, same_args(obj, name, new)).start()
     for mod in app_modules().values():
         for cls in vars(mod).values():
             if isinstance(cls, type) and cls.__module__ == mod.__name__ and 'paintEvent' in vars(cls):
@@ -1142,16 +1351,61 @@ def start():
     sys.unraisablehook = lambda a: trouble('没接住的异常', _error_text(a.exc_type, a.exc_value, a.exc_traceback))
     logging.getLogger().addHandler(LogTrap(logging.WARNING))
     qInstallMessageHandler(_qt_message)
-    return open_window()
+    open_window()
+    _first.update(db=sqlite3.connect(':memory:', check_same_thread=False), settings=copy.deepcopy(vars(WIN.settings)), files=_files())
+    WIN.history.conn.backup(_first['db'])
+    return WIN
+
+
+_first = {}             # 刚打开软件时的：历史库、设置、数据文件夹和下载文件夹里有哪些文件
+
+
+def _files():
+    return {os.path.join(folder, n) for folder, _dirs, names in os.walk(BOX) for n in names}
+
+
+def blank():
+    """数据也回到第一次打开软件的时候：历史、设置、登录、下载好的文件。每个测试前做一次，
+    所以单独跑一条、换个先后、中间加一条，看见的都一样"""
+    settle()
+    with WIN.history._lock:
+        _first['db'].backup(WIN.history.conn)
+    for path in _files() - _first['files']:
+        with contextlib.suppress(OSError):          # 还开着的（日志）删不掉，没关系
+            os.remove(path)
+    for h in WIN.findChildren(ui.SideHeader):       # 折叠起来的「视频分区」「最近下载」展开
+        if not h.open:
+            h.click()
+    changed = [k for k, v in _first['settings'].items() if getattr(WIN.settings, k) != v]
+    vars(WIN.settings).update(copy.deepcopy(_first['settings']))
+    for k in changed:
+        WIN.setting_changed(k)
+    WIN.settings.save()
+    WIN.cloud = WIN.cloud_drive = WIN.bili_account = WIN._app_rel = None
+    WIN._core_new, WIN._bili_fails, WIN._clip_text, WIN._clip_urls = '', 0, '', []
+    WIN._force_quit = WIN._really_quit = WIN._restart_pending = False
+    for cache in (WIN.thumbs.pixmaps, WIN.thumbs.failed, WIN.gallery_images.thumbs, WIN.gallery_images.big, WIN.gallery_images.failed):
+        cache.clear()           # 下过的封面、图片
+    for name in ('settings_panel', 'search_panel'):         # 上面写着上次查更新、上次登录的结果：用到时重新造
+        if getattr(WIN, name) is not None:
+            getattr(WIN, name).deleteLater()
+            setattr(WIN, name, None)
+    for how in (WIN._hide_clip_bar, WIN.update_hint.hide, WIN._update_preset_btn, WIN._cloud_sync_chip, WIN._update_account,
+                WIN._after_history_change):
+        how()
+    WIN._go('parse')
+    settle()
 
 
 def reset():
-    """回到刚打开软件的样子：弹窗关掉，解析结果、任务清空，假的东西也都还原"""
+    """界面回到刚打开软件的样子：弹窗关掉，解析结果、任务清空，假的东西也都还原。数据不动（见 blank）"""
     for d in dialogs():
         shut(d)
     for x in (FILES, OPENED, SNIFFED, QGuiApplication.clipboard()):
         x.clear()
     BILI_QR[0] = 'waiting'
+    WIN.settings.close_to_tray = False          # 前面的测试可能留下一个有托盘的窗口：点关闭只会缩进去，窗口就一直看不见了
+    WIN.show()
     WIN.hist_mode, WIN.hist_kind, WIN.hist_section = 'parses', None, None
     WIN.settings.library_view = 'list'
     WIN.expanded_sections.clear()
@@ -1166,6 +1420,7 @@ def reset():
     ENGINE.do_removeMany(list(WIN.pan.tasks), False)
     spin()
     ENGINE.reset()
+    WIN.pan.total_speed = WIN.manager._running = 0      # 假的下载线程什么都不干，也不归还「正在下几个」的名额
 
 
 def main():
@@ -1173,6 +1428,8 @@ def main():
     也不能用 os._exit：它还要让每个 DLL 收尾，十次有六次崩在那里"""
     r = unittest.main(exit=False).result
     code = 0 if r.wasSuccessful() and (r.testsRun or r.skipped) else 1
+    if SAVE_LIST and not code:
+        save_list()
     if APP is not None and sys.platform == 'win32':
         for w in (*_closed, WIN):
             w.history.conn.close()                  # 开着的文件删不掉
@@ -1193,8 +1450,12 @@ class Smoke(unittest.TestCase):
     def setUp(self):
         MENU.pick = None
         reset()
-        TROUBLE.clear()
+        blank()
+        clean('收拾上一条测试的时候')
+        WORDS.clear()
 
     def tearDown(self):
         spin()
         clean('做完以后')
+        if self._outcome.success:           # 没跑完的，看到的当然少
+            same_as_list(self.id().split('.', 1)[1])
