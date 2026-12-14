@@ -2351,7 +2351,7 @@ class DownloadManager:
                        info) if task.option.streams else info
             try:
                 n = danmaku.convert_file(xml, base + '.danmaku.ass', fmt.get('width'), fmt.get('height'),
-                                         section=task.section)
+                                         section=task.section, area=s.danmaku_area)
                 task.danmaku_xml = self._stash_danmaku_xml(xml, base, task.section)
                 self.log('info', f'[任务{task.id}] 已保存弹幕 {n} 条 → {os.path.basename(base)}.danmaku.ass')
             except Exception as e:  # noqa: BLE001

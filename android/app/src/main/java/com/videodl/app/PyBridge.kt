@@ -77,9 +77,9 @@ object PyBridge {
     /** 下载封面原图到 outDir：{path, ext} 或 {error} */
     fun cover(key: String, outDir: String): JSONObject = JSONObject(module.callAttr("cover", key, outDir).toString())
 
-    /** 弹幕版（start、end：只要其中一段的弹幕，时间从 0 开始）：下载弹幕并排好位置：{xml, layout, count} 或 {error} */
-    fun danmakuPrepare(key: String, index: Int, outDir: String, start: Double = 0.0, end: Double = 0.0): JSONObject =
-        JSONObject(module.callAttr("danmaku_prepare", key, index, outDir, start, end).toString())
+    /** 弹幕版（start、end：只要其中一段的弹幕，时间从 0 开始；area：显示范围，画面高度的百分之几）：下载弹幕并排好位置：{xml, layout, count} 或 {error} */
+    fun danmakuPrepare(key: String, index: Int, outDir: String, start: Double, end: Double, area: Int): JSONObject =
+        JSONObject(module.callAttr("danmaku_prepare", key, index, outDir, start, end, area).toString())
 
     // ---------------------------------------------------------- 下载历史
     fun historyAdd(key: String, index: Int, uri: String, size: Long, suffix: String = "") {
@@ -150,6 +150,9 @@ object PyBridge {
     fun coreLatest(channel: String): JSONObject = JSONObject(module.callAttr("core_latest", channel).toString())
     fun coreReset(): JSONObject = JSONObject(module.callAttr("core_reset").toString())
     fun appCheck(current: String): JSONObject = JSONObject(module.callAttr("app_check", current).toString())
+    /** 下载新版安装包到 dir 并核对：{path} 或 {error, cancelled, bad}。rel：appCheck 的原文；mirror=false：只从 GitHub 下 */
+    fun appDownload(rel: String, dir: String, cb: DownloadCallback, mirror: Boolean): JSONObject =
+        JSONObject(module.callAttr("app_download", rel, dir, cb, mirror).toString())
 
     fun setCodecPref(pref: String) { module.callAttr("set_codec_pref", pref) }
     fun setShowHdr(on: Boolean) { module.callAttr("set_show_hdr", on) }

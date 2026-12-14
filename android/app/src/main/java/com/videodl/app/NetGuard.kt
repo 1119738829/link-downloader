@@ -16,7 +16,7 @@ import org.json.JSONObject
 
 /**
  * 流量保护：盯着系统的默认网络。从 Wi-Fi 换到移动数据（或连上「按流量计费」的热点）时，按设置「用移动数据时」
- * 暂停正在下的任务（视频、网盘、BT、Telegram），连回 Wi-Fi 自动继续。在移动数据下新加的下载也一样先暂停着。
+ * 暂停正在下的任务（视频、网盘、BT、Telegram、软件自己的新版安装包），连回 Wi-Fi 自动继续。在移动数据下新加的下载也一样先暂停着。
  *  - ask（默认）：暂停并问【继续用流量下载】【等连上 Wi-Fi】；选了继续，这段用移动数据的时间里不再问
  *    （连上 Wi-Fi 满 1 分钟后忘掉，下次换到移动数据再问；Wi-Fi 信号边缘来回切换时不反复问）
  *  - continue：照常下载
@@ -46,15 +46,18 @@ object NetGuard {
      * 要等一会儿才真正停）留在这里，停下来后马上接着下（[onPanTasks]）
      */
     private val heldPan = mutableSetOf<String>()
+    private var restored = false        // 上次关掉 App 时还在等 Wi-Fi 的，已经接上了
     private val exemptPan = mutableSetOf<String>()    // 用户在移动数据下自己点了继续的网盘任务
     private val main = Handler(Looper.getMainLooper())
     private var appCtx: Context? = null
+    private var told = false            // 提醒过「下载已暂停」，还没收掉
 
     /** 在不计费的网络上待满 1 分钟：忘掉「继续用流量」的选择和用户自己点过继续的任务，下次换到移动数据重新拦 */
     private val forgetConsent = Runnable {
         allowMetered = false
         exemptPan.clear()
         DownloadRepo.tasks.forEach { it.exemptNet = false }
+        AppUpdate.forgetConsent()
     }
 
     /** 现在不该用流量下载 */
@@ -62,7 +65,7 @@ object NetGuard {
 
     /** 有流量保护暂停着的任务（前台服务据此保持运行：连回 Wi-Fi 时才能自动继续） */
     val holding get() = DownloadRepo.tasks.any { it.status == "paused" && it.heldByNet } ||
-        heldPan.any { PanEngine.tasks[it]?.status == "paused" }
+        heldPan.any { PanEngine.tasks[it]?.status == "paused" } || AppUpdate.held
 
     fun attach(ctx: Context) {
         if (appCtx != null) return
@@ -115,9 +118,11 @@ object NetGuard {
         val pan = PanEngine.tasks.values.filter { it.active && it.id !in exemptPan && it.id !in heldPan }.map { it.id }
         if (pan.isNotEmpty()) {
             heldPan += pan
+            saveHeld()
             PanEngine.call("pauseMany", JSONObject().put("ids", JSONArray(pan)))
             n += pan.size
         }
+        if (AppUpdate.pauseForNet()) n++
         if (n > 0) held()
     }
 
@@ -125,6 +130,7 @@ object NetGuard {
     fun held() {
         val ctx = appCtx ?: return
         if (mode == "ask") asking = true
+        told = true
         Notifier.metered(ctx, remaining())
         DownloadService.start(ctx)
     }
@@ -137,7 +143,8 @@ object NetGuard {
         val videos = DownloadRepo.tasks.filter { it.status == "paused" && it.heldByNet }
         videos.forEach { DownloadRepo.resume(it) }
         val pan = resumeHeldPan()
-        if (videos.isNotEmpty() || pan > 0) {
+        val update = AppUpdate.resumeFromNet()
+        if (videos.isNotEmpty() || pan > 0 || update) {
             DownloadService.start(ctx)
             onMessage?.invoke(if (metered) "继续用流量下载" else "已连上 Wi-Fi，继续下载")
         }
@@ -152,12 +159,26 @@ object NetGuard {
         heldPan -= pan.toSet()
         // 下完、失败、删掉的不用再管
         heldPan.retainAll { PanEngine.tasks[it]?.status.let { s -> s == "running" || s == "queued" || s == "paused" } }
+        saveHeld()
         if (pan.isNotEmpty()) PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(pan)))
         return pan.size
     }
 
+    /** 等 Wi-Fi 的网盘任务记在手机里：App 被关掉、更新以后重新打开，连上 Wi-Fi 照样自己接着下，不会变成「已暂停」一直停着 */
+    private fun saveHeld() {
+        if (restored) prefs?.edit()?.putStringSet("held", heldPan.toSet())?.apply()
+    }
+
+    private val prefs get() = appCtx?.getSharedPreferences("pan", Context.MODE_PRIVATE)
+
     /** 网盘引擎的任务有变化：在移动数据下新开始的任务先暂停；暂停到一半已经不拦了的，停下来后接着下 */
     fun onPanTasks() {
+        if (!restored && PanEngine.tasksLoaded) {
+            restored = true
+            // 关掉时还没停下来的，引擎会自己接着下：不算等 Wi-Fi 的，下面照样拦
+            heldPan += prefs?.getStringSet("held", null).orEmpty().filter { PanEngine.tasks[it]?.status == "paused" }
+            if (heldPan.isNotEmpty()) told = true
+        }
         if (blocked) check()
         if (heldPan.isNotEmpty()) resumeHeldPan()
     }
@@ -175,7 +196,24 @@ object NetGuard {
         allowMetered = true
         DownloadRepo.tasks.filter { it.heldByNet }.forEach { it.exemptNet = true }
         exemptPan += heldPan
+        AppUpdate.allowMetered()
         release()
+    }
+
+    /** 更新窗口里点了「用流量下载」：只放行软件的新版安装包，暂停着的别的下载照样等 Wi-Fi */
+    fun continueUpdate() {
+        AppUpdate.allowMetered()
+        AppUpdate.resumeFromNet()
+    }
+
+    /** 前台服务每秒调一次：停着等 Wi-Fi 的都取消了（或者单独放行了），「下载已暂停」的提醒和对话框也收掉。
+     *  留着的话，点里面的「继续用流量下载」会把以后新加的下载放行 */
+    fun tidy() {
+        if (!told || AppUpdate.held || DownloadRepo.tasks.any { it.heldByNet && (it.active || it.status == "paused") } ||
+            heldPan.any { id -> PanEngine.tasks[id]?.let { it.active || it.status == "paused" } == true }) return
+        told = false
+        asking = false
+        appCtx?.let { Notifier.cancelMetered(it) }
     }
 
     /** 对话框里选了「等连上 Wi-Fi」（或者关掉了对话框）：任务继续暂停着 */
@@ -186,23 +224,26 @@ object NetGuard {
     /** 用户自己点了网盘任务的「继续」：在移动数据下也不再拦这几个 */
     fun userResumedPan(ids: Collection<String>) {
         heldPan -= ids.toSet()
+        saveHeld()
         if (blocked) exemptPan += ids
     }
 
     /** 用户自己暂停了网盘任务：连回 Wi-Fi 时不替用户继续 */
     fun userPausedPan(ids: Collection<String>) {
         heldPan -= ids.toSet()
+        saveHeld()
     }
 
     /** 流量保护暂停的任务还剩多少没下（字节；不知道大小的不算） */
     fun remaining(): Long =
         DownloadRepo.tasks.filter { it.status == "paused" && it.heldByNet }.sumOf { maxOf(0L, it.total - it.done) } +
-            heldPan.mapNotNull { PanEngine.tasks[it] }.sumOf { if (it.size > 0) maxOf(0L, it.size - it.downloaded) else 0L }
+            heldPan.mapNotNull { PanEngine.tasks[it] }.sumOf { if (it.size > 0) maxOf(0L, it.size - it.downloaded) else 0L } +
+            (if (AppUpdate.held) AppUpdate.remaining else 0L)
 
     /** 这个网盘引擎任务是流量保护暂停的 */
     fun isHeld(panId: String) = panId in heldPan
 
     /** 流量保护暂停着几个任务 */
     fun heldCount(): Int = DownloadRepo.tasks.count { it.status == "paused" && it.heldByNet } +
-        heldPan.count { PanEngine.tasks[it]?.status == "paused" }
+        heldPan.count { PanEngine.tasks[it]?.status == "paused" } + (if (AppUpdate.held) 1 else 0)
 }

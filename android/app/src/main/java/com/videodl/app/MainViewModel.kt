@@ -26,12 +26,6 @@ import java.util.concurrent.atomic.AtomicLong
 /** 解析内核（yt-dlp）：version 正在用的版本；downloaded 已下载的新版本（重启 App 后生效）；active 这次用的是在线更新的版本 */
 data class CoreInfo(val version: String, val bundled: String, val downloaded: String, val active: Boolean)
 
-/** GitHub 上的新版本。[sections]：分好组的更新内容（新功能 / 改进 / 修复，标题为空 = 没分组的普通列表）；
- *  [mirror]：下载镜像上同一个安装包的地址 */
-data class AppRelease(val version: String, val page: String, val download: String, val notes: String,
-                      val sections: List<Pair<String, List<String>>> = emptyList(), val published: String = "", val size: Long = 0,
-                      val mirror: String = "")
-
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
                       val save: String = "") {
@@ -149,6 +143,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** 编码偏好里能单独指定的编码（和解析核心 core.py 的 CODEC_PREFS 一致） */
         val CODECS = linkedMapOf("h264" to "H.264", "h265" to "H.265", "av1" to "AV1", "vp9" to "VP9")
+        /** 弹幕显示范围：画面高度的百分之几（和电脑版 config.py 的 DANMAKU_AREAS 一致） */
+        val DANMAKU_AREAS = linkedMapOf(10 to "10%", 25 to "1/4", 50 to "半屏", 75 to "3/4", 100 to "全屏")
     }
 
     val items = mutableStateListOf<VideoItem>()
@@ -168,6 +164,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var wantDanmaku by mutableStateOf(false)
     var danmakuFps by mutableStateOf(60)
+        private set
+    var danmakuArea by mutableStateOf(75)            // 弹幕显示范围：画面高度的百分之几
         private set
     var danmakuHevc by mutableStateOf(false)         // 弹幕版编码：手机的 H.264 编码器跑不了时允许改用 H.265
         private set
@@ -288,6 +286,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         wantCover = prefs.getBoolean("want_cover", false)
         wantDanmaku = prefs.getBoolean("want_danmaku", false)
         danmakuFps = prefs.getInt("danmaku_fps", 60).let { if (it == 120) 120 else 60 }
+        danmakuArea = prefs.getInt("danmaku_area", 75).let { if (it in DANMAKU_AREAS) it else 75 }
         danmakuHevc = prefs.getBoolean("danmaku_hevc", false)
         danmakuPreferFps = prefs.getBoolean("danmaku_prefer_fps", false)
         themeMode = prefs.getString("theme", "system") ?: "system"
@@ -310,6 +309,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         DownloadRepo.wantCover = wantCover
         DownloadRepo.wantDanmaku = wantDanmaku
         DownloadRepo.danmakuFps = danmakuFps
+        DownloadRepo.danmakuArea = danmakuArea
         DownloadRepo.danmakuHevc = danmakuHevc
         DownloadRepo.danmakuPreferFps = danmakuPreferFps
         refreshBattery()
@@ -319,6 +319,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         NetGuard.changeMode(prefs.getString("metered_mode", "ask").let { if (it == "continue" || it == "wifi") it else "ask" })
         NetGuard.onMessage = { toast(it) }
         NetGuard.attach(app)
+        AppUpdate.attach(app)
+        AppUpdate.onMessage = { toast(it) }
+        AppUpdate.commenting = { commentJob?.running == true }
+        appRelease = AppUpdate.release              // 上次下好、还没装的新版本
         viewModelScope.launch(Dispatchers.IO) {
             val a = runCatching { AvatarStore.load(app) }.getOrNull()
             withContext(Dispatchers.Main) { avatar = a }
@@ -508,7 +512,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun resumeTask(task: DownloadTask) = DownloadRepo.resume(task, byUser = true)
 
     /** 有下载在进行时不能重启（会中断） */
-    val canRestart get() = DownloadRepo.tasks.none { it.active } && !pan.anyActive
+    val canRestart get() = DownloadRepo.tasks.none { it.active } && !pan.anyActive && !AppUpdate.active
 
     // ------------------------------------------------------------ 软件新版本（GitHub 发布页）
 
@@ -522,21 +526,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "未知错误") }
             withContext(Dispatchers.Main) {
                 appCheckBusy = false
-                val v = r.optString("version")
+                val rel = AppRelease.of(r)
                 when {
                     !r.optBoolean("ok") -> if (manual) appCheckStatus = "检查失败：" + r.optString("error")
-                    v.isEmpty() -> if (manual) appCheckStatus = "已经是最新版本"
+                    rel == null -> if (manual) appCheckStatus = "已经是最新版本"
                     else -> {
-                        val secs = r.optJSONArray("sections")?.let { a ->
-                            List(a.length()) { i ->
-                                val o = a.getJSONObject(i)
-                                val items = o.optJSONArray("items")
-                                o.optString("title") to List(items?.length() ?: 0) { items!!.getString(it) }
-                            }
-                        }.orEmpty()
-                        appRelease = AppRelease(v, r.optString("page"), r.optString("download"), r.optString("notes"),
-                            secs, r.optString("published"), r.optLong("size"), r.optString("mirror"))
-                        appCheckStatus = "有新版本 $v"
+                        AppUpdate.onChecked(rel)
+                        appRelease = rel
+                        appCheckStatus = "有新版本 ${rel.version}"
                         // 启动时查到的不直接弹窗：首页顶部出现一条小提示，点开才显示更新窗口；手动检查的直接打开
                         if (manual) showAppUpdate = true
                     }
@@ -551,9 +548,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         appBannerHidden = true
     }
 
-    /** 首页要不要显示「新版本 x.y.z · 查看」的提示条（跳过的版本、这次已经关掉的不显示） */
+    /** 更新窗口里点了「下载并安装」「重试」。提示条关掉过的话也重新显示：下好了要从那里装 */
+    fun startUpdate(rel: AppRelease) {
+        appBannerHidden = false
+        AppUpdate.start(rel)
+    }
+
+    /** 首页要不要显示「新版本 x.y.z · 查看」的提示条。正在下载、等 Wi-Fi 时一直显示；别的时候可以关掉（这次打开软件不再显示），
+     *  还没下载的也可以跳过这个版本 */
     val appBanner: AppRelease? get() = appRelease?.takeIf {
-        !appBannerHidden && prefs.getString("skip_app_version", "") != it.version
+        when (AppUpdate.phaseOf(it)) {
+            AppUpdate.Phase.DOWNLOADING, AppUpdate.Phase.HELD -> true
+            AppUpdate.Phase.READY, AppUpdate.Phase.FAILED -> !appBannerHidden
+            AppUpdate.Phase.IDLE -> !appBannerHidden && prefs.getString("skip_app_version", "") != it.version
+        }
     }
 
     fun changeCheckAppUpdate(on: Boolean) {
@@ -564,6 +572,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         DownloadRepo.onMessage = null
         DownloadRepo.onDone = null
+        AppUpdate.onMessage = null
+        AppUpdate.commenting = { false }
         super.onCleared()
     }
 
@@ -764,6 +774,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         DownloadRepo.danmakuFps = fps
         prefs.edit().putInt("danmaku_fps", fps).apply()
         toast(if (fps == 120) "弹幕 120 帧：高刷屏上更顺滑，文件更大、生成更久" else "弹幕 60 帧")
+    }
+
+    fun chooseDanmakuArea(area: Int) {
+        danmakuArea = area
+        DownloadRepo.danmakuArea = area
+        prefs.edit().putInt("danmaku_area", area).apply()
+        toast("弹幕显示范围改成 ${DANMAKU_AREAS[area]}，以后生成的弹幕版按这个来")
     }
 
     fun chooseDanmakuHevc(on: Boolean) {

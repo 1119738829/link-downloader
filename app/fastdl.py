@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 
 KB = 1024
 MB = 1024 * KB
+RETRY_STEP = 0.5            # 一条连接断了：第几次连着断，就隔几个这么多秒再连（最多 6 个）
+GOT_SOME = 16 * KB          # 一条连接断之前至少收到这么多，才算有进展（每次只给几个字节就断的，不能一直试下去）
 
 
 class Cancelled(Exception):
@@ -29,6 +31,10 @@ class Cancelled(Exception):
 
 class DownloadFailed(Exception):
     pass
+
+
+class Broken(DownloadFailed):
+    """连上了，可是数据没给完就断了，一直这样。等一会儿再试可能就好了"""
 
 
 class RangeUnsupported(DownloadFailed):
@@ -661,11 +667,12 @@ class FastDownloader:
             if seg is _WAIT:
                 time.sleep(0.25)
                 continue
-            err = progressed = None
+            err = None
             try:
-                progressed = self._fetch(seg, me, self.urls[me.url_i % len(self.urls)], window)
+                self._fetch(seg, me, self.urls[me.url_i % len(self.urls)], window)
             except Exception as e:  # noqa: BLE001
                 err = e
+            progressed = seg.recv >= GOT_SOME           # 放回去之前看：放回去以后别的连接会接着用这一段
             self._release(seg)
             if me.dropped:
                 return                          # 卡死过，剩下的已经有别的连接在下了
@@ -690,7 +697,7 @@ class FastDownloader:
                 window = min(window * 2, 60.0)      # 换了还慢：放宽判定，避免在慢网下反复重连
                 continue
             if progressed:
-                failures = 0
+                failures = 0                    # 断之前下到了东西（有的网络每条连接只让下几 MB）：接着下，不算连续失败
             failures += 1
             me.url_i += 1
             code = _http_code(err)
@@ -703,16 +710,16 @@ class FastDownloader:
                     if failures >= (3 if code in (403, 404, 410) else 8):
                         self._fatal = err or DownloadFailed('连接反复中断')
                         return
-            time.sleep(min(0.5 * failures, 3))
+            time.sleep(RETRY_STEP * min(failures, 6))
 
     def _fetch(self, seg, me, url, window):
-        """下载这一段剩下的部分，直到这段结束（可能被别的连接劈走了后半段）。返回是否收到了数据。"""
+        """下载这一段剩下的部分，直到这段结束（可能被别的连接劈走了后半段）。收到了多少记在 seg.recv 里。"""
         now = time.monotonic()
         with self._lock:
             start, end = seg.pos(), seg.end
             seg.fetch_start, seg.recv, seg.last_recv, seg.by = now, 0, now, me
         if start >= end:
-            return False
+            return
         if self.max_request:
             end = min(end, start + self.max_request)    # 这次只要一块，下完这块再接着要（还是这条连接）
         try:
@@ -722,7 +729,6 @@ class FastDownloader:
                 # 要的位置超出了文件：这个地址现在给的是别的东西（多半是登录网页）。等一会儿重新问，已经下好的先不动
                 raise DownloadFailed('服务器上的文件和刚才的不一样') from e
             raise
-        got = 0
         try:
             if _status(resp) != 206:
                 if got_page(resp):
@@ -735,7 +741,7 @@ class FastDownloader:
                 if self._stopping():
                     if self.is_cancelled():
                         raise Cancelled()
-                    return got > 0
+                    return
                 seg.want = bs
                 t_read = time.monotonic()
                 block = resp.read(bs)
@@ -755,7 +761,9 @@ class FastDownloader:
                 if n <= 0:
                     break           # 这段的后半截被别的连接接走了，到头了
                 me.file.seek(wpos)
-                me.file.write(block[:n] if n < len(block) else block)
+                left = memoryview(block)[:n]
+                while left:
+                    left = left[me.file.write(left):]       # 空间快用光时，系统可能只写进去一部分，不报错：接着写剩下的，写不了才报错
                 now = time.monotonic()
                 with self._lock:
                     seg.done += n
@@ -764,7 +772,6 @@ class FastDownloader:
                     seg.last_recv = self._last_data = now
                     self.done += n
                     self.fetched += n
-                got += n
                 w_bytes += n
                 self._report()
                 if n < len(block) or wpos + n >= end:
@@ -778,8 +785,7 @@ class FastDownloader:
         finally:
             resp.close()
         if seg.remaining() > 0 and seg.pos() < end and not self._stopping():
-            raise DownloadFailed('连接提前断开')
-        return got > 0
+            raise Broken('连接提前断开')
 
 
 def saved_progress(path, state_path):

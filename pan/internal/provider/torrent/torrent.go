@@ -262,6 +262,7 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 	}
 	spec.DeferStorageOpen = true // 只要种子信息：不建文件、不下数据
 	spec.DisallowDataDownload = true
+	own := metainfo.AnnounceList(spec.Trackers).Clone()
 	t, isNew, err := cl.AddTorrentSpec(spec)
 	if err != nil {
 		return nil, fmt.Errorf("添加磁力链接失败：%w", err)
@@ -274,7 +275,9 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 	}
 	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
-	m.addTrackers(context.WithoutCancel(ctx), t)
+	if keyed(own) == nil { // 带着个人密钥的是 PT 站的：从一开始就只找它自己的
+		m.addTrackers(context.WithoutCancel(ctx), t)
+	}
 	select {
 	case <-t.GotInfo():
 	case <-ctx.Done():
@@ -286,7 +289,7 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 		}
 		return nil, ctx.Err()
 	}
-	mi := t.Metainfo()
+	mi := ownTrackers(t, own)
 	return &mi, m.remember(&mi)
 }
 
@@ -561,6 +564,10 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		return engine.Permanent(fmt.Errorf("种子信息损坏：%w", err))
 	}
 	spec.Storage = st
+	// 2.8.0 和更早的版本用磁力链接打开时，会把公开 Tracker 也记进私有种子的信息里
+	if own := keyed(spec.Trackers); own != nil && isPrivate(info) {
+		spec.Trackers = own
+	}
 	t, _, err := cl.AddTorrentSpec(spec)
 	if err != nil {
 		return fmt.Errorf("添加种子失败：%w", err)

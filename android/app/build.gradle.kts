@@ -14,8 +14,8 @@ android {
         applicationId = "com.videodl.app"
         minSdk = 29                 // Android 10+：可以免权限写入「下载」文件夹
         targetSdk = 36
-        versionCode = 20
-        versionName = "2.8.0"
+        versionCode = 21
+        versionName = "2.8.1"
         ndk {
             abiFilters += listOf("arm64-v8a")     // 手机基本都是 arm64，只打这一种，安装包小一半
         }
@@ -32,8 +32,8 @@ android {
                 storePassword = p.getProperty("storePassword")
                 keyAlias = p.getProperty("keyAlias")
                 keyPassword = p.getProperty("keyPassword")
-                // minSdk >= 24 时 Gradle 默认只签 v2；vivo、OPPO 等的安装器会检查 v1（JAR）证书，没有就报
-                //「缺少开发者证书 / 安装包无效」装不上。v1、v2 都签
+                // minSdk >= 24 时 Gradle 默认只签 v2，2.7.1 起 v1 也签上。手机说「缺少开发者证书」「没有签名文件」
+                // 和签名方式没有关系，是安装包下坏了（改坏一个字节就会报），所以更新改成在软件里下载并核对（AppUpdate.kt）
                 enableV1Signing = true
                 enableV2Signing = true
             }

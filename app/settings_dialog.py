@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
-    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
+    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
 )
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
@@ -517,6 +517,8 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '生成「弹幕版」视频', '把弹幕按高帧率画进视频，任何播放器都和网页一样顺滑。关掉后另存一份 .danmaku.ass 弹幕文件，'
                   'PotPlayer、VLC 打开视频时自动显示，可以在播放器里关',
                   self._toggle('burn_danmaku'))
+        self._row(lay, '弹幕显示范围', '弹幕挡画面就调小：滚动和顶部的弹幕只出现在画面上方这么大的范围里，底部弹幕还在最下面、行数一样变少；'
+                  '放不下的不显示。只影响以后下载的视频', self._combo('danmaku_area', DANMAKU_AREAS.items(), 300))
         fps = Combo()
         fps.addItem('60 帧', 60)
         fps.addItem('120 帧（高刷屏更顺，文件更大）', 120)

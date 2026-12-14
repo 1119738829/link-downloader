@@ -5,6 +5,7 @@
 import atexit
 import contextlib
 import csv
+import errno
 import hashlib
 import http.cookiejar
 import http.server
@@ -15,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -383,11 +385,16 @@ class FastDownloadTest(unittest.TestCase):
         """登录网页放在支持分段的服务器上：问大小时看不出来，不能以为文件变成了一千多字节、把下了一半的清空"""
         net = _FakeNet()
         self.addCleanup(net.srv.close)
-        path, stop = os.path.join(tempfile.mkdtemp(dir=_TMP), 'a.part'), []
-        net.at.append((6_000_000, lambda: stop.append(1)))
+        path, got = os.path.join(tempfile.mkdtemp(dir=_TMP), 'a.part'), []
         url, kw = net.formats('direct')[0]['url'], dict(connections=4, state_path=path + '.vdstate')
+
+        def urlopen(url, headers):          # 按软件真的收到多少来停；按服务器发了多少的话，慢的机器上可能还没收到
+            resp = _urlopen(url, headers)
+            read = resp.read
+            resp.read = lambda *a: got.append(len(block := read(*a))) or block
+            return resp
         with self.assertRaises(fastdl.Cancelled):
-            fastdl.download([url], {}, path, _urlopen, is_cancelled=lambda: bool(stop), **kw)
+            fastdl.download([url], {}, path, urlopen, is_cancelled=lambda: sum(got) > 4_000_000, **kw)
         had = fastdl.saved_progress(path, path + '.vdstate')
         self.assertGreater(had[0], 1_000_000)
         for mode in ('static', 'bare', 'page'):
@@ -400,6 +407,46 @@ class FastDownloadTest(unittest.TestCase):
         fastdl.download([url], {}, path, _urlopen, **kw)
         with open(path, 'rb') as f:
             self.assertTrue(f.read() == net.data['hi'])
+
+    def test_disk_gets_full(self):
+        """下到一半存储空间用光：系统先写进去一部分、不报错，再写才报错。清理出空间接着下，中间不能缺一段"""
+        body, free, lock = os.urandom(6 * 1024 * 1024), [0], threading.Lock()
+
+        class File:
+            def __init__(self, path):
+                self.f = open(path, 'r+b', buffering=0)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.f.close()
+
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+
+            def write(self, data):
+                with lock:
+                    if not free[0]:
+                        raise OSError(errno.ENOSPC, 'No space left on device')
+                    n = min(len(data), free[0])
+                    free[0] -= n
+                return self.f.write(data[:n])
+        srv = self._range_server(body)
+        self.addCleanup(srv.close)
+        fake = lambda p, mode='r', *a, **k: File(p) if mode == 'r+b' else open(p, mode, *a, **k)     # noqa: E731
+        with mock.patch.object(fastdl, 'open', fake, create=True), mock.patch.object(fastdl, 'RETRY_STEP', 0.02):
+            for room in (1_000_001, 2_345_678, 4_000_003):
+                path, free[0] = os.path.join(tempfile.mkdtemp(dir=_TMP), 'a.part'), room
+                kw = dict(connections=4, state_path=path + '.vdstate')
+                with self.assertRaises(OSError) as e:
+                    fastdl.download([f'http://127.0.0.1:{srv.port}/a'], {}, path, _urlopen, **kw)
+                self.assertEqual(e.exception.errno, errno.ENOSPC)
+                self.assertLessEqual(fastdl.saved_progress(path, path + '.vdstate')[0], room)      # 没写进去的不能算下好了
+                free[0] = 1 << 40
+                fastdl.download([f'http://127.0.0.1:{srv.port}/a'], {}, path, _urlopen, **kw)
+                with open(path, 'rb') as f:
+                    self.assertTrue(f.read() == body, room)
 
     def test_web_page_is_not_the_file(self):
         """公共 Wi-Fi 的登录网页不能存成视频、不能盖掉下了一半的；只是类型写错的照样下"""
@@ -444,6 +491,34 @@ class FastDownloadTest(unittest.TestCase):
                 self.assertEqual(f.read(), body)
         finally:
             srv.close()
+
+    def test_every_connection_is_cut_early(self):
+        """有的网络每条连接只让下一小截就断（连 GitHub 常见）：只要还能下到东西就接着下；一点都下不到才放弃"""
+        data, give, asked = os.urandom(1024 * 1024 + 7), [40_000], []
+
+        def handle(h, n):
+            a, b = h.headers['Range'].replace('bytes=', '').split('-')
+            a, b = int(a), min(int(b), len(data) - 1)
+            asked.append(a)
+            h.send_response(206)
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            h.wfile.write(data[a:b + 1][:give[0]])
+            h.close_connection = True
+        srv = _Server(handle)
+        self.addCleanup(srv.close)
+        url, path = f'http://127.0.0.1:{srv.port}/a', os.path.join(tempfile.mkdtemp(dir=_TMP), 'a.part')
+        with mock.patch.object(fastdl, 'RETRY_STEP', 0.01):
+            fastdl.download([url], {}, path, _urlopen, connections=2, state_path=path + '.vdstate')
+            with open(path, 'rb') as f:
+                self.assertTrue(f.read() == data)
+            self.assertGreater(len(asked), 2 * 8)
+            give[0] = 100                           # 每次只给几个字节：不能一直试下去
+            asked.clear()
+            with self.assertRaises(fastdl.Broken):
+                fastdl.download([url], {}, path + '2', _urlopen, connections=2, state_path=path + '2.vdstate')
+            self.assertLess(len(asked), 40)
 
     def test_wrong_range_is_rejected(self):
         data = os.urandom(3 * 1024 * 1024 + 123)
@@ -2769,6 +2844,111 @@ class SettingsPanelTest(unittest.TestCase):
         self.assertEqual([p['bg'] for p in drawn], [theme.OLED['bg'], theme.DARK['bg']])
 
 
+class DanmakuAreaTest(unittest.TestCase):
+    """弹幕显示范围（#37）：滚动、顶部弹幕不超出选的范围，底部弹幕从最下面往上排、行数一样多；两端用同一套规则"""
+    # 滚动 1、底部 4、顶部 5、逆向 6：每种在同一时刻来一大堆，都能把轨道占满
+    XML = '<i>' + ''.join(f'<d p="{mode * 20}.0,{mode},25,16777215,0,0,0,0">弹幕{mode}-{i}</d>' for mode in (1, 4, 5, 6) for i in range(60)) + '</i>'
+
+    @staticmethod
+    def boxes(ass):
+        """ASS 里每条弹幕：(种类, 上边, 下边)"""
+        for m in re.finditer(r'\\(?:move\((-?)\d+,(\d+),|an(8|2)\\pos\(\d+,(\d+)\))', ass):
+            y = int(m[2] or m[4])
+            kind = {'8': 'top', '2': 'bottom'}.get(m[3]) or ('rscroll' if m[1] else 'scroll')
+            yield (kind, y - 46, y) if kind == 'bottom' else (kind, y, y + 46)
+
+    @staticmethod
+    def rows(h, area):
+        """每种弹幕有几行。默认的 3/4 只管滚动弹幕，顶部、底部的不限（2.8.0 和更早就是这样）；选得更小才一起限制"""
+        n = int(h * area / 100 // 52)
+        fixed = n if area < 75 else h // 52
+        return {'scroll': n, 'rscroll': n, 'top': fixed, 'bottom': fixed}
+
+    def test_rows_stay_inside(self):
+        from app import danmaku
+        from app.config import DANMAKU_AREAS
+        items = danmaku.parse_xml(self.XML)
+        for w, h in ((1920, 1080), (1080, 1920)):
+            for area in DANMAKU_AREAS:
+                with self.subTest(size=(w, h), area=area):
+                    ass = danmaku.to_ass(items, w, h, area=area)
+                    seen = {}
+                    for kind, top, bottom in self.boxes(ass):
+                        seen.setdefault(kind, []).append((top, bottom))
+                    self.assertEqual({k: len(set(v)) for k, v in seen.items()}, self.rows(h, area))     # 范围里都用上了
+                    limit = h * area / 100
+                    self.assertLessEqual(max(b for k in ('scroll', 'rscroll') for _, b in seen[k]), limit)
+                    if area != 75:
+                        self.assertLessEqual(max(b for _, b in seen['top']), limit)
+                        self.assertGreaterEqual(min(t for t, _ in seen['bottom']), h - limit)
+                    self.assertEqual(max(b for _, b in seen['bottom']), h)          # 底部弹幕还贴着最下面
+
+    def test_default_is_three_quarters(self):
+        from app import danmaku
+        items = danmaku.parse_xml(self.XML)
+        self.assertEqual(danmaku.to_ass(items), danmaku.to_ass(items, area=75))
+        self.assertNotEqual(danmaku.to_ass(items), danmaku.to_ass(items, area=50))
+
+    def test_phone_layout_same_rows(self):
+        from app import danmaku
+        for area in (10, 50, 75, 100):
+            lay = danmaku.layout(self.XML, 1280, 720, area)
+            rows = {}
+            for _, kind, _, _, _, row, _ in lay['items']:
+                rows.setdefault(kind, set()).add(row)
+            want = self.rows(1080, area)
+            self.assertEqual(rows, {i: set(range(want[k])) for i, k in enumerate(('scroll', 'rscroll', 'top', 'bottom'))})
+        small = danmaku.layout(self.XML, 1920, 1080, 1)['items']
+        self.assertEqual({row for *_, row, _ in small}, {0})           # 再小也留一行
+
+    def test_file_and_setting(self):
+        from app import config, core, danmaku
+        folder = tempfile.mkdtemp(dir=_TMP)
+        path = config.CONFIG_PATH
+        config.CONFIG_PATH = os.path.join(folder, 'settings.json')
+        self.addCleanup(setattr, config, 'CONFIG_PATH', path)
+        self.assertEqual(config.Settings.load().danmaku_area, danmaku.AREA)
+        for saved, want in ((10, 10), (100, 100), (33, 75), ('半屏', 75), (None, 75)):
+            with open(config.CONFIG_PATH, 'w', encoding='utf-8') as f:
+                json.dump({'danmaku_area': saved}, f, ensure_ascii=False)
+            self.assertEqual(config.Settings.load().danmaku_area, want)
+
+        # 下载的时候真的按设置来
+        base = os.path.join(folder, '片')
+
+        class Ydl:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def process_ie_result(self, info, download):
+                with open(base + '.danmaku.xml', 'w', encoding='utf-8') as f:
+                    f.write(DanmakuAreaTest.XML)
+        s = config.Settings(save_danmaku=True, burn_danmaku=False, save_subs=False, danmaku_area=25)
+        dl = types.SimpleNamespace(get_settings=lambda: s, on_update=lambda t: None, log=lambda *a: None,
+                                   _stash_danmaku_xml=core.DownloadManager._stash_danmaku_xml)
+        info = {'subtitles': {'danmaku': [{}]}, 'formats': [{'format_id': '80', 'width': 1920, 'height': 1080}]}
+        task = types.SimpleNamespace(id=1, video=types.SimpleNamespace(info=info), filepath=base + '.mp4', section=None,
+                                     save_subs=False, save_danmaku=True, danmaku_xml='', extras=[], stage='', status='',
+                                     option=types.SimpleNamespace(kind='video', format='80', streams=[('80', '')]))
+        with mock.patch.object(core, 'new_ydl', lambda opts: Ydl()), mock.patch.object(core, 'fix_hls_subs', lambda y, i, *a: i):
+            core.DownloadManager._download_extras(dl, task, None)
+        with open(base + '.danmaku.ass', encoding='utf-8-sig') as f:
+            self.assertLessEqual(max(b for k, _, b in self.boxes(f.read()) if k != 'bottom'), 270)
+
+        # 手机版也是
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'android', 'app', 'src', 'main', 'python'))
+        import android_bridge as b
+        base = os.path.join(folder, 'dm')
+        option = core.QualityOption('1080p', '1080p', '80', 'video', res=1080, streams=[('80', 0)])
+        with mock.patch.object(b, '_core', core), mock.patch.dict(b._infos, {'dm': (info, [option])}), mock.patch.object(core, 'new_ydl', lambda opts: Ydl()):
+            r = json.loads(b.danmaku_prepare('dm', 0, folder, area=25))
+        with open(r['layout'], encoding='utf-8') as f:
+            self.assertEqual({row for *_, row, _ in json.load(f)['items']}, set(range(5)))
+
+
 @needs('PySide6')
 class DanmakuHintTest(unittest.TestCase):
     """B站 默认下成弹幕版、不留原视频：要写明会下成什么、在哪改（#32：有人以为只能下弹幕版）"""
@@ -3588,6 +3768,12 @@ class PhoneLoginExpiryTest(unittest.TestCase):
 
 
 
+def _small_buffer(sock, addr, real=socket.socket.connect):
+    """代替 socket.connect：收数据的缓冲改小。不改的话，Linux 上一条连接能堵好几 MB 软件还没收的，「服务器一共发了多少」就不准"""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+    return real(sock, addr)
+
+
 class _FakeNet:
     """假的网站和网络：两个清晰度（hi / lo）和单独的声音（a），直链、HLS、DASH 三种给法。能在下到一半时出各种毛病：
     mode：'' 正常 / 'drop' 一连上就断（断网）/ 503、429 服务器忙 / 不管要什么都给登录网页（公共 Wi-Fi）：'page'、
@@ -3615,6 +3801,7 @@ class _FakeNet:
         self.sent = {'hi': 0, 'lo': 0, 'a': 0}
         self.asked = []
         self.srv = _Server(self.handle)
+        self.srv.srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)      # 发数据的缓冲也改小，见 _small_buffer
 
     def formats(self, kind, ip=0):
         base, out = f'http://127.0.0.1:{self.srv.port}/{ip}', []
@@ -3722,6 +3909,7 @@ class PhoneOfflineTest(unittest.TestCase):
         core.yt()
         from yt_dlp.networking.exceptions import TransportError
         for p in (mock.patch.object(b, '_core', core), mock.patch.object(b, '_download_subs', lambda *a: []),
+                  mock.patch.object(socket.socket, 'connect', _small_buffer),
                   mock.patch.object(core, 'extract', mock.Mock(side_effect=TransportError('getaddrinfo failed'))),     # 重新解析：默认连不上
                   mock.patch.object(core, '_retry_sleep', lambda n: 0.01),
                   mock.patch.object(core, 'base_options', lambda *a, **k: dict(base(*a, **k), fixup='never')),
@@ -3935,7 +4123,8 @@ class PhoneOfflineTest(unittest.TestCase):
         with open(os.path.join(self.dir, 'v.hi.mp4.part'), 'wb') as f:
             f.write(self.net.data['hi'][:7_000_000])
         self.complete(self.run_phone())
-        self.assertLess(self.net.sent['hi'], 11_000_000)                    # 从头下的话至少 1200 万
+        ranges = [rng for q, _, rng in self.net.asked if q == 'hi' and rng != 'bytes=0-0']      # 0-0：只是问文件多大
+        self.assertGreaterEqual(min(int(rng[6:].split('-')[0]) for rng in ranges), 7_000_000)   # 已经有的没有再要
         self.assertGreaterEqual(min(self.dones), 7_000_000)
 
     # ---------------------------------------------------------- 分片

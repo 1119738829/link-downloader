@@ -131,6 +131,14 @@ SUB_LANG_MODES = {
     'all': '全部人工字幕',
 }
 
+DANMAKU_AREAS = {          # 弹幕显示范围：画面高度的百分之几（和 B站 播放器的那几档一样）
+    10: '最上面一小条（10%）',
+    25: '1/4 屏',
+    50: '半屏',
+    75: '3/4 屏（默认）',
+    100: '全屏',
+}
+
 BROWSERS = ['firefox', 'edge', 'chrome', 'brave', 'opera', 'vivaldi', 'chromium']
 
 
@@ -157,6 +165,7 @@ class Settings:
     save_danmaku: bool = False    # 下 B站 视频时要不要弹幕。2.8 起默认不要（以前默认下成弹幕版，#32）；老用户存过的设置不变
     burn_danmaku: bool = True     # 另外生成弹幕画进视频的高帧率「弹幕版」，任何播放器都流畅
     danmaku_fps: int = 60
+    danmaku_area: int = 75        # 弹幕显示范围（DANMAKU_AREAS）
     danmaku_4k_60: bool = True    # 4K 及以上的视频，弹幕版最高 60 帧（4K 120 帧软件编码极慢，很多设备硬件解码不了）
     keep_original: bool = False   # 生成弹幕版后是否保留原视频和外挂弹幕
     burn_hint_shown: bool = False  # 「下到的是弹幕版，不要弹幕在哪关」提醒过了（只提醒一次）
@@ -211,6 +220,8 @@ class Settings:
             s.codec_preference = 'compat'
         if s.sub_langs not in SUB_LANG_MODES:
             s.sub_langs = 'zh_orig'
+        if s.danmaku_area not in DANMAKU_AREAS:
+            s.danmaku_area = 75
         if s.subfolder not in SUBFOLDER_MODES:
             s.subfolder = 'none'
         if s.cookie_mode not in COOKIE_MODES:

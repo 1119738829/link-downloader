@@ -84,6 +84,7 @@ object DownloadRepo {
     @Volatile var wantCloud = false          // 下载完同时上传到谷歌云盘
     @Volatile var wantDanmaku = false
     @Volatile var danmakuFps = 60            // 弹幕版里弹幕的帧率：60 / 120（画面保持原来的帧率）
+    @Volatile var danmakuArea = 75           // 弹幕显示范围：画面高度的百分之几
     @Volatile var danmakuHevc = false        // 手机的 H.264 编码器跑不了时，允许弹幕版改用 H.265
     @Volatile var danmakuPreferFps = false   // 分辨率和 120 帧不能兼得时：保持 120 帧（降低分辨率）；否则保持分辨率（降为 60 帧）
 
@@ -410,7 +411,7 @@ object DownloadRepo {
     private suspend fun burnDanmakuNow(task: DownloadTask, work: File, video: File, videoStreamBytes: Long,
                                        start: Double, end: Double): Pair<File, File> {
         withContext(Dispatchers.Main) { task.stage = "获取弹幕"; task.progress = 0f }
-        val dm = PyBridge.danmakuPrepare(task.item.key, task.optIndex, File(work, "dm").absolutePath, start, end)
+        val dm = PyBridge.danmakuPrepare(task.item.key, task.optIndex, File(work, "dm").absolutePath, start, end, danmakuArea)
         if (dm.has("error")) error(dm.getString("error"))
         val layout = DanmakuBurner.loadLayout(File(dm.getString("layout")))
         val out = File(work, "danmaku.mp4")

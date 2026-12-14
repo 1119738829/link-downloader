@@ -79,7 +79,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!vm.shareTaken) { vm.shareTaken = true; handleShare(intent) }        // 转屏时界面会重建，不再解析一遍
+        if (!vm.shareTaken) {                       // 转屏时界面会重建，不再解析一遍
+            vm.shareTaken = true
+            // 软件在后台被系统关掉过、重新打开：还是上次那个 intent。点通知安装新版本的不再来一遍，不然一打开就弹安装界面
+            if (savedInstanceState == null || intent?.action != AppUpdate.ACTION_INSTALL) handleShare(intent)
+        }
         // 安卓 13+ 需要用户允许，才能在通知栏显示下载进度
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -93,6 +97,13 @@ class MainActivity : ComponentActivity() {
         vm.refreshBattery()       // 从系统设置回来后更新「后台不限速」状态
         vm.refreshGreeting()
         vm.refreshBiliIfOffline()
+        vm.pan.keepRunning()
+        if (AppUpdate.onResume(this)) vm.showAppUpdate = true       // 点了通知，或者刚去手机设置里开了「允许安装应用」：接着装新版本
+    }
+
+    override fun onPause() {
+        super.onPause()
+        AppUpdate.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -103,6 +114,11 @@ class MainActivity : ComponentActivity() {
     /** 在抖音 / B站、网盘等 App 里「分享 → 链接解析下载器」：直接开始解析。
      *  点网页里的磁力链接、在文件管理里点种子文件（选本应用打开）：交给 BT 下载。 */
     private fun handleShare(intent: Intent?) {
+        if (intent?.action == AppUpdate.ACTION_INSTALL) {           // 点了通知「新版本已经下好」。从最近任务里重新打开的不算
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+            AppUpdate.tapNotice()           // 马上就到 onResume：打开更新窗口，下好了的接着装
+            return
+        }
         if (intent?.action == Intent.ACTION_VIEW) {
             val data = intent.data ?: return
             if (data.scheme?.lowercase() in setOf("magnet", "thunder")) vm.submit(data.toString()) else vm.openTorrentFile(data)
@@ -449,8 +465,10 @@ private fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: () 
                 verticalAlignment = Alignment.CenterVertically) {
                 Spark(16.dp)
                 Spacer(Modifier.width(8.dp))
-                Text("新版本 ${rel.version} · 查看", fontSize = 14.sp, color = P.accent, modifier = Modifier.weight(1f))
-                RoundIcon(LineIcons.X, { vm.appBannerHidden = true }, size = 38.dp, iconSize = 16.dp, tint = P.accent)
+                Text(updateBanner(rel), fontSize = 14.sp, color = P.accent, modifier = Modifier.weight(1f))
+                if (AppUpdate.phaseOf(rel) != AppUpdate.Phase.DOWNLOADING && AppUpdate.phaseOf(rel) != AppUpdate.Phase.HELD)
+                    RoundIcon(LineIcons.X, { vm.appBannerHidden = true }, size = 38.dp, iconSize = 16.dp, tint = P.accent)
+                else Spacer(Modifier.height(38.dp))
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -667,6 +685,10 @@ private fun DownloadOptionRows(vm: MainViewModel) {
         Switch(vm.wantDanmaku, { vm.toggleDanmaku(it) })
     }
     if (vm.wantDanmaku) {
+        SettingsRow(null, "弹幕显示范围", "弹幕挡画面就调小：滚动和顶部的弹幕只出现在画面上方这么大的范围里，底部弹幕还在最下面、行数一样变少；放不下的不显示",
+            subtitleIsTip = true) {
+            Choice(MainViewModel.DANMAKU_AREAS.toList(), vm.danmakuArea) { vm.chooseDanmakuArea(it) }
+        }
         SettingsRow(null, "弹幕流畅度", "只影响弹幕滚动有多顺滑，视频画面不变" +
                 if (vm.danmakuFps == 120) "。120 帧在高刷屏上更顺，文件更大、生成更久" else "", subtitleIsTip = true) {
             FpsChoice(vm.danmakuFps) { vm.chooseDanmakuFps(it) }
@@ -2019,78 +2041,6 @@ internal fun richText(text: String): androidx.compose.ui.text.AnnotatedString = 
         pos = m.range.last + 1
     }
     append(text.substring(pos))
-}
-
-/** 「2026-11-10T08:00:00Z」→「11 月 10 日」（按手机的时区） */
-private fun fmtPublished(iso: String): String = runCatching {
-    val t = java.time.Instant.parse(iso).atZone(java.time.ZoneId.systemDefault())
-    "${t.monthValue} 月 ${t.dayOfMonth} 日"
-}.getOrDefault("")
-
-/**
- * 更新窗口（和电脑版同一个结构）：顶部星芒 + 「链接解析下载器 x.y.z」+ 一行灰色小字（当前版本 · 发布日期 · 安装包大小）；
- * 中间是按「新功能 / 改进 / 修复」分组的更新内容，内容多时在窗口里滚动，不截断；
- * 底部「下载」「以后再说」「跳过此版本」和「在 GitHub 查看完整说明」。
- */
-@Composable
-private fun AppUpdateDialog(vm: MainViewModel) {
-    val ctx = LocalContext.current
-    val rel = vm.appRelease ?: return
-    Dialog(onDismissRequest = { vm.showAppUpdate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(24.dp), color = P.surface, border = BorderStroke(1.dp, P.border),
-            modifier = Modifier.padding(horizontal = 22.dp).fillMaxWidth()) {
-            Column(Modifier.padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spark(34.dp)
-                    Spacer(Modifier.width(14.dp))
-                    Column {
-                        Text("链接解析下载器 ${rel.version}", fontFamily = Serif, fontSize = 21.sp, color = P.text)
-                        Text(listOf("当前 ${vm.appVersion}", fmtPublished(rel.published).let { if (it.isEmpty()) "" else "发布于 $it" },
-                            if (rel.size > 0) "安装包 ${fmtSize(rel.size)}" else "").filter { it.isNotEmpty() }.joinToString(" · "),
-                            fontSize = 12.sp, color = P.text3)
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(P.border))
-                Column(Modifier.weight(1f, fill = false).heightIn(max = 420.dp).verticalScroll(rememberScrollState())
-                    .padding(vertical = 12.dp)) {
-                    if (rel.sections.isEmpty()) Text("这个版本没有写更新内容，可以到 GitHub 查看完整说明。", fontSize = 14.sp, color = P.text3)
-                    rel.sections.forEachIndexed { i, (title, items) ->
-                        if (title.isNotEmpty()) Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = P.text,
-                            modifier = Modifier.padding(top = if (i == 0) 0.dp else 12.dp, bottom = 4.dp))
-                        items.forEach { item ->
-                            Row(Modifier.padding(vertical = 3.dp)) {
-                                Text("•", fontSize = 14.sp, color = P.text3, modifier = Modifier.width(16.dp))
-                                Text(richText(item), fontSize = 14.sp, lineHeight = 21.sp, color = P.text2)
-                            }
-                        }
-                    }
-                    Text("在 GitHub 查看完整说明", fontSize = 13.sp, color = P.accent,
-                        modifier = Modifier.padding(top = 12.dp).clickable { openWeb(ctx, rel.page) })
-                }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(P.border))
-                // 下载途中断过网的安装包大小可能看着对、内容是坏的，系统只会说「缺乏开发者证书」「软件包无效」
-                Text("点「下载」会打开浏览器。下载时别暂停、别切换网络；装不上就删掉，换手机自带的浏览器重新下载一次（个别手机上，用 Edge 下的装不上）。",
-                    fontSize = 12.sp, lineHeight = 18.sp, color = P.text3, modifier = Modifier.padding(top = 10.dp))
-                // 单独占一行：字体再大也不会挤到下面的按钮。窗口不关：镜像打不开时回来还能点「下载」
-                if (rel.mirror.isNotEmpty()) Text("下载慢、打不开？用镜像下载", fontSize = 14.sp, color = P.accent,
-                    modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp))
-                        .clickable { openDownload(ctx, rel.mirror) }.padding(vertical = 6.dp))
-                if (rel.mirror.isNotEmpty()) Text("刚发布的几分钟里镜像可能还没有，过一会儿再试。", fontSize = 12.sp, lineHeight = 18.sp, color = P.text3)
-                // 系统字体调得很大时一行放不下：换行（以前「下载」被挤得只剩一个「下」字）
-                FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                    itemVerticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { vm.skipAppVersion() }) { Text("跳过此版本", color = P.text3, fontSize = 13.sp) }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { vm.showAppUpdate = false }) { Text("以后再说", color = P.text2) }
-                    PrimaryButton("下载", icon = LineIcons.Download) {
-                        vm.showAppUpdate = false
-                        openDownload(ctx, rel.download.ifEmpty { rel.page })       // 用浏览器下载安装包，不另外申请「安装应用」权限
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

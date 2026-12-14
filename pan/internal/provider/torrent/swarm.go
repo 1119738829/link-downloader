@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,22 +149,58 @@ func (m *Manager) fetchTrackerList(ctx context.Context, u string) ([]string, err
 	return parseTrackers(io.LimitReader(resp.Body, 1<<20)), nil
 }
 
-// addTrackers 给种子加上公开 Tracker：手里有的马上加，列表旧了就在后台取新的，取到再补上。
+// addTrackers 给种子加上公开 Tracker：手里有的马上加，列表旧了就在后台取新的，取到再补上。私有种子不加。
+// 磁力链接在拿到种子信息之前分不出是不是私有的，会先加上（自己带着个人密钥的除外）；拿到以后由 ownTrackers 去掉。
 func (m *Manager) addTrackers(ctx context.Context, t *torrent.Torrent) {
 	if m.noTrackers {
 		return
 	}
+	add := func(list []string) {
+		if info := t.Info(); info == nil || !isPrivate(info) {
+			t.AddTrackers([][]string{list}) // 种子这时已经关掉也没关系，BT 库会忽略
+		}
+	}
 	list, stale := m.trackers()
-	t.AddTrackers([][]string{list})
+	add(list)
 	if !stale || !m.fetching.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
 		defer m.fetching.Store(false)
 		if list := m.fetchTrackers(ctx); list != nil {
-			t.AddTrackers([][]string{list}) // 种子这时已经关掉也没关系，BT 库会忽略
+			add(list)
 		}
 	}()
+}
+
+// ownTrackers：磁力链接拿到种子信息后发现是私有种子，Tracker 换回磁力链接自己带的那几个（own），
+// 公开的不再联系，也不记进种子信息里（下载时按记下的来）。
+// 链接自己一个都没带的照旧用公开的：里面没有谁的账号可以泄露，而私有种子又不走 DHT，去掉就没法下了。
+func ownTrackers(t *torrent.Torrent, own metainfo.AnnounceList) metainfo.MetaInfo {
+	mi := t.Metainfo()
+	if info := t.Info(); info != nil && isPrivate(info) && len(own.DistinctValues()) > 0 {
+		t.ModifyTrackers(own)
+		mi.AnnounceList = own.Clone()
+	}
+	return mi
+}
+
+// keyRe：Tracker 网址里一长串的个人密钥（…/announce.php?passkey=…、…/密钥/announce）。PT 站靠它认人，公开的 Tracker 没有。
+var keyRe = regexp.MustCompile(`^\w+://[^/]+/(?:.*[/=])?([0-9A-Za-z_-]{16,})`)
+
+func hasKey(tracker string) bool {
+	m := keyRe.FindStringSubmatch(tracker)
+	return m != nil && strings.ContainsAny(m[1], "0123456789")
+}
+
+// keyed 只留下带个人密钥的 Tracker；一个都没有时返回 nil。
+func keyed(list metainfo.AnnounceList) (out metainfo.AnnounceList) {
+	for _, tier := range list {
+		if tier = slices.DeleteFunc(slices.Clone(tier), func(u string) bool { return !hasKey(u) }); len(tier) > 0 {
+			out = append(out, tier)
+		}
+	}
+	return out
 }
 
 // isPrivate：私有种子（PT 站的）只能向它自己的 Tracker 报到。加别的 Tracker 会泄露它，还可能让用户被封号。

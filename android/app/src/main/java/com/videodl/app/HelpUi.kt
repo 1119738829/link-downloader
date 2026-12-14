@@ -176,7 +176,9 @@ fun TourDialog(vm: MainViewModel) {
                 Spacer(Modifier.height(14.dp))
                 Text(pages[i].title, fontFamily = Serif, fontSize = 23.sp, lineHeight = 31.sp, color = P.text)
                 Spacer(Modifier.height(12.dp))
-                Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.6f).dp).verticalScroll(rememberScrollState())) {
+                // weight：横屏、字体很大时地方不够，缩的是这一段（能滑动），按钮始终看得见。每一页都从头看起
+                Column(Modifier.weight(1f, fill = false).heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.6f).dp)
+                    .verticalScroll(key(i) { rememberScrollState() })) {
                     HelpBody(pages[i].text, 15)
                 }
                 Spacer(Modifier.height(16.dp))

@@ -3,6 +3,7 @@
 手机上没有 ffmpeg：音视频分离的格式（B站、YouTube 高清）由这里分别下载视频流和音频流，
 再交给 Kotlin 端用系统 MediaMuxer 合并成 MP4。
 """
+import errno
 import glob
 import itertools
 import json
@@ -1393,9 +1394,9 @@ def cover(key, out_dir):
 
 # ---------------------------------------------------------------- 弹幕版
 
-def danmaku_prepare(key, index, out_dir, start=0.0, end=0.0):
+def danmaku_prepare(key, index, out_dir, start=0.0, end=0.0, area=75):
     """下载 B站 弹幕并排好位置，供安卓端烧录进视频。
-    start、end：只下载了其中一段时，只留这段时间里的弹幕，时间改成从 0 开始。
+    start、end：只下载了其中一段时，只留这段时间里的弹幕，时间改成从 0 开始。area：弹幕显示范围（画面高度的百分之几）。
 
     返回 {xml, layout, count}：xml 原始弹幕文件（存档用），layout 排好位置的 JSON 文件；或 {error}
     """
@@ -1427,7 +1428,7 @@ def danmaku_prepare(key, index, out_dir, start=0.0, end=0.0):
     fmts = {f.get('format_id'): f for f in info.get('formats') or []}
     v = fmts.get(options[index].streams[0][0]) or {}
     with open(xml, 'rb') as fp:
-        lay = danmaku.layout(fp.read(), v.get('width') or 1920, v.get('height') or 1080)
+        lay = danmaku.layout(fp.read(), v.get('width') or 1920, v.get('height') or 1080, int(area))
     path = os.path.join(out_dir, 'danmaku_layout.json')
     with open(path, 'w', encoding='utf-8') as fp:
         json.dump(lay, fp, ensure_ascii=False)
@@ -1987,6 +1988,38 @@ def app_check(current):
     except Exception as e:  # noqa: BLE001
         return json.dumps({'ok': False, 'error': _net_error(e)})
     return json.dumps({'ok': True, **(rel or {'version': ''})})
+
+
+def app_download(rel, folder, callback, mirror=True):
+    """应用内更新：下载新版安装包到 folder 并核对（见 app_update.download_package）。rel：app_check 返回的 JSON；
+    mirror=False：只从 GitHub 下（上次核对没通过）。返回 {path} 或 {error, cancelled?, bad?}，bad = 核对没通过"""
+    from app import app_update, fastdl
+    cb = _SafeCallback(callback)
+    last = ['']
+
+    def progress(done, total, speed):
+        if speed:
+            last[0] = ''                # 有数据了：不再显示「正在连接」
+        cb.on_progress(done, total, speed, last[0])
+
+    def note(text):
+        last[0] = text
+        cb.say(text)
+    try:
+        return json.dumps({'path': app_update.download_package(json.loads(rel), folder, progress, callback.is_cancelled, note, mirror)})
+    except InterruptedError:
+        return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
+    except app_update.BadPackage as e:
+        return json.dumps({'error': str(e), 'bad': True}, ensure_ascii=False)
+    except fastdl.DownloadFailed as e:
+        page = str(e) == fastdl.PAGE_TEXT
+        return json.dumps({'error': '收到的是一个网页，不是安装包。公共 Wi-Fi 要先在浏览器里登录，登录好再点「重试」' if page else str(e)}, ensure_ascii=False)
+    except Exception as e:  # noqa: BLE001
+        if getattr(e, 'errno', None) == errno.ENOSPC:
+            return json.dumps({'error': '手机的存储空间不够，安装包存不下。清理一些空间再试'}, ensure_ascii=False)
+        if getattr(e, 'code', None):            # urllib 的 HTTPError
+            return json.dumps({'error': f'下载地址打不开（HTTP {e.code}）。过一会儿再试，或者用浏览器下载'}, ensure_ascii=False)
+        return json.dumps({'error': _net_error(e)}, ensure_ascii=False)
 
 
 def comments_fetch(url, opts_json, out_root, callback, yt_key=''):

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -269,6 +271,168 @@ func TestPrivateTorrentTrackers(t *testing.T) {
 		}
 		if want := 1 + len(extraTrackers); private && count != 0 || !private && count != want {
 			t.Fatalf("私有=%v：加了 %d 个 Tracker", private, count)
+		}
+	}
+}
+
+// 用磁力链接打开的私有种子：拿到种子信息之前分不出来，会先加上公开 Tracker；拿到以后要去掉，记下来的只能是磁力链接自己带的。
+// 链接自己没带的照旧（去掉就没法下了）。
+func TestPrivateMagnetTrackers(t *testing.T) {
+	const own = "udp://pt.example:1/announce"
+	for _, c := range []struct {
+		private bool
+		tr      string // 磁力链接自己带的 Tracker
+		want    int
+	}{
+		{false, own, 2 + len(extraTrackers)},
+		{true, own, 1},
+		{true, "", 1 + len(extraTrackers)},
+	} {
+		parent := t.TempDir()
+		mi, seeder := seed(t, parent, "pt.bin", map[string][]byte{"": random(100 << 10)}, 0)
+		if c.private {
+			info, _ := mi.UnmarshalInfo()
+			info.Private = &c.private
+			mi.InfoBytes, _ = bencode.Marshal(info)
+			seeder = seedInfo(t, parent, mi, 0)
+		}
+		m := testManager(t, nil)
+		m.noTrackers = false
+		if err := os.MkdirAll(m.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(m.trackerPath(), []byte("udp://a.example:1/announce\n"), 0o644); err != nil { // 刚取过：不会再上网取
+			t.Fatal(err)
+		}
+		var added *torrent.Torrent
+		m.testAdded = func(tt *torrent.Torrent) { added = tt; tt.AddClientPeer(seeder) }
+		uri := "magnet:?xt=urn:btih:" + mi.HashInfoBytes().HexString()
+		if c.tr != "" {
+			uri += "&tr=" + url.QueryEscape(c.tr)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		s, err := NewProvider(m).Open(ctx, share.Link{Provider: ProviderID, URL: uri, Extra: map[string]string{"kind": "magnet"}}, "")
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Title() != "pt.bin" {
+			t.Fatalf("标题 %q", s.Title())
+		}
+		saved, err := m.loadCached(mi.HashInfoBytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := added.Metainfo()
+		for name, got := range map[string][]string{"记下来的": saved.AnnounceList.DistinctValues(), "正在联系的": live.AnnounceList.DistinctValues()} {
+			if len(got) != c.want || c.tr != "" && !slices.Contains(got, c.tr) {
+				t.Fatalf("私有=%v、自带=%q：%s Tracker 是 %v", c.private, c.tr, name, got)
+			}
+		}
+	}
+}
+
+func TestKeyed(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://pt.example/announce.php?passkey=0123456789abcdef0123456789abcdef":        true,
+		"https://tracker.pt.example/announce?credential=c2lnbj0wMTIzNDU2Nzg5YWJjZGVm&x=1": true,
+		"http://tracker.example:2710/0123456789abcdef0123456789abcdef/announce":           true,
+		"https://example.org/announce/0123456789abcdef0123456789abcdef":                   true,
+		"udp://tracker.opentrackr.org:1337/announce":                                      false,
+		"https://a-very-long-tracker-hostname.example.org:443/announce":                   false,
+		"https://example.org/open_tracker_for_everyone/announce":                          false,
+		"http://bt.example.org/ann?magnet":                                                false,
+		"udp://open.example.org:1337":                                                     false,
+	} {
+		if got := keyed(metainfo.AnnounceList{{u}}) != nil; got != want {
+			t.Errorf("%s：%v，应该 %v", u, got, want)
+		}
+	}
+	list := metainfo.AnnounceList{{"udp://a.example/announce", "https://pt.example/0123456789abcdef0/announce"}, {"udp://b.example/announce"}}
+	if got := keyed(list); len(got) != 1 || len(got[0]) != 1 || len(list[0]) != 2 {
+		t.Errorf("混着公开的：%v；原来的 %v", got, list)
+	}
+}
+
+// PT 站的（Tracker 带个人密钥的私有种子）：打开磁力链接、下载、下载旧版本留下的任务，公开 Tracker 一次都不联系。
+func TestKeyedNeverMeetsPublic(t *testing.T) {
+	var own, public atomic.Int32
+	serve := func(n *atomic.Int32) string {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			n.Add(1)
+			_, _ = io.WriteString(w, "d8:intervali1800e5:peers0:e")
+		}))
+		t.Cleanup(s.Close)
+		return s.URL
+	}
+	ownURL, publicURL := serve(&own), serve(&public)+"/announce"
+	defer func(old []string) { extraTrackers = old }(extraTrackers)
+	extraTrackers = []string{publicURL}
+	for _, c := range []struct {
+		name, path string
+		public     bool
+	}{
+		{"带密钥", "/0123456789abcdef0123/announce", false},
+		{"不带密钥", "/announce", true}, // 拿到种子信息以前分不出来，会先问一下公开的：顺便说明这个测试看得出来
+	} {
+		parent := t.TempDir()
+		mi, _ := seed(t, parent, "pt.bin", map[string][]byte{"": random(100 << 10)}, 0)
+		info, _ := mi.UnmarshalInfo()
+		yes := true
+		info.Private = &yes
+		mi.InfoBytes, _ = bencode.Marshal(info)
+		seeder := seedInfo(t, parent, mi, 0)
+		m := testManager(t, seeder)
+		config := m.testConfig
+		m.testConfig = func(cfg *torrent.ClientConfig) { config(cfg); cfg.DisableTrackers = false }
+		m.noTrackers = false
+		if err := os.MkdirAll(m.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(m.trackerPath(), []byte(publicURL+"\n"), 0o644); err != nil { // 刚取过：不会再上网取
+			t.Fatal(err)
+		}
+		m.testAdded = func(tt *torrent.Torrent) { // 等自己的 Tracker 联系上了，再给它做种的人
+			before := own.Load()
+			go func() {
+				for i := 0; i < 100 && own.Load() == before; i++ {
+					time.Sleep(50 * time.Millisecond)
+				}
+				time.Sleep(300 * time.Millisecond)
+				tt.AddClientPeer(seeder)
+			}()
+		}
+		own.Store(0)
+		public.Store(0)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		uri := "magnet:?xt=urn:btih:" + mi.HashInfoBytes().HexString() + "&tr=" + url.QueryEscape(ownURL+c.path)
+		got, err := m.magnetInfo(ctx, uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if own.Load() == 0 || (public.Load() > 0) != c.public {
+			t.Fatalf("%s，打开时：自己的 %d 次，公开的 %d 次", c.name, own.Load(), public.Load())
+		}
+		for _, stage := range []string{"下载", "下载旧版本留下的任务"} {
+			if stage != "下载" {
+				got.AnnounceList = append(got.AnnounceList, []string{publicURL})
+			}
+			s := open(t, m, got)
+			root, _ := s.List(ctx, "")
+			_, _, raw, _ := s.Bundle(root)
+			src, err := NewResolver(m).Resolve(ctx, raw, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			own.Store(0)
+			public.Store(0)
+			if err := src.Fetch(ctx, filepath.Join(t.TempDir(), "pt.pandl"), func(engine.FetchProgress) {}); err != nil {
+				t.Fatalf("%s，%s：%v", c.name, stage, err)
+			}
+			if want := c.public && stage != "下载"; own.Load() == 0 || (public.Load() > 0) != want {
+				t.Fatalf("%s，%s：自己的 %d 次，公开的 %d 次", c.name, stage, own.Load(), public.Load())
+			}
 		}
 	}
 }

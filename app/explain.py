@@ -222,7 +222,7 @@ def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.ch
             return Why(f'连不上 {name}', '这个网站在国内要开 VPN 才能打开。确认 VPN 开着、换个节点，再点「重试」。' if PHONE else
                        '这个网站在国内要开代理（VPN）才能打开。确认代理开着、换个节点，再点「重试」。只给浏览器装了代理插件不行：'
                        '要打开代理软件的「系统代理」，或者点「代理设置」填代理地址。', '' if PHONE else PROXY)
-        return Why('网络连接失败', f'在浏览器里打开这个链接试试：浏览器也打不开，就是网络的问题。开着{"VPN " if PHONE else "代理"}的话，换个节点或者先关掉再试。')
+        return Why('网络连接失败', f'在浏览器里打开这个链接试试：浏览器也打不开，就是网络的问题。开着{" VPN " if PHONE else "代理"}的话，换个节点或者先关掉再试。')
     if 'DRM' in raw:
         return _closed(closed_site(url)) if closed_site(url) else _DRM
     if re.search(core.YT_BLOCK, raw, re.I):

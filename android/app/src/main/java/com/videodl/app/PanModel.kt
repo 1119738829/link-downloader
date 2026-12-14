@@ -188,7 +188,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
                 batches.add(PanBatch.from(it))
             }
         }
-        PanEngine.onTasks = { checkBatches(); NetGuard.onPanTasks() }
+        PanEngine.onTasks = { checkBatches(); NetGuard.onPanTasks(); keepRunning() }
         PanEngine.onCaptcha = { fetchCaptcha() }
         PanEngine.onAddProgress = { p ->
             val sid = p.optString("sessionId")
@@ -203,6 +203,12 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         PanEngine.onTgScanProgress = { vm.tg.onScanProgress(it) }
         PanEngine.onReady = { onReady() }
         PanEngine.start(app)
+    }
+
+    /** 引擎自己接着下的（重新打开 App 时没下完的），和重新打开时还在等 Wi-Fi 的：也要有前台服务，
+     *  没有的话切到后台、锁屏就被系统停住了。回到 App 时也调一次：App 不在前面时系统不让启动 */
+    fun keepRunning() {
+        if (!DownloadService.running && (PanEngine.activeCount > 0 || NetGuard.holding)) runCatching { DownloadService.start(app) }
     }
 
     private fun onReady() {
