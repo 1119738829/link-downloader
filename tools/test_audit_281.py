@@ -5,6 +5,7 @@
       … --volume     一次往云盘队列加很多文件，一共写了多少条（9F-12）
 
 名字里的 D1、C1 是审计报告的编号，@known_bug 里的 9F-01 是任务书的编号：写着它的就是还没修的，修好一条去掉一条。
+每条都从软件真的走的入口进去，而且两头都查：不该动的没动，该做的也照样做了（不然「干脆什么都不删、不传」也会算修好）。
 引擎的那一条（G1）在 pan/internal/queue/audit_test.go。一共 16 条，2.9.0 发布前要全部去掉标记。"""
 import contextlib
 import gc
@@ -13,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import tracemalloc
 import unittest
 from pathlib import Path
@@ -76,12 +78,14 @@ class Case(unittest.TestCase):
 class OwnershipTest(Case):
     @known_bug('9F-01', r'^Lists differ: \[\] != ')
     def test_D1_cancel(self):
-        """取消一个任务：只删它自己的临时文件，名字开头一样的别的任务、已经下好的成品都留着"""
+        """取消一个任务：它自己的临时文件删干净，名字开头一样的别的任务、已经下好的成品都留着"""
         t = pc_task(self.d)
         t._expected_name = str(self.d / 'Ep [HD].mp4')
         t.status = core.PAUSED
         keep = sorted(['Ep [HD] 2.mp4.part', 'Ep [HD].final.mp4', 'Ep [HD] 2.mp4.part.vdstate'])
-        for name in keep:
+        own = ['Ep [HD].mp4.part', 'Ep [HD].mp4.part-Frag3', 'Ep [HD].mp4.ytdl', 'Ep [HD].temp.mp4',
+               'Ep [HD].f137.mp4', 'Ep [HD].f137.mp4.part', 'Ep [HD].f137.mp4.part.vdstate']
+        for name in keep + own:
             self.put(name, b'other')
         manager().cancel(t)
         self.assertEqual(sorted(p.name for p in self.d.iterdir()), keep)
@@ -107,103 +111,143 @@ class OwnershipTest(Case):
         self.assertEqual(p.read_bytes(), body, f'done={dl.done} fetched={dl.fetched}')
 
     @needs('PySide6')
-    @known_bug('9F-04', r"^Lists differ: \[\('personal\.txt', False\), \('photo_01\.jpg', False\), \('unselected_02\.jpg', False\)\] != ")
+    @known_bug('9F-04', r"^Lists differ: \['demo_01\.jpg', 'demo_02\.jpg', 'demo_03\.jpg', 'personal\.txt'\] != \['demo_01\.jpg', 'demo_03\.jpg'\]")
     def test_C1_gallery(self):
-        """图文帖只选了一张：云盘只收到这一张，同一个文件夹里没选的图、用户自己放的文件都不传"""
+        """图文帖三张里选了两张：云盘只收到这两张，同一个文件夹里没选的图、用户自己放的文件都不传。
+        （只选一张的，任务记的就是那张图自己，不会多传）"""
         from app.cloud_ui import CloudMixin
-        for name in ('photo_01.jpg', 'personal.txt', 'unselected_02.jpg'):
-            self.put(name)
+
+        def fetch(ydl, urls, headers, path, on_bytes, stopped):
+            Path(path).write_bytes(b'demo')
+            on_bytes(4)
+            return 4, path
+
+        self.swap(core, fetch_file=fetch)
+        info = {'extractor_key': 'demo', 'id': '1', 'title': 'demo',
+                'vd_gallery': [{'url': f'https://example.invalid/{i}.jpg', 'ext': 'jpg'} for i in (1, 2, 3)]}
+        option = core.gallery_options(info)[0]
+        t = core.DownloadTask(core.ParsedVideo('https://example.invalid/1', info, 'demo', 'demo', 0, 'demo', [option]), option, str(self.d))
+        t.pick = (1, 3)
+        manager()._download(t)
+        self.assertEqual((t.status, sorted(os.listdir(t.filepath))), (core.DONE, ['demo_01.jpg', 'demo_03.jpg']), t.error)
+        for name in ('demo_02.jpg', 'personal.txt'):        # 以前下过的另一张、用户自己放进去的
+            (Path(t.filepath) / name).write_bytes(b'other')
         queued = []
-        win = SimpleNamespace(cloud_ready=True, _cloud_announced=set(), settings=SimpleNamespace(cloud_keep_local=False),
-                              cloud=SimpleNamespace(add=lambda p, *a: queued.append((Path(p).name, a[-1])) or True))
-        CloudMixin._cloud_add(win, CloudMixin._with_sidecars(str(self.d)), lambda p: [], 'demo', 'task:1')
-        self.assertEqual(queued, [('photo_01.jpg', False)])
+
+        class Win(CloudMixin):
+            cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
+            cloud = SimpleNamespace(add=lambda p, *a: queued.append(Path(p).name) or True)
+            task_views, task_lines = {}, {}
+
+        Win().cloud_upload_task(t)
+        self.assertEqual(sorted(queued), ['demo_01.jpg', 'demo_03.jpg'])
 
     def own_queue(self):
         """上传队列、「已上传」的记录写到这条测试自己的文件夹里"""
         self.swap(gdrive, QUEUE_PATH=str(self.d / 'jobs.json'), UPLOADED_PATH=str(self.d / 'done.json'))
 
-    @known_bug('9F-05', r"^Lists differ: \['B'\] != \[\]")
+    def drive(self, upload):
+        """假的云盘：upload(本地路径) 是「传上去了」，返回云盘上的编号"""
+        return SimpleNamespace(auth=SimpleNamespace(email='A', logged_in=True), ensure_folder=lambda f: 'folder',
+                               find_same=lambda *a, **k: None, start_upload=lambda *a: 'session',
+                               upload=lambda path, *a, **k: upload(path))
+
+    def drain(self, up):
+        """后台上传的那个线程干的活，在这里从头干到没有可传的为止"""
+        class Idle(Exception):
+            pass
+        with mock.patch.object(up._cv, 'wait', side_effect=Idle), contextlib.suppress(Idle):
+            up._worker()
+
+    @known_bug('9F-05', r"^Lists differ: \[\('B', 'a\.bin'\), \('B', 'b\.bin'\)\] != \[\('B', 'b\.bin'\)\]")
     def test_C2_account(self):
-        """账号 A 排队的文件，换成账号 B 以后不能传进 B 的云盘"""
-        p = self.put('upload.bin', b'AAAA')
+        """账号 A 排队的文件，换成账号 B 以后不能传进 B 的云盘；换回 A，接着传 A 的"""
         sent = []
-        drive = SimpleNamespace(auth=SimpleNamespace(email='A', logged_in=True), ensure_folder=lambda f: 'folder',
-                                find_same=lambda *a, **k: None, start_upload=lambda *a: 'session',
-                                upload=lambda *a, **k: sent.append(drive.auth.email) or 'id')
+        drive = self.drive(lambda path: sent.append((drive.auth.email, Path(path).name)) or 'id')
         self.own_queue()
-        job = gdrive.Uploader(drive, workers=0).add(str(p), ['demo'])
+        gdrive.Uploader(drive, workers=0).add(str(self.put('a.bin')), ['demo'])
         drive.auth.email = 'B'
         up = gdrive.Uploader(drive, workers=0)          # 重开软件：从文件里读回排队的
-        if job['id'] in up.jobs:
-            up._run(up.jobs[job['id']])
-        self.assertEqual(sent, [])
+        up.add(str(self.put('b.bin')), ['demo'])
+        self.drain(up)
+        self.assertEqual(sent, [('B', 'b.bin')])
+        drive.auth.email = 'A'
+        self.drain(gdrive.Uploader(drive, workers=0))
+        self.assertEqual(sent, [('B', 'b.bin'), ('A', 'a.bin')])
 
-    @known_bug('9F-06', r"^Tuples differ: \(\[b'BBBB'\], True\) != ")
+    @known_bug('9F-06', r"^\{'changed\.bin': \(True, True\), 'same\.bin': \(True, True\)\} != ")
     def test_C3_replaced(self):
-        """传的时候，同一个位置换成了另一个文件：新文件不能算「已上传」，也不能进回收站"""
-        p = self.put('upload.bin', b'AAAA')
+        """传的时候，同一个位置换成了另一个文件：新文件不能算「已上传」，也不能进回收站。没换过的照常"""
         recycled = []
 
-        def finish(*a, **k):
-            p.write_bytes(b'BBBB')
-            return 'id-for-A'
+        def upload(path):
+            if path.endswith('changed.bin'):            # 一样大，时间不一样
+                Path(path).write_bytes(b'BBBB')
+                os.utime(path, (time.time() + 60,) * 2)
+            return 'id'
 
-        drive = SimpleNamespace(ensure_folder=lambda f: 'folder', find_same=lambda *a, **k: None,
-                                start_upload=lambda *a: 'session', upload=finish)
         self.own_queue()
-        self.swap(gdrive, to_recycle_bin=lambda path: recycled.append(Path(path).read_bytes()))
-        up = gdrive.Uploader(drive, workers=0)
-        up._run(up.add(str(p), ['demo'], keep_local=False))
-        self.assertEqual((recycled, bool(up.uploaded_info(str(p)))), ([], False))
+        self.swap(gdrive, to_recycle_bin=lambda path: recycled.append(Path(path).name))
+        up = gdrive.Uploader(self.drive(upload), workers=0)
+        files = [self.put(name, b'AAAA') for name in ('changed.bin', 'same.bin')]
+        for p in files:
+            up.add(str(p), ['demo'], keep_local=False)
+        self.drain(up)
+        got = {p.name: (p.name in recycled, bool(up.uploaded_info(str(p)))) for p in files}
+        self.assertEqual(got, {'changed.bin': (False, False), 'same.bin': (True, True)}, '（进了回收站，算已上传）')
 
-    @known_bug('9F-07', r'^False is not true : 重开软件以后')
+    @known_bug('9F-07', r'^Lists differ: \[False, False\] != \[True, False\]')
     def test_R2_recovery(self):
-        """开着「云盘」时加的任务，没下完就重开软件：下完还要传"""
-        t = pc_task(self.d)
+        """开着「云盘」时加的任务，没下完就重开软件：下完还要传；没开的还是不传"""
+        t, other = pc_task(self.d), pc_task(self.d)
         t.cloud = True
         self.own_store()
-        task_store.save([t])
-        again, = task_store.load()
-        self.assertTrue(getattr(again, 'cloud', False), '重开软件以后，这个任务忘了要传云盘')
+        task_store.save([t, other])
+        self.assertEqual([bool(getattr(x, 'cloud', False)) for x in task_store.load()], [True, False])
 
-    @known_bug('9F-08', r"^'360p' != '1080p'")
+    @known_bug('9F-08', r"^Lists differ: \['360p', '360p'\] != \['1080p', '360p'\]")
     def test_A1_queued_choice(self):
-        """手机：排队时选的是 1080p，中间同一个视频又解析了一次，下的还得是 1080p"""
-        old = phone_card(1, 1080)
-        phone_card(1, 360)
+        """手机：排队时选的是 1080p，中间同一个视频又解析了一次（只有 360p 了），下的还得是 1080p"""
+        cards = [phone_card(1, 1080), phone_card(1, 360)]
         f = self.put('demo.mp4')
         self.swap(bridge, _download_option=lambda *a, **k: ([str(f)], []))
-        got = json.loads(bridge.download(old['key'], 0, str(self.d), SimpleNamespace(), False))
-        self.assertEqual(got['tag'], old['options'][0]['tag'])
+        got = [json.loads(bridge.download(x['key'], 0, str(self.d), SimpleNamespace(), False))['tag'] for x in cards]
+        self.assertEqual(got, [x['options'][0]['tag'] for x in cards])
 
     @known_bug('9F-11', r"^Lists differ: \['test2', 'test3'\] != \[\]")
     def test_P1_snapshot(self):
-        """没下完的任务存进文件：Cookie、认证头一个都不能留（套在图文里面的也算）"""
+        """没下完的任务存进文件：Cookie、认证头一个都不能留（套在图文里面的也算）；接着下要用的都还在"""
         t = pc_task(self.d)
-        t.video.info = {'http_headers': {'Cookie': 'test1', 'Authorization': 'Bearer test2'},
-                        'vd_gallery': [{'http_headers': {'Cookie': 'test3'}}]}
+        t.video.info = {'http_headers': {'Cookie': 'test1', 'Authorization': 'Bearer test2', 'Referer': 'https://example.invalid/'},
+                        'vd_gallery': [{'url': 'https://example.invalid/1.jpg', 'http_headers': {'Cookie': 'test3', 'User-Agent': 'demo'}}]}
         self.own_store()
         task_store.save([t])
         saved = Path(task_store.PATH).read_text(encoding='utf-8')
         self.assertEqual([s for s in ('test1', 'test2', 'test3') if s in saved], [])
+        again, = task_store.load()
+        self.assertEqual(again.video.info, {'http_headers': {'Referer': 'https://example.invalid/'},
+                                            'vd_gallery': [{'url': 'https://example.invalid/1.jpg', 'http_headers': {'User-Agent': 'demo'}}]})
 
     @known_bug('9F-11', r"^Lists differ: \['example_value', 'private_fragment'\] != \[\]")
     def test_P2_feedback(self):
-        """日志打码：带前缀的 xx_token、网址 # 后面的部分也要打掉"""
+        """日志打码：带前缀的 xx_token、网址 # 后面的部分也要打掉；是哪个网址还看得出来"""
         said = logsafe.redact('解析失败 https://example.invalid/a?token=dummy&hy_token=example_value#private_fragment')
         self.assertEqual([s for s in ('dummy', 'example_value', 'private_fragment') if s in said], [])
+        self.assertIn('解析失败 https://example.invalid/a?', said)
 
     @known_bug('9F-11', r'^True is not false : 明文的 Cookie 文件还在')
     def test_P3_import(self):
-        """明文的 Cookie 文件加密导入以后删不掉：不能说「已经删了」"""
-        txt = self.d / 'sample.txt'
-        txt.write_text('.example.invalid\tTRUE\t/\tTRUE\t0\tsid\tsimulated\n')
+        """明文的 Cookie 文件加密导入以后删不掉：不能说「已经删了」。删得掉的照常删，照常说"""
+        text = b'.example.invalid\tTRUE\t/\tTRUE\t0\tsid\tsimulated\n'
+        busy = self.put('busy.txt', text)
         self.swap(core, COOKIE_DIR=str(self.d), imported_plain=[])
-        self.swap(secure_store, save_cookies=mock.Mock())
+        self.swap(secure_store, save_cookies=lambda path, cookies: Path(path).write_bytes(b'demo'))
         with mock.patch.object(secure_store.os, 'remove', side_effect=PermissionError('busy')):
             core._encrypt_plain_cookies()
-            self.assertFalse(txt.exists() and txt.name in core.imported_plain, '明文的 Cookie 文件还在，却说已经删了')
+            self.assertFalse(busy.exists() and busy.name in core.imported_plain, '明文的 Cookie 文件还在，却说已经删了')
+        fine = self.put('fine.txt', text)
+        core._encrypt_plain_cookies()
+        self.assertEqual((fine.exists(), (self.d / 'fine.bin').exists(), fine.name in core.imported_plain), (False, True, True))
 
 
 # ---------------------------------------------------------------- 出了事兜得住
@@ -211,13 +255,16 @@ class OwnershipTest(Case):
 class StabilityTest(Case):
     @known_bug('9B-11', r"AttributeError.*ValueError.*TypeError")
     def test_R1_config(self):
-        """设置文件写坏了一处：照样打得开（坏的那一项用默认值）"""
+        """设置文件写坏了一处：照样打得开，坏的那一项用默认值，别的设置都还在"""
         self.swap(config, CONFIG_PATH=self.d / 'config.json')
         bad = {}
         for data in ([], {'connections': 'bad'}, {'extra': None}):
-            config.CONFIG_PATH.write_text(json.dumps(data))
+            config.CONFIG_PATH.write_text(json.dumps({**data, 'nickname': 'demo', 'max_concurrent': 5} if data else data))
             try:
-                config.Settings.load()
+                s = config.Settings.load()
+                got = (s.connections, s.nickname, s.max_concurrent)
+                if got != ((8, 'demo', 5) if data else (8, '', 3)):
+                    bad[json.dumps(data)] = got
             except Exception as e:  # noqa: BLE001
                 bad[json.dumps(data)] = repr(e)
         self.assertEqual(bad, {})
@@ -233,9 +280,9 @@ class StabilityTest(Case):
             got = repr(e)
         self.assertEqual(got, [])
 
-    @known_bug('9B-07', r"^Tuples differ: \('running', 0\) != \('failed', 0\)")
+    @known_bug('9B-07', r"^Tuples differ: \('running', 0, False\) != \('failed', 0, True\)")
     def test_R3_worker(self):
-        """开始下载之前就出了错：任务要变成「失败」，不能一直「下载中」"""
+        """开始下载之前就出了错：任务要变成「失败」、写着为什么，不能一直「下载中」"""
         m = manager()
         m._running = 1
         t = pc_task(self.d)
@@ -245,7 +292,7 @@ class StabilityTest(Case):
                 m._worker(t)
             except RuntimeError:
                 pass
-        self.assertEqual((t.status, m._running), (core.FAILED, 0))
+        self.assertEqual((t.status, m._running, bool(t.error)), (core.FAILED, 0, True))
 
     @known_bug('9B-06', r'^\d+ != \d+ : 没写成')
     def test_R4_write_failure(self):
