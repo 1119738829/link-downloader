@@ -68,9 +68,11 @@ class PanModelTest {
         "https://pan.baidu.com/s/1abcDEF" to true, "https://pan.baidu.com/s/1abc?pwd=abcd" to true, "http://yun.baidu.com/s/1abc" to true,
         "https://pan.baidu.com/share/init?surl=abc" to true, "https://pan.baidu.com/p/s/1abc" to true, "https://pan.baidu.com/wap/init?surl=a" to true,
         "https://pan.quark.cn/s/abc123" to true, "HTTPS://PAN.QUARK.CN/S/ABC" to true,
-        "https://www.123pan.com/s/abc-def" to true, "https://123684.com/s/abc-def" to true, "https://www.123912.com/s/a" to true,
+        "https://www.123pan.com/s/abc-def" to true, "https://123pan.cn/s/a" to true, "https://123684.com/s/abc-def" to true,
+        "https://www.123865.com/s/a" to true, "https://www.123912.com/s/a" to true, "https://123592.com/s/a" to true,
         "https://1812345678.share.123pan.cn/123pan/abc" to true,
-        "https://mega.nz/file/abc#key" to true, "https://mega.co.nz/#!abc" to true, "https://mypikpak.com/s/VNabc" to true,
+        "https://mega.nz/file/abc#key" to true, "https://mega.co.nz/#!abc" to true, "https://mega.io/file/abc" to true,
+        "https://mypikpak.com/s/VNabc" to true, "https://www.mypikpak.net/s/VNabc" to true,
         "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" to true,
         "https://example.com/a/b.torrent" to true, "https://example.com/b.torrent?x=1" to true,
         // 网盘自己的别的页面、别的网站
@@ -81,18 +83,20 @@ class PanModelTest {
         "pan.quark.cn/s/abc" to false, "看看这个 https://pan.quark.cn/s/abc" to false, "" to false,
     ) { PanModel.isPanUrl(it) }
 
-    /** 一段文字里有没有网盘的链接：没写 https 的也算 */
+    /** 一段文字里像不像有网盘的链接：没写 https 的也算。宽一点没关系，到底有没有、是哪几个由引擎再认一遍（所以只写了个文件名的「种子.torrent」也算） */
     @Test
     fun panText() = table(
-        "看看这个 https://pan.quark.cn/s/abc 提取码 abcd" to true, "pan.baidu.com/s/1abc" to true, "种子.torrent" to true,
+        "看看这个 https://pan.quark.cn/s/abc 提取码 abcd" to true, "pan.baidu.com/s/1abc" to true, "yun.baidu.com/s/1abc" to true,
+        "123pan.com/s/a" to true, "123pan.cn/s/a" to true, "123684.com/s/a" to true, "123865.com/s/a" to true, "123912.com/s/a" to true,
+        "123592.com/s/a" to true, "mega.nz/file/a" to true, "mega.co.nz/#!a" to true, "mega.io/file/a" to true,
+        "mypikpak.com/s/a" to true, "mypikpak.net/s/a" to true, "种子在这 magnet:?xt=urn:btih:abc" to true, "种子.torrent" to true,
         "https://www.bilibili.com/video/BV1xx411c7mD" to false, "今天吃什么" to false, "" to false,
     ) { PanModel.hasPanLink(it) }
 }
 
 class NetGuardTest {
     /** 流量保护拦不拦：设置「用移动数据时」，在不在用流量，这段时间里选过「继续用流量下载」没有 */
-    @Test
-    fun blocked() = table(
+    private val cases = arrayOf(
         Triple("ask", false, false) to false, Triple("ask", false, true) to false,
         Triple("ask", true, false) to true, Triple("ask", true, true) to false,
         Triple("continue", false, false) to false, Triple("continue", false, true) to false,
@@ -100,7 +104,23 @@ class NetGuardTest {
         Triple("wifi", false, false) to false, Triple("wifi", false, true) to false,
         Triple("wifi", true, false) to true, Triple("wifi", true, true) to true,          // 只用 Wi-Fi：选过「继续」也照样拦新加的
         Triple("没见过的值", true, false) to true,                                          // 设置坏了：先问，不偷跑流量
-    ) { (mode, metered, allowed) -> NetGuard.blocks(mode, metered, allowed) }
+    )
+
+    @Test
+    fun rule() = table(*cases) { (mode, metered, allowed) -> NetGuard.blocks(mode, metered, allowed) }
+
+    /** 软件里问的是 blocked，它自己去读那三个状态。后两个都是「是 / 否」，传反了编译器不会说，所以真的设好了再问一遍 */
+    @Test
+    fun blocked() = table(*cases) { (mode, metered, allowed) ->
+        set("setMode", mode)
+        set("setMetered", metered)
+        set("setAllowMetered", allowed)
+        NetGuard.blocked
+    }
+
+    /** 这三个状态外面改不了（private set），测试里绕过去 */
+    private fun set(how: String, value: Any) =
+        NetGuard::class.java.declaredMethods.first { it.name == how }.apply { isAccessible = true }.invoke(NetGuard, value)
 }
 
 class PickByResTest {

@@ -1,6 +1,6 @@
 package com.videodl.app
 
-import android.annotation.SuppressLint
+import android.app.Application
 import android.content.Context
 import android.os.Environment
 import android.os.Handler
@@ -53,7 +53,6 @@ data class PanTask(val id: String, val provider: String, val name: String, val s
  * 负责百度网盘、夸克网盘、123云盘、Mega、PikPak 的分享解析、扫码登录和多连接下载；文件直接写进「下载/链接解析下载器/网盘」。
  * 数据（任务列表、加密的账号）在 App 私有目录 files/pan，加密密钥由 Android Keystore 保管。
  */
-@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object PanEngine {
     private const val TAG = "pan-engine"
 
@@ -91,7 +90,7 @@ object PanEngine {
     private val callbacks = ConcurrentHashMap<Long, (Any?, String) -> Unit>()
     private var proc: Process? = null
     private var writer: OutputStream? = null
-    private var appCtx: Context? = null
+    private var appCtx: Application? = null
     private var stopping = false
     private var restarts = 0
 
@@ -100,9 +99,9 @@ object PanEngine {
         File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "${Storage.FOLDER}/网盘")
 
     @Synchronized
-    fun start(ctx: Context) {
+    fun start(ctx: Application) {
         if (proc?.isAlive == true) return
-        appCtx = ctx.applicationContext
+        appCtx = ctx
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libpanengine.so")
         if (!exe.exists()) { fail("找不到网盘解析组件"); return }
         val data = File(ctx.filesDir, "pan").apply { mkdirs() }

@@ -1,6 +1,6 @@
 package com.videodl.app
 
-import android.annotation.SuppressLint
+import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -25,7 +25,6 @@ import org.json.JSONObject
  * 只恢复「流量保护暂停的」任务，用户自己暂停的不动；用户在移动数据下自己点了「继续」的任务不再拦。
  * 状态只在主线程改。
  */
-@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object NetGuard {
     private const val TAG = "net-guard"
 
@@ -51,7 +50,7 @@ object NetGuard {
     private var restored = false        // 上次关掉 App 时还在等 Wi-Fi 的，已经接上了
     private val exemptPan = mutableSetOf<String>()    // 用户在移动数据下自己点了继续的网盘任务
     private val main = Handler(Looper.getMainLooper())
-    private var appCtx: Context? = null
+    private var appCtx: Application? = null
     private var told = false            // 提醒过「下载已暂停」，还没收掉
 
     /** 在不计费的网络上待满 1 分钟：忘掉「继续用流量」的选择和用户自己点过继续的任务，下次换到移动数据重新拦 */
@@ -63,7 +62,7 @@ object NetGuard {
     }
 
     /** 现在不该用流量下载 */
-    val blocked get() = blocks(mode, metered, allowMetered)
+    val blocked get() = blocks(mode, metered = metered, allowed = allowMetered)
 
     /** 拦不拦，只看这三样：设置、在不在用流量、这段时间里选过「继续用流量下载」没有（判定表见 NetGuardTest） */
     internal fun blocks(mode: String, metered: Boolean, allowed: Boolean) =
@@ -73,9 +72,9 @@ object NetGuard {
     val holding get() = DownloadRepo.tasks.any { it.status == "paused" && it.heldByNet } ||
         heldPan.any { PanEngine.tasks[it]?.status == "paused" } || AppUpdate.held
 
-    fun attach(ctx: Context) {
+    fun attach(ctx: Application) {
         if (appCtx != null) return
-        appCtx = ctx.applicationContext
+        appCtx = ctx
         val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {

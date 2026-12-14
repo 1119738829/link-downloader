@@ -1,6 +1,6 @@
 package com.videodl.app
 
-import android.annotation.SuppressLint
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -95,7 +95,6 @@ data class AppRelease(val version: String, val page: String, val download: Strin
  * 下载由前台服务保持运行（切到别的 App、锁屏也继续），也归流量保护管（[NetGuard]）。没下完的留着，下次接着下。
  * 状态只在主线程改。
  */
-@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object AppUpdate {
     private const val TAG = "app-update"
     /** 通知「新版本已经下好」点了以后发给 MainActivity 的 */
@@ -134,7 +133,7 @@ object AppUpdate {
     /** 正在抓评论吗（MainViewModel 填） */
     var commenting: () -> Boolean = { false }
 
-    private lateinit var app: Context
+    private lateinit var app: Application
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val main = Handler(Looper.getMainLooper())
     private var job: Job? = null
@@ -161,9 +160,9 @@ object AppUpdate {
     fun phaseOf(rel: AppRelease) = if (release?.version == rel.version) phase else Phase.IDLE
 
     /** 打开 App 时：上次下好还没装的接着用；清掉用不上的安装包 */
-    fun attach(ctx: Context) {
+    fun attach(ctx: Application) {
         if (::app.isInitialized) return
-        app = ctx.applicationContext
+        app = ctx
         val current = version()
         val rel = runCatching { AppRelease.of(JSONObject(prefs.getString(READY, "").orEmpty())) }.getOrNull()
         val f = rel?.let { File(dir, it.name) }

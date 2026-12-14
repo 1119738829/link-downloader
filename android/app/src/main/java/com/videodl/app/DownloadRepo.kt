@@ -1,7 +1,6 @@
 package com.videodl.app
 
-import android.annotation.SuppressLint
-import android.content.Context
+import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -74,7 +73,6 @@ class DownloadTask(val id: Long, val item: VideoItem, val optIndex: Int, val bur
  * 下载队列：独立于界面存在（界面关掉、切到后台也继续），由 DownloadService 保持前台运行并在通知栏显示进度。
  * 所有 Compose 状态只在主线程修改。
  */
-@SuppressLint("StaticFieldLeak")      // 只放 applicationContext：它本来就和整个软件一样长，不会把关掉的界面留在内存里
 object DownloadRepo {
     val tasks = mutableStateListOf<DownloadTask>()
     var onMessage: ((String) -> Unit)? = null
@@ -95,12 +93,12 @@ object DownloadRepo {
     // 弹幕版一次只生成一个：硬件编码器同时开两路 4K 高帧率很容易超出手机的能力（第二路直接失败，退回原帧率）
     private val burnLock = kotlinx.coroutines.sync.Mutex()
     private val ids = AtomicLong(1)
-    private lateinit var app: Context
+    private lateinit var app: Application
 
     private var cleaned = false
 
-    fun attach(ctx: Context) {
-        app = ctx.applicationContext
+    fun attach(ctx: Application) {
+        app = ctx
         if (cleaned) return                     // 界面重新打开时也会来：下载可能还在进行，只在进程刚启动时清一次
         cleaned = true
         // 上次没下完 App 就被关掉，临时文件会留下来：任务列表不保存到下次，这些续不上了，只占空间。
