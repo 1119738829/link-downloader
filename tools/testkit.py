@@ -33,8 +33,10 @@ def sandbox():
 
 
 def needs(*mods):
-    """没装这些包就跳过这个测试（GitHub 上的自动检查不是每一项都装齐了依赖）"""
+    """没装这些包就跳过这个测试（GitHub 上的自动检查不是每一项都装齐了依赖）。发布前检查（VD_FULL）里少了就算没过"""
     missing = [m for m in mods if not importlib.util.find_spec(m)]
+    if missing and os.environ.get('VD_FULL'):
+        raise ModuleNotFoundError('没装 ' + '、'.join(missing))
     return unittest.skipIf(missing, '没装 ' + '、'.join(missing))
 
 

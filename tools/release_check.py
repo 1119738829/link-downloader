@@ -23,7 +23,7 @@ LIMIT = 30 * 60                                         # 一项最多跑几秒
 def checks(race=False, net=False):
     """名字 → (命令, 在哪个文件夹里跑, 多加的环境变量)"""
     def py(*a, **env):
-        return [sys.executable, '-X', 'utf8', *a], '.', env
+        return [sys.executable, '-X', 'utf8', *a], '.', env or {'VD_FULL': '1'}           # 少装了东西的测试不许跳过
 
     def go(*a, **env):
         return ['go', a[0], *TAGS, *a[1:], './...'], 'pan', env
@@ -37,6 +37,7 @@ def checks(race=False, net=False):
         '核心离线测试（像 GitHub 那样少装东西）': py('tools/test_core_offline.py', VD_BARE='1'),
         '软件更新测试': py('tools/test_app_update.py'),
         '审计用例': py('tools/test_audit_281.py'),
+        '主窗口冒烟测试': py('tools/test_gui_smoke.py'),
         'Go 格式': py('tools/check_gofmt.py'),
         'Go vet': go('vet'),
         'Go vet（安卓）': go('vet', GOOS='android', GOARCH='arm64'),
