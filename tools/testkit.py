@@ -1,0 +1,60 @@
+"""几份离线测试共用的小工具（自己不是测试）。"""
+import atexit
+import functools
+import importlib.util
+import os
+import re
+import shutil
+import sys
+import tempfile
+import traceback
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BRIDGE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')       # 手机版的 Python（android_bridge、cloud_bridge）
+_box = None
+
+
+def sandbox():
+    """把数据文件夹换成临时的（不碰本机的设置、历史、登录），跑完自己删掉。返回这个文件夹。
+    要在 import app 之前调用：app/config.py 一导入，数据文件夹就定下来了。一个进程里只建一次，几份测试一起跑也用同一个"""
+    global _box
+    if _box is None:
+        _box = tempfile.mkdtemp(prefix='vd-test-')
+        atexit.register(shutil.rmtree, _box, True)
+        os.environ['APPDATA'] = _box
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+    return _box
+
+
+def needs(*mods):
+    """没装这些包就跳过这个测试（GitHub 上的自动检查不是每一项都装齐了依赖）"""
+    missing = [m for m in mods if not importlib.util.find_spec(m)]
+    return unittest.skipIf(missing, '没装 ' + '、'.join(missing))
+
+
+def known_bug(item, looks):
+    """还没修的毛病：这条测试现在一定不过，而且是 looks（正则）说的那种不过。item = 2.9.0 任务书里的编号。
+
+    结果里算 expected failures，不影响整份测试通过。修好以后会报 UNEXPECTED SUCCESS、整份测试不过：
+    去掉这个标记，它就成了普通的回归测试。
+    不过的样子变了（改了函数名、测试自己坏了）也一样报出来，免得被当成「毛病还在」混过去。"""
+    def mark(fn):
+        @functools.wraps(fn)
+        def run(self):
+            try:
+                fn(self)
+            except unittest.SkipTest:
+                raise
+            except AssertionError as e:
+                if re.search(looks, str(e), re.S):
+                    raise                       # 还是那个毛病
+                why = f'不过的样子变了，不是原来的「{looks}」：\n{traceback.format_exc()}'
+            except Exception:  # noqa: BLE001 - 测试自己出错，不能算「毛病还在」
+                why = '测试自己出错了：\n' + traceback.format_exc()
+            else:
+                why = '已经好了：去掉 @known_bug'
+            print(f'\n[{item}] {self.id()} {why}', file=sys.stderr)
+        return unittest.expectedFailure(run)
+    return mark

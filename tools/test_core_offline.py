@@ -2,7 +2,6 @@
 
 运行：.venv\\Scripts\\python.exe tools\\test_core_offline.py
 """
-import atexit
 import contextlib
 import csv
 import errno
@@ -28,21 +27,14 @@ import unittest
 from unittest import mock
 import urllib.request
 
-_TMP = tempfile.mkdtemp(prefix='vd-test-')
-atexit.register(shutil.rmtree, _TMP, True)      # 跑完自己删掉（每次十几 MB）
-os.environ['APPDATA'] = _TMP          # 数据目录放到临时文件夹：不动本机的设置和历史
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from testkit import needs, sandbox
+
+_TMP = sandbox()                # 数据目录放到临时文件夹：不动本机的设置和历史，跑完自己删掉
 
 from app import comments, core, fastdl, ffdl, fragfix, gdrive, help_guide, page_sniff, task_store  # noqa: E402
 
 
 # ---------------------------------------------------------------- 工具
-
-def needs(*mods):
-    """没装这些包就跳过这个测试（GitHub 上的自动检查只装了 requests 和解析内核，PySide6 这些没装）"""
-    missing = [m for m in mods if not importlib.util.find_spec(m)]
-    return unittest.skipIf(missing, '没装 ' + '、'.join(missing))
-
 
 class _Server:
     """本地 HTTP 服务器：handler(请求处理器, 第几次请求) 负责回应"""
