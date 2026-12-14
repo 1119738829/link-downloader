@@ -23,11 +23,11 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
-      # 照 requirements.txt 全装上，界面测试也真的跑：少装了东西算不过，不会悄悄跳过
+      # 照 requirements.txt 全装上，界面测试也真的跑：少装了东西算不过，不会悄悄跳过。没有的只有 ffmpeg，用到它的测试跳过
       - name: 安装依赖
         run: python -X utf8 -m pip install -r requirements.txt pyflakes==4.1.0
       - name: 检查
-        run: python -X utf8 tools/release_check.py 两端一致性 没用到的变量和拼错的名字 核心离线测试 软件更新测试 审计用例 主窗口冒烟测试
+        run: python -X utf8 tools/release_check.py --no-ffmpeg 两端一致性 没用到的变量和拼错的名字 核心离线测试 软件更新测试 审计用例 主窗口冒烟测试
 
   linux:
     name: 解析核心（Linux，只装几样）

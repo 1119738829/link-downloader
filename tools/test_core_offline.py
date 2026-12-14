@@ -8,7 +8,6 @@ import errno
 import hashlib
 import http.cookiejar
 import http.server
-import importlib.util
 import io
 import itertools
 import json
@@ -27,7 +26,7 @@ import unittest
 from unittest import mock
 import urllib.request
 
-from testkit import needs, sandbox
+from testkit import PROGRAMS, needs, needs_program, sandbox
 
 _TMP = sandbox()                # 数据目录放到临时文件夹：不动本机的设置和历史，跑完自己删掉
 
@@ -1961,11 +1960,10 @@ class XGifTest(unittest.TestCase):
         finally:
             b._core = saved
 
+    @needs_program('ffmpeg')
     def test_fix_ctts(self):
         from app import extractors
-        ff = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ffmpeg', 'ffmpeg.exe')
-        if not os.path.isfile(ff):
-            self.skipTest('没有 ffmpeg')
+        ff = PROGRAMS['ffmpeg']
         path = os.path.join(_TMP, 'x.mp4')
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=2', '-pix_fmt', 'yuv420p',
                         '-c:v', 'libx264', '-bf', '2', path], check=True)
@@ -1989,11 +1987,10 @@ class XGifTest(unittest.TestCase):
             f.write(b'<html>not found</html>')
         self.assertEqual(extractors.fix_mp4_ctts(path), 0)
 
+    @needs_program('ffmpeg')
     def test_make_gif(self):
         from app import gif, proc_job
-        ff = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ffmpeg', 'ffmpeg.exe')
-        if not os.path.isfile(ff):
-            self.skipTest('没有 ffmpeg')
+        ff = PROGRAMS['ffmpeg']
         src, dst = os.path.join(_TMP, 'g.mp4'), os.path.join(_TMP, 'g.gif')
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=size=320x240:rate=24', '-t', '2', '-pix_fmt', 'yuv420p', src],
                        check=True)
@@ -2205,11 +2202,9 @@ class YouTubeLoginTest(unittest.TestCase):
         r, calls = self.run_extract('https://www.bilibili.com/video/x', none)
         self.assertEqual(len(calls), 1)
 
+    @needs_program('node')
     def test_v8_head(self):
-        import shutil
-        node = shutil.which('node') or r'D:\AI\nodejs\node.exe'
-        if not os.path.isfile(node):
-            self.skipTest('没有 node')
+        node = PROGRAMS['node']
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                         'android', 'app', 'src', 'main', 'python'))
         import android_bridge as b
@@ -2279,11 +2274,10 @@ class ClipTest(unittest.TestCase):
         self.assertIsNone(clip.trim_fragments([{'url': 'a'}, {'url': 'b'}], 1, 2))
         self.assertIsNone(clip.trim_fragments(None, 1, 2))
 
+    @needs_program('ffmpeg')
     def test_mp4_start(self):
         from app import clip
-        ff = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ffmpeg', 'ffmpeg.exe')
-        if not os.path.isfile(ff):
-            self.skipTest('没有 ffmpeg')
+        ff = PROGRAMS['ffmpeg']
         d = tempfile.mkdtemp(dir=_TMP)
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=25:duration=12', '-g', '25', '-pix_fmt', 'yuv420p',
                         '-f', 'hls', '-hls_time', '3', '-hls_list_size', '0', '-hls_segment_type', 'fmp4', 'v.m3u8'], check=True, cwd=d)
@@ -3597,14 +3591,13 @@ class SubtitlePickTest(unittest.TestCase):
         self.assertEqual(core._size({'format_id': 'v', 'vcodec': 'avc1', 'height': 360}, 1000), 0)
 
 
+@needs_program('ffmpeg')
 class EmbedSubsTest(unittest.TestCase):
     """把字幕嵌入视频（2-4）：视频、声音、封面都不动，字幕按语言排好、第一条默认显示，放好后删掉单独的字幕文件"""
 
-    FF = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ffmpeg')
+    FF = os.path.dirname(PROGRAMS['ffmpeg'])
 
     def setUp(self):
-        if not os.path.isfile(os.path.join(self.FF, 'ffmpeg.exe')):
-            self.skipTest('没有 ffmpeg')
         self.dir = tempfile.mkdtemp(dir=_TMP)
         self.logs = []
 
@@ -5340,10 +5333,11 @@ while not quit.is_set() and not (mode == 'done' and n == 10):
         self.assertLess(time.monotonic() - t0, 6)
 
 
-_FFMPEG = os.path.join(core.ffmpeg_dir() or '', 'ffmpeg.exe')
+_FFMPEG = PROGRAMS['ffmpeg']
 
 
-@unittest.skipUnless(importlib.util.find_spec('yt_dlp') and os.path.isfile(_FFMPEG), '要用到自带的 ffmpeg')
+@needs('yt_dlp')
+@needs_program('ffmpeg')
 class DolbyVisionMergeTest(unittest.TestCase):
     """电脑版合并杜比视界：ffmpeg 默认会悄悄丢掉杜比视界标记（dvvC），存下来就只是普通 HDR"""
 
@@ -5425,16 +5419,14 @@ class DolbyVisionMergeTest(unittest.TestCase):
         self.assertNotEqual(self.download((1, 3)), self.download((1, 3), precise=True, files=2))
 
 
+@needs('PySide6')
 class SectionTwiceTest(unittest.TestCase):
     """同一段又点一次「下载片段」：正在下的提醒一声；下载过的先问；快速剪过、这次要精确剪的直接下"""
 
     def setUp(self):
         import types
         from unittest import mock
-        try:
-            from app import gui
-        except ImportError:
-            self.skipTest('没有界面库')
+        from app import gui
         self.gui = gui
         opt = core.QualityOption('1080P', '1080P', '1080P', 'video')
         video = core.ParsedVideo(url='https://x.com/v', info={'id': 'v1', 'extractor_key': 'Generic'}, title='测试', platform='网页',

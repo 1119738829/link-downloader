@@ -4,7 +4,9 @@
 - 手机版 Kotlin 按名字叫 Python（callAttr）、Python 按名字叫 Kotlin 的回调：名字在不在、参数个数对不对。
   写错了编译不会报，运行到那一步才出错，有的还被当成「进度显示失败」悄悄跳过；
 - 两端发给网盘引擎的请求、认得的事件，和 pan/cmd/pan-engine/main.go 对不对得上；
-- 手机版带的 app/*.py 够不够（build.gradle.kts 的同步名单），函数里面的 import 也查。
+- 手机版带的 app/*.py 够不够（build.gradle.kts 的同步名单），函数里面的 import 也查；
+- 两端各写了一份的规则（哪些链接交给网盘引擎、Telegram）是不是一字不差；
+- 软件里读写文字的地方都写了编码。
 
 运行：.venv\\Scripts\\python.exe tools\\test_consistency.py [类名]
 """
@@ -50,12 +52,12 @@ def one(pattern, text, what):
     return got[0]
 
 
+# ---------------------------------------------------------------- 手机版：Kotlin ↔ Python
+
 def text_of(arg):
     """参数是写死的字符串：返回里面的字；「if (…) "a" else "b"」返回两个；不是就返回空的"""
     return re.findall(r'"(\w+)"', arg)
 
-
-# ---------------------------------------------------------------- 手机版：Kotlin ↔ Python
 
 def functions(src):
     """Python 文件最外层的函数：{名字: 能接受的参数个数}"""
@@ -67,13 +69,21 @@ def functions(src):
     return out
 
 
+MODULE = r'val (\w+) by lazy \{ Python\.getInstance\(\)\.getModule\("(\w+)"\)'
+CALL = r'(?<![\w.])(\w+)\.callAttr'
+
+
 def bridge_problems(kotlin, bridges):
     """Kotlin 里每个 callAttr("名字", …)：桥（android_bridge.py、cloud_bridge.py）里有没有、参数个数对不对。返回 (查了几处, 问题)"""
     bad, n = [], 0
     for file, src in kotlin.items():
         kt = Kt(src)
-        where = dict(re.findall(r'val (\w+) by lazy \{ Python\.getInstance\(\)\.getModule\("(\w+)"\)', kt.text))
-        for m, args in kt.calls(r'(\w+)\.callAttr'):
+        where = dict(re.findall(MODULE, kt.text))
+        calls = list(kt.calls(CALL))
+        seen = {m.end() for m, _args in calls} | {m.end() for m in re.finditer(MODULE, kt.text)}
+        bad += [f'{file}:{kt.line(m)} 这样叫 Python 这里认不出来，查不到名字对不对。写成 module.callAttr("名字", …)'
+                for m in re.finditer(r'\bcallAttr\w*\s*\(?|\bgetModule\("\w*"\)', kt.text) if m.end() not in seen and kt.code[m.start()] != ' ']
+        for m, args in calls:
             n += 1
             at = f'{file}:{kt.line(m)}'
             funcs, name = bridges.get(where.get(m.group(1))), text_of(args[0])
@@ -88,27 +98,47 @@ def bridge_problems(kotlin, bridges):
     return n, bad
 
 
-# Python 拿着 Kotlin 的对象按名字叫：(文件, 在哪个函数 / 类里，空 = 整个文件, 叫它什么, Kotlin 的类)
+# Python 拿着 Kotlin 的对象按名字叫：(文件, 在哪个函数 / 类里，空 = 整个文件, 叫它什么, Kotlin 的类, 从哪几个函数交过来的)
 CALLBACKS = [
-    ('android_bridge', 'init', 'crypto', 'SecureStore'),
-    ('android_bridge', '', '_media_caps', 'MediaCaps'),
-    ('android_bridge', '', '_js_engine', 'JsEngine'),
-    ('android_bridge', 'set_page_fetcher', 'f', 'PageFetcher'),
-    ('android_bridge', 'parse', 'note', 'ParseNote'),
-    ('android_bridge', '_SafeCallback', 'self._cb', 'DownloadCallback'),
-    ('android_bridge', 'app_download', 'callback', 'DownloadCallback'),
-    ('android_bridge', 'core_update', 'callback', 'ProgressCallback'),
-    ('android_bridge', 'comments_fetch', 'callback', 'CommentCallback'),
-    ('cloud_bridge', '', '_trash', 'CloudTrash'),
-    ('cloud_bridge', 'login', 'opener', 'CloudOpener'),
+    ('android_bridge', 'init', 'crypto', 'SecureStore', 'init'),
+    ('android_bridge', '', '_media_caps', 'MediaCaps', 'set_media_caps'),
+    ('android_bridge', '', '_js_engine', 'JsEngine', 'set_js_engine'),
+    ('android_bridge', 'set_page_fetcher', 'f', 'PageFetcher', 'set_page_fetcher'),
+    ('android_bridge', 'parse', 'note', 'ParseNote', 'parse'),
+    ('android_bridge', '_SafeCallback', 'self._cb', 'DownloadCallback', 'download clip_prepare'),
+    ('android_bridge', 'app_download', 'callback', 'DownloadCallback', 'app_download'),
+    ('android_bridge', 'core_update', 'callback', 'ProgressCallback', 'core_update'),
+    ('android_bridge', 'comments_fetch', 'callback', 'CommentCallback', 'comments_fetch'),
+    ('cloud_bridge', '', '_trash', 'CloudTrash', 'setup'),
+    ('cloud_bridge', 'login', 'opener', 'CloudOpener', 'login'),
 ]
+
+
+def handed(kotlin):
+    """Kotlin 叫 Python 时交过去的自己的对象：{(文件, 函数, Kotlin 的类)}。看参数是不是直接写的类名，或者变量声明的类型"""
+    code = {f: Kt(s) for f, s in kotlin.items()}
+    classes = {x for kt in code.values() for x in re.findall(r'\b(?:class|object|interface)\s+(\w+)', kt.code)}
+    out = set()
+    for kt in code.values():
+        where = dict(re.findall(MODULE, kt.text))
+        for m, args in kt.calls(CALL):
+            for arg in args[1:]:
+                name = re.match(r'\w*', arg).group()
+                declared = re.findall(rf'\b{name}\s*:\s*(\w+)|\bval {name}\s*=\s*(?:object\s*:\s*)?(\w+)', kt.code[:m.start()]) if arg == name else []
+                kind = name if name in classes else next((a or b for a, b in declared[-1:]), '')
+                if kind in classes:
+                    out.add((where.get(m.group(1)), text_of(args[0])[0], kind))
+    return out
 
 
 def callback_problems(kotlin, bridges):
     """Python 叫的 Kotlin 方法：类里有没有、参数个数对不对。bridges = {文件名: 源码}"""
-    bad = []
+    given = handed(kotlin)
+    known = {(mod, f, cls) for mod, _scope, _who, cls, funcs in CALLBACKS for f in funcs.split()}
+    bad = [f'{mod}.{f} 拿到了 Kotlin 的 {cls}，CALLBACKS 这张表里没写，查不到它叫的名字对不对' for mod, f, cls in sorted(given - known)]
+    bad += [f'{mod}.{f} 现在拿不到 Kotlin 的 {cls} 了，CALLBACKS 这张表要跟着改' for mod, f, cls in sorted(known - given)]
     code = {f: Kt(s) for f, s in kotlin.items()}
-    for mod, scope, who, cls in CALLBACKS:
+    for mod, scope, who, cls, _funcs in CALLBACKS:
         tree = ast.parse(bridges[mod])
         if scope:
             tree = next((x for x in tree.body if getattr(x, 'name', '') == scope), None)
@@ -160,6 +190,30 @@ class BridgeTest(unittest.TestCase):
         less = dict(self.kotlin, **{'PyBridge.kt': self.kotlin['PyBridge.kt'].replace('"parse_move", id, sectionId', '"parse_move", id')})
         self.assertIn('parse_move 给了 1 个参数', ''.join(bridge_problems(less, self.funcs())[1]))
 
+    def test_catches_other_ways_to_call(self):
+        """换一种写法叫 Python，这里认不出来的，要报出来，不能悄悄漏过去"""
+        usual = 'module.callAttr("needs_queue", url)'
+        self.assertIn(usual, self.kotlin['PyBridge.kt'])
+        for other in ('module?.callAttr("needs_queue", url)', 'Python.getInstance().getModule("android_bridge").callAttr("needs_queue", url)',
+                      'module.run { callAttr("needs_queue", url) }', 'module\n    .callAttr("needs_queue", url)', 'it.module.callAttr("needs_queue", url)',
+                      'module.callAttrThrows("needs_queue", url)'):
+            with self.subTest(other):
+                changed = dict(self.kotlin, **{'PyBridge.kt': self.kotlin['PyBridge.kt'].replace(usual, other)})
+                self.assertIn('认不出来', ''.join(bridge_problems(changed, self.funcs())[1]))
+        fine = dict(self.kotlin, **{'PyBridge.kt': self.kotlin['PyBridge.kt'].replace(usual, usual + ' /* callAttr("x") */ // module?.callAttr("y")')})
+        self.assertEqual([], bridge_problems(fine, self.funcs())[1])
+
+    def test_catches_a_new_kotlin_object(self):
+        """新写的函数也拿着 Kotlin 的对象叫它：表里没写要报出来"""
+        usual = 'module.callAttr("needs_queue", url)'
+        for declared, given in (('cb: ParseNote', 'cb'), ('x: Int', 'JsEngine'), ('x: Int', 'CloudOpener(app)')):
+            with self.subTest(given):
+                more = self.kotlin['PyBridge.kt'].replace('fun needsQueue(', f'fun newOne({declared}) = module.callAttr("new_one", {given})\n    fun needsQueue(')
+                self.assertIn('android_bridge.new_one 拿到了 Kotlin 的', ''.join(callback_problems(dict(self.kotlin, **{'PyBridge.kt': more}), self.python)))
+        gone = self.kotlin['PyBridge.kt'].replace(usual, 'false').replace('module.callAttr("set_js_engine", JsEngine)', 'Unit')
+        self.assertNotEqual(gone, self.kotlin['PyBridge.kt'])
+        self.assertIn('set_js_engine 现在拿不到 Kotlin 的 JsEngine 了', ''.join(callback_problems(dict(self.kotlin, **{'PyBridge.kt': gone}), self.python)))
+
     def test_catches_a_renamed_callback(self):
         """真的查得出来：Kotlin 的回调改了名字（Python 那边会悄悄跳过，点取消停不下来）、有默认值但没写 @JvmOverloads"""
         def swap(file, a, b):
@@ -184,39 +238,60 @@ class BridgeTest(unittest.TestCase):
 # ---------------------------------------------------------------- 网盘引擎：两端 ↔ main.go
 
 def engine_side(go):
-    """main.go 认得的请求、发出去的事件、参数名"""
+    """main.go 认得的请求（{请求: 它自己用到的参数名}）、发出去的事件"""
     def body(start):
         i = go.index(start)
         return go[i:go.index('\n}', i)]
-    cases = body('func (s *server) dispatch(') + body('func (s *server) telegram(')
-    methods = {x for line in re.findall(r'^\tcase (".+?):', cases, re.M) for x in re.findall(r'"(\w+)"', line)}
-    methods |= set(re.findall(r'req\.Method == "(\w+)"', go))
-    return methods, set(re.findall(r'event\{Event: "(\w+)"', go)), set(re.findall(r'json:"(\w+)', body('type params struct')))
+    key = dict(re.findall(r'^\t(\w+)\s+\S+\s+`json:"(\w+)', body('type params struct'), re.M))
+    methods = {x: set() for x in re.findall(r'req\.Method == "(\w+)"', go)}
+    for func in ('dispatch', 'telegram'):
+        for part in re.split(r'^\tcase ', body(f'func (s *server) {func}('), flags=re.M)[1:]:
+            names, rest = part.split(':', 1)
+            methods.update({x: {key[p] for p in re.findall(r'\bp\.(\w+)', rest)} for x in re.findall(r'"(\w+)"', names)})
+    events = re.findall(r'\bevent\{(?:Event: "(\w+)")?', go)
+    if '' in events:
+        raise AssertionError('main.go 里有一处 event{…} 的名字不是直接写出来的，查不到两端认不认得')
+    return methods, set(events)
+
+
+OPTIONAL = {('refreshAccount', 'force')}            # 可以不给的参数
 
 
 def python_requests(files):
-    """电脑版发给引擎的请求：(在哪, 方法名, {参数名})；看不出方法名的，方法名是空的。
+    """电脑版发给引擎的请求：(在哪, 方法名, {参数名})；看不出方法名的，方法名是空的；看不出参数的，参数名里有 '?'。
     浏览器的调试接口（cdp.call('Page.navigate')）长得一样，不算"""
     def names(x):
         if isinstance(x, ast.IfExp):
             return names(x.body) + names(x.orelse)
         return [x.value] if isinstance(x, ast.Constant) and isinstance(x.value, str) else []
 
-    def keys(x):
-        return {k.value for k in x.keys if isinstance(k, ast.Constant)} if isinstance(x, ast.Dict) else set()
+    def keys(x, inside=None):
+        """inside：在哪个函数里。先存进变量再发的，找这个函数里给那个变量写了什么"""
+        if isinstance(x, ast.Dict):
+            return {k.value if isinstance(k, ast.Constant) else '?' for k in x.keys}
+        if isinstance(x, ast.IfExp):
+            return keys(x.body, inside) | keys(x.orelse, inside)
+        if isinstance(x, ast.Name) and inside:
+            said = [n.value for n in ast.walk(inside) if isinstance(n, ast.Assign) and any(ast.unparse(t) == x.id for t in n.targets)]
+            return set().union(*(keys(v) for v in said)) if said else {'?'}
+        return set() if x is None or isinstance(x, ast.Constant) and x.value is None else {'?'}
     for file, src in files.items():
-        for x in ast.walk(ast.parse(src)):
+        tree, inside = ast.parse(src), {}
+        for f in ast.walk(tree):                    # 从外往里走，所以里面的函数会盖掉外面的
+            if isinstance(f, (ast.FunctionDef, ast.Lambda)):
+                inside.update(dict.fromkeys(map(id, ast.walk(f)), f if isinstance(f, ast.FunctionDef) else inside.get(id(f))))
+        for x in ast.walk(tree):
             if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr in ('call', 'call_sync') and x.args:
                 got = names(x.args[0])
                 if ast.unparse(x.func.value).endswith('cdp') or any('.' in g for g in got):
                     continue
                 args = x.args[1:2] + [k.value for k in x.keywords if k.arg == 'params']
                 for name in got or ['']:
-                    yield f'{file}:{x.lineno}', name, keys(args[0]) if args else set()
+                    yield f'{file}:{x.lineno}', name, keys(args[0] if args else None, inside.get(id(x)))
             elif isinstance(x, ast.Dict) and 'method' in keys(x):       # 自己拼的整条请求（取消）
                 part = {k.value: v for k, v in zip(x.keys, x.values) if isinstance(k, ast.Constant)}
                 for name in names(part['method']):
-                    yield f'{file}:{x.lineno}', name, keys(part.get('params'))
+                    yield f'{file}:{x.lineno}', name, keys(part.get('params'), inside.get(id(x)))
 
 
 def kotlin_requests(files):
@@ -228,7 +303,10 @@ def kotlin_requests(files):
             at = f'{file}:{kt.line(m)}'
             if kt.code[:m.start()].endswith('fun ') or file == 'PanEngine.kt' and args[0] == 'method':
                 continue                                                # 它们自己的定义
-            keys = set(re.findall(r'\.put\("(\w+)"', args[1])) if len(args) > 1 else set()
+            said = args[1] if len(args) > 1 else ''
+            if re.fullmatch(r'\w+', said) and said != 'null':            # 先存进变量再发的：从写那个变量的地方看起
+                said = kt.text[(list(re.finditer(rf'\bva[lr] {said}\b', kt.code[:m.start()])) or [m])[-1].start():m.start()] or '?'
+            keys = set(re.findall(r'\.put\("(\w+)"', said)) or {'?'} - {'?' if 'JSONObject()' in said or said in ('', 'null') else ''}
             for name in text_of(args[0]) or ['']:
                 yield at, name, keys
         for m in re.finditer(r'\.put\("method", "(\w+)"\)\.put\("params", JSONObject\(\)\.put\("(\w+)"', kt.text):
@@ -240,23 +318,45 @@ class EngineTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.methods, cls.events, cls.params = engine_side(read(ENGINE))
+        cls.methods, cls.events = engine_side(read(ENGINE))
 
     def check(self, requests, least):
         requests, bad = list(requests), []
         for at, name, keys in requests:
             if name not in self.methods:
                 bad.append(f'{at} 引擎没有 {name}' if name else f'{at} 看不出发的是什么请求')
-            elif keys - self.params:
-                bad.append(f'{at} {name} 的参数 {"、".join(sorted(keys - self.params))} 引擎不认')
+                continue
+            want = self.methods[name]
+            if '?' in keys:
+                bad.append(f'{at} {name} 给了什么参数看不出来，直接写在请求里')
+            elif keys - want:
+                bad.append(f'{at} {name} 的参数 {"、".join(sorted(keys - want))} 引擎不认')
+            elif less := {k for k in want - keys if (name, k) not in OPTIONAL}:
+                bad.append(f'{at} {name} 少给了 {"、".join(sorted(less))}（真的可以不给的话，写进 OPTIONAL）')
         report(self, bad)
         self.assertGreater(len(requests), least, '只找到这么几处：发请求的写法变了，上面的查法要跟着改')
 
     def test_engine_side(self):
-        self.assertLessEqual({'openShare', 'tgOpen', 'shutdown', 'cancel', 'removeMany'}, self.methods)
-        self.assertLessEqual({'ids', 'sessionId', 'request'}, self.params)
+        want = {'openShare': {'link', 'pwd'}, 'tgOpen': {'url'}, 'shutdown': set(), 'cancel': {'request'}, 'removeMany': {'ids', 'deleteFile'}}
+        self.assertEqual(want, {k: self.methods.get(k) for k in want})
         inline = read(ENGINE).split('var inline = ', 1)[1].split('\n}', 1)[0]
-        self.assertEqual(set(), set(re.findall(r'"(\w+)": true', inline)) - self.methods, 'inline 里有不存在的方法')
+        self.assertEqual(set(), set(re.findall(r'"(\w+)": true', inline)) - set(self.methods), 'inline 里有不存在的方法')
+        with self.assertRaisesRegex(AssertionError, '不是直接写出来的'):
+            engine_side(read(ENGINE).replace('event{Event: "captcha"}', 'event{Event: name}'))
+
+    def test_catches_wrong_params(self):
+        """真的查得出来：别的请求有、这个请求没有的参数，少给的，先存进变量再发的写错了字"""
+        app, phone = sources(APP, '.py'), sources(KOTLIN, '.kt')
+        for find, files, name, a, b, say in (
+                (python_requests, app, 'pan_ui.py', "win.pan.call('resume', {'id': t['id']})", "win.pan.call('resume', {'ids': t['id']})", 'resume 的参数 ids 引擎不认'),
+                (python_requests, app, 'pan_ui.py', "win.pan.call('resume', {'id': t['id']})", "win.pan.call('resume')", 'resume 少给了 id'),
+                (python_requests, app, 'tg_ui.py', "'apiHash'", "'apiHashh'", 'tgSetApi 的参数 apiHashh 引擎不认'),
+                (kotlin_requests, phone, 'PanModel.kt', '"pauseMany", JSONObject().put("ids"', '"pauseMany", JSONObject().put("id"', 'pauseMany 的参数 id 引擎不认'),
+                (kotlin_requests, phone, 'TgModel.kt', '.put("apiHash"', '.put("hash"', 'tgSetApi 的参数 hash 引擎不认')):
+            with self.subTest(say):
+                self.assertIn(a, files[name])
+                with self.assertRaisesRegex(AssertionError, say):
+                    self.check(find(dict(files, **{name: files[name].replace(a, b)})), 0)
 
     def test_desktop_requests(self):
         self.check(python_requests(sources(APP, '.py')), 50)
@@ -264,7 +364,7 @@ class EngineTest(unittest.TestCase):
     def test_desktop_net_methods(self):
         """pan._NET_METHODS：要连网的请求，发之前先告诉引擎代理"""
         names = ast.literal_eval(one(r'^_NET_METHODS = (\{.+\})', read(APP, 'pan.py'), '_NET_METHODS'))
-        self.assertEqual(set(), names - self.methods)
+        self.assertEqual(set(), names - set(self.methods))
 
     def test_phone_requests(self):
         self.check(kotlin_requests(sources(KOTLIN, '.kt')), 45)
@@ -313,7 +413,7 @@ class AndroidSyncListTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        gradle = read(GRADLE)
+        gradle = Kt(read(GRADLE)).text          # 去掉注释：注释掉的文件没有带上
         block = gradle[gradle.index('register<Sync>("syncPythonCore")'):]
         cls.listed = set(re.findall(r'"(\w+)\.py"', block[:block.index('into(layout')]))
         cls.modules = {f[:-3] for f in os.listdir(APP) if f.endswith('.py')}
@@ -339,6 +439,90 @@ class AndroidSyncListTest(unittest.TestCase):
             for mod, inside in app_imports(src):
                 if mod in self.modules:
                     self.assertIn(mod, self.listed, f'{file} 的 {inside} 用到 app/{mod}.py，但同步名单里没有')
+
+
+# ---------------------------------------------------------------- 两端各写了一份的规则
+
+def python_rule(src, name):
+    """name = re.compile(…) 里的正则：用到的别的常量（f'…{_HOST}…'）也代进去"""
+    values = {x.targets[0].id: x.value for x in ast.parse(src).body if isinstance(x, ast.Assign) and isinstance(x.targets[0], ast.Name)}
+
+    def text(x):
+        if isinstance(x, ast.JoinedStr):
+            return ''.join(text(values[v.value.id]) if isinstance(v, ast.FormattedValue) else v.value for v in x.values)
+        return ast.literal_eval(x)
+    return text(values[name].args[0])
+
+
+def kotlin_rule(src, name):
+    """val name = Regex("…" + "…", …) 里的正则：用到的别的常量（"…$HOST…"）也代进去"""
+    code = Kt(src).text
+    part = r'"(?:[^"\\]|\\.)*"'
+
+    def text(what):
+        m = re.search(rf'\bval {what} = (?:Regex\()?((?:{part}[\s+]*)+)', code)
+        if not m:
+            raise AssertionError(f'Kotlin 里没有找到 {what}：写法变了，这里要跟着改')
+        raw = ''.join(x[1:-1] for x in re.findall(part, m[1]))
+        raw = re.sub(r'\$([A-Za-z_]\w*)', lambda m: text(m[1]).replace('\\', '\\\\'), raw)
+        return re.sub(r'\\(.)', r'\1', raw)
+    return text(name)
+
+
+class LinkRuleTest(unittest.TestCase):
+    """哪些链接交给网盘引擎、交给 Telegram，两端各有一份正则，要一字不差。只改了一边，同一条链接在另一边会被当成网页去解析"""
+    RULES = [('pan.py', '_PAN_URL_RE', 'PanModel.kt', 'PAN_URL'), ('pan.py', '_PAN_TEXT_RE', 'PanModel.kt', 'PAN_TEXT'),
+             ('tg.py', '_TG_URL_RE', 'TgModel.kt', 'TG_URL'), ('tg.py', '_TG_TEXT_RE', 'TgModel.kt', 'TG_TEXT')]
+
+    def test_same_on_both_sides(self):
+        for py, a, kt, b in self.RULES:
+            with self.subTest(a):
+                self.assertEqual(python_rule(read(APP, py), a), kotlin_rule(read(KOTLIN, kt), b), f'app/{py} 的 {a} 和 {kt} 的 {b} 不一样')
+
+    def test_reads_the_real_rules(self):
+        """读出来的真的是那条规则（不是空的、常量代进去了），少一个域名看得出来"""
+        rule = python_rule(read(APP, 'tg.py'), '_TG_URL_RE')
+        self.assertTrue(re.match(rule, 'https://t.me/durov') and not re.match(rule, 'https://t.me/share/url?url=x'), rule)
+        src = read(KOTLIN, 'PanModel.kt')
+        self.assertTrue(re.match(kotlin_rule(src, 'PAN_URL'), 'https://www.123865.com/s/a'))
+        self.assertNotEqual(kotlin_rule(src, 'PAN_URL'), kotlin_rule(src.replace('|123865\\\\.com', '', 1), 'PAN_URL'))
+
+
+# ---------------------------------------------------------------- 读写文字都要写编码
+
+def no_encoding(src):
+    """用文字方式读写文件、没写 encoding 的：[(行号, 那一句)]"""
+    def modes(x):               # 'ab' if 接着下 else 'wb'：两个都看
+        return modes(x.body) | modes(x.orelse) if isinstance(x, ast.IfExp) else {x.value if isinstance(x, ast.Constant) else '看不出来'}
+    bad = []
+    for x in ast.walk(ast.parse(src)):
+        if not isinstance(x, ast.Call) or any(k.arg == 'encoding' for k in x.keywords):
+            continue
+        name = x.func.id if isinstance(x.func, ast.Name) else x.func.attr if isinstance(x.func, ast.Attribute) else ''
+        if name == 'fdopen' or name == 'open' and isinstance(x.func, ast.Name):
+            mode = next((k.value for k in x.keywords if k.arg == 'mode'), x.args[1] if len(x.args) > 1 else ast.Constant('r'))
+            if all('b' in m for m in modes(mode)):
+                continue
+        elif name not in ('read_text', 'write_text') and not name.endswith('FileHandler'):
+            continue
+        bad.append((x.lineno, ast.unparse(x)))
+    return bad
+
+
+class EncodingTest(unittest.TestCase):
+    """不写编码就用系统的，中文 Windows 是 GBK：用户原来的设置、历史是 UTF-8 的，读出来不对，有的还会被当成坏文件、全部变回默认"""
+
+    def test_every_text_file(self):
+        files = {f'app/{f}': s for f, s in sources(APP, '.py').items()} | sources(BRIDGE, '.py') | {'main.py': read(ROOT, 'main.py')}
+        report(self, [f'{f}:{n} 没写 encoding：{what}' for f, s in files.items() for n, what in no_encoding(s)])
+
+    def test_catches(self):
+        for line in ('open(p)', "open(p, 'w')", "open(p, mode='a')", "open(p, 'r' if x else 'rb')", 'open(p, m)', "os.fdopen(n, 'w')",
+                     'Path(p).read_text()', 'p.write_text(s)', "logging.FileHandler('a.log')"):
+            self.assertEqual([1], [n for n, _what in no_encoding(line)], line)
+        for line in ("open(p, 'rb')", "open(p, encoding='utf-8')", "open(p, 'ab' if x else 'wb')", "p.write_text(s, encoding='utf-8')",
+                     'webbrowser.open(url)', 'card.open()', 'opener.open(req, timeout=3)'):
+            self.assertEqual([], no_encoding(line), line)
 
 
 # ---------------------------------------------------------------- 版本号

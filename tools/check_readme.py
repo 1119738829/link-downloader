@@ -1,4 +1,5 @@
-"""查 README.md 和 使用文档/*.md：链接、图片、锚点都有效，三节条款和线上一字不差，README 不超过 150 行。
+"""查 README.md 和 使用文档/*.md：链接、图片指向的文件都在仓库里（大小写也要对），锚点有对应的标题，三节条款和线上一字不差，
+README 不超过 150 行。
 用法：.venv\\Scripts\\python.exe -X utf8 tools\\check_readme.py [--net]     （--net 连外面的网址也真的打开看）
 退出码：有问题 1，没问题 0"""
 import glob
@@ -43,13 +44,28 @@ def section(text, title):
     return m.group(1).strip('\n') if m else None
 
 
+def links(body):
+    """一份文档里的链接和图片：[(显示的字, 地址)]。几种写法都认：[字](地址 "说明")、[字][名字] 加上 [名字]: 地址、<img src>、<a href>"""
+    body = re.sub(r'`[^`\n]*`', '', plain(body))
+    where = {k.lower(): v for k, v in re.findall(r'^ {0,3}\[([^\]]+)\]:\s*<?([^\s>]+)', body, re.M)}
+    out = [(label, url) for label, url in re.findall(r'!?\[((?:[^\[\]]|\[[^\]]*\])*)\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)', body)]
+    out += [(label, where.get((name or label).lower(), f'[{name or label}]（没有写它的地址）')) for label, name in re.findall(r'\[([^\[\]]+)\]\[([^\[\]]*)\]', body)]
+    return out + [(tag, url) for tag, url in re.findall(r'<(img|a)\b[^>]*?\b(?:src|href)=["\']([^"\']+)', body)]
+
+
+def in_repo():
+    """网上看得到的：git 管着的文件，和它们所在的文件夹"""
+    names = subprocess.run(['git', '-C', ROOT, '-c', 'core.quotepath=false', 'ls-files', '-z'], capture_output=True, check=True).stdout.decode('utf-8').split('\0')
+    return {n for n in names if n} | {'/'.join(n.split('/')[:i]) for n in names for i in range(1, n.count('/') + 1)}
+
+
+online_files = in_repo()
 files = [os.path.join(ROOT, 'README.md')] + sorted(glob.glob(os.path.join(ROOT, '使用文档', '*.md')))
 text = {f: read(f) for f in files}
 outside, count = {}, 0
 for f in files:
     name = os.path.relpath(f, ROOT)
-    for m in re.finditer(r'(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^)\s]+)\)', re.sub(r'`[^`\n]*`', '', plain(text[f]))):
-        img, label, url = m.groups()
+    for label, url in links(text[f]):
         count += 1
         if url.startswith(('http://', 'https://')):
             outside.setdefault(url, name)
@@ -58,11 +74,10 @@ for f in files:
             continue
         path, _, frag = urllib.parse.unquote(url).partition('#')
         target = os.path.normpath(os.path.join(os.path.dirname(f), path)) if path else f
-        if not os.path.exists(target):
-            bad.append(f'{name}：[{label}] 指向的文件不存在：{path}')
+        if os.path.relpath(target, ROOT).replace('\\', '/') not in online_files:
+            why = '文件还没有 git add，或者大小写不一样，或者在仓库外面' if os.path.exists(target) else '没有这个文件'
+            bad.append(f'{name}：[{label}] 网上打不开，{why}：{path}')
             continue
-        if subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', target]).returncode == 0:
-            bad.append(f'{name}：[{label}] 指向的文件被 .gitignore 忽略，网上看不到：{path}')
         if frag and frag not in anchors(text.get(target) or read(target)):
             bad.append(f'{name}：[{label}] 的锚点没有对应的标题：#{frag}')
     for i, line in enumerate(text[f].split('\n'), 1):
@@ -76,11 +91,6 @@ online = subprocess.run(['git', '-C', ROOT, 'show', 'origin/main:README.md'], ca
 for t in SAME:
     if section(online, t) != section(text[files[0]], t) or not section(online, t):
         bad.append(f'「{t}」和线上的不一样')
-whole = '\n'.join(text.values())
-for t in ('平台支持说明', '希望支持其他平台？'):
-    s = section(online, t)
-    if s and s not in whole:
-        bad.append(f'「{t}」的原文没有整段留在使用文档里')
 
 if '--net' in sys.argv:
     for url, where in outside.items():

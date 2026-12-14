@@ -1,15 +1,18 @@
-"""粗略地读 Kotlin：不是真的编译，够查名字、参数个数。test_consistency.py 用"""
+"""粗略地读 Kotlin：不是真的编译，够查名字、参数个数、里面写了哪些字。test_consistency.py、check_labels.py 用"""
 import re
 
+HOLE = '\0'            # 字符串里写变量的地方
 PAIRS = {'(': ')', '[': ']', '{': '}'}
 
 
 class Kt:
-    """text = 去掉注释的源码；code = 再去掉字符串里的内容，数括号、逗号用。去掉的地方填空格，两份的位置和原文对得上"""
+    """text = 去掉注释的源码；code = 再去掉字符串里的内容，数括号、逗号用。去掉的地方填空格，两份的位置和原文对得上。
+    strings = 里面写的每一个字符串，变量的地方是 HOLE"""
 
     def __init__(self, src):
         src += '\n'
         text, code = list(src), list(src)
+        self.strings = []
 
         def hide(a, b, *outs):
             for k in range(a, b):
@@ -23,13 +26,21 @@ class Kt:
             """i 是开头的引号，返回结尾引号的后一个位置。字符串模板 ${…} 里的代码也算字符串的内容"""
             q = '"""' if src.startswith('"""', i) else '"'
             i += len(q)
+            said = []
             while not src.startswith(q, i):
                 if q == '"' and src[i] == '\\':
+                    said.append({'n': '\n', 't': '\t'}.get(src[i + 1], src[i + 1]))
                     i += 2
                 elif src.startswith('${', i):
+                    said.append(HOLE)
                     i = template(i + 2)
+                elif name := re.match(r'\$[A-Za-z_]\w*', src[i:i + 60]):
+                    said.append(HOLE)
+                    i += name.end()
                 else:
+                    said.append(src[i])
                     i += 1
+            self.strings.append(''.join(said))
             return i + len(q)
 
         def template(i):

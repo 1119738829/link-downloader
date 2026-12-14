@@ -15,6 +15,7 @@ if os.environ.get('VD_BARE'):
     sys.modules.update(dict.fromkeys(('PySide6', 'shiboken6', 'zxingcpp', 'segno', 'PyInstaller', 'fontTools')))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROGRAMS = {'ffmpeg': os.path.join(ROOT, 'ffmpeg', 'ffmpeg.exe'), 'node': shutil.which('node') or r'D:\AI\nodejs\node.exe'}
 BRIDGE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')       # 手机版的 Python（android_bridge、cloud_bridge）
 _box = None
 
@@ -29,6 +30,13 @@ def sandbox():
         os.environ['APPDATA'] = _box
         if ROOT not in sys.path:
             sys.path.insert(0, ROOT)
+        # 项目文件夹里可能有旧版留下的数据。数据文件夹是空的，config.py 就会去那里搬；B站 登录的旧文件搬完还会删掉。
+        # 先放一份空的设置，再让它别看那个地方
+        os.mkdir(os.path.join(_box, 'VideoDownloader'))
+        with open(os.path.join(_box, 'VideoDownloader', 'config.json'), 'w', encoding='utf-8') as f:
+            f.write('{}')
+        from app import bilibili
+        bilibili._OLD_PATHS = [p for p in bilibili._OLD_PATHS if p.startswith(_box)]
     return _box
 
 
@@ -38,6 +46,14 @@ def needs(*mods):
     if missing and os.environ.get('VD_FULL'):
         raise ModuleNotFoundError('没装 ' + '、'.join(missing))
     return unittest.skipIf(missing, '没装 ' + '、'.join(missing))
+
+
+def needs_program(name):
+    """要用到 ffmpeg、node 的测试（在哪见 PROGRAMS），没有就跳过。发布前检查（VD_FULL）里少了就算没过，除非说好了没有（VD_WITHOUT）"""
+    have = os.path.isfile(PROGRAMS[name])
+    if not have and os.environ.get('VD_FULL') and os.environ.get('VD_WITHOUT') != name:
+        raise FileNotFoundError(f'没有 {PROGRAMS[name]}')
+    return unittest.skipUnless(have, f'没有 {name}')
 
 
 def known_bug(item, looks):
