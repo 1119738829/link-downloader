@@ -1166,6 +1166,128 @@ class OwnershipTest(Case):
 
 @needs('PySide6')
 class PanClientTest(Case):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication(['audit', '-platform', 'offscreen'])
+
+    def test_bad_line_then_exit(self):
+        from app import pan
+        client = pan.Engine()
+        client._stopping = True
+        client.alive, client.total_speed = True, 100
+        client.tasks = {'a': {'id': 'a', 'status': 'running'}}
+        ev, box = threading.Event(), {}
+        client._waiters[7] = ev, box
+        client.proc = SimpleNamespace(stdout=[b'[]', b'{"id":1,"result":8}', b'null'], poll=lambda: 1)
+        got = []
+        client._send = lambda msg: True
+        client.call('ping', callback=lambda result, error: got.append(result))
+        try:
+            client._read_stdout(client.proc)
+        except AttributeError:
+            pass
+        self.assertEqual((got, ev.is_set(), bool(box.get('error')), client.alive, client.total_speed, client.tasks),
+                         ([8], True, True, False, 0, {}))
+
+    def test_exit_wakes_waiter(self):
+        from app import pan
+        client = pan.Engine()
+        client._stopping = True
+        sent = threading.Event()
+        client._send = lambda msg: sent.set() or True
+        def run():
+            with contextlib.suppress(RuntimeError):
+                client.call_sync('ping', timeout=2)
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.assertTrue(sent.wait(1))
+        client._on_exit(3)
+        worker.join(0.5)
+        self.assertFalse(worker.is_alive())
+
+    def test_timeout_once(self):
+        from app import pan
+        from PySide6.QtCore import QEventLoop, QTimer
+        client = pan.Engine()
+        sent, got = [], []
+        client._send = lambda msg: sent.append(msg) or True
+        with mock.patch.object(pan, 'REQUEST_TIMEOUT', {'ping': 0.025}, create=True):
+            rid = client.call('ping', callback=lambda result, err: got.append((result, err)))
+            loop = QEventLoop()
+            QTimer.singleShot(180, loop.quit)
+            loop.exec()
+        client._dispatch({'id': rid, 'result': 'late'})
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0][1])
+        self.assertEqual(sent[-1]['method'], 'cancel')
+        self.assertFalse(client._callbacks)
+
+    def test_async_paste(self):
+        from app import gui, pan
+        client = pan.Engine()
+        client.alive = True
+        client.call_sync = mock.Mock(return_value=None)
+        client.call = mock.Mock()
+        win = SimpleNamespace(pan=client, fresh=False, notify=mock.Mock(), _submit_urls=lambda urls: 0)
+        win.tg_detect = gui.MainWindow.tg_detect.__get__(win)
+        win._pan_submit_links = win._tg_submit_links = lambda links: 0
+        gui.MainWindow._submit_text(win, 'https://pan.quark.cn/s/test https://t.me/demo/4')
+        self.assertFalse(client.call_sync.called)
+        self.assertEqual({x.args[0] for x in client.call.call_args_list}, {'detect', 'tgDetect'})
+
+    def test_paste_during_edit(self):
+        from app import gui, pan
+        client = pan.Engine()
+        client.alive = True
+        client.call_sync = mock.Mock(return_value={})
+        client.call = mock.Mock()
+        edit = mock.Mock()
+        edit.text.return_value = 'https://pan.quark.cn/s/test https://t.me/demo/4'
+        win = SimpleNamespace(pan=client, fresh=False, composer=edit, notify=mock.Mock(),
+                              _notify_submitted=mock.Mock(), _submit_urls=lambda urls: 0,
+                              _pan_submit_links=mock.Mock(return_value=0), _tg_submit_links=mock.Mock(return_value=0))
+        for name in ('tg_detect', '_submit_text', '_submit_detected'):
+            if hasattr(gui.MainWindow, name):
+                setattr(win, name, getattr(gui.MainWindow, name).__get__(win))
+        gui.MainWindow._parse_input(win)
+        edit.text.return_value = '新输入的文字'
+        replies = {c.args[0]: c.args[2] for c in client.call.call_args_list}
+        self.assertEqual(len(replies), 2)
+        replies['tgDetect']([{'url': 'https://t.me/demo/4'}], '')
+        win._tg_submit_links.assert_not_called()
+        replies['detect']({'shares': [{'id': 'test'}]}, '')
+        win._notify_submitted.assert_called_once_with((0, 2))
+        edit.clear.assert_not_called()
+
+    def test_engine_retry_notice(self):
+        from app import gui, pan
+        client = pan.Engine()
+        client.start = mock.Mock()
+        win = SimpleNamespace(pan=client, settings=SimpleNamespace(download_dir='test'),
+                              notice=mock.Mock(), _append_log=mock.Mock())
+        for name in ('_pan_failed', '_pan_retry_engine'):
+            self.assertTrue(hasattr(gui.MainWindow, name))
+            setattr(win, name, getattr(gui.MainWindow, name).__get__(win))
+        client.failed.connect(win._pan_failed)
+        client._fail('offline')
+        msg, button, retry = win.notice.show_notice.call_args.args
+        self.assertTrue(msg)
+        self.assertEqual(button, '重试')
+        retry()
+        client.start.assert_called_once_with('test')
+        client.proc = SimpleNamespace(poll=lambda: None)
+        retry()
+        self.assertEqual(client.start.call_count, 1)
+
+    def test_dead_engine_clears_progress(self):
+        from app import pan
+        client = pan.Engine()
+        client.tasks = {'t': {'status': 'running'}}
+        client.total_speed = 400
+        client._fail('offline')
+        self.assertEqual((client.total_speed, client.tasks), (0, {}))
+
     def test_restart_budget(self):
         from app import pan
         for ready in (False, True):

@@ -1218,6 +1218,7 @@ def pan_card(**engine):
     for name, value in engine.items():
         setattr(ENGINE, name, value)
     paste('https://pan.quark.cn/s/abc')
+    spin(lambda: bool(WIN.pan_cards), why='网盘链接识别完成')
     card, = WIN.pan_cards.values()
     spin(lambda: card.state != 'opening', why='网盘分享打开')
     spin()
@@ -1235,6 +1236,7 @@ def pan_batch(status='running', **k):
 def tg_card():
     """一张打开好的 Telegram 频道卡片"""
     paste('https://t.me/some_channel')
+    spin(lambda: bool(WIN.tg_cards), why='Telegram链接识别完成')
     card, = WIN.tg_cards.values()
     spin(lambda: card.state != 'opening', why='频道打开')
     spin(least=10)

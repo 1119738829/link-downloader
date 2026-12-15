@@ -1523,14 +1523,23 @@ class PanMixin:
         self.pan.progress.connect(lambda _: self._pan_refresh_views())
         self.pan.add_progress.connect(self._pan_on_add_progress)
         self.pan.captcha.connect(self._pan_on_captcha)
-        self.pan.failed.connect(lambda msg: self._append_log('error', f'网盘：{msg}'))
+        self.pan.failed.connect(self._pan_failed)
         self.pan.ready.connect(self._pan_on_ready)
         if self.history:
             for row in self.history.batches(('active', 'done')):
                 self.pan_batches[row['id']] = Batch(row)
         QTimer.singleShot(300, lambda: self.pan.start(self.settings.download_dir))
 
+    def _pan_failed(self, msg):
+        self._append_log('error', f'网盘：{msg}')
+        self.notice.show_notice('网盘解析组件未运行', '重试', self._pan_retry_engine)
+
+    def _pan_retry_engine(self):
+        self.pan.retry(self.settings.download_dir)
+
     def _pan_on_ready(self, data):
+        if self.notice._on_click == self._pan_retry_engine:
+            self.notice.hide()
         self._pan_apply_proxy()
         for b in sorted(self.pan_batches.values(), key=lambda x: x.ts):
             if b.state == 'done' and not getattr(self, '_pan_started', False):

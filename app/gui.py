@@ -2168,16 +2168,33 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             w.update()
 
     # ------------------------------------------------------------ 解析
-    def _submit_text(self, text):
-        """一段文字里的链接：网盘分享交给网盘引擎，Telegram 频道交给 Telegram 部分（同一个引擎），其余的交给视频解析。
-        返回 (新加入的个数, 识别到的个数)；一个链接都没有时返回 None。"""
-        text = core.unwrap_links(text)           # 迅雷链接、只有特征码的磁力先还原成普通链接
-        shares = self.pan.detect(text) if pan.has_pan_link(text) else []
-        tg_links = self.tg_detect(text)
+    def _submit_text(self, text, done=None):
+        """网盘和 Telegram 分别识别，收齐后一次提交。没这两种链接时直接处理。"""
+        text = core.unwrap_links(text)
+        parts = {}
+
+        def got(kind, links, error=''):
+            parts[kind] = links, error
+            if len(parts) < 2:
+                return
+            shares, err = parts['pan']
+            result = self._submit_detected(text, shares, parts['tg'][0], err)
+            if done:
+                done(result)
+
+        if pan.has_pan_link(text):
+            self.pan.detect(text, lambda links, error: got('pan', links, error))
+        else:
+            got('pan', [])
+        self.tg_detect(text, lambda links: got('tg', links))
+
+    def _submit_detected(self, text, shares, tg_links, error):
+        """返回 (新增数, 识别数)，没有链接返回 None。"""
+        self._pan_last_hit = None
         urls = [u for u in core.extract_urls(pan.without_magnets(text)) if not pan.is_pan_url(u) and not is_tg_url(u)]
         if not urls and not shares and not tg_links:
-            if (pan.has_pan_link(text) or any(is_tg_url(u) for u in core.extract_urls(text))) and not self.pan.alive:
-                self.notify(f'没法解析这个链接：{self.pan.error or "解析组件还没启动好，请稍后再试"}', 'error')
+            if error:
+                self.notify(f'没法解析这个链接：{error}', 'error')
                 return 0, 0
             return None
         if self.fresh:
@@ -2248,11 +2265,14 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             self.notify(msg, kind)
             return
         self._go('parse')
-        res = self._submit_text(text)
-        if res is None:
-            self.notify('二维码里的链接这里解析不了：' + text.splitlines()[0][:60], 'warning')
-            return
-        self.notify(msg, kind)
+
+        def submitted(res):
+            if res is None:
+                self.notify('二维码里的链接这里解析不了：' + text.splitlines()[0][:60], 'warning')
+                return
+            self.notify(msg, kind)
+
+        self._submit_text(text, submitted)
 
     def _import_links(self):
         path, _ = QFileDialog.getOpenFileName(self, '从文本文件导入链接', '', '文本文件 (*.txt *.csv *.md);;所有文件 (*)')
@@ -2264,11 +2284,14 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         except OSError as e:
             self.notify(f'读取失败：{e}', 'error')
             return
-        res = self._submit_text(text)
-        if res is None:
-            self.notify('文件里没有找到链接', 'error')
-            return
-        self._notify_submitted(res)
+
+        def submitted(res):
+            if res is None:
+                self.notify('文件里没有找到链接', 'error')
+                return
+            self._notify_submitted(res)
+
+        self._submit_text(text, submitted)
 
     def _open_torrent_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, '打开种子文件', '', '种子文件 (*.torrent);;所有文件 (*)')
@@ -2277,12 +2300,15 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _submit_torrent_files(self, paths):
         """本地的 .torrent 文件交给网盘引擎（引擎认「一整行是种子文件路径」）"""
-        res = self._submit_text('\n'.join(os.path.normpath(p) for p in paths))
-        if res is None or not res[1]:
-            self.notify('没能打开种子文件' + ('' if self.pan.alive else f'：{self.pan.error or "解析组件还没启动好"}'),
-                        'error')
-            return
-        self._notify_submitted(res)
+
+        def submitted(res):
+            if res is None or not res[1]:
+                self.notify('没能打开种子文件' + ('' if self.pan.alive else f'：{self.pan.error or "解析组件还没启动好"}'),
+                            'error')
+                return
+            self._notify_submitted(res)
+
+        self._submit_text('\n'.join(os.path.normpath(p) for p in paths), submitted)
 
     # 把 .torrent 文件拖进窗口：直接打开；拖进图片：识别里面的二维码
     @staticmethod
@@ -2332,13 +2358,16 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _parse_input(self):
         text = self.composer.text()
-        res = self._submit_text(text)
-        if res is None:
-            self.notify(core.no_link_reason(text) or '没有识别到链接', 'error')
-            return
-        if res[1]:
-            self.composer.clear()
-        self._notify_submitted(res)
+
+        def submitted(res):
+            if res is None:
+                self.notify(core.no_link_reason(text) or '没有识别到链接', 'error')
+                return
+            if res[1] and self.composer.text() == text:
+                self.composer.clear()
+            self._notify_submitted(res)
+
+        self._submit_text(text, submitted)
 
     def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False):
         if self.fresh and urls:
@@ -3520,19 +3549,23 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
 
     def _reparse_url(self, url):
         """重新解析一条记录的链接；已经在解析列表里的，直接跳到那张卡片。"""
-        self._pan_last_hit = None
-        res = self._submit_text(url) if url else None
-        if res and res[0]:
-            self.notify('已加入解析列表')
-        elif res and res[1]:
-            if self.fresh:
-                self._back_to_results()
-            else:
-                self._go('parse')
-            card = self._pan_last_hit or next((r.card for r in self.rows.values() if r.url == url), None)
-            if card is not None and shiboken6.isValid(card):
-                QTimer.singleShot(50, lambda: shiboken6.isValid(card) and self.res_scroll.ensureWidgetVisible(card, 0, 40))
-            self.notify('已经在解析列表里了')
+        if not url:
+            return
+
+        def submitted(res):
+            if res and res[0]:
+                self.notify('已加入解析列表')
+            elif res and res[1]:
+                if self.fresh:
+                    self._back_to_results()
+                else:
+                    self._go('parse')
+                card = self._pan_last_hit or next((r.card for r in self.rows.values() if r.url == url), None)
+                if card is not None and shiboken6.isValid(card):
+                    QTimer.singleShot(50, lambda: shiboken6.isValid(card) and self.res_scroll.ensureWidgetVisible(card, 0, 40))
+                self.notify('已经在解析列表里了')
+
+        self._submit_text(url, submitted)
 
     def _delete_history(self, row_id):
         self.history.delete(row_id)
@@ -3608,11 +3641,14 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         text = QGuiApplication.clipboard().text()
         self._last_clip = text
         self._hide_clip_bar()
-        res = self._submit_text(text)
-        if res is None:
-            self.notify(core.no_link_reason(text) or '剪贴板里没有链接', 'error')
-            return
-        self._notify_submitted(res)
+
+        def submitted(res):
+            if res is None:
+                self.notify(core.no_link_reason(text) or '剪贴板里没有链接', 'error')
+                return
+            self._notify_submitted(res)
+
+        self._submit_text(text, submitted)
 
     def _apply_hotkey(self, silent=False):
         seq = (self.settings.hotkey or '').strip()
@@ -4187,9 +4223,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
     def _parse_clip(self):
         text, self._clip_urls, self._clip_text = getattr(self, '_clip_text', ''), [], ''
         self._hide_clip_bar()
-        res = self._submit_text(text)
-        if res is not None:
-            self._notify_submitted(res)
+
+        def submitted(res):
+            if res is not None:
+                self._notify_submitted(res)
+
+        self._submit_text(text, submitted)
 
     def _hide_clip_bar(self):
         self.clip_bar.hide()

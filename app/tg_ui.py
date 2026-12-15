@@ -1478,17 +1478,28 @@ class TgMixin:
             d = os.path.join(d, safe_dir_name(title))
         return d
 
-    def tg_detect(self, text):
-        """识别文字里的 Telegram 链接。引擎还没启动好时直接用链接本身（卡片打不开会显示「重试」，链接不会丢）。"""
+    def tg_detect(self, text, done):
+        """引擎暂时不可用时先保留原链接，卡片仍能重试。"""
         if not has_tg_link(text):
-            return []
+            done([])
+            return
+
+        def receive(result, error):
+            if not error and isinstance(result, list):
+                done(result)
+                return
+            if error:
+                log.warning('识别 Telegram 链接失败: %s', error)
+            from . import core
+            links = [{'url': u} for u in core.extract_urls(text) if is_tg_url(u)]
+            if SAVED_URL in text:
+                links.append({'url': SAVED_URL})
+            done(links)
+
         if self.pan.alive:
-            try:
-                return self.pan.call_sync('tgDetect', {'text': text}, timeout=3) or []
-            except RuntimeError as e:
-                log.warning('识别 Telegram 链接失败: %s', e)
-        from . import core
-        return [{'url': u} for u in core.extract_urls(text) if is_tg_url(u)] + ([{'url': SAVED_URL}] if SAVED_URL in text else [])
+            self.pan.call('tgDetect', {'text': text}, receive)
+        else:
+            receive(None, '')
 
     def _tg_submit_links(self, links):
         n = 0
