@@ -74,6 +74,8 @@ class CloudOpener(private val ctx: Context) {
 /** 给 Python 用：上传完不保留本地文件时，移到系统回收站（安卓 11 起；做不到就保留文件） */
 class CloudTrash(private val ctx: Context) {
     fun trash(path: String): Boolean {
+        // 自选目录的缓存是单独生成的副本。永远不把原 URI 交给回收站。
+        if (Storage.dropUpload(ctx.cacheDir, File(path))) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         return runCatching {
             val files = MediaStore.Files.getContentUri("external")
@@ -224,10 +226,20 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
     private fun addOutputs(outputs: List<SavedOutput>, platform: String, ts: Double, title: String, group: String, owner: String): Int {
         val paths = JSONArray()
         for (output in outputs) {
+            if (output.identity.isEmpty()) continue
             val uri = Uri.parse(output.uri)
-            val path = Storage.pathOf(app, uri)
-            val local = path ?: cachePath(uri, title) ?: continue
-            paths.put(JSONObject().put("path", local).put("cache", path == null))
+            val cache = output.identity.startsWith("sha256:")
+            val path = if (cache) cachePath(uri, title) else Storage.pathOf(app, uri)
+            if (path == null) continue
+            val identity = if (cache) {
+                val copy = File(path)
+                if (runCatching { copy.inputStream().use { Storage.digest(it) } }.getOrNull() != output.identity) {
+                    Storage.dropUpload(app.cacheDir, copy)
+                    continue
+                }
+                PyBridge.outputIdentity(path)
+            } else output.identity
+            if (identity.isNotEmpty()) paths.put(JSONObject().put("path", path).put("cache", cache).put("identity", identity))
         }
         return py.callAttr("add_video", paths.toString(), platform, ts, title, group, keepLocal, owner).toInt()
     }
@@ -246,7 +258,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
         val group = "rec:${h.id}"
         val owner = account
         enqueue(group, h.title, true, owner) {
-            val outputs = PyBridge.historyOutputs(h.id) ?: listOf(SavedOutput(h.uri, "main", ""))
+            val outputs = PyBridge.historyOutputs(h.id) ?: listOf(SavedOutput.capture(app, Uri.parse(h.uri), "main", ""))
             addOutputs(outputs, h.platform, h.ts, h.title, group, owner)
         }
     }

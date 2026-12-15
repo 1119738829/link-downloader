@@ -101,6 +101,8 @@ object PyBridge {
         module.callAttr("history_add", key, choice, uri, size, suffix, JSONArray(outputs.map { it.json() }).toString())
     }
 
+    fun outputIdentity(path: String): String = module.callAttr("output_identity", path).toString()
+
     fun historyOutputs(rowId: Long): List<SavedOutput>? {
         val raw = module.callAttr("history_outputs", rowId).toString()
         if (raw == "null") return null

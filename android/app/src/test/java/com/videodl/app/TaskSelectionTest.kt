@@ -83,3 +83,24 @@ class QueueOrderTest {
         assertEquals(null, t.callback)
     }
 }
+
+class CloudCopyTest {
+    @Test fun sameNameCopiesStaySeparate() {
+        val cache = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val original = java.io.File(cache, "cloud_upload/same.jpg")
+            original.parentFile!!.mkdirs()
+            original.writeText("mine")
+            val a = Storage.copyUpload(cache, "photo A".byteInputStream(), "same.jpg")
+            val b = Storage.copyUpload(cache, "photo B".byteInputStream(), "same.jpg")
+            assertEquals("photo A", a.readText())
+            assertEquals("photo B", b.readText())
+            assertTrue(Storage.dropUpload(cache, a))
+            assertFalse(Storage.dropUpload(cache, original))
+            assertEquals("mine", original.readText())
+            assertEquals("photo B", b.readText())
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+}

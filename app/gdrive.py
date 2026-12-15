@@ -700,7 +700,8 @@ class Uploader:
             key = self._key(path)
             if key not in candidates:
                 identity = _identity(path)
-                if identity and (not expected or identity[:4] == expected[0]):
+                # 引擎给出文件编号、长度和时间。手机成品还带有内容摘要。
+                if identity and (not expected or identity[:4] == expected[0] or identity == expected[0]):
                     candidates[key] = (path, folder, identity)
         added = []
         with self._lock:

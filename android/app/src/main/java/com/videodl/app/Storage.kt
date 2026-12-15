@@ -155,11 +155,44 @@ object Storage {
 
     /** 自选文件夹里的文件读不到真实路径（云盘上传要路径）：复制一份到缓存，传完删掉 */
     fun cacheCopy(ctx: Context, uri: Uri, name: String): String? = runCatching {
-        val dir = File(ctx.cacheDir, "cloud_upload").apply { mkdirs() }
-        val f = File(dir, safeName(name, 120))
-        ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it, 1 shl 20) } }
-        f.path
+        ctx.contentResolver.openInputStream(uri)!!.use { input -> copyUpload(ctx.cacheDir, input, name).path }
     }.getOrNull()
+
+    internal fun copyUpload(cache: File, input: java.io.InputStream, name: String): File {
+        // 单独目录保留原文件名。创建不成功就停，不能复用同名的旧文件。
+        val dir = File(File(cache, "cloud_upload"), java.util.UUID.randomUUID().toString())
+        check(dir.mkdirs())
+        val f = File(dir, safeName(name, 120))
+        check(f.createNewFile())
+        try {
+            f.outputStream().use { input.copyTo(it, 1 shl 20) }
+            return f
+        } catch (e: Exception) {
+            f.delete()
+            dir.delete()
+            throw e
+        }
+    }
+
+    internal fun digest(input: java.io.InputStream): String {
+        val hasher = java.security.MessageDigest.getInstance("SHA-256")
+        val bytes = ByteArray(65536)
+        while (true) {
+            val n = input.read(bytes)
+            if (n < 0) break
+            hasher.update(bytes, 0, n)
+        }
+        return "sha256:" + hasher.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun dropUpload(cache: File, file: File): Boolean {
+        val dir = file.parentFile ?: return false
+        if (dir.parentFile != File(cache, "cloud_upload") || dir.canonicalFile != dir.absoluteFile ||
+            runCatching { java.util.UUID.fromString(dir.name) }.isFailure) return false
+        if (!file.delete()) return false
+        dir.delete()              // 仅空目录
+        return true
+    }
 
     fun safeName(name: String, limit: Int = 80): String =
         name.replace('|', '｜').replace(':', '：').replace('?', '？')      // 和电脑版一致：换成全角

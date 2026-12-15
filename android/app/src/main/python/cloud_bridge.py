@@ -88,8 +88,12 @@ def add_video(paths_json, platform, ts, title, group, keep_local, owner):
     folder = _gd().video_folder(platform, ts or time.time())
     n = 0
     for item in json.loads(paths_json):
-        if _uploader.add(item['path'], folder, title, group, bool(keep_local) and not item.get('cache'), owner=owner):
-            n += 1
+        identity = item.get('identity')
+        if isinstance(identity, str):
+            identity = json.loads(identity)
+        if isinstance(identity, list) and len(identity) == 5:
+            n += len(_uploader.add_many([(item['path'], folder, identity)], title, group,
+                                        bool(keep_local) and not item.get('cache'), owner=owner))
     return n
 
 

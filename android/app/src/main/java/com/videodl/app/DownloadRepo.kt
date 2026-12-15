@@ -343,12 +343,12 @@ object DownloadRepo {
                                 else "「${Storage.describe(app)}」"
                     setStatus(task, "finishing")          // 视频已经存好：剩下的收尾很快，不再响应取消
                     val savedBase = name.substringBeforeLast('.')
-                    val outputs = mutableListOf(SavedOutput(uri.toString(), "main", ext))
+                    val outputs = mutableListOf(SavedOutput.capture(app, uri, "main", ext))
                     // 原始弹幕存进「弹幕数据」文件夹（和电脑版一样，留给以后的播放器用）
                     danmakuXml?.let { xml ->
                         runCatching {
                             val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER)
-                            outputs += SavedOutput(saved.toString(), "danmaku", "xml")
+                            outputs += SavedOutput.capture(app, saved, "danmaku", "xml")
                         }
                     }
                     // 字幕放进「字幕」文件夹，文件名和视频同名（如 标题 [1080P].zh-CN.srt）：主文件夹里只有视频
@@ -360,12 +360,12 @@ object DownloadRepo {
                             val saved = Storage.saveExtra(app, File(sub.getString("path")),
                                 "$savedBase.${sub.getString("lang")}.${sub.optString("ext", "srt")}", "application/x-subrip",
                                 Storage.SUBS_FOLDER)
-                            outputs += SavedOutput(saved.toString(), "subtitle", sub.optString("ext", "srt"))
+                            outputs += SavedOutput.capture(app, saved, "subtitle", sub.optString("ext", "srt"))
                             subCount++
                         }
                     }
                     val cover = if (task.saveCover) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work) else null
-                    if (cover != null) outputs += SavedOutput(cover.toString(), "cover", "jpg")
+                    if (cover != null) outputs += SavedOutput.capture(app, cover, "cover", "jpg")
                     val coverOk = cover != null
                     task.outputs = outputs
                     val suffix = (task.section?.let { (a, b) -> "] [片段 ${Clip.label(a)}-${Clip.label(b)}" } ?: "") +      // 和电脑版记的一样
@@ -436,7 +436,7 @@ object DownloadRepo {
             val ext = if (f.name.endsWith(".MP.jpg")) "MP.jpg" else f.extension        // 动态照片：相册靠这个结尾认
             val uri = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
             val role = if (mime.startsWith("video/")) "live" else "image"
-            outputs += SavedOutput(uri.toString(), role, ext, numbers.getInt(i))
+            outputs += SavedOutput.capture(app, uri, role, ext, numbers.getInt(i))
             if (i == 0) task.mime = mime
             total += f.length()
         }

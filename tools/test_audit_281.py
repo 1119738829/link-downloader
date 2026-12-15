@@ -402,6 +402,35 @@ class OwnershipTest(Case):
         self.addCleanup(up.flush)
         return up
 
+    def test_phone_replaced_before_queue(self):
+        sent, trash = [], []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        self.swap(gdrive, to_recycle_bin=trash.append)
+        a, b = self.put('photo.jpg', b'mine'), self.put('b.jpg', b'neighbor')
+        identity = gdrive._identity(a)
+        a.write_bytes(b'user')
+        os.utime(a, ns=(identity[3], identity[3]))
+        paths = json.dumps([dict(path=str(a), identity=identity)])
+        phone_cloud.add_video(paths, 'demo', 1, 't', 'g', False, gdrive.account_key(up.drive.auth))
+        self.drain(up)
+        self.assertEqual((sent, trash), ([], []))
+        self.assertEqual((a.read_bytes(), b.read_bytes()), (b'user', b'neighbor'))
+
+    def test_phone_replaced_during_upload(self):
+        trash = []
+        a, b = self.put('phone.jpg'), self.put('other.jpg', b'other')
+        def upload(p):
+            a.write_bytes(b'user replacement')
+            return 'remote'
+        up = self.phone_queue(upload)
+        self.swap(gdrive, to_recycle_bin=trash.append)
+        paths = json.dumps([dict(path=str(a), identity=gdrive._identity(a))])
+        self.assertEqual(phone_cloud.add_video(paths, 'demo', 1, 't', 'g', False, gdrive.account_key(up.drive.auth)), 1)
+        self.drain(up)
+        self.assertFalse(phone_cloud.uploaded(str(a)))
+        self.assertFalse(trash)
+        self.assertEqual((a.read_bytes(), b.read_bytes()), (b'user replacement', b'other'))
+
     def test_phone_account_at_enqueue(self):
         received, recycled = [], []
         up = self.phone_queue(lambda p: received.append(Path(p).name) or 'id')

@@ -1484,6 +1484,12 @@ def history_add(key, index, uri, size, suffix='', outputs=''):
                         meta=meta)
 
 
+def output_identity(path):
+    from app import gdrive
+    identity = gdrive._identity(path)
+    return json.dumps(identity) if identity else ''
+
+
 def history_outputs(row_id):
     """只在手动上传一条记录时读成品清单。旧版只认识主文件的 URI。"""
     meta = _history.details([row_id]).get(int(row_id), {})
