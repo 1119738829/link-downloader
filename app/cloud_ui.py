@@ -99,10 +99,8 @@ class CloudMixin:
         if not self.cloud_ready:
             self.notify('请先在 设置 → 谷歌云盘 里连接谷歌账号', 'error')
             return 0
-        n = 0
-        for p in paths:
-            if p and os.path.isfile(p) and self.cloud.add(p, folder_of(p), title, group, self.settings.cloud_keep_local):
-                n += 1
+        items = ((p, folder_of(p)) for p in paths if p)
+        n = len(self.cloud.add_many(items, title, group, self.settings.cloud_keep_local))
         if n:
             self._cloud_announced.discard(group)
         return n

@@ -4316,6 +4316,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
         self._save_settings()
         self._save_tasks()
+        if self.cloud:
+            self.cloud.flush()
         self.pan.stop()
         for name in ('app.browser', 'app.webpage'):     # 用过内置浏览器：关掉还开着的（它开着调试端口，不能留下）
             if name in sys.modules:

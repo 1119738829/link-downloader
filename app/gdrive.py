@@ -17,6 +17,7 @@ import ctypes
 import hashlib
 import http.server
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -616,6 +617,7 @@ class Uploader:
         self.on_change = on_change
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
+        self._writer, self._dirty = None, False
         self.jobs = {}
         self.uploaded = _load_json(UPLOADED_PATH, {})
         self._next = 1
@@ -649,27 +651,44 @@ class Uploader:
 
     def add(self, path, folder, title='', group='', keep_local=True, force=False):
         """加入上传队列。同一个文件已经在队列里或已经传过（force=True 时不管传没传过）就不重复加，返回 None。"""
+        added = self.add_many([(path, folder)], title, group, keep_local, force)
+        if added:
+            self.flush()    # 保留单个加入的存盘时机
+            return added[0]
+
+    def add_many(self, items, title='', group='', keep_local=True, force=False):
+        """同一批只扫一遍活动队列、发一次通知。读文件和写队列时不占用队列锁。"""
         account = self._account()
         if not account:
-            return None
-        key = self._key(path)
+            return []
+        candidates = {}
+        for path, folder in items:
+            key = self._key(path)
+            if key not in candidates:
+                candidates[key] = (path, folder, _identity(path))
+        added = []
         with self._lock:
-            if (not force and self.uploaded_info(path)) or any(
-                    j.get('account') == account and self._key(j['path']) == key and j['state'] in (QUEUED, RUNNING)
-                    for j in self.jobs.values()):
-                return None
-            identity = _identity(path)
-            if not identity:
-                return None
-            j = {'id': self._next, 'account': account, 'path': path, 'folder': list(folder), 'title': title or os.path.basename(path),
-                 'group': group, 'keep_local': bool(keep_local), 'state': QUEUED, 'done': 0, 'size': identity[2], 'identity': identity,
-                 'session': '', 'file_id': '', 'error': '', 'ts': time.time()}
-            self._next += 1
-            self.jobs[j['id']] = j
-            self._persist()
-            self._cv.notify_all()
-        self.on_change(j)
-        return j
+            if account != self._account():
+                return []
+            active = {self._key(j['path']) for j in self.jobs.values()
+                      if j.get('account') == account and j['state'] in (QUEUED, RUNNING)}
+            for key, (path, folder, identity) in candidates.items():
+                rec = self.uploaded.get(account + ':' + key)
+                if not identity or key in active or (not force and rec and rec.get('identity') == identity):
+                    continue
+                j = {'id': self._next, 'account': account, 'path': path, 'folder': list(folder),
+                     'title': title or os.path.basename(path), 'group': group, 'keep_local': bool(keep_local),
+                     'state': QUEUED, 'done': 0, 'size': identity[2], 'identity': identity,
+                     'session': '', 'file_id': '', 'error': '', 'ts': time.time()}
+                self._next += 1
+                self.jobs[j['id']] = j
+                added.append(j)
+            if added:
+                self._persist()
+                self._cv.notify_all()
+        if added:
+            self.on_change(added[-1])
+        return added
 
     def retry(self, job_id):
         with self._lock:
@@ -696,7 +715,8 @@ class Uploader:
 
     def group_jobs(self, group):
         with self._lock:
-            return [dict(j) for j in self.jobs.values() if j['group'] == group and j.get('account') == self._account()]
+            account = self._account()
+            return [dict(j) for j in self.jobs.values() if j['group'] == group and j.get('account') == account]
 
     def group_state(self, group):
         """一组任务的汇总：(状态, 已传字节, 总字节, 已完成个数, 总个数, 错误)；没有任务返回 None"""
@@ -716,7 +736,31 @@ class Uploader:
             return sum(1 for j in self.jobs.values() if j.get('account') == account and j['state'] in (QUEUED, RUNNING))
 
     def _persist(self):
-        _save_json(QUEUE_PATH, [j for j in self.jobs.values() if j['state'] in (QUEUED, RUNNING, FAILED)])
+        # 调用方已持锁。写入期间有变化就再写一次，旧快照不会盖掉新的。
+        self._dirty = True
+        if self._writer is None:
+            self._writer = threading.Thread(target=self._write_queue, daemon=True, name='gdrive-save')
+            self._writer.start()
+
+    def _write_queue(self):
+        while True:
+            with self._lock:
+                pending = [dict(j) for j in self.jobs.values() if j['state'] in (QUEUED, RUNNING, FAILED)]
+                self._dirty = False
+            try:
+                _save_json(QUEUE_PATH, pending)
+            except OSError as e:
+                logging.getLogger(__name__).warning('保存云盘队列失败：%s', e)
+            with self._lock:
+                if not self._dirty:
+                    self._writer = None
+                    return
+
+    def flush(self):
+        with self._lock:
+            writer = self._writer
+        if writer:
+            writer.join()
 
     def _worker(self):
         while True:

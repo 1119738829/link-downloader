@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import tracemalloc
 import unittest
@@ -237,7 +238,7 @@ class OwnershipTest(Case):
 
         class Win(CloudMixin):
             cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
-            cloud = SimpleNamespace(add=lambda p, *a: queued.append(Path(p).name) or True)
+            cloud = SimpleNamespace(add_many=lambda items, *a: [queued.append(Path(p).name) for p, _ in items])
             task_views, task_lines = {}, {}
 
         Win().cloud_upload_task(t)
@@ -267,7 +268,7 @@ class OwnershipTest(Case):
 
         class Win(CloudMixin):
             cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
-            cloud = SimpleNamespace(add=lambda p, *a: sent.append(Path(p).name) or True)
+            cloud = SimpleNamespace(add_many=lambda items, *a: [sent.append(Path(p).name) for p, _ in items])
             task_views, task_lines = {}, {}
             notify = _cloud_refresh_rec = lambda *a: None
 
@@ -332,6 +333,7 @@ class OwnershipTest(Case):
             pass
         with mock.patch.object(up._cv, 'wait', side_effect=Idle), contextlib.suppress(Idle):
             up._worker()
+        up.flush()
 
     def test_switch_during_upload(self):
         self.own_queue()
@@ -454,6 +456,31 @@ class OwnershipTest(Case):
             self.assertIsNone(up.uploaded_info(str(path)))
             self.assertEqual(path.read_bytes(), b'BBBB')
         self.assertEqual(other.read_bytes(), b'AAAA')
+
+    @needs('PySide6')
+    def test_cloud_volume(self):
+        from app.cloud_ui import CloudMixin
+        self.own_queue()
+        class Win(CloudMixin):
+            cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=True), set()
+
+        w = Win()
+        w.cloud = gdrive.Uploader(self.drive(None), workers=0)
+        paths = [str(self.put(str(i))) for i in range(100)]
+        saved = []
+        save = gdrive._save_json
+
+        def record(path, jobs):
+            saved.append((len(jobs), threading.current_thread() is threading.main_thread()))
+            save(path, jobs)
+
+        self.swap(gdrive, _save_json=record)
+        self.assertEqual(w._cloud_add(paths * 2, lambda p: ['demo'], 'title', 'group'), 100)
+        if hasattr(w.cloud, 'flush'):
+            w.cloud.flush()
+        self.assertEqual(saved[:2], [(100, False)])
+        self.assertEqual(gdrive.Uploader(w.cloud.drive, workers=0).pending(), 100)
+        self.assertEqual([Path(p).read_bytes() for p in paths], [b'demo'] * 100)
 
     def test_large_replace(self):
         self.own_queue()
@@ -699,11 +726,15 @@ def measure_memory():
 def measure_volume():
     for n in (100, 500, 1000):
         sizes = []
-        up = gdrive.Uploader(None, workers=0)
-        with mock.patch.multiple(gdrive, _save_json=lambda path, items: sizes.append(len(items))), \
-                mock.patch.object(gdrive.os.path, 'getsize', return_value=1):
-            for i in range(n):
-                up.add(os.path.join(_TMP, f'{i}.bin'), ['demo'])
+        drive = SimpleNamespace(auth=SimpleNamespace(logged_in=True, email='A'))
+        up = gdrive.Uploader(drive, workers=0)
+        paths = [Path(_TMP) / f'{i}.bin' for i in range(n)]
+        for p in paths:
+            p.write_bytes(b'demo')
+        with mock.patch.object(gdrive, '_save_json', lambda path, items: sizes.append(len(items))):
+            up.add_many((str(p), ['demo']) for p in paths)
+            up.flush()
+        assert sizes == [n], sizes
         print(f'加 {n} 个文件：存盘 {len(sizes)} 次，一共写了 {sum(sizes)} 条')
 
 
