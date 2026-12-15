@@ -126,3 +126,25 @@ class TaskFiles:
                         os.rmdir(folder)
                         del self._dirs[folder]
             return removed
+
+    def dump(self):
+        with self._lock:
+            return {'dirs': self._dirs.copy(), 'files': self._files.copy()}
+
+    def restore(self, data):
+        if not isinstance(data, dict):
+            return
+        for key in ('dirs', 'files'):
+            entries = data.get(key)
+            if not isinstance(entries, dict):
+                continue
+            for path, value in entries.items():
+                if not isinstance(path, str) or not isinstance(value, list) or not self._inside(path):
+                    continue
+                if key == 'dirs':
+                    if (len(value) == 2 and isinstance(value[0], str) and value[1]
+                            and re.fullmatch(r'\.vd-[a-f0-9]{16}', os.path.basename(path))
+                            and signature(path, True) == value[1]):
+                        self._dirs[path] = value
+                elif len(value) == 4 and signature(path) == value:
+                    self._files[path] = value

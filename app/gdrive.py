@@ -164,6 +164,11 @@ def _write_token(token, email):
     secure_store.write(TOKEN_PATH, json.dumps({'refresh_token': token, 'email': email or ''}).encode())
 
 
+def account_key(auth):
+    email = (auth.email or '').strip().casefold() if auth.logged_in else ''
+    return hashlib.sha256(email.encode()).hexdigest() if email else ''
+
+
 class AuthError(Exception):
     """需要重新登录（没登录、授权被撤销或过期）"""
 

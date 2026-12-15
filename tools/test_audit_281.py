@@ -238,14 +238,50 @@ class OwnershipTest(Case):
         got = {p.name: (p.name in recycled, bool(up.uploaded_info(str(p)))) for p in files}
         self.assertEqual(got, {'changed.bin': (False, False), 'same.bin': (True, True)}, '（进了回收站，算已上传）')
 
-    @known_bug('9F-07', r'^Lists differ: \[False, False\] != \[True, False\]')
+    def test_cancel_after_restart(self):
+        self.own_store()
+        t = pc_task(self.d)
+        t._expected_name = str(self.d / 'Ep.1 [HD].mp4')
+        t.status = core.PAUSED
+        tmp = Path((t.files.temp(t._expected_name) if hasattr(t, 'files') else t._expected_name) + '.part')
+        tmp.write_bytes(b'ours')
+        other = self.put(tmp.name, b'other') if tmp.parent != self.d else self.put('Ep.1 [HD].mov.part', b'other')
+        if hasattr(t, 'files'):
+            t.files.collect()
+        task_store.save([t])
+        loaded, = task_store.load()
+        manager().cancel(loaded)
+        self.assertFalse(tmp.exists())
+        self.assertEqual(other.read_bytes(), b'other')
+        self.assertEqual(loaded._expected_name, t._expected_name)
+
+    def test_save_while_still_writing(self):
+        self.own_store()
+        t = pc_task(self.d)
+        t.status = core.RUNNING
+        t._expected_name = str(self.d / 'Ep.mp4')
+        neighbor = self.put('Ep.mp4.part')
+        part = Path(t.files.temp(t._expected_name) + '.part')
+        part.write_bytes(b'abc')
+        task_store.save([t])
+        loaded, = task_store.load()
+        manager().cancel(loaded)
+        self.assertFalse(part.exists())
+        self.assertEqual(neighbor.read_bytes(), b'demo')
+
     def test_R2_recovery(self):
         """开着「云盘」时加的任务，没下完就重开软件：下完还要传；没开的还是不传"""
         t, other = pc_task(self.d), pc_task(self.d)
-        t.cloud = True
+        t.cloud, t.cloud_account = True, "account-A"
         self.own_store()
         task_store.save([t, other])
         self.assertEqual([bool(getattr(x, 'cloud', False)) for x in task_store.load()], [True, False])
+        self.assertEqual(task_store.load()[0].cloud_account, 'account-A')
+        item = task_store._snapshot([t])[0]
+        for field in ('cloud', 'cloud_account', 'files', 'expected_name'):
+            item.pop(field, None)
+        Path(task_store.PATH).write_text(json.dumps([item]), encoding='utf8')
+        self.assertFalse(task_store.load()[0].cloud)
 
     @known_bug('9F-08', r"^Lists differ: \['360p', '360p'\] != \['1080p', '360p'\]")
     def test_A1_queued_choice(self):

@@ -3012,6 +3012,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             overwrite = again
         task = core.DownloadTask(row.video, option, self.settings.download_dir, save_cover=self.settings.save_cover)
         task.cloud = self.cloud_wanted()
+        task.cloud_account = self.cloud_account() if task.cloud else ''
         task.overwrite = overwrite
         task.save_subs = self.settings.save_subs
         task.save_danmaku = self.settings.save_danmaku
@@ -3051,6 +3052,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             return
         task = core.DownloadTask(row.video, dlg.option, self.settings.download_dir, save_cover=self.settings.save_cover)
         task.cloud = self.cloud_wanted()
+        task.cloud_account = self.cloud_account() if task.cloud else ''
         task.section, task.precise = dlg.section, dlg.precise
         task.save_subs = False
         task.save_danmaku = self.settings.save_danmaku
@@ -3316,7 +3318,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             if self.history and task.filepath:
                 # 写历史（要读文件大小、写数据库）放到后台，写完再更新「已下载」标记、侧边栏和历史页
                 self._bg(lambda: self.history.add(task), lambda _r: self._download_recorded(task), '写入下载历史')
-            if getattr(task, 'cloud', False) and self.cloud_ready:
+            if getattr(task, 'cloud', False) and task.cloud_account and task.cloud_account == self.cloud_account():
                 self.cloud_upload_task(task)
             if s == core.DONE:
                 self._batch_done += 1

@@ -84,6 +84,9 @@ class CloudMixin:
         if self.chip_cloud is not None:
             self.chip_cloud.setVisible(self.cloud_ready)
 
+    def cloud_account(self):
+        return gdrive.account_key(self.cloud_drive.auth) if self.cloud_ready else ''
+
     def cloud_wanted(self):
         """现在开始的下载要不要同时上传"""
         return self.cloud_ready and self.settings.cloud_upload

@@ -1646,6 +1646,8 @@ class DownloadTask:
         self.began = ''            # 直播：什么时候开始录的（写进文件名）
         from .task_files import TaskFiles
         self.files = TaskFiles(out_dir)
+        self.cloud = False
+        self.cloud_account = ''
 
     @property
     def live(self):

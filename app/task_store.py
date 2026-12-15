@@ -56,12 +56,16 @@ def _snapshot(tasks):
         slim = getattr(t, '_slim_info', None)
         if slim is None or slim[0] is not v.info:       # 过期重新解析后 info 会换成新的
             slim = t._slim_info = (v.info, slim_info(v.info, t.option))
+        if t.status in (core.RUNNING, core.MERGING):
+            t.files.collect()  # 退出时后台下载可能还没停
         items.append({
             'video': {'url': v.url, 'info': slim[1], 'title': v.title, 'platform': v.platform,
                       'duration': v.duration, 'uploader': v.uploader, 'locked': v.locked},
             'option': asdict(t.option),
             'out_dir': t.out_dir, 'save_cover': t.save_cover, 'save_subs': t.save_subs,
             'save_danmaku': t.save_danmaku, 'overwrite': t.overwrite, 'section': t.section, 'precise': t.precise,
+            'cloud': t.cloud, 'cloud_account': t.cloud_account if t.cloud else '',
+            'expected_name': t._expected_name, 'files': t.files.dump(),
             'pick': list(t.pick) if t.pick else None,
             'progress': t.progress, 'downloaded': t.downloaded, 'total': t.total,
             'skipped': t._frag.dump(),              # 跳过了哪几片：下完以后要告诉用户缺了多少
@@ -165,6 +169,10 @@ def load():
             t.section = tuple(it['section']) if it.get('section') else None
             t.precise = it.get('precise', False)
             t.pick = tuple(it['pick']) if it.get('pick') else None
+            t.cloud = it.get('cloud') is True
+            t.cloud_account = it.get('cloud_account') or ''
+            t._expected_name = it.get('expected_name') or ''
+            t.files.restore(it.get('files'))
             t.progress = it.get('progress', 0.0)
             t.downloaded = it.get('downloaded', 0)
             t.total = it.get('total', 0)
