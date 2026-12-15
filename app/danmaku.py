@@ -206,7 +206,6 @@ def canvas_size(width, height):
 import os            # noqa: E402
 import shutil        # noqa: E402
 import subprocess    # noqa: E402
-import tempfile      # noqa: E402
 import threading     # noqa: E402
 import time          # noqa: E402
 
@@ -221,15 +220,16 @@ def _work_dir(out_path):
     """临时文件夹放在输出目录里，不放 %TEMP%：4K 弹幕版的临时文件可能有几 GB，C 盘空间不够会失败；
     放在同一个盘上，最后改名也是瞬间完成。输出目录里建不了（没有权限）时退回系统临时目录。
     顺便清掉以前留下的（软件在生成过程中被强行结束时来不及删）。"""
+    from .render_files import work_dir
     folder = os.path.dirname(os.path.abspath(out_path))
     try:
         for name in os.listdir(folder):
             old = os.path.join(folder, name)
             if name.startswith(_TMP_PREFIX) and os.path.isdir(old) and time.time() - os.path.getmtime(old) > 6 * 3600:
                 shutil.rmtree(old, ignore_errors=True)
-        return tempfile.mkdtemp(prefix=_TMP_PREFIX, dir=folder)
     except OSError:
-        return tempfile.mkdtemp(prefix=_TMP_PREFIX)
+        pass
+    return work_dir(out_path, _TMP_PREFIX)
 # 实测 x264 比 Intel 硬件编码更快、文件更小，且任何电脑都可用。
 # 满屏滚动文字很费码率：不限的话 60 帧版本会是原视频的 10 倍大，这里按原码率的 3.5 倍封顶，文字依然清晰。
 
@@ -290,6 +290,7 @@ def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=N
         proc.wait()
         if proc.returncode != 0 or not os.path.exists(tmp_out):
             raise RuntimeError(''.join(err_lines[-5:]).strip() or f'ffmpeg 退出码 {proc.returncode}')
-        shutil.move(tmp_out, out_path)
+        from .render_files import publish
+        publish(tmp_out, out_path)
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -382,6 +382,8 @@ class EngineTest(unittest.TestCase):
 
 # 没带上，但只在电脑上走得到的：哪个函数里 → 用到谁
 PC_ONLY = {
+    'danmaku._work_dir': 'render_files',   # 手机自己烧录弹幕
+    'danmaku.burn': 'render_files',
     'core.site_cookies_fresh': 'site_login',                    # 前面先判断了是不是 Windows
     'core.site_logged_in': 'site_login',
     'core.DownloadManager._build_opts': 'ffdl',                 # DownloadManager 是电脑版的下载队列，手机用 android_bridge.download

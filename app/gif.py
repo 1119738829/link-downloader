@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
+from . import render_files
 
 from .proc_job import run_ffmpeg
 
@@ -70,7 +70,7 @@ def make(ffmpeg, src, dst, limit=LIMIT, should_stop=None):
     if not w or not h:
         raise RuntimeError('读不出视频的画面')
     colors, fps, scale = first_try(w, h, src_fps, duration, limit)
-    work = tempfile.mkdtemp(prefix='vd_gif_')
+    work = render_files.work_dir(dst, 'vd_gif_')
     base = [ffmpeg, '-nostdin', '-hide_banner', '-v', 'error', '-y', '-i', src]
     try:
         for n in range(TRIES):
@@ -88,7 +88,7 @@ def make(ffmpeg, src, dst, limit=LIMIT, should_stop=None):
             if not limit or size <= limit or n == TRIES - 1 or (fps <= MIN_FPS and min(gw, gh) <= MIN_SIDE):
                 break
             colors, fps, scale = shrink(colors, fps, scale, size / limit)
-        shutil.move(os.path.join(work, 'out.gif'), dst)
+        render_files.publish(os.path.join(work, 'out.gif'), dst)
         return gw, gh, size, note(w, h, min(src_fps, MAX_FPS), gw, gh, fps) if limit else ''
     finally:
         shutil.rmtree(work, ignore_errors=True)

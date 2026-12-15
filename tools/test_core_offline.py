@@ -35,6 +35,58 @@ from app import comments, core, fastdl, ffdl, fragfix, gdrive, help_guide, page_
 
 # ---------------------------------------------------------------- 工具
 
+@unittest.skipUnless(os.name == 'nt', 'Windows 文件权限')
+class OutputPermissionsTest(unittest.TestCase):
+    @staticmethod
+    def permissions(path):
+        import ctypes as c
+        api = c.windll.advapi32
+        data = c.create_string_buffer(65536)
+        if not api.GetFileSecurityW(str(path), 4, data, len(data), c.byref(c.c_ulong())):
+            raise c.WinError()
+        control = c.c_ushort()
+        if not api.GetSecurityDescriptorControl(data, c.byref(control), c.byref(c.c_ulong())):
+            raise c.WinError()
+        return control.value & 0x1000, data.raw   # SE_DACL_PROTECTED、完整的访问控制表
+
+    @needs_program('ffmpeg')
+    def test_rendered_files_inherit(self):
+        from pathlib import Path
+        from uuid import uuid4
+        from app import danmaku, gif
+        # 测试沙盒本身就是 mkdtemp，不能拿它当普通的下载目录。
+        folder = Path(tempfile.gettempdir()) / uuid4().hex
+        folder.mkdir()
+        self.addCleanup(shutil.rmtree, folder)
+        ff = PROGRAMS['ffmpeg']
+        src, ass = folder / 'src.mp4', folder / 'test.ass'
+        ass.write_text(danmaku.to_ass([], 160, 120), encoding='utf-8')
+        subprocess.run([ff, '-v', 'error', '-f', 'lavfi', '-i', 'color=size=160x120:duration=0.3', src], check=True)
+        original = src.read_bytes()
+        protected, expected = self.permissions(ass)
+        self.assertFalse(protected)
+        mkdir = os.makedirs
+
+        def deny(path, *args, **kwargs):
+            if Path(path).parent == folder:
+                raise PermissionError()
+            return mkdir(path, *args, **kwargs)
+
+        for fallback in (False, True):
+            for ext in ('gif', 'mp4'):
+                with self.subTest(ext=ext, fallback=fallback), mock.patch('os.makedirs', deny if fallback else mkdir):
+                    dst = folder / f'成品{fallback}.{ext}'
+                    if ext == 'gif':
+                        gif.make(ff, src, dst)
+                    else:
+                        danmaku.burn(ff, src, ass, dst)
+                    self.assertEqual(src.read_bytes(), original)
+                    self.assertGreater(dst.stat().st_size, 0)
+                    protected, acl = self.permissions(dst)
+                    self.assertFalse(protected)
+                    self.assertTrue(acl == expected, '成品的权限与旁边的新文件不同')
+
+
 class _Server:
     """本地 HTTP 服务器：handler(请求处理器, 第几次请求) 负责回应"""
 
