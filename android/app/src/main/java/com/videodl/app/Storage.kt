@@ -11,6 +11,8 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 
 /**
@@ -75,20 +77,43 @@ object Storage {
     /** 图文帖的图片存在哪（给用户看） */
     fun describePictures(ctx: Context): String = tree(ctx)?.let { treeLabel(it) } ?: "相册「$FOLDER」"
 
-    /** 「不让相册显示」：自选文件夹里放（或删掉）.nomedia。「.」开头的隐藏文件夹本来就不显示 */
+    // 同一个文档地址可以换成另一份文件。只认本软件创建且没有变过的空文件。
+    private fun markerIdentity(r: ContentResolver, uri: Uri): String? =
+        r.openFileDescriptor(uri, "r")?.use {
+            val s = Os.fstat(it.fileDescriptor)
+            if (!OsConstants.S_ISREG(s.st_mode) || s.st_ino == 0L || s.st_size != 0L) null
+            else "$uri/${s.st_dev}/${s.st_ino}/${s.st_ctim.tv_sec}/${s.st_ctim.tv_nsec}"
+        }
+
+    internal fun syncMarker(hide: Boolean, mine: String?, exists: Boolean, create: () -> String?,
+                            current: () -> String?, remove: () -> Boolean): String? {
+        if (!exists) return if (hide) create() else null
+        if (mine == null || current() != mine) return null
+        return if (!hide && remove()) null else mine
+    }
+
+    /** 「不让相册显示」只管理本软件在这个文件夹新建的 .nomedia。 */
+    @Synchronized
     fun applyHide(ctx: Context) {
         val tree = tree(ctx) ?: return
-        val hide = prefs(ctx).getBoolean("save_hide", false)
+        val p = prefs(ctx)
+        val key = "created_nomedia:$tree"
         runCatching {
             val r = ctx.contentResolver
             val root = DocumentsContract.getTreeDocumentId(tree)
-            val existing = findChild(r, tree, root, ".nomedia")
-            if (hide && existing == null) {
-                DocumentsContract.createDocument(r, DocumentsContract.buildDocumentUriUsingTree(tree, root),
-                    "application/octet-stream", ".nomedia")
-            } else if (!hide && existing != null) {
-                DocumentsContract.deleteDocument(r, DocumentsContract.buildDocumentUriUsingTree(tree, existing.first))
+            fun find() = findChild(r, tree, root, ".nomedia")?.let {
+                DocumentsContract.buildDocumentUriUsingTree(tree, it.first)
             }
+            val existing = find()
+            val mine = syncMarker(p.getBoolean("save_hide", false), p.getString(key, null), existing != null,
+                create = {
+                    val created = DocumentsContract.createDocument(r, DocumentsContract.buildDocumentUriUsingTree(tree, root),
+                        "application/octet-stream", ".nomedia")
+                    created?.takeIf { it == find() }?.let { markerIdentity(r, it) }
+                },
+                current = { markerIdentity(r, checkNotNull(existing)) },
+                remove = { DocumentsContract.deleteDocument(r, checkNotNull(existing)) })
+            p.edit().putString(key, mine).apply()
         }.onFailure { android.util.Log.w("videodl", "设置 .nomedia 失败", it) }
     }
 
@@ -258,16 +283,26 @@ object Storage {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values) ?: error("无法在「$relativePath」创建文件")
+        publishPending(
+            write = { resolver.openOutputStream(uri)!!.use(write) },
+            publish = {
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            },
+            discard = { resolver.delete(uri, "${MediaStore.MediaColumns.IS_PENDING} = 1", null) })
+        return uri
+    }
+
+    internal fun publishPending(write: () -> Unit, publish: () -> Int, discard: () -> Unit) {
         try {
-            resolver.openOutputStream(uri)!!.use(write)
+            write()
+            check(publish() == 1) { "未能完成文件保存" }
         } catch (e: Exception) {
-            resolver.delete(uri, null, null)
+            // 只清本次新建、且尚未发布的那一行。清理失败也要把原来的错误报给用户。
+            runCatching(discard)
             throw e
         }
-        values.clear()
-        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        return uri
     }
 
     fun mimeOf(ext: String): String = when (ext.lowercase()) {
