@@ -820,11 +820,15 @@ func (m *Manager) finishInBackgroundLocked(t *Task) {
 	t.Cleaned = true
 	// 先把清理意图加入持久化状态，再删除任务。首次清理中断也能在重启后重试。
 	m.addCleanupLocked(t.Provider, t.Source, nil)
-	m.retryCleanupsLocked()
+	m.startCleanupsLocked(false)
 }
 
 // retryCleanupsLocked 在后台重试所有待清理的善后工作（最多重试 50 次）。
 func (m *Manager) retryCleanupsLocked() {
+	m.startCleanupsLocked(true)
+}
+
+func (m *Manager) startCleanupsLocked(retry bool) {
 	if len(m.cleanups) == 0 || m.closed || m.cleanupRunning {
 		return
 	}
@@ -842,6 +846,11 @@ func (m *Manager) retryCleanupsLocked() {
 		}
 		var failed []Cleanup
 		for _, c := range pending {
+			// 新任务只触发首次清理，之前失败的等启动或定时重试，避免一批下载耗尽 50 次机会。
+			if !retry && c.Tries > 0 {
+				failed = append(failed, c)
+				continue
+			}
 			m.mu.Lock()
 			f, ok := m.resolvers[c.Provider].(Finisher)
 			m.mu.Unlock()
@@ -871,7 +880,7 @@ func (m *Manager) retryCleanupsLocked() {
 		m.cleanupRunning = false
 		m.saveLocked()
 		if added {
-			m.retryCleanupsLocked()
+			m.startCleanupsLocked(false)
 		}
 		m.mu.Unlock()
 	}()

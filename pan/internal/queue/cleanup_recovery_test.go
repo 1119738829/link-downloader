@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,5 +156,52 @@ func TestRemovedTaskCleanupIsRecordedBeforeFirstAttempt(t *testing.T) {
 	})
 	if len(saved.Cleanups) != 1 || cleanupTemp(saved.Cleanups[0].Source) != "removed" {
 		t.Fatalf("任务消失前必须留下首次清理的恢复记录：%+v", saved.Cleanups)
+	}
+}
+
+type delayedCleanup struct {
+	first, second atomic.Int32
+}
+
+func (r *delayedCleanup) Resolve(context.Context, json.RawMessage, bool) (*engine.Source, error) {
+	return &engine.Source{Size: 1, Open: func(context.Context, int64, int64) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("x")), nil
+	}}, nil
+}
+
+func (r *delayedCleanup) Finish(_ context.Context, data json.RawMessage) error {
+	if string(data) == "1" {
+		r.first.Add(1)
+		return errors.New("暂时不可用")
+	}
+	r.second.Add(1)
+	return nil
+}
+
+func TestNewCompletionDoesNotRetryOldCleanup(t *testing.T) {
+	m := newManager(t, t.TempDir(), t.TempDir(), newRecorder(), nil)
+	defer m.Close()
+	r := &delayedCleanup{}
+	m.Register("fake", r)
+	for _, key := range []string{"1", "2", "3"} {
+		v, err := m.Add(AddRequest{Provider: "fake", Name: key, Source: json.RawMessage(key)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "完成并善后", func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return !m.cleanupRunning && m.tasks[v.ID].Status == StatusCompleted
+		})
+	}
+	if r.first.Load() != 1 || r.second.Load() != 2 || m.PendingCleanups() != 1 {
+		t.Fatalf("首次失败应留待定时重试，实际调用 %d 次，其余 %d 次", r.first.Load(), r.second.Load())
+	}
+	m.mu.Lock()
+	m.retryCleanupsLocked()
+	m.mu.Unlock()
+	waitFor(t, "定时重试", func() bool { return r.first.Load() == 2 })
+	if r.second.Load() != 2 {
+		t.Fatal("其他已清理的任务被重复处理")
 	}
 }
