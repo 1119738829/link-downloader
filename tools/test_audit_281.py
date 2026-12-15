@@ -1441,7 +1441,9 @@ class StabilityTest(Case):
         root = Path(ROOT) / 'app'
         silent = []
         for name in ('bilibili', 'browser', 'comments', 'core_update', 'fastfd', 'fragfix', 'gdrive',
-                     'gui', 'library_ui', 'page_sniff', 'pan', 'proc_job', 'runtime_update', 'ui'):
+                     'gui', 'bili_mixin', 'history_page', 'sidebar', 'update_mixin', 'results_page',
+                     'fmt', 'ui_kit', 'result_card', 'task_views', 'history_rows', 'sidebar_widgets',
+                     'library_ui', 'page_sniff', 'pan', 'proc_job', 'runtime_update', 'ui'):
             for node in ast.walk(ast.parse((root / (name + '.py')).read_text(encoding='utf-8'))):
                 if (isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Name) and node.type.id == 'Exception'
                         and isinstance(node.body[0], ast.Pass)):

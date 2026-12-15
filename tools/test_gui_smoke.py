@@ -1686,6 +1686,18 @@ class NameTest(unittest.TestCase):
         self.assertGreater(len(assigned | declared), 120)
         self.assertEqual(set(), assigned - declared)
 
+    def test_window_pages(self):
+        for method, module in [('_check_app_update', 'update_mixin'), ('_bili_login', 'bili_mixin'),
+                               ('_refresh_history', 'history_page'), ('_build_sidebar', 'sidebar'),
+                               ('_render_result', 'results_page')]:
+            with self.subTest(method=method):
+                self.assertEqual(getattr(gui.MainWindow, method).__module__, 'app.' + module)
+
+    def test_result_branches(self):
+        for name in ('_render_result', '_render_video', '_render_collection', '_render_status'):
+            with self.subTest(name=name):
+                self.assertTrue(callable(getattr(gui.MainWindow, name, None)))
+
     def test_widget_modules(self):
         for cls, module in [(gui.TaskView, 'task_views'), (gui.TaskHint, 'task_views'),
                             (gui.HistoryRow, 'history_rows'), (gui.ParseRow, 'history_rows'),

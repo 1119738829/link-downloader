@@ -5525,7 +5525,7 @@ class SectionTwiceTest(unittest.TestCase):
     def setUp(self):
         import types
         from unittest import mock
-        from app import gui
+        from app import gui, results_page
         self.gui = gui
         opt = core.QualityOption('1080P', '1080P', '1080P', 'video')
         video = core.ParsedVideo(url='https://x.com/v', info={'id': 'v1', 'extractor_key': 'Generic'}, title='测试', platform='网页',
@@ -5553,7 +5553,7 @@ class SectionTwiceTest(unittest.TestCase):
         def ask(_win, title, *a, **k):
             self.asked.append(title)
             return self.answer
-        for target, new in ((gui, {'SectionDialog': Dialog}), (gui.ui, {'ask': ask})):
+        for target, new in ((results_page, {'SectionDialog': Dialog}), (gui.ui, {'ask': ask})):
             p = mock.patch.multiple(target, **new)
             p.start()
             self.addCleanup(p.stop)
