@@ -12,69 +12,24 @@ import re
 import threading
 import time
 
+import parse_results as results
+from parse_results import _choice
+
+_infos, _cols = results._infos, results._cols  # 兼容原来的 Python 测试入口
+
 _ready = False
 _core_override = False
 _core_override_error = ['']
-_users = {}
-_pending = threading.local()
-_serial = itertools.count(1)
-_infos = {}          # key -> (info, options)
-_cols = {}           # key -> 所属合集/播放列表（见 app/collection.py）
-_lock = threading.Lock()
 _core = None
 _history = None
 
 
-def _remember(video=None, col=None):
-    """初始一份由解析调用持有，Kotlin 接收完（包括丢弃的卡片）在 finally 归还。"""
-    with _lock:
-        key = f'parse:{next(_serial)}'
-        _users[key] = 1
-        if video:
-            _infos[key] = video
-        if col:
-            _cols[key] = col
-    if getattr(_pending, 'keys', None) is not None:
-        _pending.keys.append(key)
-    return key
-
-
 def retain_result(key):
-    with _lock:
-        if key not in _users:
-            return False
-        _users[key] += 1
-        return True
+    return results.retain_result(key)
 
 
 def release_result(key):
-    with _lock:
-        if key not in _users:
-            return
-        _users[key] -= 1
-        if not _users[key]:
-            del _users[key]
-            _infos.pop(key, None)
-            _cols.pop(key, None)
-
-
-def _publishing(func):
-    """同一链接可能解析出多张卡片。中途出错、JSON 没交出去时由 Python 归还。"""
-    import functools
-
-    @functools.wraps(func)
-    def run(*args, **kwargs):
-        previous = getattr(_pending, 'keys', None)
-        _pending.keys = []
-        try:
-            return func(*args, **kwargs)
-        except BaseException:
-            for key in _pending.keys:
-                release_result(key)
-            raise
-        finally:
-            _pending.keys = previous
-    return run
+    results.release_result(key)
 
 
 def init(files_dir, cache_dir, crypto=None):
@@ -376,7 +331,7 @@ def needs_queue(url):
     return bool(_core.needs_queue(url))
 
 
-@_publishing
+@results.publishing
 def parse(url, probe=True, note=None):
     """解析链接，返回 JSON 字符串。note：Kotlin 的 ParseNote，要多等一会儿时在卡片上说一声；它返回 False 表示卡片已经移除了。
 
@@ -478,7 +433,7 @@ def _list_record(col, url):
 
 def _list_sheet(col):
     """B站 列表 → 选集面板的内容；列表本身留在 _cols 里（切换来源时用）"""
-    key = _remember(col=col)
+    key = results.remember(col=col)
     from app import collection
     return {'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': -1,
             'platform': col.get('platform') or '', 'uploader': col.get('uploader') or '',
@@ -490,8 +445,7 @@ def _list_sheet(col):
 
 def collection_switch(key, source):
     """选集面板里换了来源（投稿 / 某个收藏夹 / 合集…）：返回 {entries, source} 或 {error}"""
-    with _lock:
-        col = _cols.get(key)
+    col = results.collection(key)
     if not col:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
     from app import bili_lists
@@ -502,7 +456,7 @@ def collection_switch(key, source):
     return json.dumps({'entries': entries, 'source': source}, ensure_ascii=False)
 
 
-@_publishing
+@results.publishing
 def bili_favorites():
     """「我的 B站 收藏夹」：自己的全部收藏夹（含私密）、收藏的合集、稍后再看。返回 {playlist} 或 {error}"""
     from app import bili_lists
@@ -561,7 +515,7 @@ def _video_result(info, url, s, logger, probe=True):
     if probe:
         from app import collection
         col = collection.probe(info, url, lambda u: core.Parser._flat(u, s))
-    key = _remember((info, options), col)
+    key = results.remember((info, options), col)
     human, autos = core.pick_subtitles(info, 'zh_orig')
     subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
     hist = []
@@ -646,8 +600,7 @@ def _first_video(found, title, opts):
 
 def collection_entries(key):
     """选集窗口用：返回 {kind, title, current, entries:[{url,title,duration}]}（频道视频这类会在这时才去获取）。"""
-    with _lock:
-        col = _cols.get(key)
+    col = results.collection(key)
     if not col:
         return json.dumps({'error': '没有找到这个合集'}, ensure_ascii=False)
     if col.get('entries') is None:
@@ -664,19 +617,6 @@ def collection_entries(key):
 _halfway = {}
 
 
-def _choice(opt):
-    """只认音视频流和存法，不依赖清晰度列表的顺序、显示文字、临时网址或预估大小。"""
-    return json.dumps([opt.kind, opt.format, [fid for fid, _ in opt.streams], opt.convert, opt.limit])
-
-
-def _selection(key, choice):
-    with _lock:
-        info, options = _infos.get(key, (None, ()))
-    # 整数只供旧的 Python 调用方使用，限本次解析的列表。
-    index = choice if isinstance(choice, int) else next((i for i, o in enumerate(options) if _choice(o) == choice), -1)
-    return (info, options, index) if 0 <= index < len(options) else (None, (), -1)
-
-
 def download(key, index, out_dir, callback, want_subs=True, pick=''):
     """下载这次解析中选定的各条流到 out_dir（需要时再下字幕）。
     pick：图文帖只下这几张（「1,3,7」，第几张从 1 起；空 = 全部）
@@ -690,7 +630,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     """
     core = _core
     callback = _SafeCallback(callback)
-    info, options, index = _selection(key, index)
+    info, options, index = results.selection(key, index)
     if not info:
         return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
@@ -743,8 +683,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     why = x
                 else:
                     idle, reparsed = 1, reparsed + 1
-                    with _lock:
-                        info = _infos.get(key, (info,))[0]      # 这个清晰度没有了的话，换别的清晰度也要用新地址
+                    info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
                     if new is not None:
                         continue            # 同一个格式用新地址再下：已经下了的部分留着，接着下
             if frag.can_skip():
@@ -893,8 +832,7 @@ def _refresh_info(key, opt, callback, strict=False):
     strict：没解析成时抛出原因（断网，还是网站不给），点了取消抛 _Cancelled"""
     core = _core
     from app import fastdl
-    with _lock:
-        old, options = _infos.get(key, (None, None))
+    old, options = results.video(key)
     url = old and (old.get('webpage_url') or old.get('original_url'))
     if not url:
         return None
@@ -918,10 +856,8 @@ def _refresh_info(key, opt, callback, strict=False):
     have = {f.get('format_id') for f in new['formats']}
     # 新的里没有的格式留着旧的：界面上的选项还能点，再过期时再解析一次，说不定又有了
     new['formats'] += [f for f in old.get('formats') or [] if f.get('format_id') not in have]
-    with _lock:
-        if key not in _infos:
-            return None
-        _infos[key] = (new, options)
+    if not results.refresh(key, new, options):
+        return None
     return new if all(fid in have for fid, _ in opt.streams) else None
 
 
@@ -1304,7 +1240,7 @@ def clip_prepare(key, index, start, end, out_dir, callback):
     from app import clip, fastdl
     callback = _SafeCallback(callback)
     start, end = float(start), float(end)
-    info, options, index = _selection(key, index)
+    info, options, index = results.selection(key, index)
     if not info:
         return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
@@ -1373,8 +1309,7 @@ def _clip_reader(key, opt, info, f, callback):
     def renew():
         """读到一半地址过期（暂停了很久）：重新解析。画面和声音分开时两条流一起过期，后来的直接用先解析好的"""
         with _clip_renew_lock:
-            with _lock:
-                now = _infos[key][0]
+            now = results.video(key)[0]
             if now is info:
                 now = _refresh_info(key, opt, callback)
             return urls(next((x for x in (now or {}).get('formats') or [] if x.get('format_id') == f['format_id']), None))
@@ -1436,8 +1371,7 @@ def clip_close(n):
 
 def cover(key, out_dir):
     """下载封面原图到 out_dir。返回 {path, ext} 或 {error}（格式转换交给安卓端）。"""
-    with _lock:
-        info, _ = _infos.get(key, (None, None))
+    info, _ = results.video(key)
     if not info:
         return json.dumps({'error': '请重新解析这个视频'}, ensure_ascii=False)
     url = _cover_url(info)
@@ -1468,7 +1402,7 @@ def danmaku_prepare(key, index, out_dir, start=0.0, end=0.0, area=75):
 
     返回 {xml, layout, count}：xml 原始弹幕文件（存档用），layout 排好位置的 JSON 文件；或 {error}
     """
-    info, options, index = _selection(key, index)
+    info, options, index = results.selection(key, index)
     if not info:
         return json.dumps({'error': '请重新解析这个视频'}, ensure_ascii=False)
     if not _core.has_danmaku(info):
@@ -1530,7 +1464,7 @@ def _download_subs(info, opt, out_dir, callback, size=0):
 # ---------------------------------------------------------------- 下载历史
 
 def history_add(key, index, uri, size, suffix=''):
-    info, options, index = _selection(key, index)
+    info, options, index = results.selection(key, index)
     if not info:
         return
     v_title = info.get('title') or info.get('id')
