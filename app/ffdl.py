@@ -101,6 +101,11 @@ class _Job:
 
 def install():
     """给 yt-dlp 的 ffmpeg 下载器打补丁（整个程序只打一次）"""
+    from . import extractors
+    extractors.install_once('ffmpeg', _install)
+
+
+def _install():
     from yt_dlp.downloader import external
     from yt_dlp.utils import DownloadCancelled, DownloadError
     FFmpegFD = external.FFmpegFD

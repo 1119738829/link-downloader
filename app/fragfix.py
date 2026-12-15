@@ -247,17 +247,25 @@ def strip_id3(path):
     return count
 
 
-def install():
+def install(target):
     """给 yt-dlp 的分片下载器打补丁（整个程序只打一次；更新过的 yt-dlp 内核也一样）"""
-    from yt_dlp.downloader.fragment import FragmentFD, HttpQuietDownloader
-    from yt_dlp.downloader.hls import HlsFD
+    from yt_dlp.downloader import fragment
+    from yt_dlp.downloader.fragment import FragmentFD
     from yt_dlp.networking import Request
     from yt_dlp.networking.exceptions import HTTPError
     from yt_dlp.utils import DownloadError
-    if getattr(FragmentFD, '_vd_fragfix', False):
-        return
-    one, whole = FragmentFD._download_fragment, FragmentFD.download_and_append_fragments
-    report_retry, write_ytdl = HttpQuietDownloader.report_retry, FragmentFD._write_ytdl_file
+    # 每次仅安装一个入口，不能因为另一个被新版内核改名而一起失效。
+    if target == 'part':
+        one = FragmentFD._download_fragment
+    elif target == 'append':
+        whole = FragmentFD.download_and_append_fragments
+    elif target == 'retry':
+        report_retry = fragment.HttpQuietDownloader.report_retry
+    elif target == 'marker':
+        write_ytdl = FragmentFD._write_ytdl_file
+    elif target == 'manifest':
+        from yt_dlp.downloader.hls import HlsFD
+        readable = HlsFD.can_download
 
     def state_of(fd, info_dict):
         s = (getattr(fd, 'params', None) or {}).get('vd_frag')
@@ -386,7 +394,6 @@ def install():
                 pass
             raise
 
-    readable = HlsFD.can_download
 
     def can_download(manifest, *args, **kw):
         """拿到的不是 m3u8，是公共 Wi-Fi 的登录网页、地址过期后给的网页：yt-dlp 把网页的每一行当成一片；
@@ -399,9 +406,13 @@ def install():
         n = ctx.get('vd_merged')            # ctx['fragment_index'] 会被别的线程的进度回调改成「下完了几片」
         return write_ytdl(self, ctx if n is None else dict(ctx, fragment_index=n))
 
-    HlsFD.can_download = staticmethod(can_download)
-    FragmentFD._write_ytdl_file = _write_ytdl_file
-    HttpQuietDownloader.report_retry = _report_retry
-    FragmentFD._download_fragment = _download_fragment
-    FragmentFD.download_and_append_fragments = download_and_append_fragments
-    FragmentFD._vd_fragfix = True
+    if target == 'manifest':
+        HlsFD.can_download = staticmethod(can_download)
+    elif target == 'marker':
+        FragmentFD._write_ytdl_file = _write_ytdl_file
+    elif target == 'retry':
+        fragment.HttpQuietDownloader.report_retry = _report_retry
+    elif target == 'part':
+        FragmentFD._download_fragment = _download_fragment
+    elif target == 'append':
+        FragmentFD.download_and_append_fragments = download_and_append_fragments

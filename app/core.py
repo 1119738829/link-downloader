@@ -4,6 +4,7 @@ import collections
 import copy
 import glob
 import html
+import logging
 import os
 import re
 import shutil
@@ -644,7 +645,12 @@ def new_ydl(opts, cookies=()):
     from_browser = opts.pop(_BROWSER_KEY, None)
     no_login = opts.pop(_NO_LOGIN_KEY, ())
     ydl = y.YoutubeDL(opts, auto_init=False)
-    _patch_urlopen(ydl)
+    try:
+        if hasattr(y.extractors, 'check_patch'):
+            y.extractors.check_patch('urlopen')
+        _patch_urlopen(ydl)
+    except Exception as exc:
+        logging.getLogger(__name__).warning('内核补丁 urlopen 未启用：%s', exc)
     y.extractors.register(ydl)
     extra = (browser_mode_cookies(*from_browser) if from_browser else []) + folder_cookies() + list(cookies)
     if extra:
@@ -669,6 +675,8 @@ def _patch_urlopen(ydl):
     from yt_dlp.networking import Request
     from yt_dlp.networking.exceptions import RequestError
     send = ydl.urlopen
+    if not callable(send):
+        raise TypeError('urlopen 不可用')
     asked = collections.Counter()
     downloading = ydl.params.get('vd_frag') is not None
 

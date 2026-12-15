@@ -2,7 +2,10 @@
 
 作为普通的 yt-dlp InfoExtractor 实现，下载、进度、重试等流程与其它站点完全一致。
 """
+import importlib
+import inspect
 import itertools
+import logging
 import json
 import re
 import struct
@@ -814,30 +817,29 @@ def _tiktok_images(aweme):
     return out
 
 
-def _patch_tiktok():
+def _patch_tiktok(name):
     """TikTok 图集：yt-dlp 只给背景音乐（mp3），这里把图片也取出来做成图文结果（背景音乐还在「仅音频」里）。"""
     from yt_dlp.extractor import tiktok
     base = tiktok.TikTokBaseIE
-    for name in ('_parse_aweme_video_web', '_parse_aweme_video_app'):
-        orig = getattr(base, name, None)
-        if orig is None or getattr(orig, '_vd_patched', False):
-            continue
+    orig = getattr(base, name, None)
+    if orig is None or getattr(orig, '_vd_patched', False):
+        return
 
-        def make(orig):
-            def wrapper(self, aweme_detail, *args, **kwargs):
-                info = orig(self, aweme_detail, *args, **kwargs)
-                flat = kwargs.get('extract_flat') or (len(args) >= 3 and args[2])
-                images = [] if flat else _tiktok_images(aweme_detail)
-                if not images:
-                    return info
-                music = [f for f in info.get('formats') or [] if f.get('vcodec') == 'none']
-                fields = {k: v for k, v in info.items() if k not in ('formats', 'thumbnails', 'duration')}
-                fields['title'] = ' '.join((aweme_detail.get('desc') or '').split())[:100] or \
-                    f'{fields.get("channel") or fields.get("uploader") or "TikTok"} 的图片'
-                return gallery_info(fields, images, music)
-            wrapper._vd_patched = True
-            return wrapper
-        setattr(base, name, make(orig))
+    def make(orig):
+        def wrapper(self, aweme_detail, *args, **kwargs):
+            info = orig(self, aweme_detail, *args, **kwargs)
+            flat = kwargs.get('extract_flat') or (len(args) >= 3 and args[2])
+            images = [] if flat else _tiktok_images(aweme_detail)
+            if not images:
+                return info
+            music = [f for f in info.get('formats') or [] if f.get('vcodec') == 'none']
+            fields = {k: v for k, v in info.items() if k not in ('formats', 'thumbnails', 'duration')}
+            fields['title'] = ' '.join((aweme_detail.get('desc') or '').split())[:100] or \
+                f'{fields.get("channel") or fields.get("uploader") or "TikTok"} 的图片'
+            return gallery_info(fields, images, music)
+        wrapper._vd_patched = True
+        return wrapper
+    setattr(base, name, make(orig))
 
 
 def _tiktok_photo_ie():
@@ -1055,17 +1057,76 @@ class WeixinChannelsIE(InfoExtractor):
 CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, WeixinChannelsIE)
 
 
+# 本程序会替换的内核接口。每组一起安装一次；FFmpeg 和 X 各有两个互相依赖的入口。
+# 值是模块、类、函数名和参数（? 可选，: 只能按名字传）。升级时先核对，不能盲目套用旧签名。
+PATCHES = {
+    'bilibili': [('extractor.bilibili', 'BilibiliBaseIE', 'extract_formats', 'self play_info')],
+    'twitter': [('extractor.twitter', 'TwitterIE', '_extract_status', 'self twid'),
+                ('extractor.twitter', 'TwitterIE', '_real_extract', 'self url')],
+    'instagram': [('extractor.instagram', 'InstagramBaseIE', '_extract_product', 'self product_info video_id? get_comments?')],
+    'tiktok_web': [('extractor.tiktok', 'TikTokBaseIE', '_parse_aweme_video_web', 'self aweme_detail webpage_url video_id extract_flat?')],
+    'tiktok_app': [('extractor.tiktok', 'TikTokBaseIE', '_parse_aweme_video_app', 'self aweme_detail')],
+    'direct': [('YoutubeDL', '', 'get_suitable_downloader', 'info_dict params? default? protocol? to_stdout?')],
+    'manifest': [('downloader.hls', 'HlsFD', 'can_download', 'manifest info_dict allow_unplayable_formats?')],
+    'marker': [('downloader.fragment', 'FragmentFD', '_write_ytdl_file', 'self ctx')],
+    'retry': [('downloader.fragment', 'HttpQuietDownloader', 'report_retry', 'self err count retries frag_index? fatal?')],
+    'part': [('downloader.fragment', 'FragmentFD', '_download_fragment', 'self ctx frag_url info_dict headers? request_data?')],
+    'append': [('downloader.fragment', 'FragmentFD', 'download_and_append_fragments',
+                'self ctx fragments info_dict :is_fatal? :pack_func? :finish_func? :tpe? :interrupt_trigger?')],
+    'ffmpeg': [('downloader.external', 'FFmpegFD', '_call_downloader', 'self tmpfilename info_dict'),
+               ('downloader.external', '', 'Popen', 'args *remaining :env? :text? :shell? **kwargs')],
+    'urlopen': [('YoutubeDL', 'YoutubeDL', 'urlopen', 'self req')],
+}
+_patch_lock = threading.RLock()
+_attempted = set()
+_log = logging.getLogger(__name__)
+
+
+def check_patch(key):
+    for module, cls, name, params in PATCHES[key]:
+        owner = importlib.import_module('yt_dlp.' + module)
+        owner = getattr(owner, cls) if cls else owner
+        if key == 'ffmpeg' and name not in vars(owner):
+            raise AttributeError(name)
+        target = getattr(owner, name)
+        signature = inspect.signature(target)
+        kinds = {inspect.Parameter.KEYWORD_ONLY: ':', inspect.Parameter.VAR_POSITIONAL: '*',
+                 inspect.Parameter.VAR_KEYWORD: '**', inspect.Parameter.POSITIONAL_OR_KEYWORD: ''}
+        actual = [kinds[p.kind] + p.name + ('?' if p.default is not p.empty else '')
+                  for p in signature.parameters.values()]
+        if not callable(target) or actual != params.split():
+            raise TypeError(f'{module}.{name} 参数已变')
+
+
+def install_once(key, apply):
+    with _patch_lock:
+        if key in _attempted:
+            return
+        _attempted.add(key)
+        try:
+            check_patch(key)
+            apply()
+        except Exception as exc:
+            _log.warning('内核补丁 %s 未启用：%s', key, exc)
+
+
 def register(ydl):
-    """把自定义提取器放到 yt-dlp 内置提取器之前（需以 auto_init=False 创建 YoutubeDL）。"""
-    _patch_bilibili()
-    _patch_twitter()
-    _patch_instagram()
-    _patch_tiktok()
+    """全局补丁只做一次。每个解析器都要单独登记自定义站点。"""
     from . import fastfd, fragfix
-    fastfd.install()        # 直链格式多连接下载（只在下载任务传了 vd_connections 时生效）
-    fragfix.install()       # 分片下载（HLS / DASH）：修 yt-dlp 一片下不下来就整个失败的毛病（只在传了 vd_frag 时生效）
-    for ie in (*CUSTOM_EXTRACTORS, _tiktok_photo_ie()):
-        ydl.add_info_extractor(ie())
+    install_once('bilibili', _patch_bilibili)
+    install_once('twitter', _patch_twitter)
+    install_once('instagram', _patch_instagram)
+    for key in ('tiktok_web', 'tiktok_app'):
+        install_once(key, lambda k=key: _patch_tiktok(PATCHES[k][0][2]))
+    install_once('direct', fastfd.install)
+    for key in ('manifest', 'marker', 'retry', 'part', 'append'):
+        install_once(key, lambda k=key: fragfix.install(k))
+    for ie in (*CUSTOM_EXTRACTORS, _tiktok_photo_ie):
+        try:
+            cls = ie() if ie is _tiktok_photo_ie else ie
+            ydl.add_info_extractor(cls())
+        except Exception as exc:
+            _log.warning('自定义提取器 %s 未启用：%s', ie.__name__, exc)
     ydl.add_default_info_extractors()
 
 
