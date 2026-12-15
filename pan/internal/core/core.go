@@ -104,8 +104,9 @@ type Core struct {
 	sessions map[string]*openShare
 	seen     *seenLinks // 剪贴板里已经提醒过的链接
 
-	stop     chan struct{}
-	stopOnce sync.Once
+	stop      chan struct{}
+	stopOnce  sync.Once
+	closeDone chan struct{}
 }
 
 type openShare struct {
@@ -205,19 +206,34 @@ const leaveWait = 4 * time.Second
 
 // Close 停止下载并保存状态。
 func (c *Core) Close() {
-	saved := c.pikpak.Leave(leaveWait) // 要在取消之前：之后就不会再开始换令牌了
 	c.stopOnce.Do(func() {
-		close(c.stop)
-		c.mu.Lock()
-		c.cancel()
-		c.mu.Unlock()
+		c.closeDone = make(chan struct{})
+		go c.shutdown()
 	})
+	select {
+	case <-c.closeDone:
+	case <-time.After(6 * time.Second):
+		log.Print("引擎退出已等了 6 秒，停止等待")
+	}
+}
+
+func (c *Core) shutdown() {
+	defer close(c.closeDone)
+	saved := c.pikpak.Leave(leaveWait) // 要在取消之前，之后就不会再开始换令牌了
+	close(c.stop)
+	c.mu.Lock()
+	c.cancel()
+	c.mu.Unlock()
 	c.captchas.close()
-	c.Queue.Close()
-	c.Telegram.Close()
-	c.torrents.Close()
-	saved()
-	c.asks.Wait()
+	var wg sync.WaitGroup
+	for _, finish := range []func(){c.Queue.Close, c.Telegram.Close, c.torrents.Close, saved, c.asks.Wait} {
+		wg.Add(1)
+		go func(fn func()) {
+			defer wg.Done()
+			fn()
+		}(finish)
+	}
+	wg.Wait()
 }
 
 // begin：要在后台问网盘了。软件正在退出时返回 false（不要问了）；返回 true 时问完要 c.asks.Done()。

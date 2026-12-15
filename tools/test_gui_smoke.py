@@ -1392,6 +1392,77 @@ runpy.run_path('main.py', run_name='__main__')
 
 @needs('PySide6')
 class StartTest(unittest.TestCase):
+    def _probe(self, body):
+        # 在独立进程走真正的 run 和退出流程，超时也只影响测试进程。
+        with tempfile.TemporaryDirectory(prefix='vd-test-') as box, mock.patch.object(subprocess.Popen, '__init__', kit.POPEN):
+            data = os.path.join(box, 'VideoDownloader')
+            os.mkdir(data)
+            with open(os.path.join(data, 'config.json'), 'w', encoding='utf-8') as f:
+                json.dump(kit.QUIET, f)
+            env = {**os.environ, 'APPDATA': box, 'QT_QPA_PLATFORM': 'offscreen', 'PYTHONIOENCODING': 'utf-8'}
+            code = START.replace('QTimer.singleShot(1500, win._quit)', body)
+            if 'request.commitDataRequest' in body:
+                # 系统传给 Qt 的 QSessionManager 引用不能伪造或传 None。仅把注销信号换成可控的。
+                code = code.replace("sys.argv = ['main.py']", '''
+from app import gui
+from PySide6.QtCore import QObject, Signal
+class Session(QObject):
+    commitDataRequest = Signal(object)
+    def __getattr__(self, name):
+        return getattr(self.application, name)
+request = Session()
+setup = gui.setup_app
+def wrap(argv):
+    request.application = setup(argv)
+    return request
+gui.setup_app = wrap
+sys.argv = ['main.py']
+''')
+            r = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env, capture_output=True, timeout=35)
+            end = time.monotonic()
+            said = (r.stdout + r.stderr).decode('utf-8', 'replace')
+            self.assertEqual(r.returncode, 0, said)
+            with open(os.path.join(data, 'logs', 'app.log'), encoding='utf-8') as f:
+                return said, f.read(), os.listdir(os.path.join(data, 'logs')), end
+
+    def test_close_pools(self):
+        said, *_ = self._probe('''
+    from app.library_ui import LibraryCovers
+    win.library_covers = LibraryCovers(win.thumbs, win)
+    pools = [win.parser.pool, win.parser.slow, win.thumbs.pool, win.gallery_images.pool, win.library_covers.pool, win._io]
+    def close():
+        win.pan.stop = lambda: print('visible', win.isVisible(), flush=True)
+        win._quit()
+        print('closed', sum(p._shutdown for p in pools), flush=True)
+    QTimer.singleShot(400, close)
+''')
+        self.assertIn('visible False', said)
+        self.assertIn('closed 6', said)
+
+    def test_commit_session(self):
+        said, *_ = self._probe('''
+    def commit():
+        win.pan.stop = lambda: print('saved for session', flush=True)
+        request.commitDataRequest.emit(None)
+        print('session finished', flush=True)
+        QTimer.singleShot(200, QApplication.quit)
+    QTimer.singleShot(350, commit)
+''')
+        self.assertIn('saved for session', said)
+        self.assertLess(said.index('saved for session'), said.index('session finished'))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 进程退出')
+    def test_bounded_exit(self):
+        said, _, _, end = self._probe('''
+    import time
+    win.parser.pool.submit(time.sleep, 14)
+    def end():
+        print('quit-time', time.monotonic(), flush=True)
+        win._quit()
+    QTimer.singleShot(350, end)
+''')
+        self.assertLess(end - float(said.split('quit-time ')[1].splitlines()[0]), 10, said)
+
     def test_start_and_quit(self):
         """真的从 main.py 启动（上面的窗口是 guikit 自己搭的，不走 main.py 和 gui.run()，那几行改坏了看不出来）：
         不用屏幕、不连网、不开网盘引擎，数据放在另一个临时文件夹，窗口出来 1.5 秒后退出"""

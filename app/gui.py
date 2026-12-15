@@ -4300,6 +4300,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                                   (f'下载中 {n_run} 个' if n_run else ''))
 
     def closeEvent(self, event):
+        if getattr(self, '_shutting_down', False):
+            event.accept()
+            return
         self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
         if not self._really_quit and self.settings.close_to_tray and self.tray:
             # 缩小到托盘：下载继续
@@ -4318,36 +4321,70 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         active = [t for t in self.manager.tasks if t.status in (core.RUNNING, core.MERGING, core.QUEUED)]
         pc = self._pan_counts()
         n_pan = pc['running'] + pc['queued']
-        if (active or n_pan) and self._force_quit:
-            self.manager.pause_for_exit()
-        elif active or n_pan:
+        if (active or n_pan) and not self._force_quit:
             what = '重启' if self._restart_pending else '退出'
             if not ui.confirm(self, f'还有 {len(active) + n_pan} 个任务没下完，确定{what}吗？',
                               '已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。' + self._live_note(active),
                               ok=what, danger=True):
                 event.ignore()
                 return
-            self.manager.pause_for_exit()
+        event.accept()
+        self._shutdown()
+
+    def _shutdown(self):
+        """已经确认退出或系统正在注销。只执行一次，收尾共用一个截止时间。"""
+        if getattr(self, '_shutting_down', False):
+            return
+        self._shutting_down = True
+        deadline = time.monotonic() + 8
+        if getattr(self, '_guard_exit', False):
+            _arm_exit_timeout()
         self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
-        self._save_settings()
-        self._save_tasks()
-        if self.cloud:
-            self.cloud.flush()
-        self.pan.stop()
-        for name in ('app.browser', 'app.webpage'):     # 用过内置浏览器：关掉还开着的（它开着调试端口，不能留下）
-            if name in sys.modules:
-                try:
-                    sys.modules[name].shutdown()
-                except Exception as e:  # noqa: BLE001
-                    log.warning('关闭内置浏览器失败: %s', e)
-        self.hotkey.unregister()
+        self.hide()
         if self.tray:
             self.tray.hide()
-        event.accept()
+        self.hotkey.unregister()
+        self.manager.pause_for_exit()
+        for pool in (self.parser.pool, self.parser.slow, self._io, self.thumbs.pool,
+                     self.gallery_images.pool, self.library_covers.pool if self.library_covers else None):
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+
+        def finish(fn):
+            try:
+                fn()
+            except Exception:
+                log.exception('退出时收尾失败：%s', fn)
+
+        # 让引擎尽早开始写任务。下面的后台操作都不读写界面控件。
+        jobs = [self.pan.stop]
+        if self.cloud:
+            jobs.append(self.cloud.flush)
+        for name in ('app.browser', 'app.webpage'):
+            if name in sys.modules:
+                jobs.append(sys.modules[name].shutdown)
+        threads = [threading.Thread(target=finish, args=(fn,), daemon=True, name='shutdown') for fn in jobs]
+        for thread in threads:
+            thread.start()
+        finish(self._save_tasks)
+        finish(self._save_settings)
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
         if self._restart_pending:
             self._restart_pending = False
             self._spawn_self()
         QApplication.instance().quit()
+
+
+def _arm_exit_timeout():
+    # Python 退出时还会等线程池中正在执行的任务。Windows 到时只结束本进程，
+    # 不走已停止其他线程后仍会触发 Qt 清理的 CRT 退出路径。
+    if sys.platform == 'win32':
+        import ctypes
+        terminate = ctypes.windll.kernel32.TerminateProcess
+        timer = threading.Timer(9, terminate, args=(ctypes.c_void_p(-1), 0))
+        timer.daemon = True
+        timer.start()
 
 
 def _setup_logging():
@@ -4421,6 +4458,9 @@ def run(instance=None):
     proc_job.install()                      # 之后启动的 ffmpeg、网盘引擎等子进程跟着软件一起退出
     proc_job.free_children()                # 打开的播放器等不用我们的 DLL
     win = MainWindow(instance)
+    win._guard_exit = True
+    app.commitDataRequest.connect(lambda _session: win._shutdown())
+    app.aboutToQuit.connect(win._shutdown)
     win.show()
     if instance is not None:
         activation_timer = QTimer(win)

@@ -179,22 +179,24 @@ class Engine(QObject):
         self._restarts = 0
         self.start(download_dir)
 
-    def stop(self, timeout=8):
-        """退出软件时调用：让引擎保存进度后退出。"""
+    def stop(self, timeout=7.5):
+        """引擎约 6 秒收尾。发命令、等进程和回收都共用同一个时限。"""
         self._stopping = True
+        self.alive = False
         p = self.proc
         if p is None or p.poll() is not None:
             return
+        end = time.monotonic() + timeout
         try:
-            self.call_sync('shutdown', timeout=timeout)
-        except Exception:  # noqa: BLE001
-            pass
+            self.call_sync('shutdown', timeout=max(0, timeout - 0.5))
+        except RuntimeError as exc:
+            log.info('等待网盘解析组件停止：%s', exc)
         try:
-            p.stdin.close()
-            p.wait(timeout=3)
-        except Exception:  # noqa: BLE001
+            p.wait(timeout=max(0, end - time.monotonic() - 0.25))
+        except subprocess.TimeoutExpired:
+            log.warning('网盘解析组件未及时退出')
             p.kill()
-        self.alive = False
+            p.wait(timeout=max(0, end - time.monotonic()))
 
     def _clear_progress(self):
         self.alive = self.tasks_loaded = False

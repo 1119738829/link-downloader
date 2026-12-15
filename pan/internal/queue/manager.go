@@ -70,6 +70,8 @@ type Manager struct {
 	cleanupRunning bool      // 正在重试的清理记录仍留在 cleanups，防止崩溃丢失
 	started        bool
 	closed         bool
+	closeOnce      sync.Once
+	closeDone      chan struct{}
 	saveClosed     bool
 	bg             sync.WaitGroup  // 后台善后协程
 	bgCtx          context.Context // 善后时问网盘用：退出时最多再等 closeGrace 就取消
@@ -197,13 +199,29 @@ var closeGrace = 3 * time.Second
 
 // Close 停止所有下载（下次启动会自动继续），并把状态保存到磁盘。
 func (m *Manager) Close() {
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return
+	m.closeOnce.Do(func() {
+		m.closeDone = make(chan struct{})
+		go m.shutdown()
+	})
+	select {
+	case <-m.closeDone:
+	case <-time.After(5500 * time.Millisecond):
+		log.Print("退出时保存或停止下载超时")
 	}
+}
+
+func (m *Manager) shutdown() {
+	defer close(m.closeDone)
+	deadline := time.Now().Add(5 * time.Second)
+	m.mu.Lock()
 	m.closed = true
 	started := m.started
+	// 先写一份可恢复的快照，不能指望每个下载、网盘清理都来得及正常收尾。
+	m.dirty = true
+	m.generation++
+	m.mu.Unlock()
+	_ = m.flush()
+	m.mu.Lock()
 	for _, j := range m.jobs {
 		j.cancel(errShutdown)
 	}
@@ -214,8 +232,17 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 
 	giveUp := time.AfterFunc(closeGrace, m.bgCancel)
-	m.wg.Wait()
-	m.bg.Wait()
+	drained := make(chan struct{})
+	go func() {
+		m.wg.Wait() // 下载结束后才不会再追加清理工作
+		m.bg.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(time.Until(deadline)):
+		log.Print("仍有下载或清理未结束，保留进度供下次启动恢复")
+	}
 	giveUp.Stop()
 	m.bgCancel()
 	if started {
@@ -231,7 +258,7 @@ func (m *Manager) Close() {
 		<-m.saverDone
 	}
 	if data != nil {
-		m.saveMu.Lock() // 所有任务、后台清理和 saver 均已结束，再写最终快照。
+		m.saveMu.Lock() // 停止接收写入以后，串行写最后一份快照。
 		if err := fsutil.WriteFileAtomic(m.tasksPath(), data); err != nil {
 			log.Printf("保存任务列表失败：%v", err)
 		}
