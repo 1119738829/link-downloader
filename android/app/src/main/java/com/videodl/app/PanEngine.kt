@@ -72,7 +72,7 @@ object PanEngine {
     var tasksLoaded = false
         private set
 
-    var onTasks: (() -> Unit)? = null
+    var onTasks: ((List<String>) -> Unit)? = null
     var onCaptcha: (() -> Unit)? = null
     var onAddProgress: ((JSONObject) -> Unit)? = null
     /** 读取大文件夹的进度：第一次带着第一页（先显示出来），之后只有读到的条数 */
@@ -89,9 +89,33 @@ object PanEngine {
 
     private val main = Handler(Looper.getMainLooper())
     private val ids = AtomicLong(1)
-    private class Pending(val pipe: EnginePipe, val callback: (Any?, String) -> Unit, val expiry: Runnable)
+    private class Pending(val pipe: EnginePipe?, val reply: EngineReply, val expiry: Runnable)
     private val callbacks = ConcurrentHashMap<Long, Pending>()
-    var onFailure: ((String) -> Unit)? = null
+    var onMessage: ((String) -> Unit)? = null
+    private var screen: Any? = null
+
+    fun attach(token: Any) {
+        screen?.let { detach(it) }
+        screen = token
+    }
+
+    fun detach(token: Any) {
+        if (token !== screen) return
+        screen = null
+        onMessage = null
+        onTasks = null
+        onCaptcha = null
+        onAddProgress = null
+        onListProgress = null
+        onTgScanProgress = null
+        onReady = null
+        callbacks.values.forEach { it.reply.detach() }
+    }
+
+    private fun tasksChanged() {
+        (appCtx as? LinkApplication)?.transfers?.onTasks()
+    }
+
     private var listFailed = false
     private var proc: Process? = null
     @Volatile private var writer: EnginePipe? = null
@@ -148,31 +172,34 @@ object PanEngine {
         tasksLoaded = false
         tasks.clear()
         totalSpeed = 0
-        if (proc == null) onFailure?.invoke(msg)
+        if (proc == null) onMessage?.invoke(msg)
         Log.w(TAG, msg)
     }
 
     // ---------------------------------------------------------------- 请求
     /** 发请求时锁定所属进程，退出、超时、正常返回只能有一处取走回调。 */
-    fun call(method: String, params: JSONObject? = null, cb: ((Any?, String) -> Unit)? = null): Long {
+    fun call(method: String, params: JSONObject? = null, save: ((Any?, String) -> Unit)? = null,
+             cb: ((Any?, String) -> Unit)? = null): Long {
         val id = ids.getAndIncrement()
         val pipe = writer
-        if (pipe == null) {
-            if (cb != null) main.post { cb(null, error.ifEmpty { "网盘解析组件没有运行" }) }
-            return id
-        }
         val timeout = engineTimeout(method)
-        val line = JSONObject().put("id", id).put("method", method).put("params", params ?: JSONObject()).toString() + "\n"
-        if (cb != null) {
+        val waiting = cb != null || save != null
+        if (waiting) {
             val expiry = Runnable {
                 val request = take(id) ?: return@Runnable
                 if (request.pipe === writer) interrupt(id)
                 deliver(request, null, "网盘解析组件没有响应，请重试")
             }
-            callbacks[id] = Pending(pipe, cb, expiry)
+            callbacks[id] = Pending(pipe, EngineReply(save, cb), expiry)
             main.postDelayed(expiry, timeout)
         }
-        pipe.send(line, timeout, { writer === pipe && (cb == null || callbacks.containsKey(id)) }) {
+        if (pipe == null) {
+            if (waiting) main.post { take(id)?.let { deliver(it, null, error.ifEmpty { "网盘解析组件没有运行" }) } }
+            return id
+        }
+        val line = JSONObject().put("id", id).put("method", method).put("params", params ?: JSONObject()).toString() + "\n"
+        // 写管道也可能等很久。这里不能捕获 cb，否则清除登记后仍然留着旧页面。
+        pipe.send(line, timeout, { writer === pipe && (!waiting || callbacks.containsKey(id)) }) {
             main.post { take(id)?.let { deliver(it, null, "发送给网盘解析组件失败，请重试") } }
         }
         // 识别链接可以从后台发起，登记回调的同时原进程可能已退出。
@@ -183,7 +210,7 @@ object PanEngine {
     private fun take(id: Long): Pending? = callbacks.remove(id)?.also { main.removeCallbacks(it.expiry) }
 
     private fun deliver(request: Pending, result: Any?, error: String) {
-        runCatching { request.callback(result, error) }.onFailure { Log.w(TAG, "回调出错 " + it.javaClass.simpleName) }
+        runCatching { request.reply.deliver(result, error) }.onFailure { Log.w(TAG, "回调出错 " + it.javaClass.simpleName) }
     }
 
     /** 在后台线程里等结果。超时或中断时也要取掉回调。 */
@@ -191,7 +218,7 @@ object PanEngine {
         val latch = CountDownLatch(1)
         var res: Any? = null
         var err = "网盘解析组件没有响应"
-        val id = call(method, params) { r, e -> res = r; err = e; latch.countDown() }
+        val id = call(method, params, save = { r, e -> res = r; err = e; latch.countDown() })
         try {
             if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return res to err
         } finally {
@@ -250,13 +277,13 @@ object PanEngine {
     private fun requestTasks(retries: Int = 2) {
         val current = proc
         listFailed = false
-        call("listTasks") { r, e ->
+        call("listTasks", null, save = { r, e ->
             if (proc !== current || !alive || stopping) return@call
             val list = (r as? JSONArray)?.let { a -> List(a.length()) { task(a.optJSONObject(it)) } }
             if (e.isNotEmpty() || list == null || null in list) {
                 if (retries > 0) requestTasks(retries - 1) else {
                     listFailed = true
-                    onFailure?.invoke("网盘任务列表读取失败，请重新打开软件或再试一次")
+                    onMessage?.invoke("网盘任务列表读取失败，请重新打开软件或再试一次")
                 }
                 return@call
             }
@@ -264,8 +291,8 @@ object PanEngine {
             tasks.clear()
             for (item in list.filterNotNull()) tasks[item.id] = item
             tasksLoaded = true
-            onTasks?.invoke()
-        }
+            tasksChanged()
+        })
     }
 
     /** 再次粘贴、点原有的重试或登录时使用，不增加自动重启次数。 */
@@ -305,7 +332,7 @@ object PanEngine {
                     }
                 }
                 o.optJSONArray("removed")?.let { arr -> for (i in 0 until arr.length()) (arr.opt(i) as? String)?.let { tasks.remove(it) } }
-                onTasks?.invoke()
+                tasksChanged()
             }
             "progress" -> {
                 val o = data as? JSONObject ?: return
@@ -353,7 +380,7 @@ object PanEngine {
                 if (!stopping && generation == previous) appCtx?.let { start(it) }
             }, 1500)
         } else {
-            onFailure?.invoke("$error，请重新粘贴链接或点重试")
+            onMessage?.invoke("$error，请重新粘贴链接或点重试")
         }
     }
 }

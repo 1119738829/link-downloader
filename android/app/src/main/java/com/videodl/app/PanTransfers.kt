@@ -1,0 +1,121 @@
+package com.videodl.app
+
+import android.content.Context
+import android.media.MediaScannerConnection
+import androidx.compose.runtime.mutableStateListOf
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 页面划掉后，批次登记、流量保护、系统通知、媒体库和前台服务仍需跟进任务。 */
+class PanTransfers(private val app: LinkApplication) {
+    val batches = mutableStateListOf<PanBatch>()
+    private val prefs = app.getSharedPreferences("pan", Context.MODE_PRIVATE)
+    private val warned = HashMap<Long, Int>()
+    private val scanned = HashSet<String>()
+
+    init {
+        runCatching {
+            val arr = JSONArray(prefs.getString("batches", "[]"))
+            for (i in 0 until arr.length()) arr.getJSONObject(i).let {
+                if (batches.any { b -> b.id == it.getLong("id") }) it.put("id", newBatchId())      // 旧版本存下的重复编号
+                batches.add(PanBatch.from(it))
+            }
+        }
+    }
+
+    fun onTasks() {
+        checkBatches()
+        NetGuard.onPanTasks()
+        keepRunning()
+    }
+
+    fun scan(paths: List<String>) {
+        if (paths.isNotEmpty()) runCatching { MediaScannerConnection.scanFile(app, paths.toTypedArray(), null, null) }
+    }
+
+    /** 引擎返回时原页面可能已经销毁。只保留登记这批下载需要的值。 */
+    inner class Addition(private val provider: String, private val title: String, private val url: String,
+                         private val dir: String, private val owner: String) {
+        var batch: PanBatch? = null
+            private set
+
+        fun save(result: Any?, error: String) {
+            if (error.isNotEmpty()) return
+            val added = (result as? JSONObject)?.optJSONArray("added") ?: return
+            if (added.length() == 0) return
+            val tasks = List(added.length()) { PanTask.from(added.getJSONObject(it)) }
+            tasks.forEach { PanEngine.tasks.putIfAbsent(it.id, it) }
+            val b = PanBatch(newBatchId(), provider, title, url, dir, tasks.map { it.id }, System.currentTimeMillis(), "active")
+            app.cloud.flagBatch(b.id, owner)
+            batches.add(b)
+            saveBatches()
+            batch = b
+            DownloadService.start(app)
+        }
+    }
+
+    /** 引擎自己接着下的（重新打开 App 时没下完的），和重新打开时还在等 Wi-Fi 的：也要有前台服务，
+     *  没有的话切到后台、锁屏就被系统停住了。回到 App 时也调一次：App 不在前面时系统不让启动 */
+    fun keepRunning() {
+        if (!DownloadService.running && (PanEngine.activeCount > 0 || NetGuard.holding)) runCatching { DownloadService.start(app) }
+    }
+
+    /** 新的一批的编号。不能直接用当前时间：「全部下载」时好几批会在同一毫秒加进来，编号一样，「下载」页一打开就闪退
+     * （列表不允许重复的 key），而且编号存在手机里，重开 App 还是闪退（2.7.1 及以前，GitHub #28） */
+    fun newBatchId() = maxOf(System.currentTimeMillis(), (batches.maxOfOrNull { it.id } ?: 0L) + 1)
+
+    fun saveBatches() {
+        prefs.edit().putString("batches", JSONArray(batches.map { it.toJson() }).toString()).apply()
+    }
+
+    fun stats(b: PanBatch): BatchStats {
+        val ts = b.tasks()
+        var size = 0L; var dl = 0L; var speed = 0L
+        for (t in ts) {
+            if (t.size > 0) size += t.size
+            dl += if (t.status == "completed" && t.size > 0) t.size else maxOf(0L, t.downloaded)
+            if (t.status == "running") speed += t.speed
+        }
+        return BatchStats(ts.size, ts.count { it.status == "completed" }, ts.count { it.status == "failed" },
+            ts.count { it.status == "running" }, ts.count { it.status == "queued" }, ts.count { it.status == "paused" },
+            size, dl, speed, ts.count { it.verified.isNotEmpty() }, ts.firstOrNull { it.status == "running" && it.phase.isNotEmpty() }?.phase ?: "",
+            ts.sumOf { if (it.files > 0) it.files else 1 }, ts.count { it.status == "paused" && NetGuard.isHeld(it.id) },
+            failedReason(ts), b.provider in PAN_LOGIN_PROVIDERS && ts.any { it.status == "failed" && it.needLogin })
+    }
+
+    /** 失败的原因：大家都一样的只说一遍；不一样的写上是哪个文件，最多列 3 个（和电脑版 failed_reason 一样） */
+    private fun failedReason(ts: List<PanTask>): String {
+        val by = ts.filter { it.status == "failed" }.groupBy { it.error.ifEmpty { "下载失败" } }
+        if (by.size < 2) return by.keys.firstOrNull().orEmpty()
+        val lines = by.map { (e, l) -> "「${l[0].name}」" + (if (l.size > 1) "等 ${l.size} 个" else "") + "：$e" }
+        return (lines.take(3) + if (lines.size > 3) listOf("……") else emptyList()).joinToString("\n")
+    }
+
+    private fun checkBatches() {
+        if (!PanEngine.alive || !PanEngine.tasksLoaded) return
+        val fresh = PanEngine.tasks.values.filter {
+            it.provider == TG_PROVIDER && it.status == "completed" && it.filePath.isNotEmpty() && scanned.add(it.id)
+        }.map { it.filePath }
+        scan(fresh)
+        if (fresh.isNotEmpty()) PanEngine.onTasks?.invoke(fresh)
+        var changed = false
+        for (b in batches.toList()) {
+            if (b.state != "active") continue
+            val st = stats(b)
+            if (st.total == 0) { batches.remove(b); changed = true; continue }      // 任务都被删了
+            if (st.active > 0 || st.paused > 0) continue
+            if (st.done == st.total) {
+                b.state = "done"
+                changed = true
+                val what = when (b.provider) { "telegram" -> "Telegram"; "torrent" -> "BT "; else -> "网盘" }
+                PanEngine.onMessage?.invoke("✓ ${what}下载完成：${b.title}")
+                Notifier.panDone(app, b.title, st.files, b.saveDir, what)
+                app.cloud.batchFinished(b)
+            } else if (st.failed > 0 && warned[b.id] != st.failed) {
+                warned[b.id] = st.failed
+                PanEngine.onMessage?.invoke("${b.title}：" + (if (st.total > 1) "${st.failed} 个文件下载失败" else "下载失败") + "，可以在「下载」页重试")
+            }
+        }
+        if (changed) saveBatches()
+    }
+}

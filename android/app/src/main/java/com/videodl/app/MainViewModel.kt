@@ -270,7 +270,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val ids = AtomicLong(1)
-    val cloud = CloudModel(this, app)              // 谷歌云盘备份
+    private val notifyUi: (String) -> Unit = ::toast
+    val cloud = (app as LinkApplication).cloud              // 谷歌云盘备份
     private val parseSlots = Semaphore(3)
     private val slowSlots = Semaphore(2)        // 抖音单独排队：别的网站不用陪着等
 
@@ -331,14 +332,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         DownloadRepo.danmakuHevc = danmakuHevc
         DownloadRepo.danmakuPreferFps = danmakuPreferFps
         refreshBattery()
-        DownloadRepo.onMessage = { toast(it) }
+        cloud.onMessage = notifyUi
+        DownloadRepo.onMessage = notifyUi
         DownloadRepo.onDone = { task -> onDownloaded(task) }
         // 流量保护：换到移动数据时暂停下载（设置 → 后台与网站登录 →「用移动数据时」）
         NetGuard.changeMode(prefs.getString("metered_mode", "ask").let { if (it == "continue" || it == "wifi") it else "ask" })
-        NetGuard.onMessage = { toast(it) }
+        NetGuard.onMessage = notifyUi
         NetGuard.attach(app)
         AppUpdate.attach(app)
-        AppUpdate.onMessage = { toast(it) }
+        AppUpdate.onMessage = notifyUi
         AppUpdate.commenting = { commentJob?.running == true }
         appRelease = AppUpdate.release              // 上次下好、还没装的新版本
         viewModelScope.launch(Dispatchers.IO) {
@@ -596,10 +598,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         episodeSheet = null
         clearVideos()
-        DownloadRepo.onMessage = null
-        DownloadRepo.onDone = null
-        AppUpdate.onMessage = null
-        AppUpdate.commenting = { false }
+        pan.detach()
+        // 新窗口可能先一步接管，旧窗口只能移除自己登记的回调。
+        if (DownloadRepo.onMessage === notifyUi) {
+            DownloadRepo.onMessage = null
+            DownloadRepo.onDone = null
+        }
+        if (NetGuard.onMessage === notifyUi) NetGuard.onMessage = null
+        if (AppUpdate.onMessage === notifyUi) {
+            AppUpdate.onMessage = null
+            AppUpdate.commenting = { false }
+        }
+        if (cloud.onMessage === notifyUi) {
+            cloud.onMessage = null
+            cloud.showGuide = false
+        }
         super.onCleared()
     }
 
@@ -1579,14 +1592,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.optString("url"), it.optString("info"), it.optDouble("ts"), if (it.isNull("section_id")) -1 else it.optLong("section_id", -1))
     } }
 
-    fun loadHistory(search: String = historySearch) {
+    fun loadHistory(search: String = historySearch, afterParse: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             if (!awaitReady()) return@launch
             val downloads = historyMode == "downloads"
-            val list = if (downloads) runCatching { parseRecords(PyBridge.historyList(search, historySection)) }.getOrNull() else null
+            // 解析只写解析记录。即使上次看的是下载页，也只需要首页最近的 40 条。
+            val list = if (downloads && !afterParse) runCatching { parseRecords(PyBridge.historyList(search, historySection)) }.getOrNull() else null
             val pl = if (!downloads) runCatching { parseParses(PyBridge.parseList(search, if (historySection >= 0) "" else historyKind,
                 historySection)) }.getOrNull() else null
-            val recentList = runCatching { parseRecords(PyBridge.historyList("", -1)).take(40) }.getOrNull()
+            val recentList = runCatching { parseRecords(PyBridge.historyList("", -1, 40)) }.getOrNull()
             val secs = runCatching { PyBridge.sections() }.getOrNull()?.let { a ->
                 List(a.length()) { i -> a.getJSONObject(i).let {
                     Section(it.getLong("id"), it.optString("name"), it.optString("icon"), it.optInt("builtin") == 1, it.optInt("count"),
@@ -1610,7 +1624,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             if (!awaitReady()) return@launch
             val pl = runCatching { parseParses(PyBridge.parseList(q.trim(), "", -1, if (q.isBlank()) 30 else 60)) }.getOrNull()
-            val list = if (q.isBlank()) emptyList() else runCatching { parseRecords(PyBridge.historyList(q.trim(), -1)).take(60) }.getOrNull()
+            val list = if (q.isBlank()) emptyList() else runCatching { parseRecords(PyBridge.historyList(q.trim(), -1, 60)) }.getOrNull()
             withContext(Dispatchers.Main) {
                 if (searchQuery == q) {
                     pl?.let { searchParses.clear(); searchParses.addAll(it) }
@@ -1627,7 +1641,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 解析成功后刷新（记录是在解析的同时写进去的） */
-    fun afterParseRecorded() = loadHistory()
+    fun afterParseRecorded() = loadHistory(afterParse = true)
 
     /** 打开某个分区（-1 = 全部解析记录）：视频分区看下载好的视频，网盘分区看网盘分享的解析记录 */
     fun showSection(id: Long) {
@@ -1755,6 +1769,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 网盘分享、网盘下载、网盘账号（引擎在这里启动） */
     val pan = PanModel(this, app)
     val tg = TgModel(this, app)            // Telegram 频道 / 群组（和网盘共用引擎）
+    init { pan.reconnect() }
 
     /** 让界面回到首页（停在别的页面时从别的 App 分享链接过来、从设置里选好「我的 Telegram 对话」之后）。界面切过去后改回 false */
     var homeRequest by mutableStateOf(false)

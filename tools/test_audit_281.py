@@ -635,6 +635,20 @@ class OwnershipTest(Case):
         self.assertEqual(recycled, [str(a)])
         self.assertEqual((b.read_bytes(), other.read_bytes()), (b'do not send', b'other task'))
 
+    def test_phone_history_limits(self):
+        """首页和搜索先限制行数，下载页、关键字过滤和原始记录不受影响。"""
+        from app.history import History
+        history = History(str(self.d / 'recent.db'))
+        self.addCleanup(history.conn.close)
+        self.swap(bridge, _history=history)
+        for i in range(80):
+            history.add_record(str(i), 'needle' if i < 65 else 'other', '', '', '', '', f'content://fake/{i}', i)
+        full = json.loads(bridge.history_list())
+        self.assertEqual(len(full), 80)
+        self.assertEqual(json.loads(bridge.history_list('', -1, 40)), full[:40])
+        self.assertEqual(json.loads(bridge.history_list('needle', -1, 60)), [row for row in full if row['title'] == 'needle'][:60])
+        self.assertEqual(json.loads(bridge.history_list()), full)
+
     def test_phone_history_outputs(self):
         from app.history import History
         history = History(str(self.d / 'history.db'))

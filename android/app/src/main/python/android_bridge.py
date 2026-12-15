@@ -1512,10 +1512,10 @@ def history_details(row_id, media_json, where):
                                    json.loads(media_json or '{}'), where), ensure_ascii=False)
 
 
-def history_list(search='', section=-1):
+def history_list(search='', section=-1, limit=500):
     """下载好的视频。section：-1 = 全部，其它 = 某个视频分区的 id"""
     sec = None if int(section) < 0 else int(section)
-    return json.dumps(_history.recent(search, section=sec, kind='video'), ensure_ascii=False)
+    return json.dumps(_history.recent(search, limit=int(limit), section=sec, kind='video'), ensure_ascii=False)
 
 
 # ---------------------------------------------------------------- 分区（和电脑版共用 app/history.py）

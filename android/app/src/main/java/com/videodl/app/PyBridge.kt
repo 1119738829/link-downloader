@@ -115,8 +115,8 @@ object PyBridge {
     }
 
     /** section：-1 = 全部，其它 = 某个分区 */
-    fun historyList(search: String = "", section: Long = -1): JSONArray =
-        JSONArray(module.callAttr("history_list", search, section).toString())
+    fun historyList(search: String = "", section: Long = -1, limit: Int = 500): JSONArray =
+        JSONArray(module.callAttr("history_list", search, section, limit).toString())
     fun historyDelete(id: Long) { module.callAttr("history_delete", id) }
     /** 详细信息：[[名称, 内容, 种类]]。media：从文件里读出来的；where：文件在哪（给人看的） */
     fun historyDetails(id: Long, media: String, where: String): JSONArray =

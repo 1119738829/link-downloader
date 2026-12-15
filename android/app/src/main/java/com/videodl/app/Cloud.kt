@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.SupervisorJob
 import com.chaquo.python.Python
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -129,7 +129,11 @@ class CloudTrash(private val ctx: Context) {
     }
 }
 
-class CloudModel(private val vm: MainViewModel, private val app: Application) {
+class CloudModel(private val app: Application) {
+    // 上传队列归进程。页面关闭只断开提示，仍要等最后一个文件结束才能归还唤醒锁。
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var onMessage: ((String) -> Unit)? = null
+    private var started = false
     private val py by lazy {
         check(PyBridge.initialized) { AppInit.ERROR }
         Python.getInstance().getModule("cloud_bridge")
@@ -166,8 +170,11 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
     /** 现在开始的下载要不要同时上传 */
     val wantedAccount get() = if (loggedIn && uploadOnDownload) account else ""
 
+    @Synchronized
     fun start() {
-        vm.viewModelScope.launch(Dispatchers.IO) {
+        if (started) return
+        started = true
+        scope.launch {
             runCatching {
                 CloudKeepAlive.initialized = true
                 py.callAttr("setup", CloudTrash(app), CloudKeepAlive)
@@ -210,7 +217,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun importKey(uri: Uri) {
-        vm.viewModelScope.launch(Dispatchers.IO) {
+        scope.launch {
             val tmp = File(app.cacheDir, "client_secret.json")
             val err = runCatching {
                 app.contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
@@ -219,7 +226,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
             tmp.delete()
             refreshState()
             withContext(Dispatchers.Main) {
-                vm.toast(if (err.isEmpty()) "已导入密钥文件，接下来点「连接」登录谷歌账号" else err)
+                onMessage?.invoke(if (err.isEmpty()) "已导入密钥文件，接下来点「连接」登录谷歌账号" else err)
             }
         }
     }
@@ -229,33 +236,33 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
         busy = true
         CloudKeepAlive.busy = true
         DownloadService.start(app)          // 切到浏览器授权时，App 不能被系统冻结（要接收谷歌跳回来的授权码）
-        vm.viewModelScope.launch(Dispatchers.IO) {
+        scope.launch {
             val r = runCatching { JSONObject(py.callAttr("login", CloudOpener(app)).toString()) }
                 .getOrElse { JSONObject().put("error", it.message ?: "未知错误") }
             CloudKeepAlive.busy = false
             refreshState()
             withContext(Dispatchers.Main) {
                 busy = false
-                vm.toast(if (r.has("error")) "没有连接成功：${r.optString("error")}" else "已连接谷歌云盘：${r.optString("email")}")
+                onMessage?.invoke(if (r.has("error")) "没有连接成功：${r.optString("error")}" else "已连接谷歌云盘：${r.optString("email")}")
             }
         }
     }
 
     fun logout() {
-        vm.viewModelScope.launch(Dispatchers.IO) {
+        scope.launch {
             runCatching { py.callAttr("logout") }
             refreshState()
-            withContext(Dispatchers.Main) { vm.toast("已断开谷歌账号") }
+            withContext(Dispatchers.Main) { onMessage?.invoke("已断开谷歌账号") }
         }
     }
 
     // ------------------------------------------------------------ 上传
     private fun enqueue(group: String, title: String, manual: Boolean, owner: String, add: suspend () -> Int) {
         if (owner.isEmpty()) {
-            if (manual) vm.toast("请先在 设置 → 谷歌云盘 里连接谷歌账号")
+            if (manual) onMessage?.invoke("请先在 设置 → 谷歌云盘 里连接谷歌账号")
             return
         }
-        vm.viewModelScope.launch(Dispatchers.IO) {
+        scope.launch {
             ready.await()
             val n = runCatching { add() }.getOrDefault(0)
             withContext(Dispatchers.Main) {
@@ -263,8 +270,8 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                 if (n > 0) {
                     announced.remove(group)
                     NetGuard.cloudPending(CloudKeepAlive.pending + n)
-                    if (manual) vm.toast("开始上传到谷歌云盘：$title")
-                } else if (manual) vm.toast("已经在云盘里了，或者本地文件已经不在了")
+                    if (manual) onMessage?.invoke("开始上传到谷歌云盘：$title")
+                } else if (manual) onMessage?.invoke("已经在云盘里了，或者本地文件已经不在了")
                 poll()
             }
         }
@@ -359,7 +366,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
 
     fun retry(group: String) {
         val owner = account
-        vm.viewModelScope.launch(Dispatchers.IO) {
+        scope.launch {
             runCatching { py.callAttr("retry", group, owner) }
             withContext(Dispatchers.Main) { if (owner == account) poll() }
         }
@@ -368,9 +375,14 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
     /** 新的一批唤醒进度刷新。只在主线程交接，免得上一轮刚要退出时漏掉。 */
     private fun poll() {
         poller?.cancel()
-        poller = vm.viewModelScope.launch(Dispatchers.IO) {
+        poller = scope.launch {
             while (true) {
-                val o = runCatching { JSONObject(py.callAttr("summary").toString()) }.getOrNull() ?: break
+                val o = runCatching { JSONObject(py.callAttr("summary").toString()) }.getOrNull()
+                if (o == null) {
+                    if (CloudKeepAlive.pending == 0) break
+                    delay(3000L)
+                    continue
+                }
                 if (o.optString("account") != account) break
                 val gs = o.getJSONObject("groups")
                 val map = gs.keys().asSequence().associateWith { k ->
@@ -397,7 +409,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                         if (g.state != "done" && g.state != "failed" || k in announced) continue
                         announced += k
                         Notifier.cloudDone(app, g)
-                        vm.toast(if (g.state == "done") "✓ 已上传到谷歌云盘" + if (g.n > 1) "（${g.n} 个文件）" else ""
+                        onMessage?.invoke(if (g.state == "done") "✓ 已上传到谷歌云盘" + if (g.n > 1) "（${g.n} 个文件）" else ""
                                  else "上传到谷歌云盘失败：${g.error}")
                     }
                 }

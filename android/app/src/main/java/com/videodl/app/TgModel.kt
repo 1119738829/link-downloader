@@ -2,7 +2,6 @@ package com.videodl.app
 
 import android.app.Application
 import android.graphics.BitmapFactory
-import android.media.MediaScannerConnection
 import android.os.Environment
 import android.util.Base64
 import androidx.compose.runtime.getValue
@@ -151,7 +150,6 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     var picker by mutableStateOf<TgPicker?>(null)
     private var afterLogin: (() -> Unit)? = null
     private var seq = 1L
-    private val scanned = HashSet<String>()
 
     companion object {
         private const val HOST = "(?:https?://)?(?:www\\.)?(?:t|telegram)\\.(?:me|dog)/"
@@ -398,8 +396,9 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         val title = if (picked.size == 1) picked[0].title else "${s.title} · ${picked.size} 个文件"
         val owner = vm.cloud.wantedAccount
         val ids = picked.map { it.id }
+        val addedBatch = (app as LinkApplication).transfers.Addition(TG_PROVIDER, title, s.url, dir.path, owner)
         s.req = PanEngine.call("tgDownload", JSONObject().put("sessionId", s.session).put("ids", JSONArray(ids))
-            .put("saveDir", dir.path)) { r, e ->
+            .put("saveDir", dir.path), save = addedBatch::save) { r, e ->
             s.req = 0
             s.adding = false
             if (e.isNotEmpty()) {
@@ -414,28 +413,18 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                 vm.toast("没有加入任何文件" + if (errors > 0) "：${res.getJSONArray("errors").getString(0)}" else "")
                 return@call
             }
-            val taskIds = List(added.length()) { added.getJSONObject(it).optString("id") }
-            for (i in 0 until added.length()) PanTask.from(added.getJSONObject(i)).let { PanEngine.tasks.putIfAbsent(it.id, it) }
-            val b = PanBatch(vm.pan.newBatchId(), TG_PROVIDER, title, s.url, dir.path, taskIds, System.currentTimeMillis(), "active")
-            vm.cloud.flagBatch(b.id, owner)
-            vm.pan.addBatch(b)
+            val b = addedBatch.batch ?: return@call
             s.batchIds.add(b.id)
             picked.forEach { it.checked = false; it.state = "queued" }
-            DownloadService.start(app)
-            vm.toast("✓ 已开始下载 ${taskIds.size} 个文件，进度在通知栏" + if (errors > 0) "（$errors 个没加进去）" else "")
+            vm.toast("✓ 已开始下载 ${b.taskIds.size} 个文件，进度在通知栏" + if (errors > 0) "（$errors 个没加进去）" else "")
             vm.maybeAskBattery()
         }
     }
 
-    /** 任务有变化：下载完的 Telegram 文件让系统相册 / 音乐 App 能看到，卡片里改成「已下载」 */
-    fun onTasks() {
-        val done = PanEngine.tasks.values.filter { it.provider == TG_PROVIDER && it.status == "completed" && it.filePath.isNotEmpty() }
-        val fresh = done.filter { scanned.add(it.id) }.map { it.filePath }
-        if (fresh.isNotEmpty()) runCatching { MediaScannerConnection.scanFile(app, fresh.toTypedArray(), null, null) }
-        if (fresh.isNotEmpty()) shares.forEach { s ->
-            val names = fresh.map { File(it).name }.toHashSet()
-            s.byId.values.forEach { if (it.name in names) it.state = "done" }
-        }
+    /** 系统相册的扫描归进程，这里只更新还开着的卡片。 */
+    fun onTasks(fresh: List<String>) {
+        val names = fresh.map { File(it).name }.toHashSet()
+        shares.forEach { s -> s.byId.values.forEach { if (it.name in names) it.state = "done" } }
     }
 
     /** 下载页里连同文件删掉了：卡片里不再标「已下载」 */

@@ -4,6 +4,16 @@ import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
+/** 任务的登记不能随着窗口消失。界面更新单独保存，窗口离开时立即放手。 */
+internal class EngineReply(private val save: ((Any?, String) -> Unit)?, private var ui: ((Any?, String) -> Unit)?) {
+    fun detach() { ui = null }
+
+    fun deliver(result: Any?, error: String) {
+        save?.invoke(result, error)
+        ui?.invoke(result, error)
+    }
+}
+
 /** 每个进程一条写队列。管道写满时不占界面线程，进程换了也不会把旧请求发给新进程。 */
 internal class EnginePipe(private val stream: OutputStream, private val now: () -> Long) {
     private val writer = Executors.newSingleThreadExecutor { task ->

@@ -9,6 +9,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class EnginePipeTest {
+    @Test fun closeScreenWhileSavingTasks() {
+        val events = mutableListOf<String>()
+        val old = EngineReply({ r, _ -> events.add("saved $r") }, { _, _ -> events.add("old") })
+        val next = EngineReply(null) { _, _ -> events.add("next") }
+        old.detach()
+        old.deliver("task1", "")
+        next.deliver(null, "error")
+        assertEquals(listOf("saved task1", "next"), events)
+    }
+
     @Test fun timeouts() {
         assertEquals(3000L, engineTimeout("detect"))
         assertEquals(3000L, engineTimeout("tgDetect"))

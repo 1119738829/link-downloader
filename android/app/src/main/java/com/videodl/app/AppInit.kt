@@ -17,6 +17,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 class LinkApplication : Application() {
+    val cloud by lazy { CloudModel(this) }
+    val transfers by lazy { PanTransfers(this) }
+
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(filesDir)
