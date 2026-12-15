@@ -1300,7 +1300,40 @@ class StabilityTest(Case):
                 pass
         self.assertEqual((t.status, m._running, bool(t.error)), (core.FAILED, 0, True))
 
-    @known_bug('9B-06', r'^\d+ != \d+ : 没写成')
+    def test_R4_retry(self):
+        self.own_store()
+        other = self.put('tasks.json.tmp', b'mine')
+        replace = os.replace
+        errors = [OSError(28, 'full')]
+        def recover(*args):
+            if errors:
+                raise errors.pop()
+            replace(*args)
+        old_seq = task_store._next_seq()
+        with mock.patch.object(task_store.os, 'replace', recover):
+            task_store.save_async([pc_task(self.d)])
+            writer = task_store._writer
+            if writer:
+                writer.join(3)
+        task_store._write([{}], old_seq)
+        self.assertEqual(len(task_store.load()), 1)
+        task_store.save([])
+        self.assertEqual(other.read_bytes(), b'mine')
+
+    def test_R4_slow_snapshot(self):
+        self.own_store()
+        old, new = pc_task(self.d), pc_task(self.d)
+        old.downloaded, new.downloaded = 3, 7
+        snapshot = task_store._snapshot
+        def reenter(tasks):
+            items = snapshot(tasks)
+            if tasks == [old]:
+                task_store.save([new])
+            return items
+        with mock.patch.object(task_store, '_snapshot', reenter):
+            task_store.save([old])
+        self.assertEqual(task_store.load()[0].downloaded, 7)
+
     def test_R4_write_failure(self):
         """任务文件没写成（磁盘满）：不能当成写过了，不然后面的也不再写"""
         self.own_store()

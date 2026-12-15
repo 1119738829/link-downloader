@@ -6,7 +6,7 @@
 - 只留选中的那几条流、会用到的自动字幕。YouTube 一个视频的完整信息有 1 MB 左右，任务多了每次状态变化都要写一遍。
 写文件在后台线程里做，界面不等它。
 """
-import json
+import logging
 import os
 import math
 import threading
@@ -118,61 +118,83 @@ def _next_seq():
 
 def _write(items, seq):
     global _written
-    tmp = PATH + '.tmp'
     with _file_lock:
-        if seq <= _written:     # 后台线程拿着旧快照等锁时，退出保存已经写了新的：旧的作废
+        if seq <= _written:
             return
+        with _latest_lock:
+            if _latest is not None and seq < _latest[0]:
+                return
+        config.check_writable(PATH)
+        if items:
+            config.write_json(PATH, items, default=str)
+        else:
+            try:
+                os.remove(PATH)
+            except FileNotFoundError:
+                pass
         _written = seq
-        if not items:
-            for p in (PATH, tmp):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+
+
+def _pending(tasks):
+    global _latest
+    seq = _next_seq()      # 收集内容也可能阻塞，必须在这之前排好顺序
+    job = seq, _snapshot(tasks)
+    with _latest_lock:
+        if seq > _written and (_latest is None or seq > _latest[0]):
+            _latest = job
+    return job
+
+
+def _persist(job):
+    global _latest
+    seq, items = job
+    for attempt in range(3):
+        try:
+            _write(items, seq)
+        except (OSError, TypeError, ValueError) as exc:
+            logging.getLogger(__name__).warning('保存任务列表失败（%d/3）：%s', attempt + 1, exc)
+            if attempt == 2:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+        else:
+            with _latest_lock:
+                if _latest is job:
+                    _latest = None
             return
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(items, f, ensure_ascii=False, default=str)
-        os.replace(tmp, PATH)
 
 
 def _drain():
-    global _latest, _writer
+    global _writer
+    last = None
     while True:
         with _latest_lock:
-            job, _latest = _latest, None
-            if job is None:
+            job = _latest
+            if job is None or job is last:    # 连续失败的最新版保留待存，不能无限重试
                 _writer = None
                 return
         try:
-            _write(job[1], job[0])
+            _persist(job)
         except (OSError, TypeError, ValueError):
-            pass
+            last = job
 
 
 def save(tasks):
     """立即保存（退出软件时用）。返回保存了几个任务。"""
-    global _latest
     # 退出刚发出暂停时，分段下载还会换一次进度文件。等它交回最终清单，所有任务共用一个时限。
     deadline = time.monotonic() + 1
     for t in tasks:
         if t._stop == 'pause':
             t._settled.wait(max(0, deadline - time.monotonic()))
-    items = _snapshot(tasks)
-    seq = _next_seq()
-    with _latest_lock:
-        _latest = None          # 后台还没写的旧内容作废
-    _write(items, seq)
-    return len(items)
+    job = _pending(tasks)
+    _persist(job)
+    return len(job[1])
 
 
 def save_async(tasks):
     """在后台线程里保存（任务状态变化时用），界面线程只负责收集要写的内容。"""
-    global _latest, _writer
-    items = _snapshot(tasks)
-    seq = _next_seq()
+    global _writer
+    _pending(tasks)
     with _latest_lock:
-        if _latest is None or _latest[0] < seq:
-            _latest = (seq, items)
         if _writer is None:
             _writer = threading.Thread(target=_drain, daemon=True, name='tasks-save')
             _writer.start()
