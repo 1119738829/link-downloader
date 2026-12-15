@@ -188,6 +188,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
                 batches.add(PanBatch.from(it))
             }
         }
+        PanEngine.onFailure = { vm.toast(it) }
         PanEngine.onTasks = { checkBatches(); NetGuard.onPanTasks(); keepRunning() }
         PanEngine.onCaptcha = { fetchCaptcha() }
         PanEngine.onAddProgress = { p ->
@@ -262,6 +263,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: PanShare, pwd: String = s.pwd) {
+        PanEngine.retryIfNeeded()
         s.pwd = pwd
         s.state = "opening"
         s.error = ""
@@ -758,6 +760,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun startLogin(provider: String) {
+        PanEngine.retryIfNeeded()
         if (!PanEngine.alive) { vm.toast(PanEngine.error.ifEmpty { "网盘解析组件还没启动好，请稍后再试" }); return }
         val l = PanLogin(provider)
         login = l

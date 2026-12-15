@@ -232,6 +232,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: TgShare) {
+        PanEngine.retryIfNeeded()
         close(s)
         s.state = "opening"
         s.error = ""

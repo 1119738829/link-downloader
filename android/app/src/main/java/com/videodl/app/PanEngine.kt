@@ -18,7 +18,6 @@ import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.OutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -90,9 +89,12 @@ object PanEngine {
 
     private val main = Handler(Looper.getMainLooper())
     private val ids = AtomicLong(1)
-    private val callbacks = ConcurrentHashMap<Long, (Any?, String) -> Unit>()
+    private class Pending(val pipe: EnginePipe, val callback: (Any?, String) -> Unit, val expiry: Runnable)
+    private val callbacks = ConcurrentHashMap<Long, Pending>()
+    var onFailure: ((String) -> Unit)? = null
+    private var listFailed = false
     private var proc: Process? = null
-    private var writer: OutputStream? = null
+    @Volatile private var writer: EnginePipe? = null
     private var appCtx: Application? = null
     private var stopping = false
     private val restarts = EngineRestarts()
@@ -106,6 +108,7 @@ object PanEngine {
     fun start(ctx: Application) {
         if (proc != null) return
         generation++
+        error = ""
         appCtx = ctx
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libpanengine.so")
         if (!exe.exists()) { fail("找不到网盘解析组件"); return }
@@ -124,7 +127,7 @@ object PanEngine {
             return
         }
         proc = p
-        writer = p.outputStream
+        writer = EnginePipe(p.outputStream, SystemClock::elapsedRealtime)
         stopping = false
         thread(name = "pan-out", isDaemon = true) { readOut(p) }
         thread(name = "pan-log", isDaemon = true) {
@@ -136,58 +139,77 @@ object PanEngine {
     fun stop() {
         stopping = true
         call("shutdown")
-        runCatching { writer?.close() }
+        writer?.finish()
     }
 
     private fun fail(msg: String) {
         alive = false
         error = msg
+        tasksLoaded = false
+        tasks.clear()
+        totalSpeed = 0
+        if (proc == null) onFailure?.invoke(msg)
         Log.w(TAG, msg)
     }
 
     // ---------------------------------------------------------------- 请求
-    /** 发请求，返回请求编号（可以 cancel）。cb(结果, 错误) 在界面线程调用。 */
+    /** 发请求时锁定所属进程，退出、超时、正常返回只能有一处取走回调。 */
     fun call(method: String, params: JSONObject? = null, cb: ((Any?, String) -> Unit)? = null): Long {
         val id = ids.getAndIncrement()
-        if (cb != null) callbacks[id] = cb
-        val line = JSONObject().put("id", id).put("method", method).put("params", params ?: JSONObject()).toString() + "\n"
-        if (!send(line)) {
-            callbacks.remove(id)
+        val pipe = writer
+        if (pipe == null) {
             if (cb != null) main.post { cb(null, error.ifEmpty { "网盘解析组件没有运行" }) }
+            return id
         }
+        val timeout = engineTimeout(method)
+        val line = JSONObject().put("id", id).put("method", method).put("params", params ?: JSONObject()).toString() + "\n"
+        if (cb != null) {
+            val expiry = Runnable {
+                val request = take(id) ?: return@Runnable
+                if (request.pipe === writer) interrupt(id)
+                deliver(request, null, "网盘解析组件没有响应，请重试")
+            }
+            callbacks[id] = Pending(pipe, cb, expiry)
+            main.postDelayed(expiry, timeout)
+        }
+        pipe.send(line, timeout, { writer === pipe && (cb == null || callbacks.containsKey(id)) }) {
+            main.post { take(id)?.let { deliver(it, null, "发送给网盘解析组件失败，请重试") } }
+        }
+        // 识别链接可以从后台发起，登记回调的同时原进程可能已退出。
+        if (writer !== pipe) main.post { take(id)?.let { deliver(it, null, "网盘解析组件已退出") } }
         return id
     }
 
-    /** 在后台线程里等结果（很快就有结果的请求，如识别链接）。 */
+    private fun take(id: Long): Pending? = callbacks.remove(id)?.also { main.removeCallbacks(it.expiry) }
+
+    private fun deliver(request: Pending, result: Any?, error: String) {
+        runCatching { request.callback(result, error) }.onFailure { Log.w(TAG, "回调出错 " + it.javaClass.simpleName) }
+    }
+
+    /** 在后台线程里等结果。超时或中断时也要取掉回调。 */
     fun callBlocking(method: String, params: JSONObject? = null, timeoutMs: Long = 3000): Pair<Any?, String> {
         val latch = CountDownLatch(1)
         var res: Any? = null
         var err = "网盘解析组件没有响应"
-        call(method, params) { r, e -> res = r; err = e; latch.countDown() }
-        if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return null to "网盘解析组件没有响应"
-        return res to err
+        val id = call(method, params) { r, e -> res = r; err = e; latch.countDown() }
+        try {
+            if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return res to err
+        } finally {
+            if (latch.count != 0L) cancel(id)
+        }
+        return null to "网盘解析组件没有响应"
     }
 
     fun cancel(requestId: Long) {
-        callbacks.remove(requestId)
-        send(JSONObject().put("id", 0).put("method", "cancel").put("params", JSONObject().put("request", requestId)).toString() + "\n")
+        val request = take(requestId) ?: return
+        if (request.pipe === writer) interrupt(requestId)
     }
 
-    /** 让引擎停下一个还在进行的请求，但仍然等它的回复（停止扫描频道：已经扫到的还要拿回来）。 */
+    /** 停止扫描频道时仍要拿回已经读到的结果。 */
     fun interrupt(requestId: Long) {
-        send(JSONObject().put("id", 0).put("method", "cancel").put("params", JSONObject().put("request", requestId)).toString() + "\n")
-    }
-
-    @Synchronized
-    private fun send(line: String): Boolean {
-        val w = writer ?: return false
-        return try {
-            w.write(line.toByteArray(Charsets.UTF_8))
-            w.flush()
-            true
-        } catch (e: Exception) {
-            false
-        }
+        val pipe = writer ?: return
+        val line = JSONObject().put("id", 0).put("method", "cancel").put("params", JSONObject().put("request", requestId)).toString() + "\n"
+        pipe.send(line, 15_000L, { writer === pipe }) {}
     }
 
     /** 识别文字里的网盘分享链接（含提取码）。在后台线程调用。 */
@@ -201,24 +223,64 @@ object PanEngine {
 
     // ---------------------------------------------------------------- 读取（后台线程 → 界面线程）
     private fun readOut(p: Process) {
-        runCatching {
+        try {
             p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
                 val msg = runCatching { JSONObject(line) }.getOrNull() ?: return@forEachLine
-                main.post { dispatch(msg) }
+                main.post {
+                    if (proc === p && !stopping) {
+                        runCatching { dispatch(msg) }.onFailure { Log.w(TAG, "引擎消息异常 " + it.javaClass.simpleName) }
+                    }
+                }
             }
+        } catch (_: Exception) {
+            Log.w(TAG, "读取网盘解析组件输出失败")
+        } finally {
+            // 输出管道已断，即使进程仍在等输入，也要通知界面。关闭输入让引擎按正常路径存盘。
+            if (p.isAlive) thread(name = "pan-close", isDaemon = true) { runCatching { p.outputStream.close() } }
+            val code = runCatching { if (p.waitFor(2, TimeUnit.SECONDS)) p.exitValue() else -1 }.getOrDefault(-1)
+            main.post { onExit(p, code) }
         }
-        val code = runCatching { p.waitFor() }.getOrDefault(-1)
-        main.post { onExit(p, code) }
+    }
+
+    private fun task(o: JSONObject?): PanTask? {
+        if (o == null || (o.opt("id") as? String).isNullOrBlank()) return null
+        return PanTask.from(o).takeIf { it.status in setOf("queued", "running", "paused", "completed", "failed") }
+    }
+
+    private fun requestTasks(retries: Int = 2) {
+        val current = proc
+        listFailed = false
+        call("listTasks") { r, e ->
+            if (proc !== current || !alive || stopping) return@call
+            val list = (r as? JSONArray)?.let { a -> List(a.length()) { task(a.optJSONObject(it)) } }
+            if (e.isNotEmpty() || list == null || null in list) {
+                if (retries > 0) requestTasks(retries - 1) else {
+                    listFailed = true
+                    onFailure?.invoke("网盘任务列表读取失败，请重新打开软件或再试一次")
+                }
+                return@call
+            }
+            // 完整列表通过检查后才能清空旧表，避免把坏数据当成用户删掉了任务。
+            tasks.clear()
+            for (item in list.filterNotNull()) tasks[item.id] = item
+            tasksLoaded = true
+            onTasks?.invoke()
+        }
+    }
+
+    /** 再次粘贴、点原有的重试或登录时使用，不增加自动重启次数。 */
+    fun retryIfNeeded() {
+        if (alive && listFailed) requestTasks()
+        if (proc == null && !stopping && error.isNotEmpty()) {
+            restarts.reset()
+            appCtx?.let { start(it) }
+        }
     }
 
     private fun dispatch(msg: JSONObject) {
         val id = msg.optLong("id", 0)
         if (id != 0L) {
-            callbacks.remove(id)?.let { cb ->
-                val err = msg.optString("error")
-                runCatching { cb(if (msg.isNull("result")) null else msg.opt("result"), err) }
-                    .onFailure { Log.w(TAG, "回调出错", it) }
-            }
+            take(id)?.let { deliver(it, if (msg.isNull("result")) null else msg.opt("result"), msg.optString("error")) }
             return
         }
         val data = msg.opt("data")
@@ -229,27 +291,20 @@ object PanEngine {
                 restarts.ready(SystemClock.elapsedRealtime())
                 tasksLoaded = false
                 (data as? JSONObject)?.optJSONObject("settings")?.let { settings = it }
-                call("listTasks") { r, e ->
-                    if (e.isEmpty() && r is JSONArray) {
-                        tasks.clear()
-                        for (i in 0 until r.length()) PanTask.from(r.getJSONObject(i)).let { tasks[it.id] = it }
-                        tasksLoaded = true
-                        onTasks?.invoke()
-                    }
-                }
+                requestTasks()
                 onReady?.invoke((data as? JSONObject)?.optString("loginWarning").orEmpty())
             }
             "tasks" -> {
                 val o = data as? JSONObject ?: return
                 o.optJSONArray("updated")?.let { arr ->
                     for (i in 0 until arr.length()) {
-                        var t = PanTask.from(arr.getJSONObject(i))
+                        var t = task(arr.optJSONObject(i)) ?: continue
                         val old = tasks[t.id]
                         if (old != null && t.status == "running" && t.speed == 0L) t = t.copy(speed = old.speed)
                         tasks[t.id] = t
                     }
                 }
-                o.optJSONArray("removed")?.let { arr -> for (i in 0 until arr.length()) tasks.remove(arr.getString(i)) }
+                o.optJSONArray("removed")?.let { arr -> for (i in 0 until arr.length()) (arr.opt(i) as? String)?.let { tasks.remove(it) } }
                 onTasks?.invoke()
             }
             "progress" -> {
@@ -258,7 +313,7 @@ object PanEngine {
                 val running = HashSet<String>()
                 o.optJSONArray("items")?.let { arr ->
                     for (i in 0 until arr.length()) {
-                        val it = arr.getJSONObject(i)
+                        val it = arr.optJSONObject(i) ?: continue
                         val t = tasks[it.optString("id")] ?: continue
                         running.add(t.id)
                         tasks[t.id] = t.copy(downloaded = it.optLong("downloaded", t.downloaded), size = it.optLong("size", t.size),
@@ -279,9 +334,15 @@ object PanEngine {
         if (p !== proc) return
         alive = false
         tasksLoaded = false
-        proc = null
+        tasks.clear()
+        totalSpeed = 0
+        val closed = writer
         writer = null
-        for (id in callbacks.keys.toList()) callbacks.remove(id)?.let { runCatching { it(null, "网盘解析组件已退出") } }
+        closed?.close()
+        proc = null
+        for ((id, request) in callbacks) {
+            if (request.pipe === closed) take(id)?.let { deliver(it, null, "网盘解析组件已退出") }
+        }
         if (stopping) return
         appCtx?.let { ctx -> thread(name = "pan-crash", isDaemon = true) { CrashLog.save(ctx.filesDir, exit = code) } }
         if (error.isEmpty()) error = "网盘解析组件意外退出（$code）"
@@ -291,6 +352,8 @@ object PanEngine {
             main.postDelayed({
                 if (!stopping && generation == previous) appCtx?.let { start(it) }
             }, 1500)
+        } else {
+            onFailure?.invoke("$error，请重新粘贴链接或点重试")
         }
     }
 }

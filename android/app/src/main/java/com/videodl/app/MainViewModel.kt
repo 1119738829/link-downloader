@@ -1119,6 +1119,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val hasPan = PanModel.hasPanLink(text)
             val hasTg = TgModel.hasTgLink(text)
             if (hasPan || hasTg) {
+                withContext(Dispatchers.Main) { PanEngine.retryIfNeeded() }
                 // 刚打开 App（尤其是刚更新完第一次打开）时引擎可能还在启动：最多等 20 秒
                 var waited = 0
                 while (!PanEngine.alive && PanEngine.error.isEmpty() && waited++ < 200) delay(100)
