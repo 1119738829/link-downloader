@@ -193,4 +193,5 @@ dependencies {
     // YouTube 的 JS 验证：借用系统 WebView 的 V8 引擎（手机上没有 Node.js）
     implementation("androidx.javascriptengine:javascriptengine:1.1.1")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

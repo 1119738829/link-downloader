@@ -13,6 +13,7 @@
 import ast
 import glob
 import importlib.metadata
+import json
 import os
 import re
 import subprocess
@@ -300,11 +301,9 @@ def engine_side(go):
         i = go.index(start)
         return go[i:go.index('\n}', i)]
     key = dict(re.findall(r'^\t(\w+)\s+\S+\s+`json:"(\w+)', body('type params struct'), re.M))
-    methods = {x: set() for x in re.findall(r'req\.Method == "(\w+)"', go)}
-    for func in ('dispatch', 'telegram'):
-        for part in re.split(r'^\tcase ', body(f'func (s *server) {func}('), flags=re.M)[1:]:
-            names, rest = part.split(':', 1)
-            methods.update({x: {key[p] for p in re.findall(r'\bp\.(\w+)', rest)} for x in re.findall(r'"(\w+)"', names)})
+    methods = {'shutdown': set()}
+    for name, part in re.findall(r'^\s*"(\w+)":\s*\{inline: (?:true|false), run: func\([^\n]+\n(.*?)^\s*\}\},', body('var methods = '), re.M | re.S):
+        methods[name] = {key[p] for p in re.findall(r'\bp\.(\w+)', part)}
     events = re.findall(r'\bevent\{(?:Event: "(\w+)")?', go)
     if '' in events:
         raise AssertionError('main.go 里有一处 event{…} 的名字不是直接写出来的，查不到两端认不认得')
@@ -404,11 +403,24 @@ class EngineTest(unittest.TestCase):
         self.assertEqual({k: k.lower() for k in 'QUEUED RUNNING PAUSED FAILED COMPLETED DONE CANCELLED MERGING CONVERTING BURNING SAVING FINISHING'.split()},
                          dict(values))
 
+    def test_protocol(self):
+        spec = json.loads(read(ROOT, 'pan', 'protocol.json'))
+        self.assertNotIn('switch method', read(ENGINE))
+        self.assertCountEqual([item['request']['method'] for item in spec['methods']], list(self.methods))
+        self.assertCountEqual([item['event'] for item in spec['events']], list(self.events))
+        for item in spec['methods']:
+            req, reply = item['request'], item['reply']
+            self.assertEqual(set(req['params']), self.methods[req['method']], req['method'])
+            self.assertEqual(req['id'], reply['id'])
+            self.assertIn('result', reply)
+        self.assertEqual('session_expired', spec['failure']['code'])
+
     def test_engine_side(self):
         want = {'openShare': {'link', 'pwd'}, 'tgOpen': {'url'}, 'shutdown': set(), 'cancel': {'request'}, 'removeMany': {'ids', 'deleteFile'}}
         self.assertEqual(want, {k: self.methods.get(k) for k in want})
-        inline = read(ENGINE).split('var inline = ', 1)[1].split('\n}', 1)[0]
-        self.assertEqual(set(), set(re.findall(r'"(\w+)": true', inline)) - set(self.methods), 'inline 里有不存在的方法')
+        inline = set(re.findall(r'"(\w+)":\s*\{inline: true,', read(ENGINE)))
+        self.assertTrue({'cancel', 'pause', 'resume', 'listTasks'} <= inline <= set(self.methods))
+        self.assertFalse({'tgScan', 'openShare', 'saveSettings'} & inline)
         with self.assertRaisesRegex(AssertionError, '不是直接写出来的'):
             engine_side(read(ENGINE).replace('event{Event: "captcha"}', 'event{Event: name}'))
 
