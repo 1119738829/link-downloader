@@ -51,7 +51,11 @@ class DolbyVision private constructor(
         moov.copyInto(out, 0, 0, cut)
         box.copyInto(out, cut)
         moov.copyInto(out, cut + box.size, cut)
-        path.forEach { putInt(out, it.at, it.size + box.size) }        // 外面每一层都变大了
+        path.forEach {
+            // moov 可能使用 64 位尺寸。MAX_MOOV 限制内高 32 位为零，只更新低 32 位。
+            val sizeAt = if (it.at == 0 && getInt(moov, 0) == 1) 12 else it.at
+            putInt(out, sizeAt, it.size + box.size)
+        }
         // 和安卓 13 自己的写法一样：能当普通 HDR 放的叫 hvc1（不认杜比视界的播放器也打得开），不能的叫 dvh1
         (if (compatible) "hvc1" else "dvh1").toByteArray(Charsets.ISO_8859_1).copyInto(out, path.last().at + 4)
         f.seek(f.length())
@@ -119,7 +123,8 @@ class DolbyVision private constructor(
         /** 从 moov 一层层走到 H.265 视频的样本描述，返回路过的每一层 */
         private fun entryPath(moov: ByteArray): List<Box>? {
             val top = Box(0, moov.size, "moov")
-            for (trak in boxes(moov, 8, top.end).filter { it.type == "trak" }) {
+            val header = if (getInt(moov, 0) == 1) 16 else 8
+            for (trak in boxes(moov, header, top.end).filter { it.type == "trak" }) {
                 val path = mutableListOf(top, trak)
                 for (name in listOf("mdia", "minf", "stbl", "stsd")) {
                     path += boxes(moov, path.last().at + 8, path.last().end).firstOrNull { it.type == name } ?: break

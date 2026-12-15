@@ -55,6 +55,29 @@ class ClipDolbyTest {
         }
     }
 
+    @Test fun extendedMoovHeader() {
+        fun extended(profile: Int): ByteArray {
+            val file = movie(profile)
+            val at = 264
+            val extendedSize = (file.size - at + 8).toLong()
+            return file.copyOfRange(0, at) + ByteBuffer.allocate(16).putInt(1)
+                .put("moov".toByteArray()).putLong(extendedSize).array() + file.copyOfRange(at + 8, file.size)
+        }
+        val input = dir.newFile("input.mp4").apply { writeBytes(extended(5)) }
+        val other = dir.newFile("other.mp4").apply { writeBytes(movie(8)) }
+        val bytes = input.readBytes()
+        val marker = DolbyVision.find(bytes.size.toLong()) { at, dst ->
+            bytes.copyInto(dst, 0, at.toInt(), at.toInt() + dst.size)
+        }
+        assertEquals(5, marker?.profile)
+        val clip = dir.newFile("out.mp4").apply { writeBytes(extended(0)) }
+        clipDolby(marker, true, 32).finish(clip)
+        assertEquals(5, DolbyVision.find(clip)?.profile)
+        assertArrayEquals(extended(5), input.readBytes())
+        assertArrayEquals(movie(8), other.readBytes())
+        assertArrayEquals(bytes.copyOf(264), clip.readBytes().copyOf(264))
+    }
+
     @Test fun rangeReadAndRestore() {
         val data = movie(5)
         val dv = DolbyVision.find(data.size.toLong()) { at, dst ->
