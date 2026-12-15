@@ -2300,6 +2300,7 @@ class DownloadManager:
         new = y.YoutubeDL.sanitize_info(extract(opts, url, log=self.log, again=again), True)
         if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
             raise y.DownloadError(f'重新解析 {url} 没有拿到下载地址')
+        new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
         new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})
         task.video.info = new
         return new

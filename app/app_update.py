@@ -269,6 +269,7 @@ def download_package(rel, folder, progress=None, cancelled=None, note=None, mirr
             say('正在连接')
             fastdl.FastDownloader(list(urls), headers, part, urlopen, on_progress=report, is_cancelled=stop,
                                   connections=connections, total_hint=rel.get('size') or 0, state_path=state, spread=1,
+                                  expected_digest=rel['digest'],
                                   on_stall=lambda: say('网络没有反应，正在重新连接')).run()
             break
         except fastdl.Cancelled:

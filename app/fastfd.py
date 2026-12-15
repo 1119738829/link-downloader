@@ -12,10 +12,11 @@ HLS / DASH 分片格式照旧走 yt-dlp（它们本来就是几个片段同时�
 
 续传：多连接下了一半的文件是「xxx.part」（已经是完整大小，中间有空洞）+「xxx.part.vdstate」（还没下完的各段）。
 yt-dlp 自己的下载器只看 .part 的大小，会把这种文件当成下完了 —— 所以有 .vdstate 时一定用 FastHttpFD 接着下。
-反过来，yt-dlp 单连接下了一半的 .part（没有 .vdstate、比文件小）前面那些字节是好的，多连接接着下剩下的。
+单连接留下的 .part 要先核对内容，确认是同一个资源才接着下。
 """
 import importlib
 import inspect
+import json
 import os
 import threading
 import time
@@ -97,7 +98,7 @@ def fd_class():
             state = state_path(tmp)
             if not self.params.get('continuedl', True):
                 _remove(tmp, state, state + '.tmp')
-            if conns <= 1 and not os.path.exists(state):
+            if conns <= 1 and not os.path.exists(state) and not os.path.exists(tmp):
                 return self._plain(filename, info_dict)
             urls = candidates(info_dict)
             if not urls or not all(hasattr(self, name) for name in _NEEDED):
@@ -155,6 +156,8 @@ def fd_class():
                 dl = fastdl.FastDownloader(
                     urls, headers, tmp, urlopen, on_progress=on_progress, is_cancelled=stopping,
                     connections=conns, total_hint=info_dict.get('filesize') or info_dict.get('filesize_approx') or 0,
+                    resource=(info_dict.get('extractor_key'), info_dict.get('vd_source_id', info_dict.get('id')),
+                              info_dict.get('format_id')),
                     state_path=state, max_request=chunk, adopt_partial=True, spread=1, on_stall=self.params.get('vd_on_stall'))
                 try:
                     dl.run()
@@ -193,7 +196,7 @@ def fd_class():
             # 改名时文件可能被别的程序占着（杀毒软件）：先记下「全部下完了」，再来一次直接改名，不用从头下
             try:
                 with open(state, 'w', encoding='utf-8') as f:
-                    f.write('{"total": %d, "segments": []}' % size)
+                    json.dump(dl.progress_data(size, []), f)
             except OSError:
                 pass                    # 磁盘正好满了之类：视频已经下完了，不能算失败
             self.try_rename(tmp, filename)

@@ -132,7 +132,6 @@ class OwnershipTest(Case):
             manager()._drop_old_partials(t, old)
         self.assertTrue(other.exists() and other.read_bytes() == b'demo')
 
-    @known_bug('9F-03', r"^b'AAAABBBB' != b'BBBBBBBB'")
     def test_D2_resume_identity(self):
         """接着下的时候，服务器上已经换成了另一份一样长的内容：不能把两份拼在一起"""
         p = self.put('demo.part', b'AAAA....')
@@ -151,6 +150,67 @@ class OwnershipTest(Case):
         dl = fastdl.FastDownloader(['https://example.invalid/new'], {}, str(p), serve, connections=1, state_path=str(state))
         dl.run()
         self.assertEqual(p.read_bytes(), body, f'done={dl.done} fetched={dl.fetched}')
+        self.assertEqual([x.read_bytes() for x in self.d.glob('demo.part.old-*')], [b'AAAA....'])
+
+    def test_resource_includes_video_and_stream(self):
+        part = self.put('vid.part', b'orig....')
+        state = str(part) + '.vdstate'
+        for source in (('site', 'other', '137'), ('site', 'video', '140')):
+            part.write_bytes(b'orig....')
+            old = fastdl.FastDownloader(['https://example.invalid/1'], {}, str(part), None, state_path=state,
+                                        resource=('site', 'video', '137'))
+            old.total, old.etag, old._segs = 8, '"1"', [fastdl._Seg(0, 8, 4)]
+            old._save_state(True)
+            new = fastdl.FastDownloader(['https://example.invalid/1'], {}, str(part), None, state_path=state,
+                                        resource=source)
+            new.total, new.etag = old.total, old.etag
+            self.assertIsNone(new._load_state())
+            self.assertEqual(part.read_bytes(), b'orig....')
+
+    def test_same_length_changed_or_unsigned(self):
+        before = b'ABCD' * 1000
+        other = self.put('neighbor.part', b'other')
+        for n, (old, updated, old_tag, new_tag) in enumerate([
+                (None, b'Z' * 4000, '', ''), ('legacy', b'Z' * 4000, '', ''),
+                ('current', before, '"one"', '"one"'), ('current', before, '', ''),
+                ('current', b'Z' * 4000, '"one"', '"two"'),
+                ('current', before[:3000] + b'Z' * 1000, '"one"', '"two"'),
+                ('current', before[:1900] + b'Z' * 2100, '', '')]):
+            with self.subTest(n=n):
+                part = self.put(str(n) + '.part', before[:2000] if old is None else before[:2000] + bytes(2000))
+                state = Path(str(part) + '.vdstate')
+                calls = []
+
+                def serve(url, headers):
+                    a, b = map(int, headers['Range'].split('=')[1].split('-'))
+                    calls.append((a, b))
+                    r = io.BytesIO(updated[a:b + 1])
+                    r.status = 206
+                    r.headers = {'Content-Range': f'bytes {a}-{b}/4000', 'ETag': new_tag}
+                    return r
+
+                def downloader(token):
+                    return fastdl.FastDownloader(['https://example.invalid/video?sig=' + token], {}, str(part),
+                                                 serve, connections=1, state_path=str(state), adopt_partial=True)
+                if old == 'legacy':
+                    state.write_text(json.dumps({'total': 4000, 'segments': [[0, 4000, 2000]]}))
+                elif old == 'current':
+                    first = downloader('secret')
+                    first.total, first.etag, first._segs = 4000, old_tag, [fastdl._Seg(0, 4000, 2000)]
+                    first._save_state(True)
+                    self.assertNotIn('secret', state.read_text())
+                    self.assertIn('version', json.loads(state.read_text()))
+                previous = part.read_bytes()
+                dl = downloader('renewed')
+                dl.run()
+                self.assertEqual(part.read_bytes(), updated)
+                self.assertEqual(other.read_bytes(), b'other')
+                if updated == before:
+                    self.assertEqual(dl.fetched, 2000)
+                    self.assertLess(sum(b - a + 1 for a, b in calls), 4000)
+                else:
+                    self.assertEqual(dl.fetched, 4000)
+                    self.assertEqual([x.read_bytes() for x in self.d.glob(part.name + '.old-*')], [previous])
 
     @needs('PySide6')
     @known_bug('9F-04', r"^Lists differ: \['demo_01\.jpg', 'demo_02\.jpg', 'demo_03\.jpg', 'personal\.txt'\] != \['demo_01\.jpg', 'demo_03\.jpg'\]")

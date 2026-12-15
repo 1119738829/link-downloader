@@ -4161,7 +4161,10 @@ class PhoneOfflineTest(unittest.TestCase):
             f.write(self.net.data['hi'][:7_000_000])
         self.complete(self.run_phone())
         ranges = [rng for q, _, rng in self.net.asked if q == 'hi' and rng != 'bytes=0-0']      # 0-0：只是问文件多大
-        self.assertGreaterEqual(min(int(rng[6:].split('-')[0]) for rng in ranges), 7_000_000)   # 已经有的没有再要
+        spans = [tuple(map(int, r[6:].split('-'))) for r in ranges]
+        samples = [(a, b) for a, b in spans if a < 7_000_000]
+        self.assertEqual(sum(b - a + 1 for a, b in samples), 3 * 128)  # 没有进度文件，只核对头、中、尾
+        self.assertEqual(min(a for a, b in spans if (a, b) not in samples), 7_000_000)
         self.assertGreaterEqual(min(self.dones), 7_000_000)
 
     # ---------------------------------------------------------- 分片
