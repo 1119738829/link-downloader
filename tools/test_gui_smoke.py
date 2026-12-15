@@ -1506,7 +1506,7 @@ sys.argv = ['main.py']
 
 
 # ------------------------------------------------------------ 名字、参数都对得上
-BRIDGES = [os.path.join(BRIDGE, n) for n in ('android_bridge.py', 'cloud_bridge.py')]
+BRIDGES = [os.path.join(BRIDGE, n) for n in sorted(os.listdir(BRIDGE)) if n.endswith('.py')]
 
 
 def app_code():

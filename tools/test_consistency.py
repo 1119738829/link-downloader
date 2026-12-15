@@ -74,6 +74,25 @@ MODULE = r'val (\w+) by lazy \{\s*(?:check\(PyBridge\.initialized\) \{ AppInit\.
 CALL = r'(?<![\w.])(\w+)\.callAttr'
 
 
+def bridge_api(files):
+    """按门面里的实际转发关系找实现，同时让回调检查能看到实现里的调用。"""
+    source = files['android_bridge']
+    parts, exports = {}, []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith('bridge_'):
+                    parts[alias.asname or alias.name] = {f.name: f for f in ast.parse(files[alias.name]).body
+                                                       if isinstance(f, (ast.FunctionDef, ast.ClassDef))}
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Attribute)
+                and isinstance(node.value.value, ast.Name) and node.value.value.id in parts):
+            target = parts[node.value.value.id].get(node.value.attr)
+            if target:
+                target.name = node.targets[0].id
+                exports.append(ast.unparse(target))
+    return '\n'.join([source, *exports])
+
+
 def bridge_modules(kt):
     where = dict(re.findall(MODULE, kt.text))
     # 初始化用原模块，其余操作要等登录加密就绪，两个名字指向同一个 Python 文件。
@@ -150,7 +169,7 @@ def callback_problems(kotlin, bridges):
     bad += [f'{mod}.{f} 现在拿不到 Kotlin 的 {cls} 了，CALLBACKS 这张表要跟着改' for mod, f, cls in sorted(known - given)]
     code = {f: Kt(s) for f, s in kotlin.items()}
     for mod, scope, who, cls, _funcs in CALLBACKS:
-        tree = ast.parse(bridges[mod])
+        tree = ast.parse(bridge_api(bridges) if mod == 'android_bridge' else bridges[mod])
         if scope:
             tree = next((x for x in tree.body if getattr(x, 'name', '') == scope), None)
         methods = next((m for m in (kt.methods(cls) for kt in code.values()) if m is not None), None)
@@ -158,7 +177,7 @@ def callback_problems(kotlin, bridges):
         if tree is None or methods is None:
             bad.append(f'{at}：没有 {scope if tree is None else cls} 了，CALLBACKS 这张表要跟着改')
             continue
-        uses = [x for x in ast.walk(tree) if isinstance(x, ast.Attribute) and ast.unparse(x.value) == who]
+        uses = [x for x in ast.walk(tree) if isinstance(x, ast.Attribute) and ast.unparse(x.value) in (who, 'bridge.' + who)]
         count = {id(x.func): 1000 if any(isinstance(a, ast.Starred) for a in x.args) else len(x.args)
                  for x in ast.walk(tree) if isinstance(x, ast.Call)}
         if not uses:
@@ -172,6 +191,31 @@ def callback_problems(kotlin, bridges):
     return bad
 
 
+class AndroidLayoutTest(unittest.TestCase):
+    def test_screen_files(self):
+        for file, name in (('Format', 'fmtSize'), ('EpisodeUi', 'EpisodeDialog'), ('HistoryUi', 'HistoryScreen'),
+                           ('TasksUi', 'TasksScreen'), ('VideoCardUi', 'VideoCard'), ('SettingsUi', 'SettingsScreen'),
+                           ('HomeUi', 'HomeScreen')):
+            with self.subTest(file=file):
+                self.assertIn(f'fun {name}(', read(KOTLIN, file + '.kt'))
+
+    def test_models(self):
+        self.assertIn('data class QualityOpt', read(KOTLIN, 'Models.kt'))
+        for name in ('HistoryModel', 'CommentModel', 'CoreUpdateModel', 'SettingsModel', 'LoginModel'):
+            self.assertIn(f'class {name}(', read(KOTLIN, name + '.kt'))
+        src = read(KOTLIN, 'ModelJson.kt')
+        for func in ('coreInfoOf', 'parseCookies', 'episodesOf', 'parseRecords', 'parseParses', 'qualityOptions'):
+            self.assertIn('fun ' + func + '(', src)
+        self.assertNotRegex(src, r'\b(?:MainViewModel|PyBridge|viewModelScope|getApplication)\b')
+
+    def test_bridge_exports(self):
+        sys.path.insert(0, BRIDGE)
+        self.addCleanup(sys.path.pop, 0)
+        import android_bridge as b
+        for entry in ('download', 'clip_prepare', 'parse', 'history_list', 'cookies_status', 'core_info', 'comments_fetch'):
+            self.assertTrue(getattr(b, entry).__module__.startswith('bridge_'), entry)
+
+
 class BridgeTest(unittest.TestCase):
     """手机版 Kotlin 和 Python 之间互相叫的名字"""
 
@@ -181,7 +225,9 @@ class BridgeTest(unittest.TestCase):
         cls.python = {f[:-3]: s for f, s in sources(BRIDGE, '.py').items()}
 
     def funcs(self, **changed):
-        return {f: functions(changed.get(f, s)) for f, s in self.python.items()}
+        files = self.python | changed
+        files['android_bridge'] = bridge_api(files)
+        return {f: functions(s) for f, s in files.items()}
 
     def test_every_call_into_python(self):
         n, bad = bridge_problems(self.kotlin, self.funcs())
@@ -194,10 +240,10 @@ class BridgeTest(unittest.TestCase):
     def test_catches_a_deleted_bridge_function(self):
         """真的查得出来：桥里少一个函数、多一个必填的参数、Kotlin 少给一个参数"""
         src = self.python['android_bridge']
-        gone = src.replace('def danmaku_prepare(', 'def danmaku_prepare_old(')
+        gone = src.replace('danmaku_prepare = ', 'danmaku_prepare_old = ')
         self.assertIn('没有 danmaku_prepare', ''.join(bridge_problems(self.kotlin, self.funcs(android_bridge=gone))[1]))
-        more = src.replace('def needs_queue(url):', 'def needs_queue(url, why):')
-        self.assertIn('needs_queue 给了 1 个参数', ''.join(bridge_problems(self.kotlin, self.funcs(android_bridge=more))[1]))
+        more = self.python['bridge_parse'].replace('def needs_queue(url):', 'def needs_queue(url, why):')
+        self.assertIn('needs_queue 给了 1 个参数', ''.join(bridge_problems(self.kotlin, self.funcs(bridge_parse=more))[1]))
         less = dict(self.kotlin, **{'PyBridge.kt': self.kotlin['PyBridge.kt'].replace('"parse_move", id, sectionId', '"parse_move", id')})
         self.assertIn('parse_move 给了 1 个参数', ''.join(bridge_problems(less, self.funcs())[1]))
 
