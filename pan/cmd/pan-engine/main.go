@@ -187,14 +187,15 @@ type params struct {
 }
 
 type server struct {
-	core     *core.Core
-	out      *writer
-	base     context.Context
-	stop     context.CancelFunc
-	mu       sync.Mutex
-	inflight map[int64]context.CancelFunc
-	wg       sync.WaitGroup
-	once     sync.Once
+	core         *core.Core
+	out          *writer
+	base         context.Context
+	stop         context.CancelFunc
+	mu           sync.Mutex
+	inflight     map[int64]context.CancelFunc
+	wg           sync.WaitGroup
+	once         sync.Once
+	settingsDone chan struct{} // 收请求的线程维护，按收到的顺序写入和读取设置
 }
 
 // 很快就能返回的方法按收到的顺序直接执行（例如先暂停再继续，顺序不能乱）；其余的放到后台，不阻塞后面的请求。
@@ -202,7 +203,7 @@ var inline = map[string]bool{
 	"ping": true, "cancel": true, "detect": true, "closeShare": true, "accounts": true, "logout": true,
 	"listTasks": true, "pause": true, "resume": true, "pauseMany": true, "resumeMany": true,
 	"pauseAll": true, "resumeAll": true, "clearCompleted": true, "retryFailed": true,
-	"getSettings": true, "saveSettings": true, "pendingCaptchas": true, "submitCaptcha": true, "cancelCaptcha": true, "refreshCaptcha": true,
+	"pendingCaptchas": true, "submitCaptcha": true, "cancelCaptcha": true, "refreshCaptcha": true,
 	"debugStacks": true, "tgStatus": true, "tgConfig": true, "tgLoginState": true, "tgCancelLogin": true, "tgDetect": true, "tgClose": true,
 }
 
@@ -211,9 +212,20 @@ func (s *server) handle(req request) {
 		s.run(req)
 		return
 	}
+	var previous, done chan struct{}
+	if req.Method == "saveSettings" || req.Method == "getSettings" {
+		previous, done = s.settingsDone, make(chan struct{})
+		s.settingsDone = done
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		if done != nil {
+			defer close(done)
+		}
+		if previous != nil {
+			<-previous
+		}
 		s.run(req)
 	}()
 }

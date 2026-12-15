@@ -57,6 +57,8 @@ type Manager struct {
 	ownLimiters    []SpeedLimiter      // 自己下载数据的平台（BT 种子）
 	ownRate        int64               // 现在分给它们的限速
 
+	filesMu        sync.Mutex // 选名、改名、移除共用；不可拿着 mu 等它
+	settingsMu     sync.Mutex
 	mu             sync.Mutex
 	settings       config.Settings
 	resolvers      map[string]Resolver
@@ -475,12 +477,14 @@ func (m *Manager) Settings() config.Settings {
 
 // UpdateSettings 修改设置并保存。代理设置在重启后生效。
 func (m *Manager) UpdateSettings(s config.Settings) (config.Settings, error) {
+	m.settingsMu.Lock()
+	defer m.settingsMu.Unlock()
 	s.Normalize(m.defaults)
+	if err := fsutil.WriteJSON(m.settingsPath(), s); err != nil {
+		return m.Settings(), fmt.Errorf("保存设置失败：%w", err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := fsutil.WriteJSON(m.settingsPath(), s); err != nil {
-		return m.settings, fmt.Errorf("保存设置失败：%w", err)
-	}
 	m.settings = s
 	m.limitLocked()
 	m.scheduleLocked() // 同时下载数调大后立即开始更多任务
@@ -637,46 +641,13 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 		return err
 	}
 
-	m.mu.Lock()
-	if t.FilePath == "" { // 第一次开始：确定最终文件名
-		name := t.Name
-		if !t.NameFixed && src.FileName != "" {
-			name = src.FileName
-		}
-		name = fsutil.SanitizeName(name)
-		parents := m.newParentsLocked(t)
-		if err := os.MkdirAll(t.SaveDir, 0o755); err != nil {
-			m.mu.Unlock()
-			return engine.Permanent(fmt.Errorf("无法创建下载目录：%w", err))
-		}
-		// 临时文件（正式文件名 + .pandl）也不能撞上：新任务会截断打开它，目录里遗留的同名 .pandl 会被覆盖
-		taken := m.pathTakenLocked(t.ID)
-		p, err := fsutil.UniquePath(t.SaveDir, name, func(p string) bool {
-			if taken(p) {
-				return true
-			}
-			_, err := os.Lstat(p + partialExt)
-			return err == nil
-		})
-		if err != nil {
-			m.mu.Unlock()
-			return engine.Permanent(err)
-		}
-		t.FilePath = p
-		t.Tracking = true
-		t.Parents = recordParents(t.Root, parents)
-		t.Name = filepath.Base(t.FilePath)
+	if err := m.preparePath(t, src); err != nil {
+		return err
 	}
+	m.mu.Lock()
+	partial := t.FilePath + partialExt
 	if src.Size >= 0 {
 		t.Size = src.Size
-	}
-	partial := t.FilePath + partialExt
-	// 暂停期间同名文件可能已被换掉。打开写入前核对，不让失败后的收尾重新登记替换件。
-	for _, before := range t.Outputs {
-		if now, ok := identify(partial, before.Relative, false); !ok || now != before {
-			m.mu.Unlock()
-			return engine.Permanent(errors.New("下载临时文件已变动，已停止下载，请检查保存目录"))
-		}
 	}
 	j.phase = phaseDownloading
 	m.saveLocked()
@@ -894,20 +865,64 @@ func (m *Manager) PendingCleanups() int {
 	return len(m.cleanups)
 }
 
+// 同一任务只有一个下载协程修改路径。锁住路径分配，不妨碍查询任务和接收暂停请求。
+func (m *Manager) preparePath(t *Task, src *engine.Source) error {
+	m.filesMu.Lock()
+	defer m.filesMu.Unlock()
+	if t.FilePath == "" { // 第一次开始：确定最终文件名
+		name := t.Name
+		if !t.NameFixed && src.FileName != "" {
+			name = src.FileName
+		}
+		name = fsutil.SanitizeName(name)
+		parents := m.newParents(t)
+		if err := os.MkdirAll(t.SaveDir, 0o755); err != nil {
+			return engine.Permanent(fmt.Errorf("无法创建下载目录：%w", err))
+		}
+		// 临时文件（正式文件名 + .pandl）也不能撞上：新任务会截断打开它，目录里遗留的同名 .pandl 会被覆盖
+		taken := m.pathTaken(t.ID)
+		p, err := fsutil.UniquePath(t.SaveDir, name, func(p string) bool {
+			if taken(p) {
+				return true
+			}
+			_, err := os.Lstat(p + partialExt)
+			return err == nil
+		})
+		if err != nil {
+			return engine.Permanent(err)
+		}
+		recorded := recordParents(t.Root, parents)
+		m.mu.Lock()
+		t.FilePath = p
+		t.Tracking = true
+		t.Parents = recorded
+		t.Name = filepath.Base(t.FilePath)
+		m.mu.Unlock()
+	}
+	partial := t.FilePath + partialExt
+	// 暂停期间同名文件可能已被换掉。打开写入前核对，不让失败后的收尾重新登记替换件。
+	for _, before := range t.Outputs {
+		if now, ok := identify(partial, before.Relative, false); !ok || now != before {
+			return engine.Permanent(errors.New("下载临时文件已变动，已停止下载，请检查保存目录"))
+		}
+	}
+	return nil
+}
+
 // finalize 把临时文件改名为正式文件名。
 func (m *Manager) finalize(t *Task) error {
-	m.mu.Lock()
+	m.filesMu.Lock()
+	defer m.filesMu.Unlock()
 	final := t.FilePath
 	partial := final + partialExt
 	if _, err := os.Stat(final); err == nil { // 期间有同名文件出现了：换个名字
-		p, err := fsutil.UniquePath(filepath.Dir(final), filepath.Base(final), m.pathTakenLocked(t.ID))
+		p, err := fsutil.UniquePath(filepath.Dir(final), filepath.Base(final), m.pathTaken(t.ID))
 		if err != nil {
-			m.mu.Unlock()
 			return engine.Permanent(fmt.Errorf("下载完成但找不到可用的文件名：%w", err))
 		}
 		final = p
 	}
-	m.mu.Unlock()
+
 	if err := os.Rename(partial, final); err != nil {
 		return engine.Permanent(fmt.Errorf("下载完成但重命名文件失败：%w", err))
 	}
@@ -1000,6 +1015,20 @@ func (m *Manager) stopTimerLocked(id string) {
 // removeLocked 从列表删除任务，并删除临时文件；completed && deleteFile 时连正式文件也删除。
 func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) {
 	m.finishInBackgroundLocked(t) // 例如删除临时转存到网盘里的文件
+	delete(m.tasks, t.ID)
+	for i, id := range m.order {
+		if id == t.ID {
+			m.order = append(m.order[:i], m.order[i+1:]...)
+			break
+		}
+	}
+	m.saveLocked()
+	m.events.TaskRemoved(t.ID)
+	// 此时任务已从队列摘下，不再有下载者。保留原先的同步返回约定。
+	m.mu.Unlock()
+	defer m.mu.Lock()
+	m.filesMu.Lock()
+	defer m.filesMu.Unlock()
 	if t.Tracking && t.FilePath != "" && (!completed || deleteFile) {
 		path := t.FilePath
 		if !completed {
@@ -1010,20 +1039,13 @@ func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) {
 			p.remove(t.Root, true)
 		}
 	}
-	delete(m.tasks, t.ID)
-	for i, id := range m.order {
-		if id == t.ID {
-			m.order = append(m.order[:i], m.order[i+1:]...)
-			break
-		}
-	}
-	m.saveLocked()
-	m.events.TaskRemoved(t.ID)
 }
 
-// pathTakenLocked 判断某个路径是否已被其他任务占用。
-func (m *Manager) pathTakenLocked(self string) func(string) bool {
+// pathTaken 判断某个路径是否已被其他任务占用。
+func (m *Manager) pathTaken(self string) func(string) bool {
 	return func(p string) bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		for id, t := range m.tasks {
 			if id != self && t.FilePath != "" && strings.EqualFold(t.FilePath, p) {
 				return true

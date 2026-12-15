@@ -83,7 +83,7 @@ func removeOutputs(path string, files []OutputFile) {
 }
 
 // 多个分享任务可能共用几级目录。只登记本次要创建的目录或同批任务已经创建的目录。
-func (m *Manager) newParentsLocked(t *Task) []string {
+func (m *Manager) newParents(t *Task) []string {
 	if t.Root == "" {
 		return nil
 	}
@@ -103,6 +103,7 @@ func (m *Manager) newParentsLocked(t *Task) []string {
 			break
 		}
 		found := false
+		m.mu.Lock()
 		for _, other := range m.tasks {
 			if other.Root == t.Root {
 				for _, p := range other.Parents {
@@ -116,6 +117,7 @@ func (m *Manager) newParentsLocked(t *Task) []string {
 				break
 			}
 		}
+		m.mu.Unlock()
 		if found {
 			names = append(names, rel)
 		}
