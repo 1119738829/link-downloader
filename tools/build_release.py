@@ -122,11 +122,24 @@ def verify(path, stamp):
         # Inno 的版本资源在开头的 PE 里，后面是压缩的安装文件。
         with path.open('rb') as f:
             data = f.read(4 * 1024 * 1024)
-        ok = data.startswith(b'MZ') and setup_stamp(stamp).encode('utf-16le') in data
+        ok = (data.startswith(b'MZ') and b'Inno Setup Setup Data' in data
+              and setup_stamp(stamp).encode('utf-16le') in data)
     else:
         folder = 'assets' if path.suffix == '.apk' else f'{FOLDER_NAME}/_internal'
         with zipfile.ZipFile(path) as z:
-            ok = z.read(f'{folder}/build-info.txt') == stamp.encode('ascii')
+            sizes = {f.filename: f.file_size for f in z.infolist()}
+            marker = f'{folder}/build-info.txt'
+            if path.suffix == '.apk':
+                required = ['AndroidManifest.xml', 'classes.dex', 'lib/arm64-v8a/libpanengine.so']
+                # 本项目正式包同时签 v1 和 v2，此处检查签名文件，证书仍由 apksigner 再验。
+                if not any(re.fullmatch(r'META-INF/[^/]+\.(RSA|EC|DSA)', n) and size for n, size in sizes.items()):
+                    raise ValueError('APK 缺少签名文件')
+            else:
+                required = [f'{FOLDER_NAME}/{n}' for n in
+                            (EXE_NAME, '_internal/pan-engine.exe', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe')]
+            if not all(sizes.get(n) for n in [marker, *required]) or z.testzip() is not None:
+                raise ValueError(f'文件不完整：{path.name}')
+            ok = z.read(marker) == stamp.encode('ascii')
     if not ok:
         raise ValueError(f'不是本次的打包产物：{path.name}')
 

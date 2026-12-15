@@ -100,24 +100,68 @@ class BuildReleaseTest(unittest.TestCase):
             self.assertEqual(run.call_count, 3)
             make_zip.assert_not_called()
 
+    def test_manual_zip_cannot_overwrite_old_files(self):
+        import make_portable_zip as mpz
+        base = self.root / 'dist'
+        app = base / mpz.FOLDER_NAME
+        # 模拟检查通过，确保能走到写入前的同名检查。
+        config = app / 'config.json'
+        (app / mpz.EXE_NAME).write_bytes(b'app')
+        program = base / 'installer' / 'LinkDownloader-1.2.3-windows.zip'
+        temp = Path(str(program) + '.tmp')
+        for path in [program, temp]:
+            path.write_bytes(b'mine')
+        with (
+            patch.object(mpz, 'ROOT', str(self.root)),
+            patch.object(mpz, 'version', return_value='1.2.3'),
+            patch.object(mpz, 'find_personal', return_value=[]),
+            patch.object(mpz.sys, 'argv', ['manual']),
+            patch('builtins.print'),
+        ):
+            self.assertNotEqual(mpz.main(), 0)
+        self.assertTrue(config.exists())
+        for path in [program, temp]:
+            self.assertEqual(path.read_bytes(), b'mine')
+
+    def test_select_build_instead_of_old_dist(self):
+        import make_portable_zip as mpz
+        path = pack.new_output('a' * 40)
+        with patch.object(mpz, 'ROOT', str(self.root)):
+            for folder in [path, path / 'installer']:
+                self.assertEqual(Path(mpz.output_root(['--dist', str(folder)])), path)
+            with self.assertRaises(SystemExit):
+                mpz.output_root([])
+
     def test_new_output_and_fresh_stamps(self):
         a, b = pack.new_output('a' * 40), pack.new_output('a' * 40)
         self.assertNotEqual(a, b)
         setup, portable, apk = pack.outputs(a, '1.2.3')
         for name in (setup, portable, apk):
             with self.subTest(name=name):
-                def fake(stamp):
+                def fake(stamp, complete=False):
                     if name == setup:
-                        setup.write_bytes(b'MZ' + pack.setup_stamp(stamp).encode('utf-16le'))
+                        setup.write_bytes(b'MZ' + pack.setup_stamp(stamp).encode('utf-16le')
+                                          + (b'Inno Setup Setup Data' if complete else b''))
                     else:
                         with zipfile.ZipFile(name, 'w') as z:
                             member = 'assets' if name == apk else '链接解析下载器/_internal'
                             z.writestr(member + '/build-info.txt', stamp)
+                            if complete and name == apk:
+                                for item in ['classes.dex', 'AndroidManifest.xml', 'META-INF/CERT.RSA',
+                                             'lib/arm64-v8a/libpanengine.so']:
+                                    z.writestr(item, b'data')
+                            elif complete:
+                                for item in ['LinkDownloader.exe', '_internal/pan-engine.exe',
+                                             'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe']:
+                                    z.writestr('链接解析下载器/' + item, b'data')
                 current = 'a' * 40 + ' 2026-12-15T12:30:00Z aaaaaaaa-12345678'
                 self.assertLessEqual(len(pack.FOLDER_NAME + ' ' + pack.setup_stamp(current)), 60)
                 fake(current)
+                with self.assertRaises(ValueError):
+                    pack.verify(name, current)
+                fake(current, complete=True)
                 pack.verify(name, current)
-                fake(current[:-1] + '9')
+                fake(current[:-1] + '9', complete=True)
                 with self.assertRaises(ValueError):
                     pack.verify(name, current)
                 name.unlink()

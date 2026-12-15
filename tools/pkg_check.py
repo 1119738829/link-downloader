@@ -19,11 +19,12 @@ import types
 import zipfile
 
 import no_leak
+from make_portable_zip import output_root
 from no_leak import ROOT
 
 NOW = re.search(r"APP_VERSION = '([\d.]+)'", open(os.path.join(ROOT, 'app', '__init__.py'), encoding='utf-8').read()).group(1)
 VER = next((a for a in sys.argv[1:] if re.fullmatch(r'\d+\.\d+\.\d+', a)), NOW)
-DIST = os.path.abspath(sys.argv[sys.argv.index('--dist') + 1]) if '--dist' in sys.argv else os.path.join(ROOT, 'dist')
+DIST = output_root(sys.argv[1:])
 FOLDER = os.path.join(DIST, '链接解析下载器')
 APK, ZIP, SETUP = (os.path.join(DIST, 'installer', f'LinkDownloader-{VER}-{x}') for x in ('android.apk', 'windows.zip', 'windows-setup.exe'))
 PHONE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')
