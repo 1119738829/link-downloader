@@ -205,7 +205,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
         val uri = task.savedUri ?: return
         enqueue("task:${task.id}", task.title, false) {
             val (path, keep) = localPath(uri, task.title) ?: return@enqueue 0
-            py.callAttr("add_video", path, task.item.platform, System.currentTimeMillis() / 1000.0, task.title,
+            py.callAttr("add_video", path, task.platform, System.currentTimeMillis() / 1000.0, task.title,
                 "task:${task.id}", keep).toInt()
         }
     }

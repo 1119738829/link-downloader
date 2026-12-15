@@ -22,9 +22,18 @@ import java.util.concurrent.atomic.AtomicLong
  * [burn]：生成弹幕版（只保留弹幕版）；[saveCover]：同时把封面存到相册。都在加入下载时按当时的开关决定。
  * [section]：只下载这一段（开始秒、结束秒）。
  */
-class DownloadTask(val id: Long, val item: VideoItem, val optIndex: Int, val burn: Boolean, val saveCover: Boolean,
+class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boolean, val saveCover: Boolean,
                    val section: Pair<Double, Double>? = null) {
-    val tag = item.options[optIndex].tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: "")
+    // 原卡片关掉、重新解析、登录解锁清晰度，都不改变已加入的任务。
+    val card = item.identity
+    val parseKey = item.key
+    val videoKey = item.videoKey
+    val option = item.options[optIndex]
+    val platform = item.platform
+    val thumbnail = item.thumbnail
+    val duration = item.duration
+    val imageCount = item.images.size
+    val tag = option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: "")
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
     val title = item.title
     // queued / running / merging / converting / burning / saving / finishing / done / failed / cancelled / paused
@@ -39,8 +48,8 @@ class DownloadTask(val id: Long, val item: VideoItem, val optIndex: Int, val bur
     @Volatile var pausing = false
     var progress by mutableStateOf(0f)
     var done by mutableStateOf(0L)
-    var total by mutableStateOf(section?.takeIf { item.duration > 0 }?.let { (a, b) -> (item.options[optIndex].size * (b - a) / item.duration).toLong() }
-        ?: item.options[optIndex].size)
+    var total by mutableStateOf(section?.takeIf { item.duration > 0 }?.let { (a, b) -> (option.size * (b - a) / item.duration).toLong() }
+        ?: option.size)
     var speed by mutableStateOf(0L)
     var stage by mutableStateOf("")
     var error by mutableStateOf("")
@@ -203,7 +212,7 @@ object DownloadRepo {
                 var keep = false                // 下载失败：已经下的留着，点重试接着下
                 try {
                     val r = if (task.section != null) Clip.download(task, work, cb) { cb.cancelled }
-                            else PyBridge.download(task.item.key, task.optIndex, work.absolutePath, cb, wantSubs,
+                            else PyBridge.download(task.parseKey, task.option.choice, work.absolutePath, cb, wantSubs,
                                 task.pick?.joinToString(",") ?: "")
                     if (r.has("error")) {
                         val cancelled = r.optBoolean("cancelled")
@@ -264,7 +273,7 @@ object DownloadRepo {
                         }
                     }
                     val base = Storage.safeName(r.getString("title")) + " [${r.getString("tag")}]"
-                    val usedIndex = r.optInt("index", task.optIndex)
+                    val usedChoice = r.getString("choice")
                     val notes = listOfNotNull(
                         r.optString("fallback").takeIf { it.isNotEmpty() }?.let { "$it 下载失败，已自动改为 ${r.getString("tag")}" },
                         r.optString("note").takeIf { it.isNotEmpty() },         // 「服务器上缺了 2 小段视频（约 4 秒），已跳过」
@@ -318,10 +327,10 @@ object DownloadRepo {
                             subCount++
                         }
                     }
-                    val coverOk = task.saveCover && saveCover(task.item, Storage.safeName(r.getString("title")), work)
+                    val coverOk = task.saveCover && saveCover(task.parseKey, Storage.safeName(r.getString("title")), work)
                     val suffix = (task.section?.let { (a, b) -> "] [片段 ${Clip.label(a)}-${Clip.label(b)}" } ?: "") +      // 和电脑版记的一样
                         if (task.burned) DownloadTask.DANMAKU_SUFFIX else ""
-                    runCatching { PyBridge.historyAdd(task.item.key, usedIndex, uri.toString(), output.length(), suffix) }
+                    runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, uri.toString(), output.length(), suffix) }
                     withContext(Dispatchers.Main) {
                         task.savedUri = uri
                         task.savedWhere = where
@@ -377,8 +386,8 @@ object DownloadRepo {
             total += f.length()
         }
         setStatus(task, "finishing")
-        val usedIndex = r.optInt("index", task.optIndex)
-        runCatching { PyBridge.historyAdd(task.item.key, usedIndex, first.toString(), total) }
+        val usedChoice = r.getString("choice")
+        runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total) }
         val count = r.optInt("images", r.optInt("count", files.size))
         val where = Storage.describePictures(app).let { w ->
             if (w.startsWith("相册「")) w.dropLast(1) + (if (folder.isNotEmpty()) "/$folder" else "") + "」"
@@ -411,7 +420,7 @@ object DownloadRepo {
     private suspend fun burnDanmakuNow(task: DownloadTask, work: File, video: File, videoStreamBytes: Long,
                                        start: Double, end: Double): Pair<File, File> {
         withContext(Dispatchers.Main) { task.stage = "获取弹幕"; task.progress = 0f }
-        val dm = PyBridge.danmakuPrepare(task.item.key, task.optIndex, File(work, "dm").absolutePath, start, end, danmakuArea)
+        val dm = PyBridge.danmakuPrepare(task.parseKey, task.option.choice, File(work, "dm").absolutePath, start, end, danmakuArea)
         if (dm.has("error")) error(dm.getString("error"))
         val layout = DanmakuBurner.loadLayout(File(dm.getString("layout")))
         val out = File(work, "danmaku.mp4")
@@ -435,8 +444,8 @@ object DownloadRepo {
     }
 
     /** 下载封面并存到相册；失败不影响视频。 */
-    fun saveCover(item: VideoItem, safeTitle: String, work: File): Boolean = runCatching {
-        val r = PyBridge.cover(item.key, File(work, "cover").absolutePath)
+    fun saveCover(key: String, safeTitle: String, work: File): Boolean = runCatching {
+        val r = PyBridge.cover(key, File(work, "cover").absolutePath)
         if (r.has("error")) error(r.getString("error"))
         Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]")
         true

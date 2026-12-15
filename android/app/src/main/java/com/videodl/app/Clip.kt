@@ -35,7 +35,7 @@ object Clip {
         val (from, to) = task.section ?: error("没有选时间")
         val dir = File(work, "clip").apply { mkdirs() }
         cb.onRetry = { cb.on_progress(0, 0, 0, it) }
-        val r = PyBridge.clipPrepare(task.item.key, task.optIndex, from, to, dir.path, cb)
+        val r = PyBridge.clipPrepare(task.parseKey, task.option.choice, from, to, dir.path, cb)
         if (!r.has("error")) {
             val remote = mutableListOf<RemoteFile>()
             try {
@@ -56,7 +56,7 @@ object Clip {
                 val out = File(work, "clip.${r.getString("ext")}")
                 val got = cut(inputs, out, from, to, stop, { length ->
                     // 这一段占整个视频的多少（网站没说多长时，用文件里写的）
-                    val share = (to - from) / maxOf(task.item.duration, length, to - from)
+                    val share = (to - from) / maxOf(task.duration, length, to - from)
                     remote.forEach { it.plan((it.size * share * 1.1).toLong()) }
                     meter.plan(remote.sumOf { (it.size * share).toLong() })
                 }) { if (remote.isNotEmpty()) meter.at(it) }
@@ -84,12 +84,12 @@ object Clip {
     /** 老办法：整个下完再剪 */
     private fun whole(task: DownloadTask, work: File, from: Double, to: Double, cb: DownloadCallback, stop: () -> Boolean): JSONObject {
         cb.prefix = "先下整个视频"
-        val r = PyBridge.download(task.item.key, task.optIndex, work.absolutePath, cb, false)
+        val r = PyBridge.download(task.parseKey, task.option.choice, work.absolutePath, cb, false)
         if (r.has("error")) return r
         val files = r.getJSONArray("files").let { a -> List(a.length()) { File(a.getString(it)) } }
         val ext = r.optString("ext", "mp4").let { if (it in listOf("webm", "mp3", "m4a")) it else "mp4" }
         val kinds = if (files.size == 2) listOf("video", "audio")
-                    else listOf(if (task.item.options[task.optIndex].kind == "audio") "audio" else "both")
+                    else listOf(if (task.option.kind == "audio") "audio" else "both")
         val out = File(work, "clip.$ext")
         val got = try {
             cut(files.mapIndexed { i, f -> local(kinds[i], f, 0.0, stop) }, out, from, to, stop, {}) {}

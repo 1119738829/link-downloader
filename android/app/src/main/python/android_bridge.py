@@ -15,6 +15,7 @@ import time
 _ready = False
 _core_override = False
 _core_override_error = ['']
+_serial = itertools.count(1)
 _infos = {}          # key -> (info, options)
 _cols = {}           # key -> 所属合集/播放列表（见 app/collection.py）
 _lock = threading.Lock()
@@ -422,7 +423,7 @@ def _list_record(col, url):
 
 def _list_sheet(col):
     """B站 列表 → 选集面板的内容；列表本身留在 _cols 里（切换来源时用）"""
-    key = f'bililist:{id(col)}'
+    key = f'list:{next(_serial)}'
     with _lock:
         _cols[key] = col
     from app import collection
@@ -501,7 +502,8 @@ def _video_result(info, url, s, logger, probe=True):
         return {'error': '这个视频只有 HDR / 杜比视界版本：在「下载选项」里打开「显示 HDR / 杜比视界版本」后可以下载'}
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
-    key = f'{info.get("extractor_key")}:{info.get("id")}'
+    from app.history import video_key
+    key = f'parse:{next(_serial)}'
     col = None
     if probe:
         from app import collection
@@ -518,7 +520,6 @@ def _video_result(info, url, s, logger, probe=True):
     except Exception:  # noqa: BLE001
         pass
     try:
-        from app.history import video_key
         dur = int(round(info.get('duration') or 0))
         length = (f'{dur // 3600}:{dur // 60 % 60:02d}:{dur % 60:02d}' if dur >= 3600 else f'{dur // 60:02d}:{dur % 60:02d}') \
             if dur else ''
@@ -528,7 +529,7 @@ def _video_result(info, url, s, logger, probe=True):
     except Exception:  # noqa: BLE001 - 记不上历史不影响解析
         pass
     return {
-        'key': key,
+        'key': key, 'video_key': video_key(info),
         'url': info.get('webpage_url') or url,
         'title': info.get('title') or info.get('id') or url,
         'platform': core.platform_name(info),
@@ -545,7 +546,7 @@ def _video_result(info, url, s, logger, probe=True):
         # 图文帖的每张图：[第几张, 小图地址, 有没有实况, 原图地址]（卡片上的小缩略图、选图片的网格）
         'images': [[it['i'], it['thumb'], it['live'], it['url']] for it in core.gallery_items(info)]
         if core.is_gallery(info) else [],
-        'options': [{'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
+        'options': [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
                      'streams': len(o.streams), 'save': _GALLERY_SAVE.get(o.format, '')} for o in options],
     }
 
@@ -613,8 +614,21 @@ def collection_entries(key):
 _halfway = {}
 
 
+def _choice(opt):
+    """只认音视频流和存法，不依赖清晰度列表的顺序、显示文字、临时网址或预估大小。"""
+    return json.dumps([opt.kind, opt.format, [fid for fid, _ in opt.streams], opt.convert, opt.limit])
+
+
+def _selection(key, choice):
+    with _lock:
+        info, options = _infos.get(key, (None, ()))
+    # 整数只供旧的 Python 调用方使用，限本次解析的列表。
+    index = choice if isinstance(choice, int) else next((i for i, o in enumerate(options) if _choice(o) == choice), -1)
+    return (info, options, index) if 0 <= index < len(options) else (None, (), -1)
+
+
 def download(key, index, out_dir, callback, want_subs=True, pick=''):
-    """下载第 index 个选项的各条流到 out_dir（需要时再下字幕）。
+    """下载这次解析中选定的各条流到 out_dir（需要时再下字幕）。
     pick：图文帖只下这几张（「1,3,7」，第几张从 1 起；空 = 全部）
 
     callback（Kotlin 对象）需要有：
@@ -626,8 +640,9 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     """
     core = _core
     callback = _SafeCallback(callback)
-    with _lock:
-        info, options = _infos[key]
+    info, options, index = _selection(key, index)
+    if not info:
+        return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
     os.makedirs(out_dir, exist_ok=True)
     if opt.kind == 'gallery':
@@ -639,7 +654,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         except Exception as e:  # noqa: BLE001
             return json.dumps({'error': core.friendly_error(e)[0]}, ensure_ascii=False)
         return json.dumps({'files': files, 'gallery': True, 'subs': [], 'title': info.get('title') or info.get('id'),
-                           'tag': opt.tag, 'index': index, 'fallback': '', 'nodes': [],
+                           'tag': opt.tag, 'index': index, 'choice': _choice(opt), 'fallback': '', 'nodes': [],
                            'ext': os.path.splitext(files[0])[1].lstrip('.') or 'jpg',
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
                            'images': len(chosen) if chosen else len(info.get('vd_gallery') or [])},
@@ -732,7 +747,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         subs = _download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want_subs and cand.kind == 'video' else []
         ext = os.path.splitext(files[0])[1].lstrip('.') if len(files) == 1 else _merged_ext(info, cand)
         return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
-                           'tag': cand.tag, 'index': options.index(cand),
+                           'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
                            'fallback': opt.tag if cand is not opt else '', 'note': frag.note(info.get('duration')),
                            'ext': ext or 'mp4', 'nodes': nodes,
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
@@ -1237,8 +1252,9 @@ def clip_prepare(key, index, start, end, out_dir, callback):
     from app import clip, fastdl
     callback = _SafeCallback(callback)
     start, end = float(start), float(end)
-    with _lock:
-        info, options = _infos[key]
+    info, options, index = _selection(key, index)
+    if not info:
+        return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
     os.makedirs(out_dir, exist_ok=True)
     kinds = ('video', 'audio') if len(opt.streams) == 2 else ('audio' if opt.kind == 'audio' else 'both',)
@@ -1274,7 +1290,7 @@ def clip_prepare(key, index, start, end, out_dir, callback):
         f = fmts.get(opt.streams[0][0]) or {}
         ext = _merged_ext(info, opt) if len(opt.streams) == 2 else \
             f.get('ext') if f.get('ext') in ('webm', 'mp3') else 'm4a' if opt.kind == 'audio' else 'mp4'
-        return json.dumps({'title': info.get('title') or info.get('id'), 'index': index, 'ext': ext,
+        return json.dumps({'title': info.get('title') or info.get('id'), 'index': index, 'choice': _choice(opt), 'ext': ext,
                            'tag': f'{opt.tag}] [片段 {clip.label((start, end))}', 'note': frag.note(end - start),
                            'streams': streams}, ensure_ascii=False)
 
@@ -1400,8 +1416,7 @@ def danmaku_prepare(key, index, out_dir, start=0.0, end=0.0, area=75):
 
     返回 {xml, layout, count}：xml 原始弹幕文件（存档用），layout 排好位置的 JSON 文件；或 {error}
     """
-    with _lock:
-        info, options = _infos.get(key, (None, None))
+    info, options, index = _selection(key, index)
     if not info:
         return json.dumps({'error': '请重新解析这个视频'}, ensure_ascii=False)
     if not _core.has_danmaku(info):
@@ -1463,8 +1478,7 @@ def _download_subs(info, opt, out_dir, callback, size=0):
 # ---------------------------------------------------------------- 下载历史
 
 def history_add(key, index, uri, size, suffix=''):
-    with _lock:
-        info, options = _infos.get(key, (None, None))
+    info, options, index = _selection(key, index)
     if not info:
         return
     v_title = info.get('title') or info.get('id')

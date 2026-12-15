@@ -54,12 +54,12 @@ object PyBridge {
     fun helpJson(): JSONObject = JSONObject(module.callAttr("help_json").toString())
 
     /** pick：图文帖只下这几张（「1,3,7」）；空 = 全部 */
-    fun download(key: String, index: Int, outDir: String, cb: DownloadCallback, wantSubs: Boolean, pick: String = ""): JSONObject =
-        JSONObject(module.callAttr("download", key, index, outDir, cb, wantSubs, pick).toString())
+    fun download(key: String, choice: String, outDir: String, cb: DownloadCallback, wantSubs: Boolean, pick: String = ""): JSONObject =
+        JSONObject(module.callAttr("download", key, choice, outDir, cb, wantSubs, pick).toString())
 
     /** 只下载其中一段的准备（见 android_bridge.clip_prepare、Clip.kt） */
-    fun clipPrepare(key: String, index: Int, start: Double, end: Double, outDir: String, cb: DownloadCallback): JSONObject =
-        JSONObject(module.callAttr("clip_prepare", key, index, start, end, outDir, cb).toString())
+    fun clipPrepare(key: String, choice: String, start: Double, end: Double, outDir: String, cb: DownloadCallback): JSONObject =
+        JSONObject(module.callAttr("clip_prepare", key, choice, start, end, outDir, cb).toString())
 
     /** 网上文件的 [start, end) 这一块 */
     fun clipRead(id: Int, start: Long, end: Long): ByteArray =
@@ -78,12 +78,12 @@ object PyBridge {
     fun cover(key: String, outDir: String): JSONObject = JSONObject(module.callAttr("cover", key, outDir).toString())
 
     /** 弹幕版（start、end：只要其中一段的弹幕，时间从 0 开始；area：显示范围，画面高度的百分之几）：下载弹幕并排好位置：{xml, layout, count} 或 {error} */
-    fun danmakuPrepare(key: String, index: Int, outDir: String, start: Double, end: Double, area: Int): JSONObject =
-        JSONObject(module.callAttr("danmaku_prepare", key, index, outDir, start, end, area).toString())
+    fun danmakuPrepare(key: String, choice: String, outDir: String, start: Double, end: Double, area: Int): JSONObject =
+        JSONObject(module.callAttr("danmaku_prepare", key, choice, outDir, start, end, area).toString())
 
     // ---------------------------------------------------------- 下载历史
-    fun historyAdd(key: String, index: Int, uri: String, size: Long, suffix: String = "") {
-        module.callAttr("history_add", key, index, uri, size, suffix)
+    fun historyAdd(key: String, choice: String, uri: String, size: Long, suffix: String = "") {
+        module.callAttr("history_add", key, choice, uri, size, suffix)
     }
 
     /** section：-1 = 全部，其它 = 某个分区 */

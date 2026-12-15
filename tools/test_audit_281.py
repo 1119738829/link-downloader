@@ -693,7 +693,6 @@ class OwnershipTest(Case):
         Path(task_store.PATH).write_text(json.dumps([item]), encoding='utf8')
         self.assertFalse(task_store.load()[0].cloud)
 
-    @known_bug('9F-08', r"^Lists differ: \['360p', '360p'\] != \['1080p', '360p'\]")
     def test_A1_queued_choice(self):
         """手机：排队时选的是 1080p，中间同一个视频又解析了一次（只有 360p 了），下的还得是 1080p"""
         cards = [phone_card(1, 1080), phone_card(1, 360)]
@@ -701,6 +700,47 @@ class OwnershipTest(Case):
         self.swap(bridge, _download_option=lambda *a, **k: ([str(f)], []))
         got = [json.loads(bridge.download(x['key'], 0, str(self.d), SimpleNamespace(), False))['tag'] for x in cards]
         self.assertEqual(got, [x['options'][0]['tag'] for x in cards])
+
+    def test_A1_clip_retry_history(self):
+        """我选的流、另一张卡片、历史去重用的 ID 三者各自独立。"""
+        first, second = phone_card(7, 1080), phone_card(7, 360)
+        f = self.put('clip.mp4')
+        history = mock.Mock()
+        self.swap(bridge, _history=history, _clip_reader=lambda *a: SimpleNamespace(total=42),
+                  _download_option=lambda *a, **k: ([str(f)], []))
+        cb = SimpleNamespace(is_cancelled=lambda: False)
+        choice = first['options'][0].get('choice', 0)
+        result = json.loads(bridge.clip_prepare(first['key'], choice, 0, 2, str(self.d), cb))
+        for stream in result.get('streams', []):
+            bridge._clips.pop(stream.get('id'), None)
+        self.assertIn('1080p', result['tag'])
+        for _ in range(2):
+            r = json.loads(bridge.download(first['key'], choice, str(self.d), cb, False))
+            self.assertEqual(r['tag'], '1080p')
+            bridge.history_add(first['key'], r['choice'], 'content://test', 42)
+        self.assertEqual(history.add_record.call_args.args[5], '1080p')
+        self.assertEqual(history.add_record.call_args.args[0], first['video_key'])
+        self.assertEqual(first['video_key'], second['video_key'])
+        self.assertNotEqual(first['key'], second['key'])
+        bad = json.loads(bridge.download(second['key'], choice, str(self.d), cb, False))
+        self.assertIn('error', bad)
+        self.assertEqual(f.read_bytes(), b'demo')
+
+    def test_A1_real_fallback(self):
+        f = self.put('demo.mp4')
+        key = phone_card(9, 1080)['key']
+        info, opts = bridge._infos[key]
+        opts = [opts[0], core.QualityOption('SD', 'SD', '360', 'video', 360, streams=[('360', 5)])]
+        bridge._infos[key] = info, list(reversed(opts))
+        downloader = mock.Mock(side_effect=[ValueError('missing'), ([str(f)], [])])
+        hist = mock.Mock()
+        self.swap(bridge, _download_option=downloader, _history=hist)
+        r = json.loads(bridge.download(key, bridge._choice(opts[0]), str(self.d / 'work'), SimpleNamespace(), False))
+        self.assertEqual([x.args[1].format for x in downloader.call_args_list], ['1080', '360'])
+        self.assertEqual((r['tag'], r['fallback']), ('SD', '1080p'))
+        bridge.history_add(key, r['choice'], 'content://demo', 4)
+        self.assertEqual(hist.add_record.call_args.args[5], 'SD')
+        self.assertEqual(f.read_bytes(), b'demo')
 
     def test_settings_migration(self):
         self.swap(secure_store, _backend=(lambda b: b[::-1], lambda b: b[::-1]))

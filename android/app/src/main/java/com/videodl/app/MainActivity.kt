@@ -1002,7 +1002,7 @@ private fun VideoCard(item: VideoItem, vm: MainViewModel) {
             }
         }
         // 这个视频的下载进度
-        vm.tasks.filter { it.item === item }.forEach { TaskLine(it, vm) }
+        vm.tasks.filter { it.card === item.identity }.forEach { TaskLine(it, vm) }
     }
 }
 
@@ -1072,7 +1072,7 @@ private fun taskBarColor(task: DownloadTask) = when (task.status) {
 }
 
 private fun taskDetail(task: DownloadTask) = listOfNotNull(
-    task.pick?.let { "${it.size}/${task.item.images.size} 张" },          // 图文只下了其中几张
+    task.pick?.let { "${it.size}/${task.imageCount} 张" },          // 图文只下了其中几张
     if (task.status == "running" || task.status == "paused") when {
         task.total > 0 -> "${fmtSize(task.done).ifEmpty { "0 MB" }} / ${fmtSize(task.total)}"
         task.done > 0 -> "已下 ${fmtSize(task.done)}"            // 还不知道一共多大（只下一段时，正在定位）
@@ -1161,7 +1161,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
     CardBox(padding = 12.dp) {
         Row {
             Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)) {
-                if (task.item.thumbnail.isNotEmpty()) AsyncImage(task.item.thumbnail, null, contentScale = ContentScale.Crop,
+                if (task.thumbnail.isNotEmpty()) AsyncImage(task.thumbnail, null, contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize())
             }
             Spacer(Modifier.width(12.dp))
@@ -1170,7 +1170,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                     fontSize = 14.sp, lineHeight = 19.sp)
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlatformTag(task.item.platform)
+                    PlatformTag(task.platform)
                     val extras = listOfNotNull(if (task.burn) "弹幕版" else null,
                         if (task.subCount > 0) "+${task.subCount} 个字幕" else null, if (task.coverSaved) "+封面" else null)
                     Text("  ${task.tag}" + extras.joinToString("") { "  $it" }, color = P.text3, fontSize = 12.sp, maxLines = 1,
@@ -1186,7 +1186,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
             Column(Modifier.weight(1f)) {
                 // 存到哪：存的时候记下的（设置里可以改保存位置）
                 val where = task.savedWhere.ifEmpty {
-                    if (task.item.options.getOrNull(task.optIndex)?.kind == "gallery") "相册「${Storage.FOLDER}」" else "「下载/${Storage.FOLDER}」"
+                    if (task.option.kind == "gallery") "相册「${Storage.FOLDER}」" else "「下载/${Storage.FOLDER}」"
                 }
                 Text(status + if (task.status == "done") " · 已保存到$where" else "",
                     color = color, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)

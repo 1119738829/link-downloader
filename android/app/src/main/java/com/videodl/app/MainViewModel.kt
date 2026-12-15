@@ -28,7 +28,7 @@ data class CoreInfo(val version: String, val bundled: String, val downloaded: St
 
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
-                      val save: String = "") {
+                      val save: String = "", val choice: String = "") {
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }
@@ -105,7 +105,9 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var dead by mutableStateOf(false)              // 链接不对、加了密：重试也没用
     var help by mutableStateOf("")                 // 「看详细步骤」打开帮助里的哪一条（标题）
     var latestError = ""                           // 查到已经是最新内核时换上的报错（不再叫人去更新内核）
-    var key = ""
+    val identity = Any()             // 卡片重解析后仍能找到自己的任务，不用让任务一直拿着卡片
+    var key = ""                    // 这次解析
+    var videoKey = ""               // 同一个视频，重新解析也不变
     var fromCollection = false
     /** 列表卡片（state = "list"：B站 主页 / 收藏夹 / 播放列表）：选集面板的内容，点「选择视频」再打开 */
     var sheet: JSONObject? = null
@@ -1027,7 +1029,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (item.key.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             val work = java.io.File(getApplication<Application>().cacheDir, "cover_${item.id}")
-            val ok = DownloadRepo.saveCover(item, Storage.safeName(item.title), work)
+            val ok = DownloadRepo.saveCover(item.key, Storage.safeName(item.title), work)
             work.deleteRecursively()
             withContext(Dispatchers.Main) {
                 toast(if (ok) "✓ 封面已保存到" + Storage.describePictures(getApplication()).let { if (it.startsWith("相册")) it else "「$it」" }
@@ -1211,9 +1213,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (r.has("videos")) {
             // 一个链接里有好几个视频（一条推文里的几个视频 / 动图等）：和电脑版一样，第一个填进这张卡片，
             // 其余的各一张卡片接在它后面。已经在列表里的（比如这张卡片之后又重新解析）不重复加
-            val others = items.filter { it !== item }.map { it.key }.toSet()
+            val others = items.filter { it !== item }.map { it.videoKey }.toSet()
             val arr = r.getJSONArray("videos")
-            val results = List(arr.length()) { arr.getJSONObject(it) }.filter { it.optString("key") !in others }
+            val results = List(arr.length()) { arr.getJSONObject(it) }.filter { it.optString("video_key") !in others }
             val autoRes = item.autoRes
             if (results.isEmpty()) {
                 items.remove(item)
@@ -1268,6 +1270,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         item.key = r.getString("key")
+        item.videoKey = r.getString("video_key")
         item.title = r.getString("title")
         item.platform = r.optString("platform")
         item.uploader = r.optString("uploader")
@@ -1278,7 +1281,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.options = List(arr.length()) {
             val o = arr.getJSONObject(it)
             QualityOpt(o.getString("label"), o.getString("tag"), o.getString("kind"), o.optLong("size"),
-                o.optInt("res"), o.optInt("streams", 1), o.optString("save"))
+                o.optInt("res"), o.optInt("streams", 1), o.optString("save"), o.getString("choice"))
         }
         item.danmaku = r.optBoolean("danmaku")
         item.gallery = r.optString("gallery")
@@ -1432,7 +1435,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tg.shares.filter { it.state == "list" && it.batchIds.isEmpty() && !it.adding && it.picked().isNotEmpty() }
             .forEach { tg.download(it); n++ }
         items.filter { it.state == "ok" }.forEach { item ->
-            val busy = tasks.any { it.item === item && it.optIndex == item.selected && it.section == null && (it.active || it.status == "done") }
+            val busy = tasks.any { it.card === item.identity && it.option.choice == item.options[item.selected].choice && it.section == null && (it.active || it.status == "done") }
             when {
                 busy -> {}
                 item.history.any { it.quality == effectiveTag(item) } -> skipped++
@@ -1466,8 +1469,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putBoolean("sub_hint_shown", true).apply()
             task.subHint = true
         }
-        task.item.history = listOf(HistoryHit(q, uri, System.currentTimeMillis() / 1000.0)) +
-            task.item.history.filter { it.quality != q }
+        items.filter { it.videoKey == task.videoKey }.forEach { item ->
+            item.history = listOf(HistoryHit(q, uri, System.currentTimeMillis() / 1000.0)) + item.history.filter { it.quality != q }
+        }
         loadHistory()
     }
 
