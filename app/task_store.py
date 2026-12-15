@@ -9,6 +9,7 @@
 import json
 import os
 import threading
+import time
 from dataclasses import asdict
 
 from . import core
@@ -150,6 +151,11 @@ def _drain():
 def save(tasks):
     """立即保存（退出软件时用）。返回保存了几个任务。"""
     global _latest
+    # 退出刚发出暂停时，分段下载还会换一次进度文件。等它交回最终清单，所有任务共用一个时限。
+    deadline = time.monotonic() + 1
+    for t in tasks:
+        if t._stop == 'pause':
+            t._settled.wait(max(0, deadline - time.monotonic()))
     items = _snapshot(tasks)
     seq = _next_seq()
     with _latest_lock:

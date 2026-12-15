@@ -148,7 +148,7 @@ class TaskFiles:
                 if folder not in self._active or not identity or signature(folder, True) != identity:
                     continue
                 base, ext = os.path.splitext(os.path.basename(original))
-                exact = {base + '.temp' + ext} | {base + '.' + x for x in ('jpg', 'jpeg', 'webp', 'png')}
+                exact = {base + '.temp' + ext}
                 for path in self._streams:
                     if os.path.dirname(path) == folder:
                         name = os.path.basename(path)

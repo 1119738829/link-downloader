@@ -1649,6 +1649,8 @@ class DownloadTask:
         self.began = ''            # 直播：什么时候开始录的（写进文件名）
         from .task_files import TaskFiles
         self.files = TaskFiles(out_dir)
+        self._settled = threading.Event()
+        self._settled.set()
         self.outputs = None
         self.attachments = {}
         self.cloud = False
@@ -1943,6 +1945,7 @@ class DownloadManager:
                 if not task:
                     break
                 task.status = RUNNING
+                task._settled.clear()
                 task._slot = not task.live      # 录的中途可能重新解析出「已经下播」的信息：开始时怎么算，结束时就怎么还
                 self._running += task._slot
                 started.append(task)
@@ -1956,6 +1959,7 @@ class DownloadManager:
         finally:
             with self._lock:
                 self._running -= task._slot
+                task._settled.set()
             self.on_update(task)
             self._schedule()
 

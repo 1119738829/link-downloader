@@ -612,6 +612,58 @@ class OwnershipTest(Case):
         self.assertFalse(part.exists())
         self.assertEqual([p.read_bytes() for p in part.parent.glob('*.old-*')], [b'old'])
 
+    def test_no_unrequested_cover(self):
+        t = pc_task(self.d)
+        tmp = Path(t.files.temp(str(self.d / 'v.mp4')))
+        cover = tmp.with_suffix('.jpg')
+        cover.write_bytes(b'personal')
+        part = Path(str(tmp) + '.part')
+        part.write_bytes(b'ours')
+        t.files.collect()
+        manager().cancel(t)
+        self.assertFalse(part.exists())
+        self.assertTrue(cover.is_file())
+        self.assertEqual(cover.read_bytes(), b'personal')
+
+    def test_exit_during_final_progress_write(self):
+        self.own_store()
+        t = pc_task(self.d)
+        t._expected_name = str(self.d / 'v.mp4')
+        path = t.files.temp(t._expected_name)
+        part = Path(path + '.part')
+        state = Path(str(part) + '.vdstate')
+        part.write_bytes(b'bytes')
+        state.write_bytes(b'early')
+        done, ready = threading.Event(), threading.Event()
+        m = manager()
+
+        def final_write(task):
+            ready.set()
+            for _ in range(100):
+                if task._stop:
+                    break
+                time.sleep(.01)
+            time.sleep(.05)
+            temp = Path(str(state) + '.tmp')
+            temp.write_bytes(b'final')
+            temp.replace(state)
+            task.files.collect()
+            task.status = core.PAUSED
+            done.set()
+
+        m._download = final_write
+        m.add(t)
+        self.assertTrue(ready.wait(2))
+        m.pause(t)
+        task_store.save(m.tasks)
+        self.assertTrue(done.wait(2))
+        back, = task_store.load()
+        self.assertEqual(back.files.temp(t._expected_name), path)
+        self.assertEqual(part.read_bytes(), b'bytes')
+        self.assertEqual(state.read_bytes(), b'final')
+        manager().cancel(back)
+        self.assertFalse(part.exists() or state.exists())
+
     def test_save_while_still_writing(self):
         self.own_store()
         t = pc_task(self.d)
