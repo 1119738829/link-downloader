@@ -1,0 +1,128 @@
+"""电脑版任务的临时文件清单。只有写入时登记的文件才允许取消清理。"""
+import contextlib
+import os
+import re
+import stat
+import threading
+import uuid
+
+
+def signature(path, directory=False):
+    try:
+        s = os.lstat(path)
+        if not (stat.S_ISDIR if directory else stat.S_ISREG)(s.st_mode) or not s.st_ino:
+            return None
+        return [s.st_dev, s.st_ino] + ([] if directory else [s.st_size, s.st_mtime_ns])
+    except (OSError, ValueError):
+        return None
+
+
+class TaskFiles:
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        self._lock = threading.RLock()
+        self._dirs = {}
+        self._files = {}
+        self._streams = set()
+        self._live = set()
+        self._active = set()
+
+    def _inside(self, path):
+        try:
+            return os.path.commonpath([self.root, os.path.realpath(path)]) == self.root
+        except (ValueError, OSError):
+            return False
+
+    def temp(self, target):
+        """yt-dlp 的 temp 和最终输出分开。同名的另一个任务不会复用这些分片。"""
+        parent, name = os.path.split(os.path.abspath(target))
+        with self._lock:
+            for folder, (original, identity) in self._dirs.items():
+                if not identity or original != target or signature(folder, True) != identity:
+                    continue
+                # 暂停期间被换过文件、有人放进同名文件，整组都不接管。
+                if folder in self._active or all(
+                        self._files.get(p) and self._files[p] == signature(p)
+                        for p in (os.path.join(folder, x) for x in os.listdir(folder))):
+                    self._active.add(folder)
+                    self.stream(os.path.join(folder, name))
+                    return os.path.join(folder, name)
+            folder = os.path.join(parent, '.vd-' + uuid.uuid4().hex[:16])
+            os.makedirs(folder)
+            self._active.add(folder)
+            self._dirs[folder] = [target, signature(folder, True)]
+            path = os.path.join(folder, name)
+            self.stream(path)
+            return path
+
+    def stream(self, path):
+        with self._lock:
+            self._streams.add(os.path.abspath(path))
+
+    def watch(self, ydl, task):
+        self._active.clear()
+        if task.live:
+            name = task._expected_name
+            if name:
+                self._live = {p for p in (name, os.path.splitext(name)[0] + '.ts') if not os.path.lexists(p)}
+            return
+        if not hasattr(ydl, 'get_output_path'):
+            return
+        output, download = ydl.get_output_path, ydl.dl
+
+        def path(dir_type='', filename=None):
+            dest = output(dir_type, filename)
+            return self.temp(dest) if dir_type == 'temp' and filename else dest
+
+        def dl(name, *args, **kwargs):
+            self.stream(name)
+            return download(name, *args, **kwargs)
+
+        ydl.get_output_path, ydl.dl = path, dl
+
+    def remember(self, path):
+        with self._lock:
+            stamp = signature(path)
+            if stamp and self._inside(path):
+                self._files[path] = stamp
+
+    def collect(self):
+        """只在下载器交还文件时调用。取消、重开软件都不能重新认领。"""
+        with self._lock:
+            for path in self._live:
+                self.remember(path)
+            for folder, (original, identity) in self._dirs.items():
+                if folder not in self._active or not identity or signature(folder, True) != identity:
+                    continue
+                base, ext = os.path.splitext(os.path.basename(original))
+                exact = {base + '.temp' + ext} | {base + '.' + x for x in ('jpg', 'jpeg', 'webp', 'png')}
+                for path in self._streams:
+                    if os.path.dirname(path) == folder:
+                        name = os.path.basename(path)
+                        exact.update(name + x for x in ('', '.part', '.part.vdstate', '.part.vdstate.tmp', '.ytdl', '.ytdl.tmp'))
+                with contextlib.suppress(OSError):
+                    for name in os.listdir(folder):
+                        if name in exact or re.sub(r'-Frag\d+(?:\.part)?$', '', name) in exact:
+                            self.remember(os.path.join(folder, name))
+
+    def cleanup(self, old=None):
+        with self._lock:
+            removed = 0
+            for path, stamp in list(self._files.items()):
+                folder = os.path.dirname(path)
+                if old and self._dirs.get(folder, [None])[0] != old:
+                    continue
+                if not stamp or not self._inside(path) or signature(path) != stamp:
+                    continue
+                try:
+                    os.remove(path)
+                except OSError:
+                    continue
+                del self._files[path]
+                removed += 1
+            for folder, (original, identity) in list(self._dirs.items()):
+                if identity and (not old or old == original) and self._inside(folder) and signature(folder, True) == identity:
+                    with contextlib.suppress(OSError):
+                        os.rmdir(folder)
+                        del self._dirs[folder]
+            return removed

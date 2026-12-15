@@ -76,7 +76,6 @@ class Case(unittest.TestCase):
 # ---------------------------------------------------------------- 文件和数据是谁的
 
 class OwnershipTest(Case):
-    @known_bug('9F-01', r'^Lists differ: \[\] != ')
     def test_D1_cancel(self):
         """取消一个任务：它自己的临时文件删干净，名字开头一样的别的任务、已经下好的成品都留着"""
         t = pc_task(self.d)
@@ -85,10 +84,53 @@ class OwnershipTest(Case):
         keep = sorted(['Ep [HD] 2.mp4.part', 'Ep [HD].final.mp4', 'Ep [HD] 2.mp4.part.vdstate'])
         own = ['Ep [HD].mp4.part', 'Ep [HD].mp4.part-Frag3', 'Ep [HD].mp4.ytdl', 'Ep [HD].temp.mp4',
                'Ep [HD].f137.mp4', 'Ep [HD].f137.mp4.part', 'Ep [HD].f137.mp4.part.vdstate']
-        for name in keep + own:
+        for name in keep:
             self.put(name, b'other')
+        folder = self.d
+        if hasattr(t, 'files'):
+            folder = Path(t.files.temp(t._expected_name)).parent
+            t.files.stream(str(folder / 'Ep [HD].f137.mp4'))
+        for name in own:
+            (folder / name).write_bytes(b'partial')
+        if hasattr(t, 'files'):
+            t.files.collect()
         manager().cancel(t)
         self.assertEqual(sorted(p.name for p in self.d.iterdir()), keep)
+        for name in keep:
+            self.assertEqual((self.d / name).read_bytes(), b'other')
+
+    def test_cancel_without_proof_or_replaced(self):
+        t = pc_task(self.d)
+        t.status = core.PAUSED
+        t._expected_name = str(self.d / 'Ep.1.mp4')
+        outside = [self.put(n) for n in ('Ep.1.mp4.part', 'Ep.10.mp4.part', 'Ep.1.f137.mp4', 'Ep.1 [SD].mp4.part')]
+        if hasattr(t, 'files'):
+            p = Path(t.files.temp(t._expected_name) + '.part')
+            p.write_bytes(b'old')
+            t.files.collect()
+            p.write_bytes(b'demo')
+            outside += [p, self.put(p.parent / 'personal.txt')]
+        manager().cancel(t)
+        self.assertTrue(all(p.exists() and p.read_bytes() == b'demo' for p in outside))
+
+    def test_busy_and_reparsed(self):
+        t = pc_task(self.d)
+        t.status = core.PAUSED
+        old = str(self.d / 'Ep.mp4')
+        t._expected_name = str(self.d / 'Ep.2.mp4')
+        other = self.put('Ep.final.mp4.part')
+        if hasattr(t, 'files'):
+            p = Path(t.files.temp(old) + '.part')
+            p.write_bytes(b'own')
+            t.files.collect()
+            with mock.patch('os.remove', side_effect=PermissionError):
+                manager()._drop_old_partials(t, old)
+            self.assertTrue(p.exists())
+            manager()._drop_old_partials(t, old)
+            self.assertFalse(p.exists())
+        else:
+            manager()._drop_old_partials(t, old)
+        self.assertTrue(other.exists() and other.read_bytes() == b'demo')
 
     @known_bug('9F-03', r"^b'AAAABBBB' != b'BBBBBBBB'")
     def test_D2_resume_identity(self):

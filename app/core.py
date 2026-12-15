@@ -1644,7 +1644,8 @@ class DownloadTask:
         self.recorded = 0.0        # 直播：录了多少秒
         self.ended = False         # 直播：用户点了「结束录制」（不是对方下播、断网）
         self.began = ''            # 直播：什么时候开始录的（写进文件名）
-        self._covers = None        # 开始下之前就有的同名图片：取消时只删这次新存的封面
+        from .task_files import TaskFiles
+        self.files = TaskFiles(out_dir)
 
     @property
     def live(self):
@@ -1816,6 +1817,9 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
     返回 (文件大小, 最终路径)。"""
     from yt_dlp.networking import Request
     tmp = dest + '.part'
+    if getattr(ydl, 'vd_gallery_files', False) is True:
+        import uuid
+        tmp += '.' + uuid.uuid4().hex
     clean = {k: v for k, v in (headers or {}).items() if k.lower() not in ('cookie', 'range')}
     last = None
     for url in urls:
@@ -1849,6 +1853,11 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
             os.replace(tmp, dest)
             return n, dest
         except _Stopped:
+            if getattr(ydl, "vd_gallery_files", False) is True:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
             raise
         except Exception as e:  # noqa: BLE001 - 换下一个地址
             last = e
@@ -2042,7 +2051,7 @@ class DownloadManager:
         site_cookies_fresh(info.get('webpage_url') or task.video.url, self.log)
         reparsed = idle = locked = 0
         mark = -1
-        first_name = ''
+        first_name = remux = ''
         # 「已存在」只认第一次尝试、而且之前没下过：接着下 / 重试时 yt-dlp 说「已经下载过」的，是这个任务自己
         # 刚下好的部分（比如 .part 下完了、改名时被占用，重试时 yt-dlp 发现它是完整的）
         resumed = bool(task.downloaded)
@@ -2064,12 +2073,18 @@ class DownloadManager:
                 with new_ydl(self._build_opts(task, logger)) as ydl:
                     task._expected_name = ydl.prepare_filename(info)
                     first_name = first_name or task._expected_name
-                    if task._covers is None:
-                        task._covers = self._cover_files(task)
+                    task.files.watch(ydl, task)
+                    if task.live:
+                        remux = os.path.splitext(task._expected_name)[0] + '.mp4'
+                        if os.path.lexists(remux):
+                            remux = ''
                     job = copy.deepcopy(info)
                     for host in pick_fast_urls(job, [fid for fid, _ in task.option.streams], ydl):
                         self.log('info', f'[任务{task.id}] 已选用较快的下载节点 {host}')
-                    result = ydl.process_ie_result(job, download=True)
+                    try:
+                        result = ydl.process_ie_result(job, download=True)
+                    finally:
+                        task.files.collect()
                 path = (result.get('requested_downloads') or [{}])[0].get('filepath') or result.get('filepath')
                 if path:
                     task.filepath = path
@@ -2082,6 +2097,8 @@ class DownloadManager:
                     self.log('warning', f'[任务{task.id}] {task.note}（跳过的分片：'
                                         f'{"、".join(str(n) for _s, n in sorted(task._frag.missing))}）')
                 self._drop_old_partials(task, first_name)
+                if not task.live:
+                    task.files.cleanup()
                 if info.get('extractor_key') == 'Twitter' and task.filepath.lower().endswith('.mp4'):
                     from . import extractors
                     if extractors.fix_mp4_ctts(task.filepath):
@@ -2099,7 +2116,8 @@ class DownloadManager:
                 if task.live and task._stop != 'cancel' and _file_size(task._expected_name):
                     self.log('warning', f'[任务{task.id}] 录好的直播没有转成 MP4：{e}')
                     try:
-                        os.remove(os.path.splitext(task._expected_name)[0] + '.mp4')        # 转了一半的，放不了
+                        if remux:
+                            os.remove(remux)        # 转了一半的，放不了
                     except OSError:
                         pass
                     task.filepath, task.note = task._expected_name, '没能转成 MP4，存成了 .ts 文件（PotPlayer、VLC 能放）'
@@ -2187,6 +2205,7 @@ class DownloadManager:
             with new_ydl(base_options(s, logger)) as ydl:
                 paths, target = gallery_paths(ydl, info, task.video.title, self._outtmpl(task, s), jobs)
                 task._expected_name = target
+                ydl.vd_gallery_files = True
                 for job, path in zip(jobs, paths):
                     have = '' if task.overwrite else existing_variant(path, video=job[4])
                     if have:
@@ -2194,7 +2213,13 @@ class DownloadManager:
                         got['done'] += 1
                     else:
                         pending.append((job, path))
-                os.makedirs(os.path.dirname(paths[0]), exist_ok=True)
+                parent = os.path.dirname(paths[0])
+                try:
+                    os.makedirs(parent)
+                    task._new_gallery_dir = parent
+                except FileExistsError:
+                    if not os.path.isdir(parent):
+                        raise
 
                 def report(force=False):
                     now = time.monotonic()
@@ -2221,6 +2246,7 @@ class DownloadManager:
                     with lock:
                         got['done'] += 1
                         created.append(final)
+                        task.files.remember(final)
                     report()
 
                 report(force=True)
@@ -2238,18 +2264,9 @@ class DownloadManager:
             errors.append(e)
         task.speed, task.eta = 0, None
         if task._stop:
-            for _job, p in pending:         # 下了一半的那几张（图片小，下次从头下）
-                try:
-                    os.remove(p + '.part')
-                except OSError:
-                    pass
             if task._stop == 'cancel':
-                for p in created:           # 取消：这次下的删掉，文件夹空了也删掉
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
-                if task._expected_name and os.path.isdir(task._expected_name):
+                task.files.cleanup()
+                if task._expected_name and task._expected_name == getattr(task, "_new_gallery_dir", None):
                     try:
                         os.rmdir(task._expected_name)
                     except OSError:
@@ -2616,48 +2633,12 @@ class DownloadManager:
                 task.filepath = path
 
     @staticmethod
-    def _cover_files(task):
-        """和视频同名的图片（嵌进视频里用的封面，下载视频之前先存成单独的文件）"""
-        base = os.path.splitext(task._expected_name)[0] if task._expected_name else ''
-        return {p for x in ('jpg', 'jpeg', 'png', 'webp') for p in glob.glob(f'{glob.escape(base)}.{x}')} if base else set()
-
-    def _cleanup_partial(self, task):
-        base = os.path.splitext(task._expected_name)[0] if task._expected_name else ''
-        if not base:
-            return
-        esc = glob.escape(base)
-        left = [p for pattern in (esc + '*.part', esc + '*.part-Frag*', esc + '*.ytdl', esc + '.f*.*', esc + '.temp.*',
-                                  esc + '*.part.vdstate*') for p in glob.glob(pattern)]
-        if task._covers is not None:
-            left += self._cover_files(task) - task._covers
-        if task.live:
-            left.append(task._expected_name)        # 录直播时直接写成最后的文件，没有 .part
-        for p in left:
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+    def _cleanup_partial(task):
+        task.files.cleanup()
 
     def _drop_old_partials(self, task, old_name):
-        """重新解析后文件名变了：旧名字下了一半的临时文件续不上了，删掉（不然几 GB 的 .part 一直留在下载文件夹里）。
-        只删这个任务自己的临时文件：旧名字的 .part / .ytdl / .temp，和这个任务各路格式的「.f编号」文件"""
-        base = os.path.splitext(old_name)[0] if old_name else ''
-        if not base or base == os.path.splitext(task._expected_name or '')[0]:
-            return
-        esc = glob.escape(base)
-        # 旧名字后面紧跟「.」：「标题 2.mp4.part」这类别的视频的临时文件不会被当成这个任务的
-        patterns = [esc + '.*.part', esc + '.*.part-Frag*', esc + '.*.ytdl', esc + '.temp.*', esc + '.*.part.vdstate*']
-        patterns += [esc + '.f' + glob.escape(fid) + '.*' for fid in set(_stream_ids(task.option))]
-        removed = 0
-        for pattern in patterns:
-            for p in glob.glob(pattern):
-                try:
-                    os.remove(p)
-                    removed += 1
-                except OSError:
-                    pass
-        if removed:
-            self.log('info', f'[任务{task.id}] 文件名变了，删掉了旧名字下了一半的 {removed} 个临时文件')
+        if old_name and old_name != task._expected_name:
+            task.files.cleanup(old_name)
 
     def running_count(self):
         return sum(1 for t in self.tasks if t.status in (RUNNING, MERGING))

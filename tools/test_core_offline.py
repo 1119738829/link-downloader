@@ -4965,7 +4965,7 @@ class FragFixTest(unittest.TestCase):
         self.upto = done = 12                           # 下到第 12 片时过期
         self.run_task(t)
         self.assertEqual(t.status, core.FAILED)
-        with open(os.path.join(self.dir, next(f for f in os.listdir(self.dir) if f.endswith('.ytdl'))), encoding='utf-8') as f:
+        with open(self.marker(), encoding='utf-8') as f:
             self.assertEqual(json.load(f)['downloader']['current_fragment']['index'], done)
         for body in (b'<!DOCTYPE html>\n<html>expired</html>', *(
                 ('#EXTM3U\n' + ''.join(f'#EXTINF:2,\n{i}.ts?1\n' for i in range(1, n + 1)) + '#EXT-X-ENDLIST\n').encode()
@@ -5007,13 +5007,18 @@ class FragFixTest(unittest.TestCase):
                 for f in os.listdir(self.dir):
                     os.remove(os.path.join(self.dir, f))
 
+    def marker(self):
+        from pathlib import Path
+        marker, = Path(self.dir).rglob('*.ytdl')
+        return marker
+
     def test_part_without_its_marker(self):
         """半成品还在、断点文件没了（被清理软件删了）：不知道下到第几片，从头写，不能接在后面"""
         t = self.task(sniffed=True)
         self.upto = 12
         self.run_task(t)
         self.assertEqual(t.status, core.FAILED)
-        os.remove(os.path.join(self.dir, next(f for f in os.listdir(self.dir) if f.endswith('.ytdl'))))
+        os.remove(self.marker())
         self.upto = self.SEGS
         self.run_task(t)
         self.assertEqual((t.status, t.note), (core.DONE, ''))
