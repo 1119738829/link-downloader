@@ -19,6 +19,13 @@ class EnginePipeTest {
         assertEquals(listOf("saved task1", "next"), events)
     }
 
+    @Test fun failedServiceStartStillReleasesUi() {
+        var released = false
+        val result = EngineReply({ _, _ -> throw IllegalStateException("service") }) { _, _ -> released = true }
+        runCatching { result.deliver("saved", "") }
+        assertTrue(released)
+    }
+
     @Test fun timeouts() {
         assertEquals(3000L, engineTimeout("detect"))
         assertEquals(3000L, engineTimeout("tgDetect"))

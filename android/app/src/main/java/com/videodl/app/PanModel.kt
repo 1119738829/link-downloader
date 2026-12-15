@@ -195,10 +195,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         }
         PanEngine.onListProgress = { onListProgress(it) }
         PanEngine.onTgScanProgress = { vm.tg.onScanProgress(it) }
-        PanEngine.onReady = { warning ->
-            onReady()
-            if (warning.isNotEmpty()) vm.toast(warning)
-        }
+        PanEngine.onReady = { onReady() }
         PanEngine.start(app)
     }
 
@@ -209,12 +206,14 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         if (!PanEngine.alive) return
         started = true
         onReady()
+        fetchCaptcha()    // 上个页面退出到接手之间，可能已有下载停在等验证码
     }
 
     fun keepRunning() = transfers.keepRunning()
     fun stats(b: PanBatch) = transfers.stats(b)
 
     private fun onReady() {
+        PanEngine.takeLoginWarning().takeIf { it.isNotEmpty() }?.let { vm.toast(it) }
         refreshAccounts()
         vm.tg.onReady()
         if (!started) {

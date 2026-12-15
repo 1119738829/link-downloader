@@ -79,7 +79,11 @@ object PanEngine {
     var onListProgress: ((JSONObject) -> Unit)? = null
     /** Telegram 频道「全部扫描」的进度：{sessionId, kind, loaded, total} */
     var onTgScanProgress: ((JSONObject) -> Unit)? = null
-    var onReady: ((String) -> Unit)? = null
+    var onReady: (() -> Unit)? = null
+    private var loginWarning = ""
+
+    // 文件只会备份一次。引擎在后台就绪时保留这条提示，交给下一个页面。
+    fun takeLoginWarning(): String = loginWarning.also { loginWarning = "" }
 
     val activeCount get() = tasks.values.count { it.active }
     /** 断网、服务器忙失败了的，引擎等几秒到一分钟自己再试（一共 3 次） */
@@ -319,7 +323,8 @@ object PanEngine {
                 tasksLoaded = false
                 (data as? JSONObject)?.optJSONObject("settings")?.let { settings = it }
                 requestTasks()
-                onReady?.invoke((data as? JSONObject)?.optString("loginWarning").orEmpty())
+                (data as? JSONObject)?.optString("loginWarning")?.takeIf { it.isNotBlank() }?.let { loginWarning = it }
+                onReady?.invoke()
             }
             "tasks" -> {
                 val o = data as? JSONObject ?: return

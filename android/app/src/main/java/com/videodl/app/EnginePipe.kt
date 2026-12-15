@@ -9,8 +9,12 @@ internal class EngineReply(private val save: ((Any?, String) -> Unit)?, private 
     fun detach() { ui = null }
 
     fun deliver(result: Any?, error: String) {
-        save?.invoke(result, error)
-        ui?.invoke(result, error)
+        try {
+            save?.invoke(result, error)
+        } finally {
+            // 已登记的任务启动前台服务失败，也要让还在的页面结束等待。
+            ui?.invoke(result, error)
+        }
     }
 }
 
