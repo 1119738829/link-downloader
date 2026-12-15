@@ -713,17 +713,23 @@ class Uploader:
             if key not in candidates:
                 identity = _identity(path)
                 # 引擎给出文件编号、长度和时间。手机成品还带有内容摘要。
-                if identity and (not expected or identity[:4] == expected[0] or identity == expected[0]):
+                original = expected[0] if expected else None
+                digest = ''
+                if isinstance(original, list) and len(original) == 6:
+                    original, digest = original[:5], original[5]
+                    if not digest:
+                        continue
+                if identity and (not expected or identity[:4] == original or identity == original):
                     # 同一批里可能混有临时副本，传完只清副本。
                     keep = expected[1] if len(expected) > 1 else keep_local
-                    candidates[key] = (path, folder, identity, keep)
+                    candidates[key] = (path, folder, identity, keep, digest)
         added = []
         with self._lock:
             if owner is None and account != self._account():
                 return []
             active = {self._key(j['path']) for j in self.jobs.values()
                       if j.get('account') == account and j['state'] in (QUEUED, RUNNING)}
-            for key, (path, folder, identity, keep) in candidates.items():
+            for key, (path, folder, identity, keep, digest) in candidates.items():
                 rec = self.uploaded.get(account + ':' + key)
                 if not identity or key in active or (not force and rec and rec.get('identity') == identity):
                     continue
@@ -731,6 +737,8 @@ class Uploader:
                      'title': title or os.path.basename(path), 'group': group, 'keep_local': bool(keep),
                      'state': QUEUED, 'done': 0, 'size': identity[2], 'identity': identity,
                      'session': '', 'file_id': '', 'error': '', 'ts': time.time()}
+                if digest:
+                    j['digest'] = digest
                 self._next += 1
                 self.jobs[j['id']] = j
                 added.append(j)
@@ -882,16 +890,13 @@ class Uploader:
         if not os.path.isfile(path):
             raise FileNotFoundError('本地文件已经不在了')
         check()
-        # 不保留本地的大文件在工作线程再比全文，续传沿用第一次的摘要。
-        if not j['keep_local'] and identity[2] > 3 * 16384:
-            if not j.get('digest'):
-                j['digest'] = file_md5(path, cancelled)
-            if not j['digest']:
+        # 手机从保存时开始核对。没有保存时摘要的大文件，回收前沿用首次上传的摘要。
+        if j.get('digest') or (not j['keep_local'] and identity[2] > 3 * 16384):
+            digest = file_md5(path, cancelled)
+            if not digest or (j.get('digest') and j['digest'] != digest):
                 check()
                 raise DriveError(changed)
-            if j['session'] and j['digest'] != file_md5(path, cancelled):
-                check()
-                raise DriveError(changed)
+            j['digest'] = digest
         check()
         parent = drive.ensure_folder(j['folder'])
         check()

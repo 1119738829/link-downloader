@@ -1487,6 +1487,12 @@ def history_add(key, index, uri, size, suffix='', outputs=''):
 def output_identity(path):
     from app import gdrive
     identity = gdrive._identity(path)
+    if identity and identity[2] > 3 * 16384:
+        # 在保存时留下全文摘要。只存头、中、尾不能发现同大小、同时间的局部改写。
+        digest = gdrive.file_md5(path)
+        if not digest or gdrive._stamp(path) != identity[:4]:
+            return ''
+        identity.append(digest)
     return json.dumps(identity) if identity else ''
 
 

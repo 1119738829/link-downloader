@@ -103,7 +103,7 @@ def add_video(paths_json, platform, ts, title, group, keep_local, owner):
         identity = item.get('identity')
         if isinstance(identity, str):
             identity = json.loads(identity)
-        if isinstance(identity, list) and len(identity) == 5:
+        if isinstance(identity, list) and len(identity) in (5, 6):
             files.append((item['path'], folder, identity, bool(keep_local) and not item.get('cache')))
     return len(_uploader.add_many(files, title, group, owner=owner))
 

@@ -491,6 +491,34 @@ class OwnershipTest(Case):
         self.assertEqual((sent, trash), ([], []))
         self.assertEqual((a.read_bytes(), b.read_bytes()), (b'user', b'neighbor'))
 
+    def test_phone_large_file_changed_outside_samples(self):
+        sent, trash = [], []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        self.swap(gdrive, to_recycle_bin=trash.append)
+        a = self.put('big.mp4', b'A' * (1 << 20))
+        neighbor = self.put('other-task', b'other')
+        saved = bridge.output_identity(str(a))
+        stamp = a.stat().st_mtime_ns
+        with a.open('r+b') as f:
+            f.seek(100000)
+            f.write(b'personal')
+        os.utime(a, ns=(stamp, stamp))
+        changed = a.read_bytes()
+        paths = json.dumps([dict(path=str(a), identity=saved)])
+        phone_cloud.add_video(paths, 'demo', 1, 't', 'g', False, gdrive.account_key(up.drive.auth))
+        self.drain(up)
+        self.assertEqual((sent, trash), ([], []))
+        self.assertFalse(phone_cloud.uploaded(str(a)))
+        self.assertEqual((a.read_bytes(), neighbor.read_bytes()), (changed, b'other'))
+        # 同一批里另一份完整的大视频重启后仍能上传。
+        good = self.put('original.mp4', b'B' * (1 << 20))
+        paths = json.dumps([dict(path=str(good), identity=bridge.output_identity(str(good)))])
+        phone_cloud.add_video(paths, 'demo', 1, 't', 'g', True, gdrive.account_key(up.drive.auth))
+        up.flush()
+        self.drain(gdrive.Uploader(up.drive, workers=0))
+        self.assertEqual((sent, trash), ([str(good)], []))
+        self.assertEqual((a.read_bytes(), neighbor.read_bytes()), (changed, b'other'))
+
     def test_phone_replaced_during_upload(self):
         trash = []
         a, b = self.put('phone.jpg'), self.put('other.jpg', b'other')
