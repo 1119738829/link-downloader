@@ -64,6 +64,7 @@ type EventSink interface {
 
 // Task 是保存到磁盘的任务数据。
 type Task struct {
+	Crashes  int          `json:"crashes,omitempty"` // 只有上次异常退出时仍在跑的任务计数
 	Tracking bool         `json:"tracking,omitempty"`
 	Outputs  []OutputFile `json:"outputs,omitempty"`
 	Root     string       `json:"root,omitempty"`

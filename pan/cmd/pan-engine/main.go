@@ -238,7 +238,12 @@ func (s *server) run(req request) {
 			return
 		}
 	}
-	res, err := s.dispatch(ctx, req.Method, p)
+	var res any
+	err := engine.Guard("引擎请求", func() error {
+		var err error
+		res, err = s.dispatch(ctx, req.Method, p)
+		return err
+	})
 	s.reply(req.ID, res, err)
 }
 

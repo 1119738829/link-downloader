@@ -381,6 +381,7 @@ func (m *Manager) resumeLocked(t *Task) bool {
 		t.AutoRetries = 0
 	}
 	m.stopTimerLocked(t.ID)
+	t.Crashes = 0
 	t.Status = StatusQueued
 	t.Error, t.NeedLogin = "", false
 	t.RetryAt = 0
@@ -552,7 +553,17 @@ func (m *Manager) startLocked(t *Task) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		err := m.download(ctx, t, j)
+		err := engine.Guard("下载任务", func() error {
+			// 先记下“正在运行”，否则首次解析立刻崩溃时一直只能读回“排队中”。
+			// 普通任务沿用原来的存盘失败处理；上次已崩过的任务，无法留记录时先停。
+			m.mu.Lock()
+			saveErr := m.flushLocked()
+			m.mu.Unlock()
+			if saveErr != nil && t.Crashes > 0 {
+				return engine.Permanent(saveErr)
+			}
+			return m.download(ctx, t, j)
+		})
 		m.finishJob(ctx, t, j, err)
 	}()
 }
@@ -824,7 +835,7 @@ func (m *Manager) retryCleanupsLocked() {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(m.bgCtx, time.Minute)
-			err := f.Finish(ctx, c.Source)
+			err := engine.Guard("清理临时文件", func() error { return f.Finish(ctx, c.Source) })
 			cancel()
 			if err != nil && m.bgCtx.Err() != nil { // 软件要退出了，没做完：不算一次失败，下次启动再来
 				failed = append(failed, c)
@@ -867,7 +878,7 @@ func (m *Manager) sweepLocked() {
 			defer m.bg.Done()
 			ctx, cancel := context.WithTimeout(m.bgCtx, 2*time.Minute)
 			defer cancel()
-			if err := s.Sweep(ctx, list); err != nil && m.bgCtx.Err() == nil {
+			if err := engine.Guard("清理残留", func() error { return s.Sweep(ctx, list) }); err != nil && m.bgCtx.Err() == nil {
 				log.Printf("清理残留临时文件失败（%s）：%v", name, err)
 				m.noteExpired(name, err)
 			}
@@ -917,6 +928,7 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.jobs, t.ID)
+	t.Crashes = 0
 	cause := context.Cause(ctx)
 	var rc removeCause
 	switch {

@@ -496,7 +496,7 @@ func (d *Download) runWorkers(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := d.worker(wctx, n); err != nil {
+			if err := Guard("下载连接", func() error { return d.worker(wctx, n) }); err != nil {
 				once.Do(func() {
 					firstErr = err
 					cancel(err)

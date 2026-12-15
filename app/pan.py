@@ -134,6 +134,7 @@ class Engine(QObject):
         self._write_lock = threading.Lock()
         self._stopping = False
         self._restarts = 0
+        self._ready_since = None
         self._download_dir = ''
         self.before_net = None       # 见 _NET_METHODS：窗口把「代理变了就告诉引擎」的函数放在这里
         self._message.connect(self._dispatch)
@@ -279,7 +280,7 @@ class Engine(QObject):
             self.tasks_loaded = False
             self.version = data.get('version', '')
             self.settings = data.get('settings') or {}
-            self._restarts = 0
+            self._ready_since = time.monotonic()
             self.call('listTasks', callback=self._on_task_list)
             self.ready.emit(data)
         elif ev == 'tasks':
@@ -328,7 +329,9 @@ class Engine(QObject):
         self.tasks_changed.emit(list(self.tasks.values()), [])
 
     def _on_exit(self, code):
-        was_alive = self.alive
+        if self._ready_since is not None and time.monotonic() - self._ready_since >= 60:
+            self._restarts = 0
+        self._ready_since = None
         self.alive = False
         self.tasks_loaded = False
         for rid, cb in list(self._callbacks.items()):
@@ -343,9 +346,14 @@ class Engine(QObject):
             self.error = f'网盘解析组件意外退出（{code}）'
         log.warning(self.error)
         # 意外退出：自动重启（连续失败 3 次就不再重启）
-        if was_alive and self._restarts < 3:
+        if self._restarts < 3:
             self._restarts += 1
-            QTimer.singleShot(1500, lambda: self.start(self._download_dir))
+            previous = self.proc
+
+            def restart():
+                if not self._stopping and self.proc is previous:
+                    self.start(self._download_dir)
+            QTimer.singleShot(1500, restart)
         else:
             self.failed.emit(self.error)
 

@@ -1164,6 +1164,34 @@ class OwnershipTest(Case):
 
 # ---------------------------------------------------------------- 出了事兜得住
 
+@needs('PySide6')
+class PanClientTest(Case):
+    def test_restart_budget(self):
+        from app import pan
+        for ready in (False, True):
+            with self.subTest(ready=ready):
+                client = pan.Engine()
+                client.call = mock.Mock()
+                with mock.patch.object(pan, 'QTimer') as timer:
+                    for _ in range(6):
+                        if ready:
+                            client._dispatch({'event': 'ready', 'data': {}})
+                        client._on_exit(1)
+                    self.assertEqual(timer.singleShot.call_count, 3)
+
+    def test_stable_run(self):
+        from app import pan
+        client = pan.Engine()
+        client.call = mock.Mock()
+        with mock.patch.object(pan, 'QTimer'), mock.patch.object(pan.time, 'monotonic', return_value=1) as now:
+            client._restarts = 2
+            client._dispatch({'event': 'ready', 'data': {}})
+            self.assertEqual(client._restarts, 2)
+            now.return_value = 900
+            client._on_exit(1)
+            self.assertEqual(client._restarts, 1)
+
+
 class StabilityTest(Case):
     def test_R1_config(self):
         """设置文件写坏了一处：照样打得开，坏的那一项用默认值，别的设置都还在"""
