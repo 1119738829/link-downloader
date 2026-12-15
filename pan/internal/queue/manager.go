@@ -89,15 +89,17 @@ type Manager struct {
 }
 
 type job struct {
-	cancel   context.CancelCauseFunc
-	dl       *engine.Download
-	received atomic.Int64
-	meter    speedMeter
-	speed    int64
-	phase    string
-	own      bool // 平台自己下载（BT），不走引擎；这两个由 m.mu 保护
-	peers    int  // 平台自己下载时连着的节点数
-	slow     slowMeter
+	cancel        context.CancelCauseFunc
+	dl            *engine.Download
+	received      atomic.Int64
+	meter         speedMeter
+	speed         int64
+	phase         string
+	own           bool // 平台自己下载（BT），不走引擎；这两个由 m.mu 保护
+	peers         int  // 平台自己下载时连着的节点数
+	offline       bool // 断网后由原任务重试；重新收到数据或任务结束时释放调度
+	beforeOffline int64
+	slow          slowMeter
 }
 
 // New 创建队列，并从 DataDir 读取上次保存的任务和设置。调用 Start 后才会开始下载。
@@ -558,6 +560,11 @@ func (m *Manager) scheduleLocked() {
 	if !m.started || m.closed {
 		return
 	}
+	for _, j := range m.jobs {
+		if j.offline {
+			return
+		}
+	}
 	for len(m.jobs) < m.settings.MaxConcurrent {
 		var next *Task
 		for _, id := range m.order {
@@ -592,7 +599,27 @@ func (m *Manager) startLocked(t *Task) {
 			if saveErr != nil && t.Crashes > 0 {
 				return engine.Permanent(saveErr)
 			}
-			return m.download(ctx, t, j)
+			for {
+				err := m.download(ctx, t, j)
+				if !engine.Offline(err) || ctx.Err() != nil {
+					return err
+				}
+				m.mu.Lock()
+				j.offline = true
+				j.beforeOffline = j.received.Load()
+				j.dl = nil
+				j.phase = "网络没有反应，正在重新连接"
+				j.speed = 0
+				m.saveLocked()
+				m.events.TaskUpdated(m.viewLocked(t))
+				m.mu.Unlock()
+				// 不拿新任务试网，也不访问额外的网站。沿用原任务的保存位置和分段进度。
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(5 * time.Second):
+				}
+			}
 		})
 		m.finishJob(ctx, t, j, err)
 	}()
@@ -1173,6 +1200,10 @@ func (m *Manager) tick(checkpoint bool) {
 			continue
 		}
 		t := m.tasks[id]
+		if j.offline && j.received.Load() > j.beforeOffline {
+			j.offline = false
+			m.scheduleLocked()
+		}
 		j.speed = j.meter.sample(j.received.Load(), now)
 		j.slow.sample(j.received.Load(), now, j.phase == phaseDownloading)
 		item := ProgressItem{ID: id, Phase: m.phaseLocked(t, j), Speed: j.speed, ETA: -1}
@@ -1212,7 +1243,7 @@ func (m *Manager) tick(checkpoint bool) {
 		}
 		m.mu.Lock()
 		for i, c := range cps {
-			if m.jobs[c.t.ID] == c.j {
+			if m.jobs[c.t.ID] == c.j && c.j.dl == c.dl {
 				c.t.State = states[i]
 			}
 		}

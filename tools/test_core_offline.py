@@ -4914,7 +4914,7 @@ class FragFixTest(unittest.TestCase):
 
     def test_lost_network_is_not_missing(self):
         """DASH：断网时正在下的那一片不能跳过（它后面的几片已经在磁盘上，接着下时不联网也算「下成了」）。
-        电脑版报网络连接失败，点「重试」接着下完，一片不少；软件重开过也一样"""
+        电脑版等网络恢复自动接着下，一片不少。"""
         down, later = threading.Event(), threading.Event()
         serve = self.serve
 
@@ -4936,17 +4936,20 @@ class FragFixTest(unittest.TestCase):
         t = self.task()
         t.video.info['formats'][0].update(protocol='http_dash_segments', fragments=[
             {'url': f'http://127.0.0.1:{self.srv.port}/{i}.ts?1', 'duration': 2.0} for i in range(1, self.SEGS + 1)])
-        self.run_task(t)
-        self.assertEqual((t.status, t._frag.missing), (core.FAILED, {}))
-        self.assertTrue(t.error.startswith('网络连接失败'), t.error)
-        down.clear()
-        self.hits[9] = 1
-        self.run_task(t)
+        def reconnect(task, seconds):
+            self.assertTrue(down.is_set())
+            self.assertFalse(task._frag.missing)
+            down.clear()
+            self.hits[9] = 1
+            return False
+        with mock.patch.object(core.DownloadManager, '_wait', side_effect=reconnect) as waited:
+            self.run_task(t)
+            self.assertTrue(waited.called)
         self.assertEqual((t.status, t.error, t.note), (core.DONE, '', ''))
         self.assertEqual(self.content(), self.expect())
 
     def test_header_segment_is_not_repeated(self):
-        """头部单独放的 HLS（fMP4）：断网、点重试时又断、再点重试。头部和前面下好的都不能重复"""
+        """头部单独放的 HLS（fMP4）：断网等待中暂停、恢复时又断、再继续。头部和前面下好的都不能重复"""
         header, st = b'\0\0\0\x18ftypINIT' + os.urandom(100), {'down': False, 'hit': False}
 
         def handle(h, n):
@@ -4975,9 +4978,14 @@ class FragFixTest(unittest.TestCase):
         t, got = self.task(), []
         for down in (True, True, False):
             st['down'] = down and st['hit']
-            self.run_task(t)
+            def pause(task, _seconds):
+                task._stop = 'pause'
+                return True
+            t._stop = None
+            with mock.patch.object(core.DownloadManager, '_wait', side_effect=pause):
+                self.run_task(t)
             got.append(t.status)
-        self.assertEqual(got, [core.FAILED, core.FAILED, core.DONE])
+        self.assertEqual(got, [core.PAUSED, core.PAUSED, core.DONE])
         self.assertEqual(self.content(), header + self.expect())
 
     def test_changed_playlist_is_not_complete(self):

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -132,4 +135,25 @@ func classify(err error) errKind {
 		}
 	}
 	return kindRetry
+}
+
+// Offline 只认系统明确报告的断网、路由不可达和暂时无法解析地址。
+// 网站拒绝、节点连接超时、错误的域名和证书不应挡住整个队列。
+func Offline(err error) bool {
+	if err == nil || IsPermanent(err) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "proxyconnect" {
+		return false
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return !dns.IsNotFound && (dns.IsTimeout || dns.IsTemporary)
+	}
+	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.EHOSTUNREACH) {
+		return true
+	}
+	// Winsock 的三个对应错误码，和 Go 在 Windows 上合成的 POSIX 常量不同。
+	return runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(10050)) || errors.Is(err, syscall.Errno(10051)) || errors.Is(err, syscall.Errno(10065)))
 }

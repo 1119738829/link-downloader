@@ -2210,6 +2210,18 @@ class DownloadManager:
                     self.log('warning', f'[任务{task.id}] 封面嵌入失败（视频已下载）：{e}')
                     self._finish(task)
                     return
+            if task._frag.offline and task._frag.reconnect and not task.live:
+                # 分片请求和之前成功的地址都没连上。等待原地址恢复，不推进缺片或重新解析计数。
+                task.retry, task.speed, task.eta = '网络没有反应，正在重新连接', 0, None
+                self.on_update(task)
+                with new_ydl(self._build_opts(task, logger)) as check:
+                    while not self._wait(task, 5):
+                        if fragfix.probe(check, *task._frag.reconnect) != 'disconnected':
+                            break
+                task.retry = ''
+                if task._stop:
+                    break
+                continue
             text = str(error)
             # 文件被别的程序短暂占着（杀毒软件在检查刚写完的文件之类）：等一下再试，已经下好的部分不会重下
             if locked < 2 and self._LOCKED_RE.search(text):

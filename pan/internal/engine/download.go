@@ -547,6 +547,9 @@ func (d *Download) worker(ctx context.Context, n int) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if Offline(err) {
+			return err // 交回队列等网络，保留已经写入的进度
+		}
 		kind := classify(err)
 		switch kind {
 		case kindSlowCut: // 被限速了：马上重连，不算失败

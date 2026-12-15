@@ -17,7 +17,7 @@ yt-dlp 的两个毛病（都只在几个线程一起下分片时出现）：
 - 再来一轮（next_round）：前面记下的那几片再试几次，还是不行就跳过它们，把别的都下完。
   最多跳过 max(3, 1%) 片，再多就是地址过期之类的毛病，报错。第一片从来不跳（里面有整个视频的头部信息）；
 - 断网、地址过期都不能怪这一片：跳过之前先把最近下成过的那一片再要一次（net）。连不上，就是断网、服务器整个出了毛病，
-  记成 offline、停下来，哪一片都不跳过：手机版等网络好了接着下，电脑版报「网络连接失败」，点重试接着下。也被拒绝，就是地址过期了。
+  记成 offline、停下来，哪一片都不跳过：电脑版和手机版等网络好了接着下。也被拒绝，就是地址过期了。
   以前只要别的片「下成了」就当网络是通的，可是已经在磁盘上、等着合并的片不用联网也算下成了：
   断网一分多钟，正在下的 8 片全被跳过，视频少了半分钟还显示「下载完成」（2026-12-12 复查发现，DASH 一定会碰到）；
 - 跳过了多少记在 missing 里，下完后在卡片上告诉用户（note）。暂停、关掉软件再接着下也要记得（dump / load）；
@@ -60,6 +60,7 @@ class FragState:
         self.known = {}         # 前几轮下不下来的片：这一轮再不行就跳过
         self.dead = {}          # 这一轮下不下来的片
         self.over = False       # 要跳过的太多，不再试
+        self.reconnect = None   # 只有探测也连不上才保存，内存中临时使用
         self.offline = False    # 这一轮是因为断网停下的，不怪哪一片
         self._tries = {}
         self._denied = set()    # 正在被服务器拒绝的片（有一片下成了就清空）
@@ -76,6 +77,7 @@ class FragState:
                 self.known.update(self.dead)
             self.dead, self._tries, self._denied, self._alive, self._fresh = {}, {}, set(), set(), set()
             self.over = self.offline = False
+            self.reconnect = None
 
     def can_skip(self):
         """刚才失败是不是因为某几片下不下来、而且还没试过跳过它们：是的话再来一轮就能下完"""
@@ -162,6 +164,11 @@ class FragState:
                 return 'ok'             # 服务器有回应，这一轮别的片也下成了
             good, again = self._good.get(stream), stream in self._alive
         r = ask(*good) if good else 'down'
+        if r == 'disconnected':
+            if not status:      # 服务器明确答复过 4xx 时，不能当成断网一直等
+                with self._lock:
+                    self.reconnect = good
+            return 'down'
         # 刚重新拿到的 m3u8 里还有这一片、服务器说没有：真的没有。旧地址不给很正常（每次拿 m3u8 地址都会变的网站）
         return 'ok' if r == 'refused' and status in GONE_STATUS and again else r
 
@@ -248,11 +255,29 @@ def strip_id3(path):
     return count
 
 
+def probe(ydl, url, headers):
+    """再要一次原来能拿到的分片。网站忙或返回网页时也不跳片，但不能算作断网。"""
+    from yt_dlp.networking import Request
+    from yt_dlp.networking.exceptions import HTTPError, ProxyError, SSLError, TransportError
+    try:
+        with ydl.urlopen(Request(url, headers=dict(headers or {}), extensions={'timeout': ASK_TIMEOUT})) as r:
+            got = r.read(512)
+            return 'ok' if got and not fastdl.is_page(got) else 'down'
+    except HTTPError as exc:
+        return 'refused' if exc.status < 500 and exc.status != 429 else 'down'
+    except (SSLError, ProxyError) as exc:
+        logging.getLogger(__name__).info('分片网络探测失败：%s', type(exc).__name__)
+    except (TransportError, ConnectionError, TimeoutError):
+        return 'disconnected'
+    except Exception as exc:
+        logging.getLogger(__name__).info('分片网络探测失败：%s', type(exc).__name__)
+    return 'down'
+
+
 def install(target):
     """给 yt-dlp 的分片下载器打补丁（整个程序只打一次；更新过的 yt-dlp 内核也一样）"""
     from yt_dlp.downloader import fragment
     from yt_dlp.downloader.fragment import FragmentFD
-    from yt_dlp.networking import Request
     from yt_dlp.networking.exceptions import HTTPError
     from yt_dlp.utils import DownloadError
     # 每次仅安装一个入口，不能因为另一个被新版内核改名而一起失效。
@@ -271,18 +296,6 @@ def install(target):
     def state_of(fd, info_dict):
         s = (getattr(fd, 'params', None) or {}).get('vd_frag')
         return s if isinstance(s, FragState) and not (info_dict or {}).get('is_live') else None    # 直播缺片很正常，照旧
-
-    def ask(fd, url, headers):
-        """把以前下成过的这一片再要一次，见 FragState.net"""
-        try:
-            with fd.ydl.urlopen(Request(url, headers=dict(headers or {}), extensions={'timeout': ASK_TIMEOUT})) as r:
-                got = r.read(512)
-                return 'ok' if got and not fastdl.is_page(got) else 'down'
-        except HTTPError as e:
-            return 'refused' if e.status < 500 and e.status != 429 else 'down'       # 服务器整个忙不过来：也等一等
-        except Exception as fallback:  # noqa: BLE001
-            logging.getLogger(__name__).info('分片网络探测失败：%s', type(fallback).__name__)
-            return 'down'
 
     def is_page(name):
         try:
@@ -311,7 +324,7 @@ def install(target):
         _now.frag = (state, key)
 
         def others(status=0):
-            return state.net(key[0], lambda *good: ask(self, *good), status)
+            return state.net(key[0], lambda *good: probe(self.ydl, *good), status)
         try:
             ok = one(self, ctx, frag_url, info_dict, headers, request_data)
         except HTTPError as e:
