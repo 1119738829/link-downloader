@@ -113,9 +113,21 @@ def _paint_safely(paint):
     return run
 
 
+def app_files():
+    """相对 app 的模块名 → 源文件，包括子包本身。"""
+    files = {}
+    for root, _, paths in os.walk(APPDIR):
+        for file in sorted(paths):
+            if file.endswith('.py') and file != '__main__.py':
+                path = os.path.join(root, file)
+                name = os.path.relpath(path, APPDIR)[:-3].replace(os.sep, '.')
+                files[name.removesuffix('.__init__')] = path
+    return files
+
+
 def app_modules():
     """app/ 里的每个模块：名字 → 模块"""
-    names = [n[:-3] for n in sorted(os.listdir(APPDIR)) if n.endswith('.py') and n != '__main__.py']
+    names = app_files()
     return {n: importlib.import_module('app' if n == '__init__' else f'app.{n}') for n in names}
 
 

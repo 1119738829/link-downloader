@@ -20,7 +20,7 @@ import sys
 import unittest
 
 from kt_reader import Kt
-from testkit import BRIDGE, ROOT
+from testkit import BRIDGE, ROOT, sandbox
 
 sys.path.insert(0, ROOT)
 APP = os.path.join(ROOT, 'app')
@@ -35,7 +35,8 @@ def read(*path):
 
 
 def sources(folder, ext):
-    return {os.path.basename(p): read(p) for p in sorted(glob.glob(os.path.join(folder, '*' + ext)))}
+    return {os.path.relpath(p, folder).replace('\\', '/'): read(p)
+            for p in sorted(glob.glob(os.path.join(folder, '**', '*' + ext), recursive=True))}
 
 
 def report(test, bad):
@@ -394,21 +395,21 @@ class EngineTest(unittest.TestCase):
 PC_ONLY = {
     'danmaku._work_dir': 'render_files',   # 手机自己烧录弹幕
     'danmaku.burn': 'render_files',
-    'core.site_cookies_fresh': 'site_login',                    # 前面先判断了是不是 Windows
-    'core.site_logged_in': 'site_login',
-    'core.DownloadManager._build_opts': 'ffdl',                 # DownloadManager 是电脑版的下载队列，手机用 android_bridge.download
-    'core.DownloadManager._embed_subs': 'proc_job',
-    'core.DownloadManager._make_gif': 'gif',
+    'core/errors.site_cookies_fresh': 'site_login',                    # 前面先判断了是不是 Windows
+    'core/errors.site_logged_in': 'site_login',
+    'core/manager.DownloadManager._build_opts': 'ffdl',                 # DownloadManager 是电脑版的下载队列，手机用 android_bridge.download
+    'core/manager.DownloadManager._embed_subs': 'proc_job',
+    'core/manager.DownloadManager._make_gif': 'gif',
     'sniffer._browser_for': 'site_login',                       # 手机用系统的网页组件，不开浏览器
 }
 
 
-def app_imports(src):
+def app_imports(src, depth=1):
     """这份 Python 用到的同目录模块（app/ 里的）：(模块, 在哪个函数里，最外层是空的)"""
     def walk(node, inside):
         for x in ast.iter_child_nodes(node):
             names = []
-            if isinstance(x, ast.ImportFrom) and (x.level == 1 or (x.module or '').split('.')[0] == 'app'):
+            if isinstance(x, ast.ImportFrom) and (x.level == depth or (x.module or '').split('.')[0] == 'app'):
                 mod = x.module if x.level else (x.module + '.').split('.', 1)[1].strip('.')
                 names = [mod.split('.')[0]] if mod else [a.name for a in x.names]
             elif isinstance(x, ast.Import):
@@ -419,6 +420,34 @@ def app_imports(src):
     return list(walk(ast.parse(src), ''))
 
 
+class CoreLayoutTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sandbox()
+
+    def test_core_package(self):
+        from app import core
+        self.assertTrue(hasattr(core, '__path__'))
+        for name in ('Parser', 'DownloadManager', 'DownloadTask', 'QualityOption', 'ParsedVideo', 'yt', 'fetch_file'):
+            self.assertTrue(callable(getattr(core, name)), name)
+
+    def test_task_fields(self):
+        import dataclasses
+        from app import core
+        task = core.DownloadTask
+        self.assertTrue(dataclasses.is_dataclass(task))
+        fields = {f.name for f in dataclasses.fields(task)}
+        video = core.ParsedVideo('url', {}, '', '', 0, '', [])
+        opt = core.QualityOption('label', 'tag', 'id', 'video', size=7)
+        a, b = (task(video, opt, '.', save_cover=True) for _ in range(2))
+        self.assertEqual(set(vars(a)) | {'_slot', '_last_emit', '_new_gallery_dir'}, fields)
+        self.assertIs(task.__eq__, object.__eq__)
+        self.assertIs(task.__repr__, object.__repr__)
+        self.assertEqual((a.id + 1, 7, False, True), (b.id, b.total, b.save_cover, b._settled.is_set()))
+        for name in ('extras', '_stream_progress', '_frag', 'files', '_settled', 'attachments'):
+            self.assertIsNot(getattr(a, name), getattr(b, name), name)
+
+
 class AndroidSyncListTest(unittest.TestCase):
     """手机版只带上 build.gradle.kts 的 syncPythonCore 里列出的 app/*.py：用到的同目录模块都要在里面。
     开头的 import 漏了，手机版一启动就 ImportError；函数里的漏了，用到那个功能才出错"""
@@ -427,18 +456,23 @@ class AndroidSyncListTest(unittest.TestCase):
     def setUpClass(cls):
         gradle = Kt(read(GRADLE)).text          # 去掉注释：注释掉的文件没有带上
         block = gradle[gradle.index('register<Sync>("syncPythonCore")'):]
-        cls.listed = set(re.findall(r'"(\w+)\.py"', block[:block.index('into(layout')]))
-        cls.modules = {f[:-3] for f in os.listdir(APP) if f.endswith('.py')}
+        patterns = re.findall(r'"([\w/*]+\.py)"', block[:block.index('into(layout')])
+        cls.listed = {os.path.relpath(f, APP).replace('\\', '/')[:-3] for p in patterns
+                      for f in (glob.glob(os.path.join(APP, p)) if '*' in p else [os.path.join(APP, p)])}
+        cls.modules = {f[:-3] for f in sources(APP, '.py')}
+        cls.packages = {f.split('/')[0] for f in cls.modules if f.endswith('/__init__')}
+        cls.bundled = cls.listed | {p for p in cls.packages if p + '/__init__' in cls.listed}
 
     def test_listed_files_exist(self):
-        self.assertIn('core', self.listed)
+        self.assertIn('core/__init__', self.listed)
+        self.assertEqual(set(), {m for m in self.modules - self.listed if m.startswith('core/')})
         self.assertEqual(set(), self.listed - self.modules, '名单里有，app/ 里没有')
 
     def test_every_import_is_listed(self):
         used = set()
         for name in sorted(self.listed):
-            for mod, inside in app_imports(read(APP, name + '.py')):
-                if mod not in self.modules or mod in self.listed:
+            for mod, inside in app_imports(read(APP, name + '.py'), name.count('/') + 1):
+                if mod not in self.modules | self.packages or mod in self.bundled:
                     continue
                 at = f'{name}.{inside}'.strip('.')
                 used.add(at)
@@ -449,8 +483,8 @@ class AndroidSyncListTest(unittest.TestCase):
     def test_bridges_use_listed_modules(self):
         for file, src in sources(BRIDGE, '.py').items():
             for mod, inside in app_imports(src):
-                if mod in self.modules:
-                    self.assertIn(mod, self.listed, f'{file} 的 {inside} 用到 app/{mod}.py，但同步名单里没有')
+                if mod in self.modules | self.packages:
+                    self.assertIn(mod, self.bundled, f'{file} 的 {inside} 用到 app/{mod}.py，但同步名单里没有')
 
 
 # ---------------------------------------------------------------- 两端各写了一份的规则

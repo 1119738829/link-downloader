@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from testkit import BRIDGE, known_bug, needs, sandbox
+from testkit import BRIDGE, ROOT, known_bug, needs, sandbox
 
 _TMP = sandbox()
 from app import bili_lists, config, core, fastdl, gdrive, logsafe, secure_store, task_store  # noqa: E402
@@ -1438,7 +1438,7 @@ class StabilityTest(Case):
     def test_fallback_logs(self):
         """非预期异常走降级分支时，不能静默吞掉。"""
         import ast
-        root = Path(core.__file__).parent
+        root = Path(ROOT) / 'app'
         silent = []
         for name in ('bilibili', 'browser', 'comments', 'core_update', 'fastfd', 'fragfix', 'gdrive',
                      'gui', 'library_ui', 'page_sniff', 'pan', 'proc_job', 'runtime_update', 'ui'):

@@ -1511,7 +1511,7 @@ BRIDGES = [os.path.join(BRIDGE, n) for n in ('android_bridge.py', 'cloud_bridge.
 
 def app_code():
     """app/ 里的代码：模块名 → 语法树"""
-    return {n[:-3]: parsed_file(kit.APPDIR, n) for n in sorted(os.listdir(kit.APPDIR)) if n.endswith('.py') and n != '__main__.py'}
+    return {name: parsed_file(path) for name, path in kit.app_files().items()}
 
 
 def parsed_file(*path):
@@ -1553,7 +1553,7 @@ class Names:
         methods = {id(f) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for f in c.body}
         stored = {id(n): n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
         for n in ast.walk(tree):
-            mod = from_app(n)
+            mod = from_app(n, here)
             if mod is not None:
                 for a in n.names:
                     sure[a.asname or a.name].append(mods[a.name] if not mod and a.name in mods else getattr(mods.get(mod or '__init__'), a.name, None))
@@ -1590,11 +1590,12 @@ class Names:
             return what if isinstance(what, types.ModuleType) else None
 
 
-def from_app(n):
+def from_app(n, here):
     """from app.x import …、from .x import …：返回 x，整个 app 是空的；别的返回 None"""
     if isinstance(n, ast.ImportFrom):
-        if n.level == 1:
-            return n.module or ''
+        if n.level:
+            parent = here.__package__.split('.')[1:] if here else []
+            return '.'.join(parent[:len(parent) + 1 - n.level] + ([n.module] if n.module else []))
         if n.module and n.module.split('.')[0] == 'app':
             return n.module[4:]
 
@@ -1685,7 +1686,7 @@ class NameTest(unittest.TestCase):
         for at, (tree, here) in self.files.items():
             who = Names(tree, here, self.mods)
             for n in ast.walk(tree):
-                mod = from_app(n)
+                mod = from_app(n, here)
                 if mod is not None and mod != '_bundled':           # 安卓版构建时才有
                     bad += [f'{at}:{n.lineno} {mod or "app"} 里没有 {a.name}' for a in n.names
                             if not hasattr(self.mods[mod or '__init__'], a.name) and (mod or a.name not in self.mods)]

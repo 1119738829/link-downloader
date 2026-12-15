@@ -72,7 +72,7 @@ class Shown:
 ENTRIES = [e for group in (hg.TOUR, hg.USAGE, hg.FAQ) for e in group]
 PC = Shown('app/**/*.py', 'pan/**/*.go')
 PHONE = Shown('android/app/src/main/java/com/videodl/app/*.kt', 'android/app/src/main/res/**/*.xml', 'android/app/src/main/AndroidManifest.xml',
-              'android/app/src/main/python/*.py', 'app/explain.py', 'app/core.py', 'app/extractors.py', 'app/login_check.py', 'pan/**/*.go')
+              'android/app/src/main/python/*.py', 'app/explain.py', 'app/core/*.py', 'app/extractors.py', 'app/login_check.py', 'pan/**/*.go')
 
 
 def missing(text, *sides):
