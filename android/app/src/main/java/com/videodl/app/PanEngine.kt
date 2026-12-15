@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Environment
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -94,7 +95,8 @@ object PanEngine {
     private var writer: OutputStream? = null
     private var appCtx: Application? = null
     private var stopping = false
-    private var restarts = 0
+    private val restarts = EngineRestarts()
+    private var generation = 0L
 
     /** 网盘文件保存在「下载/链接解析下载器/网盘」（按网盘分子文件夹，里面按分享的目录结构）。 */
     fun downloadRoot(): File =
@@ -102,7 +104,8 @@ object PanEngine {
 
     @Synchronized
     fun start(ctx: Application) {
-        if (proc?.isAlive == true) return
+        if (proc != null) return
+        generation++
         appCtx = ctx
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libpanengine.so")
         if (!exe.exists()) { fail("找不到网盘解析组件"); return }
@@ -223,7 +226,7 @@ object PanEngine {
             "ready" -> {
                 alive = true
                 error = ""
-                restarts = 0
+                restarts.ready(SystemClock.elapsedRealtime())
                 tasksLoaded = false
                 (data as? JSONObject)?.optJSONObject("settings")?.let { settings = it }
                 call("listTasks") { r, e ->
@@ -274,7 +277,6 @@ object PanEngine {
 
     private fun onExit(p: Process, code: Int) {
         if (p !== proc) return
-        val wasAlive = alive
         alive = false
         tasksLoaded = false
         proc = null
@@ -284,10 +286,29 @@ object PanEngine {
         appCtx?.let { ctx -> thread(name = "pan-crash", isDaemon = true) { CrashLog.save(ctx.filesDir, exit = code) } }
         if (error.isEmpty()) error = "网盘解析组件意外退出（$code）"
         Log.w(TAG, error)
-        if (wasAlive && restarts < 3) {
-            restarts++
-            main.postDelayed({ appCtx?.let { start(it) } }, 1500)
+        if (restarts.retry(SystemClock.elapsedRealtime())) {
+            val previous = generation
+            main.postDelayed({
+                if (!stopping && generation == previous) appCtx?.let { start(it) }
+            }, 1500)
         }
+    }
+}
+
+/** 收到 ready 还可能马上崩溃。和电脑一样，连续正常运行一分钟才清零。 */
+internal class EngineRestarts {
+    private var since: Long? = null
+    private var count = 0
+
+    fun ready(now: Long) { if (since == null) since = now }
+    fun reset() { since = null; count = 0 }
+
+    fun retry(now: Long): Boolean {
+        if (since?.let { now - it >= 60_000L } == true) reset()
+        since = null
+        if (count >= 3) return false
+        count++
+        return true
     }
 }
 
