@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object Clip {
     /** 文件里的时间 = 整个视频里的时间 + [shift] 微秒（HLS 只下了后面几片时，文件从 0 开始） */
-    private class Input(val kind: String, val shift: Long, val open: () -> MediaExtractor)
+    private class Input(val kind: String, val shift: Long, val marker: () -> DolbyVision?, val open: () -> MediaExtractor)
 
     class Done(val start: Double, val end: Double, val note: String)
 
@@ -50,7 +50,7 @@ object Clip {
                         val f = RemoteFile(s.getInt("id"), size, File(dir, "s$i-$size.bin"), stop, meter::add)
                         remote += f
                         meter.have(f.cached)
-                        Input(s.getString("kind"), 0) { MediaExtractor().apply { setDataSource(f.Source()) } }
+                        Input(s.getString("kind"), 0, f::dolby) { MediaExtractor().apply { setDataSource(f.Source()) } }
                     } else local(s.getString("kind"), File(s.getString("path")), s.getDouble("offset"), stop)
                 }
                 val out = File(work, "clip.${r.getString("ext")}")
@@ -139,7 +139,7 @@ object Clip {
                 release()
             }
         }
-        return Input(kind, first - (offset * 1e6).toLong()) { MediaExtractor().apply { setDataSource(f.path) } }
+        return Input(kind, first - (offset * 1e6).toLong(), { DolbyVision.find(f) }) { MediaExtractor().apply { setDataSource(f.path) } }
     }
 
     private class Track(val ex: MediaExtractor, val format: MediaFormat, val shift: Long, val video: Boolean) {
@@ -163,7 +163,7 @@ object Clip {
         out.delete()
         val tracks = mutableListOf<Track>()
         var muxer: MediaMuxer? = null
-        var note = ""
+        var dolby: ClipDolby? = null
         try {
             var length = 0L
             var maxSize = 8 * 1024 * 1024
@@ -179,12 +179,15 @@ object Clip {
                 val format = ex.getTrackFormat(idx)
                 if (format.containsKey(MediaFormat.KEY_DURATION)) length = maxOf(length, format.getLong(MediaFormat.KEY_DURATION))
                 if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) maxSize = maxOf(maxSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
-                if (format.getString(MediaFormat.KEY_MIME) == DolbyVision.MIME &&
-                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !MediaCaps.hasDecoder(DolbyVision.MIME))) {
-                    format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC)      // 见 Muxer.merge
-                    note = "这台手机不支持杜比视界，已自动存成普通 HDR"
-                }
                 tracks += Track(ex, format, input.shift, prefix == "video/")
+                val mime = format.getString(MediaFormat.KEY_MIME)
+                if (mime == DolbyVision.MIME || mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
+                    val marker = input.marker()
+                    if (marker != null || mime == DolbyVision.MIME) {
+                        dolby = clipDolby(marker, MediaCaps.hasDecoder(DolbyVision.MIME), Build.VERSION.SDK_INT)
+                        if (dolby.hevc) format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC)
+                    }
+                }
             }
             val video = tracks.firstOrNull { it.video }
             // 有画面时从关键帧开始，声音跟着画面走；只有声音时从选的时间开始
@@ -260,8 +263,12 @@ object Clip {
             }
             rawOut?.close()
             mux?.stop()
+            mux?.release()
+            muxer = null
+            if (tracks.none { it.video }) dolby = null
+            dolby?.finish(out)
             onTime(1f)
-            return Done(start / 1e6, b / 1e6, note)
+            return Done(start / 1e6, b / 1e6, dolby?.note.orEmpty())
         } catch (e: Throwable) {
             out.delete()
             throw e
@@ -416,6 +423,12 @@ class RemoteFile(val id: Int, val size: Long, cache: File, private val stop: () 
         }
 
         override fun close() {}
+    }
+
+    internal fun dolby(): DolbyVision? = Source().use { source ->
+        DolbyVision.find(size) { at, buffer ->
+            if (source.readAt(at, buffer, 0, buffer.size) != buffer.size) throw IOException("视频目录没有读完整")
+        }
     }
 
     private fun need(at: Long, n: Int, ahead: Long) {
