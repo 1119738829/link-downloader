@@ -94,6 +94,12 @@ class CloudCopyTest {
             assertEquals(Storage.digest(bytes.inputStream()), Storage.writeAndHash(out) { it.write(bytes) })
             assertTrue(bytes.contentEquals(out.toByteArray()))
             val original = java.io.File(cache, "mine").apply { writeText("personal") }
+            val check = bytes.inputStream()
+            var reads = 0
+            assertTrue(runCatching {
+                Storage.digest(check) { if (++reads == 2) error("metered") }
+            }.isFailure)
+            assertEquals(bytes.size - 65536, check.available())
             val input = bytes.inputStream()
             assertTrue(runCatching {
                 Storage.copyUpload(cache, input, "same.jpg") { error("metered") }

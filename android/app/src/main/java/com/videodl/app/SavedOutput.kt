@@ -9,14 +9,14 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
     fun json(): JSONObject = JSONObject().put("uri", uri).put("role", role).put("format", format).put("number", number)
         .put("identity", identity)
 
-    fun unchanged(ctx: Context): Boolean = identity.isNotEmpty() &&
+    suspend fun unchanged(ctx: Context): Boolean = identity.isNotEmpty() &&
         capture(ctx, Uri.parse(uri), role, format, number).identity == identity
 
     companion object {
         fun from(row: JSONObject) = SavedOutput(row.getString("uri"), row.getString("role"),
             row.getString("format"), row.optInt("number"), row.optString("identity"))
 
-        fun capture(ctx: Context, file: Storage.Written, role: String, format: String, number: Int = 0): SavedOutput {
+        suspend fun capture(ctx: Context, file: Storage.Written, role: String, format: String, number: Int = 0): SavedOutput {
             // 有真实路径的本机文件照常记录文件身份，其余只用刚才写出的摘要。
             if (file.digest.isNotEmpty() && (file.uri.authority != "com.android.externalstorage.documents" ||
                     Storage.pathOf(ctx, file.uri) == null))
@@ -24,11 +24,19 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
             return capture(ctx, file.uri, role, format, number)
         }
 
-        fun capture(ctx: Context, uri: Uri, role: String, format: String, number: Int = 0): SavedOutput {
+        suspend fun capture(ctx: Context, uri: Uri, role: String, format: String, number: Int = 0): SavedOutput {
             // 记录不全不影响「已保存」，但不能自动上传、回收。
             val identity = runCatching {
-                Storage.pathOf(ctx, uri)?.let { PyBridge.outputIdentity(it) }
-                    ?: ctx.contentResolver.openInputStream(uri)?.use { Storage.digest(it) }
+                val local = uri.scheme == "file" || uri.authority == "media" ||
+                    uri.authority == "com.android.externalstorage.documents"
+                val path = if (local) Storage.pathOf(ctx, uri) else null
+                if (path != null) PyBridge.outputIdentity(path) else {
+                    // 图文重试和旧历史可能要从文档提供方读内容。打开之前、读取中途都看网络。
+                    CloudKeepAlive.beforeRead()
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        Storage.digest(input) { CloudKeepAlive.beforeRead() }
+                    }
+                }
             }.getOrNull().orEmpty()
             return SavedOutput(uri.toString(), role, format, number, identity)
         }
@@ -39,8 +47,8 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
 internal class GalleryProgress {
     private val saved = mutableMapOf<Pair<Int, String>, SavedOutput>()
 
-    fun save(number: Int, role: String, format: String, unchanged: (SavedOutput) -> Boolean,
-             write: () -> SavedOutput): List<SavedOutput> {
+    inline fun save(number: Int, role: String, format: String, unchanged: (SavedOutput) -> Boolean,
+                    write: () -> SavedOutput): List<SavedOutput> {
         val key = number to role
         // 同一张实况可能上次合成了，这次却要分开保存，反过来也可能。照片总是排在配对视频前面。
         if (role == "live" && saved[number to "image"]?.format == "MP.jpg") return emptyList()

@@ -222,10 +222,11 @@ object Storage {
         }
     }
 
-    internal fun digest(input: java.io.InputStream): String {
+    internal inline fun digest(input: java.io.InputStream, beforeRead: () -> Unit = {}): String {
         val hasher = java.security.MessageDigest.getInstance("SHA-256")
         val bytes = ByteArray(65536)
         while (true) {
+            beforeRead()
             val n = input.read(bytes)
             if (n < 0) break
             hasher.update(bytes, 0, n)

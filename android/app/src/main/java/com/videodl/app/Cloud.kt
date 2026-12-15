@@ -299,10 +299,8 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
         val group = "rec:${h.id}"
         val owner = account
         enqueue(group, h.title, true, owner) {
-            val outputs = PyBridge.historyOutputs(h.id) ?: run {
-                CloudKeepAlive.beforeRead()
-                listOf(SavedOutput.capture(app, Uri.parse(h.uri), "main", ""))
-            }
+            // 旧记录的本机文件现在就核对，不能等 Wi-Fi 恢复后才把替换件认成原件。
+            val outputs = PyBridge.historyOutputs(h.id) ?: listOf(SavedOutput.capture(app, Uri.parse(h.uri), "main", ""))
             addOutputs(outputs, h.platform, h.ts, h.title, group, owner)
         }
     }
