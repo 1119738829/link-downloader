@@ -110,16 +110,26 @@ type NetError struct {
 func (e *NetError) Error() string { return e.Msg }
 func (e *NetError) Unwrap() error { return e.Err }
 
+// DiskWriteError 把本地写入失败和网络错误、网盘配额用尽分开。
+type DiskWriteError struct {
+	error
+	Full bool
+}
+
+func (e *DiskWriteError) Unwrap() error { return e.error }
+
 // WriteError 本地文件系统的错误不消耗网络重试次数。保留原始错误以便定位。
 func WriteError(err error) error {
 	msg := "写入磁盘失败，请检查保存位置和磁盘连接"
+	full := false
 	switch {
 	case errors.Is(err, syscall.ENOSPC) || runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(39))):
 		msg = "磁盘空间不足"
+		full = true
 	case errors.Is(err, syscall.EFBIG) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(223)):
 		msg = "文件太大，超出磁盘支持的大小"
 	}
-	return Permanent(fmt.Errorf("%s：%w", msg, err))
+	return Permanent(&DiskWriteError{fmt.Errorf("%s：%w", msg, err), full})
 }
 
 // Friendly 把 Go 的网络错误（Get "https://…": dial tcp …）换成看得懂的话；不是网络错误的原样返回。

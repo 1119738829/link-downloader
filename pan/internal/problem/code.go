@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 
 	"pandl/internal/account"
 	"pandl/internal/engine"
@@ -31,6 +32,8 @@ func Code(err error) string {
 	var tagged *marked
 	var ne *engine.NetError
 	var network net.Error
+	var disk *engine.DiskWriteError
+	var file *os.PathError
 	var password *share.PasswordError
 	var http *engine.HTTPError
 	switch {
@@ -49,7 +52,15 @@ func Code(err error) string {
 	case errors.As(err, &password):
 		return "password_required"
 	case errors.Is(err, engine.ErrFull):
-		return "disk_full"
+		return "cloud_full"
+	case errors.As(err, &disk):
+		if disk.Full {
+			return "disk_full"
+		}
+		return "disk_write"
+	case errors.As(err, &file):
+		// syscall.Errno 也实现了 net.Error，文件错误必须先判断。
+		return "file"
 	case errors.As(err, &ne) && ne.Proxy:
 		return Proxy
 	case errors.As(err, &http):

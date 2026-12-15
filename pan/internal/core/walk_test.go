@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"pandl/internal/problem"
 	"pandl/internal/queue"
 	"pandl/internal/share"
 )
@@ -145,8 +146,8 @@ func TestCollectFilesCancel(t *testing.T) {
 		cancel()
 	}()
 	_, err := c.collectFiles(ctx, "sid", sess, []share.Entry{{ID: "d", Name: "d", IsDir: true}})
-	if err == nil || err.Error() != "已取消" {
-		t.Fatalf("取消后应该返回“已取消”，实际：%v", err)
+	if !errors.Is(err, context.Canceled) || problem.Code(err) != "cancelled" || err.Error() != "已取消" {
+		t.Fatalf("取消后应保留编号和原提示：%v %s", err, problem.Code(err))
 	}
 }
 
@@ -176,7 +177,7 @@ func TestListTreeCancel(t *testing.T) {
 	c := &Core{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := c.listTree(ctx, "sid", &slowSession{}, []string{"d"}); err == nil {
-		t.Fatal("取消后应该返回错误")
+	if _, err := c.listTree(ctx, "sid", &slowSession{}, []string{"d"}); !errors.Is(err, context.Canceled) || problem.Code(err) != "cancelled" || err.Error() != "已取消" {
+		t.Fatalf("取消后应保留编号和原提示：%v %s", err, problem.Code(err))
 	}
 }

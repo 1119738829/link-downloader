@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"syscall"
 	"testing"
 
 	"pandl/internal/account"
+	"pandl/internal/engine"
 	"pandl/internal/provider/telegram"
 	"pandl/internal/share"
 )
@@ -26,6 +29,10 @@ func TestReplyCode(t *testing.T) {
 		{telegram.ErrNoAPI, "api_required"},
 		{account.ErrExpired, "login_expired"},
 		{share.ErrNotFound, "not_found"},
+		{&engine.FullError{}, "cloud_full"},
+		{engine.WriteError(&os.PathError{Op: "write", Err: syscall.ENOSPC}), "disk_full"},
+		{engine.WriteError(syscall.EIO), "disk_write"},
+		{&os.PathError{Op: "open", Err: syscall.EACCES}, "file"},
 		{&url.Error{Op: "Get", URL: "https://mega.nz/f", Err: errors.New("down")}, "proxy"},
 		{errors.New("请先登录，过期，代理"), "other"},
 		{nil, ""},
