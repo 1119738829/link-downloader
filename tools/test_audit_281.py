@@ -446,7 +446,8 @@ class OwnershipTest(Case):
     @needs('PySide6')
     def test_batch_account(self):
         from app import cloud_ui
-        self.swap(cloud_ui, _FLAGS_PATH=str(self.d / 'flags.json'))
+        self.swap(cloud_ui, _FLAGS_PATH=str(self.d / Path(cloud_ui._FLAGS_PATH).name))
+        legacy = self.put('batch_flags.json', b'[10]')
         self.swap(gdrive, DIR=str(self.d))
         sent = []
         class Win(cloud_ui.CloudMixin):
@@ -460,6 +461,8 @@ class OwnershipTest(Case):
         w._cloud_init()
         b = SimpleNamespace(id='42')
         w.cloud_flag_batch(b.id)
+        self.assertEqual(json.loads(legacy.read_text()), [10])  # 2.8.1 只能排整数批次号
+        w._cloud_init()
         w.cloud_drive.auth.email = 'B'
         w.cloud_batch_finished(b)
         self.assertFalse(sent)

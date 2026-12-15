@@ -20,7 +20,7 @@ from .task_files import batch_paths, output_paths
 from .theme import c
 
 log = logging.getLogger(__name__)
-_FLAGS_PATH = os.path.join(gdrive.DIR, 'batch_flags.json')     # 开着「云盘」开关时开始的网盘批次
+_FLAGS_PATH = os.path.join(gdrive.DIR, 'batch_accounts.json')     # 开着「云盘」开关时开始的网盘批次
 
 
 class _CloudSignals(QObject):
