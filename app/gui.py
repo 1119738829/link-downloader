@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from . import (
     collection, comments, explain, help_guide,
     APP_NAME, APP_VERSION, avatar, bilibili, browser, core, core_update, greetings, icons, pan, proc_job, runtime_update,
-    logsafe, task_store, theme, ui,
+    logsafe, task_events, task_store, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
@@ -3131,11 +3131,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             token = self.task_row.get(task.id)
             if token in self.rows and task.id not in self.task_lines:
                 self._add_task_line(task, self.rows[token])
-        s = task.status
-        prev = self._prev_status.get(task.id)
-        if prev != s:
-            self._prev_status[task.id] = s
-            self._on_status_changed(task, prev)
+        task_events.advance(self._prev_status, task, self._on_status_changed)
         # 看不见的不刷新（下载页的卡片只在「下载」页可见，卡片里的进度条只在解析结果页可见）：切回来时补一次
         shown = self.isVisible() and not self.isMinimized()
         for views, page in ((self.task_views, 'tasks'), (self.task_lines, 'parse')):
@@ -3310,25 +3306,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         badge.show()
 
     def _on_status_changed(self, task, prev):
-        self._tasks_save_timer.start()
-        s = task.status
-        if s in (core.DONE, core.EXISTS) and prev is not None and prev not in (core.DONE, core.EXISTS):
-            self._first_time_hint(task)
-        if s in (core.DONE, core.EXISTS) and prev not in (core.DONE, core.EXISTS):
-            if self.history and task.filepath:
-                # 写历史（要读文件大小、写数据库）放到后台，写完再更新「已下载」标记、侧边栏和历史页
-                self._bg(lambda: self.history.add(task), lambda _r: self._download_recorded(task), '写入下载历史')
-            if getattr(task, 'cloud', False) and task.cloud_account and task.cloud_account == self.cloud_account():
-                self.cloud_upload_task(task)
-            if s == core.DONE:
-                self._batch_done += 1
-                if self.settings.notify_done and not self.isActiveWindow():
-                    self._tray_message('直播录好了' if task.live else '下载完成', task.video.title)
-        elif s == core.FAILED and prev != core.FAILED:
-            if self.settings.notify_done and not self.isActiveWindow():
-                self._tray_message('下载失败', f'{task.video.title}\n{task.error}', QSystemTrayIcon.Warning)
-        if s in (core.DONE, core.EXISTS, core.FAILED, core.CANCELED, core.PAUSED):
-            self._check_all_done()
+        task_events.on_status_changed(self, task, prev, QSystemTrayIcon.Warning)
 
     def _first_time_hint(self, task):
         """第一次下到弹幕版（原视频没留）、第一次下到字幕：在任务下面说明一下，以后不再提。一次只说一件，弹幕版先说"""

@@ -277,6 +277,35 @@ class _FakeDrive:
         return 'new-id'
 
 
+class TaskEventsTest(unittest.TestCase):
+    def test_once_and_only_for_the_selected_account(self):
+        from app import task_events
+        h = mock.Mock(history=None, _batch_done=0)
+        h.settings.notify_done = False
+        h.cloud_account.return_value = 'A'
+        t = types.SimpleNamespace(id=1, status=core.RUNNING, cloud=True, cloud_account='A', filepath='x')
+        previous = {}
+
+        def changed(task, prev):
+            task_events.on_status_changed(h, task, prev, None)
+
+        def update(status):
+            t.status = status
+            task_events.advance(previous, t, changed)
+        update(core.RUNNING)
+        update(core.DONE)
+        update(core.DONE)
+        update(core.EXISTS)
+        h.cloud_upload_task.assert_called_once_with(t)
+        self.assertEqual(h._batch_done, 1)
+        h.cloud_account.return_value = 'B'
+        update(core.PAUSED)
+        update(core.DONE)
+        h.cloud_upload_task.assert_called_once_with(t)
+        self.assertEqual(h._batch_done, 2)
+        self.assertEqual(h._tasks_save_timer.start.call_count, 5)
+
+
 class UploaderDedupTest(unittest.TestCase):
     def _run(self, remote_md5):
         d = tempfile.mkdtemp(dir=_TMP)
