@@ -1,6 +1,6 @@
 """发布前拆开三个安装包查一遍：里面的代码是不是现在这份、有没有不该带出去的东西。
 
-用法：.venv\\Scripts\\python.exe -X utf8 tools\\pkg_check.py [版本号，默认是 app/__init__.py 里的] [--dir 安装位置]
+用法：.venv\\Scripts\\python.exe -X utf8 tools\\pkg_check.py [版本号，默认是 app/__init__.py 里的] [--dist 本次打包目录] [--dir 安装位置]
 退出码：有问题 1，没问题 0
 
 - 安卓包：解开里面的 Python（Chaquopy 的 .imy 也是 zip），和项目里的源码编译出来的比；该带的一个不能少，也不能多；
@@ -23,7 +23,7 @@ from no_leak import ROOT
 
 NOW = re.search(r"APP_VERSION = '([\d.]+)'", open(os.path.join(ROOT, 'app', '__init__.py'), encoding='utf-8').read()).group(1)
 VER = next((a for a in sys.argv[1:] if re.fullmatch(r'\d+\.\d+\.\d+', a)), NOW)
-DIST = os.path.join(ROOT, 'dist')
+DIST = os.path.abspath(sys.argv[sys.argv.index('--dist') + 1]) if '--dist' in sys.argv else os.path.join(ROOT, 'dist')
 FOLDER = os.path.join(DIST, '链接解析下载器')
 APK, ZIP, SETUP = (os.path.join(DIST, 'installer', f'LinkDownloader-{VER}-{x}') for x in ('android.apk', 'windows.zip', 'windows-setup.exe'))
 PHONE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')

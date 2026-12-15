@@ -1,0 +1,125 @@
+"""只用临时目录和假产物，不借用真实的签名、旧包、个人数据。"""
+import hashlib
+import json
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import build_release as pack
+
+
+class BuildReleaseTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = self.root = Path(folder.name)
+        self.enterContext(patch.object(pack, 'ROOT', root))
+        self.enterContext(patch.object(pack.sys, 'prefix', str(root / '.venv')))
+        self.enterContext(patch.object(pack, 'installed', return_value={'a': '1'}))
+        self.enterContext(patch.object(pack, 'head', return_value='a' * 40))
+        self.enterContext(patch.object(pack, 'iscc', return_value=root / 'iscc.exe'))
+        self.go = self.enterContext(patch.object(pack.shutil, 'which', return_value='go'))
+        self.files = {
+            'iscc.exe': 'ok', 'android/gradlew.bat': 'ok',
+            '签名密钥/keystore.properties': 'storeFile=my.jks', '签名密钥/my.jks': 'ok',
+            'pan/internal/provider/telegram/builtin/api.txt': 'api_id=12\napi_hash=' + 'b' * 32,
+            'pan/bin/pan-engine.exe': 'old',
+            'ffmpeg/ffmpeg.exe': 'exe', 'ffmpeg/ffprobe.exe': 'exe',
+            'constraints.txt': 'a==1', 'requirements.txt': 'a==1',
+            'tools/ffmpeg.json': json.dumps({'sha256': dict.fromkeys(
+                ['ffmpeg.exe', 'ffprobe.exe'], hashlib.sha256(b'exe').hexdigest())}),
+        }
+        for path, data in self.files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(data.encode())
+        self.keep = ['dist/installer/previous.zip', 'dist/链接解析下载器/config.json', 'build/任务一/我的文件.txt']
+        for name in self.keep:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(name.encode())
+
+    def tearDown(self):
+        for name in self.keep:
+            self.assertEqual((self.root / name).read_bytes(), name.encode())
+
+    def test_missing_or_invalid(self):
+        pack.preflight()
+        for name in self.files.keys() - {'pan/bin/pan-engine.exe'}:
+            with self.subTest(name=name):
+                path = self.root / name
+                path.unlink()
+                with self.assertRaises((OSError, ValueError)):
+                    pack.preflight()
+                path.write_bytes(self.files[name].encode())
+        for name in ('ffmpeg/ffmpeg.exe', 'pan/internal/provider/telegram/builtin/api.txt',
+                     'constraints.txt', 'requirements.txt'):
+            with self.subTest(name=name):
+                (self.root / name).write_bytes(b'a==2')
+                with self.assertRaises(ValueError):
+                    pack.preflight()
+                (self.root / name).write_bytes(self.files[name].encode())
+        self.go.return_value = None
+        with self.assertRaisesRegex(ValueError, 'Go'):
+            pack.preflight()  # 老引擎还在也不能用
+
+    def test_dirty_and_bad_environment(self):
+        with patch.object(pack.subprocess, 'check_output', return_value=b'?? untracked'), \
+                patch.object(pack, 'head', self.actual_head):
+            with self.assertRaises(ValueError):
+                pack.preflight()
+        with patch.object(pack, 'installed', return_value={'a': '1', 'extra': '2'}):
+            with self.assertRaisesRegex(ValueError, 'extra'):
+                pack.preflight()
+        with patch.object(pack.sys, 'prefix', 'elsewhere'):
+            with self.assertRaisesRegex(ValueError, 'venv'):
+                pack.preflight()
+
+    actual_head = staticmethod(pack.head)
+
+    def test_no_output_on_failure(self):
+        self.go.return_value = None
+        with patch.object(pack.subprocess, 'run') as run, patch('builtins.print'):
+            self.assertNotEqual(pack.main(), 0)
+            run.assert_not_called()
+        self.assertEqual(len(list((self.root / 'dist').iterdir())), 2)
+
+    def test_compiler_failure_stops_before_zip_and_apk(self):
+        def simulate(args, **kwargs):
+            if 'PyInstaller' in args:
+                folder = args[args.index('--distpath') + 1] / pack.FOLDER_NAME
+                (folder / '_internal').mkdir(parents=True)
+                (folder / '_internal/pan-engine.exe').write_bytes(b'engine')
+                (folder / pack.EXE_NAME).write_bytes(b'exe')
+            if args[0] == self.root / 'iscc.exe':
+                raise subprocess.CalledProcessError(1, args)
+        with patch.object(pack.subprocess, 'run', side_effect=simulate) as run, patch('builtins.print'), \
+                patch.object(pack, 'make_zip') as make_zip:
+            self.assertEqual(pack.main(), 1)
+            self.assertEqual(run.call_count, 3)
+            make_zip.assert_not_called()
+
+    def test_new_output_and_fresh_stamps(self):
+        a, b = pack.new_output('a' * 40), pack.new_output('a' * 40)
+        self.assertNotEqual(a, b)
+        setup, portable, apk = pack.outputs(a, '1.2.3')
+        for name in (setup, portable, apk):
+            with self.subTest(name=name):
+                def fake(stamp):
+                    if name == setup:
+                        setup.write_bytes(b'MZ' + pack.setup_stamp(stamp).encode('utf-16le'))
+                    else:
+                        with zipfile.ZipFile(name, 'w') as z:
+                            member = 'assets' if name == apk else '链接解析下载器/_internal'
+                            z.writestr(member + '/build-info.txt', stamp)
+                current = 'a' * 40 + ' 2026-12-15T12:30:00Z aaaaaaaa-12345678'
+                self.assertLessEqual(len(pack.FOLDER_NAME + ' ' + pack.setup_stamp(current)), 60)
+                fake(current)
+                pack.verify(name, current)
+                fake(current[:-1] + '9')
+                with self.assertRaises(ValueError):
+                    pack.verify(name, current)
+                name.unlink()
+                with self.assertRaises((ValueError, OSError)):
+                    pack.verify(name, current)

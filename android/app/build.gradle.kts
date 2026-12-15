@@ -6,6 +6,10 @@ plugins {
     id("com.chaquo.python")
 }
 
+// 一键打包用独立目录，避免复用上次的 APK 和引擎。
+val releaseDir = providers.gradleProperty("ldReleaseDir").orNull?.let { file(it) }
+releaseDir?.let { layout.buildDirectory.set(it.resolve("apk")) }
+
 android {
     namespace = "com.videodl.app"
     compileSdk = 37
@@ -69,9 +73,18 @@ android {
         }
     }
     sourceSets {
+        releaseDir?.let { getByName("release").assets.srcDir(it.resolve("assets")) }
         getByName("main") {
             jniLibs.srcDir(layout.buildDirectory.dir("panlib").get().asFile)
         }
+    }
+}
+
+// 没有签名时不能让 assembleRelease 退回到生成 unsigned.apk。普通调试和离线检查不用密钥。
+gradle.taskGraph.whenReady {
+    if (hasTask(":app:preReleaseBuild")) {
+        val key = android.signingConfigs.findByName("release")
+        check(key?.storeFile?.isFile == true) { "缺少安卓正式签名密钥，请检查签名密钥/keystore.properties 和密钥文件" }
     }
 }
 

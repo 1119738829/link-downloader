@@ -1,4 +1,4 @@
-"""打包.bat 的最后一步：把 dist\\链接解析下载器 打成免安装版 zip（dist\\installer\\LinkDownloader-版本-windows.zip）。
+"""免安装版 zip。新打包流程由 build_release.py 调用 find_personal 和 make_zip。
 
 zip 里只能有程序文件。设置、登录信息、下载历史、日志、头像这类个人数据从 2.1 起都放在 %APPDATA%\\VideoDownloader，
 程序文件夹里本来不该有；万一有（比如手动拷进去过），这里会列出来并且不生成 zip，免得发布出去。

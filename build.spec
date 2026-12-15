@@ -1,4 +1,4 @@
-# PyInstaller 打包配置：  .venv\Scripts\python.exe -m PyInstaller build.spec --noconfirm
+# PyInstaller 打包配置，由 tools/build_release.py 传入本次临时目录
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 hiddenimports = collect_submodules('yt_dlp_ejs') + ['curl_cffi']
@@ -7,10 +7,11 @@ datas = [('app/icon.ico', 'app'), ('app/fonts', 'app/fonts')] + collect_data_fil
 # 记下自带的 yt-dlp 版本：在线更新过的内核只有比它新时才用（app/core_update.py）
 import os  # noqa: E402
 import yt_dlp.version as _ytv  # noqa: E402
-os.makedirs('build', exist_ok=True)
-with open('build/ytdlp_version.txt', 'w', encoding='utf-8') as _f:
+work = os.environ['LD_BUILD']
+datas.append((os.path.join(work, 'assets', 'build-info.txt'), '.'))
+with open(os.path.join(work, 'ytdlp_version.txt'), 'w', encoding='utf-8') as _f:
     _f.write(_ytv.__version__)
-datas.append(('build/ytdlp_version.txt', '.'))
+datas.append((os.path.join(work, 'ytdlp_version.txt'), '.'))
 # 记下自带的依赖库版本：在线更新内核前核对新内核的要求，对不上就不装（app/core_update.py 的 dep_conflicts）
 import json  # noqa: E402
 from importlib import metadata as _md  # noqa: E402
@@ -20,16 +21,16 @@ for _name in ('curl-cffi', 'websockets', 'requests', 'urllib3', 'certifi', 'brot
         _deps[_name] = _md.version(_name)
     except _md.PackageNotFoundError:
         pass
-with open('build/bundled_deps.json', 'w', encoding='utf-8') as _f:
+with open(os.path.join(work, 'bundled_deps.json'), 'w', encoding='utf-8') as _f:
     json.dump(_deps, _f)
-datas.append(('build/bundled_deps.json', '.'))
+datas.append((os.path.join(work, 'bundled_deps.json'), '.'))
 
 excludes = ['tkinter', 'unittest', 'pydoc', 'PySide6.QtNetwork', 'PySide6.QtQml', 'PySide6.QtQuick',
             'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml', 'PySide6.QtOpenGL', 'PySide6.QtPdf',
             'PySide6.QtDBus', 'PySide6.QtConcurrent', 'PySide6.QtPrintSupport']
 
 # 网盘解析下载引擎（Go 编写，源码在 pan/；打包.bat 会先编译它）放进 _internal，由 app/pan.py 启动
-binaries = [('pan/bin/pan-engine.exe', '.')]
+binaries = [(os.path.join(work, 'pan-engine.exe'), '.')]
 # 识别二维码的 zxing-cpp（app/qr_import.py 里用到才导入）：它的 VC 运行库放在包外的 zxing_cpp.libs，要单独带上
 from PyInstaller.utils.hooks import collect_delvewheel_libs_directory  # noqa: E402
 hiddenimports.append('zxingcpp')
