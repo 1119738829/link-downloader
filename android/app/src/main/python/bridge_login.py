@@ -4,6 +4,8 @@ import os
 import re
 import time
 
+from app import login_check as _sites
+
 
 # ---------------------------------------------------------------- B站登录（App 内网页登录后，把 cookies 交给这里）
 
@@ -80,17 +82,12 @@ _YT_LOGIN_NAMES = {'SID', 'SAPISID', 'LOGIN_INFO', '__Secure-1PSID', '__Secure-3
                    '__Secure-3PAPISID'}
 # 这些域名只是登录的「附属」（YouTube 的登录 cookie 在 google.com 上），不单独算一个网站
 _AUX_DOMAINS = {'google.com', 'gstatic.com', 'googleusercontent.com'}
-_SITE_NAMES = {'youtube.com': 'YouTube', 'tiktok.com': 'TikTok', 'x.com': 'X', 'twitter.com': 'X',
-               'instagram.com': 'Instagram', 'facebook.com': 'Facebook', 'vimeo.com': 'Vimeo',
-               'bilibili.com': 'B站', 'douyin.com': '抖音', 'kuaishou.com': '快手', 'twitch.tv': 'Twitch',
-               'reddit.com': 'Reddit', 'nicovideo.jp': 'niconico', 'weibo.com': '微博', 'xiaohongshu.com': '小红书',
-               'tencent.com': '腾讯元宝'}
+_SITE_NAMES = {key: site[0] for key, site in _sites.SITES.items()}
+_SITE_NAMES.update({'twitter.com': 'X', 'kuaishou.com': '快手'})
 
 
 def _site_of(domain):
-    """cookie 的域名 → 网站（取最后两段，如 .m.youtube.com → youtube.com）"""
-    parts = domain.lstrip('.').lower().split('.')
-    return '.'.join(parts[-2:]) if len(parts) >= 2 else domain.lstrip('.').lower()
+    return _sites.host_key(domain)
 
 
 def _site_label(site):

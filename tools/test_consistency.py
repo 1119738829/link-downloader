@@ -703,6 +703,87 @@ class EncodingTest(unittest.TestCase):
             self.assertEqual([], no_encoding(line), line)
 
 
+class SharedRulesTest(unittest.TestCase):
+    """代码地图第六节，保留两端原来的页面、用语和配色差异。"""
+
+    def test_site_keys(self):
+        from app import login_check as lc
+        src = read(KOTLIN, 'SiteLoginActivity.kt')
+        def block(name):
+            return src.split('val ' + name + ' = ', 1)[1].split('\n)', 1)[0]
+        self.assertEqual(set(re.findall(r'"([\w.]+)"', block('SUFFIX_TWO'))), lc._SUFFIX2)
+        self.assertEqual(dict(re.findall(r'"([\w.]+)" to "([\w.]+)"', block('SITE_ALIASES'))), lc.ALIASES)
+        self.assertIn('val key = siteKey(host)', src)
+        self.assertIn('return _sites.host_key(domain)', read(BRIDGE, 'bridge_login.py'))
+
+    def test_gif(self):
+        from app import gif
+        src = read(KOTLIN, 'GifMaker.kt')
+        for name in ('MAX_FPS', 'MIN_FPS', 'MIN_SIDE', 'TRIES'):
+            self.assertEqual(getattr(gif, name), float(one(r'^\s*private const val ' + name + r' = ([\d.]+)', src, name)))
+        # 调色板、降帧与缩图的系数，以及何时提示压缩。
+        py = read(APP, 'gif.py').split('def shrink(', 1)[1].split('def _probe', 1)[0]
+        for val in ('128', '0.78', '0.8', '0.96', '0.85', '0.7'):
+            for code in (src, py):
+                self.assertRegex(code, r'(?<![\d.])' + re.escape(val) + r'(?![\d.])')
+
+    def test_greetings(self):
+        from app import greetings as g
+        src = read(KOTLIN, 'Greetings.kt')
+        def strings(body):
+            return re.findall(r'"([^"]*)"', body)
+        periods = re.findall(r'Period\((\d+), (\d+), "(\w+)", listOf\((.*?)\)\)', src)
+        self.assertEqual([(int(a), int(b), k, strings(words)) for a, b, k, words in periods], g.PERIODS)
+        fixed = re.findall(r'Triple\((\d+) to (\d+), (\d+), listOf\((.*?)\)\)', src)
+        self.assertEqual([(int(a), int(b), int(n), strings(words)) for a, b, n, words in fixed], g.FIXED_HOLIDAYS)
+        for field, want in [('lunar', g.LUNAR_HOLIDAYS), ('lunarText', g.LUNAR_TEXT)]:
+            part = src.split('val ' + field + ' = mapOf(', 1)[1].split('\n    )')[0]
+            self.assertEqual({key: strings(words) for key, words in re.findall(r'"([^"]+)" to listOf\((.*?)\)', part)}, want)
+        general = strings(src.split('val general = listOf(', 1)[1].split(')')[0])
+        self.assertEqual(general + ['网盘里有什么要搬下来的？'], g.GENERAL)
+
+    def test_colors(self):
+        # 不导入 Qt，少装依赖的 Linux 检查也能跑。
+        desktop = {n.targets[0].id: n.value for n in ast.parse(read(APP, 'theme.py')).body
+                   if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+        src = read(KOTLIN, 'Theme.kt')
+        platforms = dict(re.findall(r'"([^"]+)" to Color\(0xFF(\w{6})\)', src))
+        pc = ast.literal_eval(desktop['PLATFORM_COLORS'])
+        self.assertEqual({k: '#' + v.lower() for k, v in platforms.items()},
+                         {k: v for k, v in pc.items() if k not in ('Facebook', 'Twitch', '西瓜视频')})
+        for name in ('Light', 'Dark', 'Oled'):
+            block = src.split('val ' + name + 'Palette = Palette(', 1)[1].split('\n)')[0]
+            colors = dict(re.findall(r'(\w+) = Color(?:\(0x(\w{8})\)|\.White)', block))
+            self.assertEqual(len(colors), 32)
+            d = desktop[name.upper()]
+            table = {k.value.replace('_', ''): v for k, v in zip(d.keys, d.values)}
+            for key, value in colors.items():
+                n = table[key.lower()]
+                if isinstance(n, ast.Call):
+                    rgb, alpha = (a.value for a in n.args)
+                    expected = f'{round(alpha * 255):02x}' + rgb[1:]
+                else:
+                    expected = 'ff' + n.value[1:]
+                # 既有的桌面与手机配色差异也各自固定，不能一边随便改。
+                differences = {('Light', 'bg'): ('fcfcfb', 'f9f9f7'), ('Light', 'sidebar'): ('fafaf9', 'f3f3f0'),
+                               ('Light', 'subtle'): ('f3f3f0', 'f0efec'), ('Light', 'selected'): ('efeeea', 'e7e6e1'),
+                               ('Oled', 'subtle'): ('141414', '161616')}
+                if (name, key) in differences:
+                    pc, phone = differences[name, key]
+                    self.assertEqual((expected.lower(), value.lower()), ('ff' + pc, 'ff' + phone))
+                else:
+                    self.assertEqual((value or 'ffffffff').lower(), expected.lower(), (name, key))
+
+    def test_danmaku_areas(self):
+        from app.config import DANMAKU_AREAS, Settings
+        src = read(KOTLIN, 'MainViewModel.kt')
+        rows = re.findall(r'(\d+) to "([^"]+)"', src.split('val DANMAKU_AREAS = linkedMapOf(', 1)[1].split(')')[0])
+        self.assertEqual([int(k) for k, v in rows], list(DANMAKU_AREAS))
+        for k, v in rows:
+            self.assertIn(v, DANMAKU_AREAS[int(k)])
+        self.assertIn(f'getInt("danmaku_area", {Settings().danmaku_area})', src)
+
+
 # ---------------------------------------------------------------- 版本号
 
 def numbers(v):

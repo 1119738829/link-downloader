@@ -107,8 +107,7 @@ def for_host(host):
     for s in SITES:
         if any(_match(host, d) for d in s.domains):
             return s
-    key = main_domain(host)
-    return get(key)
+    return get(login_check.host_key(host))
 
 
 def for_url(url):

@@ -40,7 +40,7 @@ _NAMES = {'kuaishou.com': '快手', 'pinterest.com': 'Pinterest', 'threads.net':
           'soundcloud.com': 'SoundCloud', 'google.com': '谷歌', 'bsky.app': 'Bluesky', 'tumblr.com': 'Tumblr', 'qq.com': 'QQ'}
 _SHORT = {'youtu.be': 'youtube.com', 'b23.tv': 'bilibili.com', 'bili2233.cn': 'bilibili.com', 'bilibili.tv': 'bilibili.com',
           'fb.watch': 'facebook.com', 'redd.it': 'reddit.com', 't.co': 'x.com', 't.cn': 'weibo.com',
-          'xhslink.com': 'xiaohongshu.com', 'xhslink.cn': 'xiaohongshu.com'}
+          'xhslink.com': 'xiaohongshu.com', 'xhslink.cn': 'xiaohongshu.com', 'rednote.com': 'xiaohongshu.com'}
 _CHANNELS_RE = re.compile(r'https?://(?:weixin\.qq\.com/sph/|channels\.weixin\.qq\.com/)', re.I)
 # 两段式的公共后缀（a.example.co.uk 的主域名是 example.co.uk，不是 co.uk）
 _SUFFIX2 = {'co.uk', 'org.uk', 'ac.uk', 'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'com.hk', 'com.tw', 'co.jp', 'ne.jp', 'or.jp',
@@ -89,11 +89,16 @@ def key_of(url):
         host = (urllib.parse.urlsplit(url or '').hostname or '').lower()
     except ValueError:
         return ''
-    for key, (_name, domains, _names) in SITES.items():
-        if any(match(host, d) for d in domains if d != 'google.com'):
-            return key
+    return host_key(host)
+
+
+# 同一个主域名下的别名和短链只用于判断归属，不放宽发送 Cookie 的域名限制。
+ALIASES = {**_SHORT, **{d: key for key, (_, domains, _) in SITES.items() for d in domains if d not in (key, 'google.com')}}
+
+
+def host_key(host):
     key = main_domain(host)
-    return _SHORT.get(key, key)
+    return ALIASES.get(key, key)
 
 
 def name_of(key):

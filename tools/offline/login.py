@@ -336,6 +336,37 @@ class LoginCheckTest(unittest.TestCase):
                          ('https://box.com.cn/v', 'box.com.cn'), ('https://a.b.co.uk/v', 'b.co.uk'), ('', ''), ('不是网址', '')):
             self.assertEqual(self.lc.key_of(url), key, url)
 
+    def test_aliases_and_cookie_keys(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as bridge
+        for host, key in [('v.a.co.uk', 'a.co.uk'), ('v.b.com.cn', 'b.com.cn'), ('v.a.org.uk', 'a.org.uk'),
+                          ('www.twitter.com', 'x.com'), ('short.b23.tv', 'bilibili.com'),
+                          ('a.rednote.com', 'xiaohongshu.com'), ('notrednote.com', 'notrednote.com'),
+                          ('xhslink.cn', 'xiaohongshu.com'), ('t.co', 'x.com'), ('www.youtu.be', 'youtube.com')]:
+            with self.subTest(host=host):
+                self.assertEqual(self.lc.key_of('https://' + host + '/v'), key)
+                self.assertEqual(bridge._site_of('.' + host.upper()), key)
+
+    def test_sibling_sites_keep_their_files(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        from app import secure_store
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            src = folder / 'demo.txt'
+            src.write_text('.a.co.uk\tTRUE\t/\tFALSE\t0\tmarker\tnew\n', encoding='utf-8')
+            others = {folder / k: k.encode() for k in ('b.co.uk.bin', 'co.uk.bin', 'other.task', 'user.mp4')}
+            for path, old in others.items():
+                path.write_bytes(old)
+            def save(path, cookies):
+                Path(path).write_bytes(b'new')
+            with mock.patch.object(b, '_core', mock.Mock(COOKIE_DIR=tmp)), mock.patch.object(secure_store, 'save_cookies', save), \
+                    mock.patch.object(b._part_login, 'cookies_status', return_value='{}'):
+                self.assertIn('imported', b.cookies_import(str(src)))
+            self.assertEqual({p: p.read_bytes() for p in others}, others)
+            self.assertEqual((folder / 'a.co.uk.bin').read_bytes(), b'new')
+
     def test_same_table_everywhere(self):
         """电脑版的登录页、手机版 Kotlin 里的网站，认「已登录」用的 Cookie 要和 login_check.SITES 一致"""
         from app import site_login
