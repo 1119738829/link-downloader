@@ -9,9 +9,9 @@
 import logging
 import re
 
-# 网址参数、Cookie 里常见的敏感名字（不分大小写，要求是完整的名字：design= 不会被当成 sign=）
+# 网址参数、Cookie 里常见的敏感名字（不分大小写，允许下划线、点、短横线分隔的前缀：design= 不会被当成 sign=）
 _NAMES = (
-    'sign', 'signature', 'sig', 'lsig', 'upsig', 'ssig', 'token', 'access_token', 'refresh_token', 'id_token',
+    'upload_id', 'sign', 'signature', 'sig', 'lsig', 'upsig', 'ssig', 'token', 'access_token', 'refresh_token', 'id_token',
     'auth_key', 'authkey', 'auth_token', 'auth', 'key', 'wts', 'w_rid', 'hdnts', 'hdnea', 'policy', 'key-pair-id',
     'x-amz-signature', 'x-amz-credential', 'x-amz-security-token', 'x-goog-signature', 'x-oss-signature',
     'pwd', 'passwd', 'password', 'passcode', 'code', 'csrf', 'csrf_token',
@@ -20,9 +20,11 @@ _NAMES = (
     'sapisid', 'apisid', 'hsid', 'ssid', 'login_info', 'bduss', 'bduss_bfess', 'stoken', '__puus', '__pus',
     'bdstoken', 'sekey', 'randsk', 'st', 'uniid',       # 网盘接口的网址里带的（百度、夸克、123云盘）
 )
-_PARAM = re.compile(r'(?i)(?<![\w.\-])(' + '|'.join(re.escape(n) for n in sorted(_NAMES, key=len, reverse=True))
-                    + r'|__secure-[\w\-]+)=([^&;\s\'"<>#]+)')
+_PARAM = re.compile(r'(?i)(?<![\w.\-])((?:[\w.\-]+[_.-])?(?:' + '|'.join(re.escape(n) for n in sorted(_NAMES, key=len, reverse=True))
+                    + r'|__secure-[\w\-]+))=([^&;\s\'"<>#]+)')
 _HEADER = re.compile(r'(?i)\b((?:set-)?cookie|authorization)\b(["\']?\s*[:=]\s*)[^\r\n]+')
+_FRAGMENT = re.compile(r"""(?i)(https?://[^\s'"<>#]+)#[^\s'"<>]*""")
+_USERINFO = re.compile(r"""(?i)((?:https?|socks[45]h?)://)[^\s/'"<>@]+@""")
 _HOME = re.compile(r'(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\s:*?"<>|]+')
 
 
@@ -31,9 +33,13 @@ def redact(text):
         return text
     if '=' in text:
         text = _PARAM.sub(lambda m: f'{m.group(1)}=***', text)
-    if 'ookie' in text or 'uthorization' in text or 'OOKIE' in text or 'UTHORIZATION' in text:
+    if '=' in text or ':' in text:
         text = _HEADER.sub(lambda m: f'{m.group(1)}{m.group(2)}***', text)
     if ':' in text:
+        if '#' in text:
+            text = _FRAGMENT.sub(r'\1', text)
+        if '@' in text:
+            text = _USERINFO.sub(r'\1***@', text)
         text = _HOME.sub('%USERPROFILE%', text)
     return text
 

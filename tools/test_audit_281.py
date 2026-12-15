@@ -371,9 +371,7 @@ class OwnershipTest(Case):
         sent = []
         drive = self.drive(lambda p: sent.append(p) or 'id')
         path = str(self.put('unbound.bin'))
-        up = gdrive.Uploader(drive, workers=0)
-        j = up.add(path, ['demo'])
-        j.pop('account', None)
+        j = dict(id=1, path=path, folder=['demo'], group='legacy', state='queued', session='', keep_local=True)
         gdrive._save_json(gdrive.QUEUE_PATH, [j])
         self.drain(gdrive.Uploader(drive, workers=0))
         self.assertFalse(sent)
@@ -468,13 +466,13 @@ class OwnershipTest(Case):
         w.cloud = gdrive.Uploader(self.drive(None), workers=0)
         paths = [str(self.put(str(i))) for i in range(100)]
         saved = []
-        save = gdrive._save_json
+        save = gdrive._save_queue
 
-        def record(path, jobs):
+        def record(jobs):
             saved.append((len(jobs), threading.current_thread() is threading.main_thread()))
-            save(path, jobs)
+            save(jobs)
 
-        self.swap(gdrive, _save_json=record)
+        self.swap(gdrive, _save_queue=record)
         self.assertEqual(w._cloud_add(paths * 2, lambda p: ['demo'], 'title', 'group'), 100)
         if hasattr(w.cloud, 'flush'):
             w.cloud.flush()
@@ -575,7 +573,84 @@ class OwnershipTest(Case):
         got = [json.loads(bridge.download(x['key'], 0, str(self.d), SimpleNamespace(), False))['tag'] for x in cards]
         self.assertEqual(got, [x['options'][0]['tag'] for x in cards])
 
-    @known_bug('9F-11', r"^Lists differ: \['test2', 'test3'\] != \[\]")
+    def test_settings_migration(self):
+        self.swap(secure_store, _backend=(lambda b: b[::-1], lambda b: b[::-1]))
+        path = self.d / 'config.json'
+        self.swap(config, CONFIG_PATH=str(path))
+        neighbor = self.put('mine.json', b'unchanged')
+        data = dict(proxy='http://user:fake-proxy@localhost', yt_api_key='fake-youtube-key', theme='dark',
+                    extra={'other': 42})
+        path.write_text(json.dumps(data), 'utf8')
+        settings = config.Settings.load()
+        for saving in (False, True):
+            if saving:
+                settings.save()
+            self.assertFalse(any(value in path.read_bytes() for value in (b'fake-proxy', b'fake-youtube-key')))
+            settings = config.Settings.load()
+            self.assertEqual((settings.proxy, settings.yt_api_key), (data['proxy'], data['yt_api_key']))
+            self.assertEqual((settings.theme, settings.extra['other']), ('dark', 42))
+        settings.proxy = settings.yt_api_key = ''
+        settings.save()
+        self.assertEqual((config.Settings.load().proxy, config.Settings.load().yt_api_key), ('', ''))
+        self.assertEqual(neighbor.read_bytes(), b'unchanged')
+
+    def test_locked_settings_survive(self):
+        path = self.d / 'config.json'
+        self.swap(config, CONFIG_PATH=str(path))
+        self.swap(secure_store, _backend=(lambda b: b[::-1], lambda b: b[::-1]))
+        config.Settings(proxy='test-secret').save()
+        original = path.read_bytes()
+        with mock.patch.object(secure_store, 'unprotect', side_effect=OSError('locked')):
+            s = config.Settings.load()
+            self.assertFalse(s.proxy)
+            s.theme = 'dark'
+            s.save()
+        self.assertEqual(config.Settings.load().proxy, 'test-secret')
+        self.assertNotIn(b'test-secret', original)
+        self.assertNotIn(b'test-secret', path.read_bytes())
+
+    def test_queue_migration(self):
+        self.own_queue()
+        self.swap(secure_store, _backend=(lambda b: b[::-1], lambda b: b[::-1]))
+        path = self.put('resume.bin')
+        neighbor = self.put('notes.txt', b'no changes')
+        old = dict(id=9, path=str(path), state='queued', session='fake-session-old', group='old')
+        gdrive._save_json(gdrive.QUEUE_PATH, [old])
+        drive = self.drive(None)
+        up = gdrive.Uploader(drive, workers=0)
+        self.assertFalse(any(b'fake-session' in p.read_bytes() for p in self.d.iterdir()))
+        self.assertEqual(up.pending(), 0)
+        job = up.add(str(path), ['demo'])
+        with up._lock:
+            job['session'] = 'fake-session-new'
+            up._persist()
+        up.flush()
+        self.assertFalse(any(b'fake-session' in p.read_bytes() for p in self.d.iterdir()))
+        back = gdrive.Uploader(drive, workers=0)
+        self.assertEqual(back.jobs[job['id']]['session'], 'fake-session-new')
+        self.assertEqual(back.pending(), 1)
+        self.assertEqual(neighbor.read_bytes(), b'no changes')
+        self.assertEqual(path.read_bytes(), b'demo')
+
+    def test_nested_headers(self):
+        t = pc_task(self.d)
+        headers = {'Proxy-Authorization': 'bad1', 'x-Api-Key': 'bad2', 'referer': 'https://example.invalid/'}
+        t.video.info = {'cookies': 'bad0', 'extra': 'bad9', 'formats': [
+            {'format_id': '137', 'url': 'https://example.invalid/v', 'http_headers': headers,
+             'fragments': [{'path': '1.ts', 'http_headers': headers, 'cookies': 'bad3'}]},
+            {'format_id': '999', 'url': 'bad4'}],
+            'vd_gallery': [{'url': 'pic', 'live': {'url': 'pair', 'cookies': 'bad5', 'http_headers': headers}}],
+            'subtitles': {'en': [{'url': 'sub', 'http_headers': headers}]}}
+        slim = task_store.slim_info(t.video.info, t.option)
+        self.assertNotIn('bad', json.dumps(slim))
+        self.assertEqual(slim['formats'][0]['fragments'][0]['path'], '1.ts')
+        self.assertEqual(slim['vd_gallery'][0]['live']['url'], 'pair')
+        self.assertEqual(slim['subtitles']['en'][0]['http_headers'], {'referer': 'https://example.invalid/'})
+        self.assertIn('bad', json.dumps(t.video.info))
+        text = logsafe.redact("https://e.invalid/p?design=ok&other-signature=bad6#bad7 cOokiE: bad8")
+        self.assertIn('design=ok', text)
+        self.assertNotIn('bad', text)
+
     def test_P1_snapshot(self):
         """没下完的任务存进文件：Cookie、认证头一个都不能留（套在图文里面的也算）；接着下要用的都还在"""
         t = pc_task(self.d)
@@ -589,23 +664,38 @@ class OwnershipTest(Case):
         self.assertEqual(again.video.info, {'http_headers': {'Referer': 'https://example.invalid/'},
                                             'vd_gallery': [{'url': 'https://example.invalid/1.jpg', 'http_headers': {'User-Agent': 'demo'}}]})
 
-    @known_bug('9F-11', r"^Lists differ: \['example_value', 'private_fragment'\] != \[\]")
     def test_P2_feedback(self):
         """日志打码：带前缀的 xx_token、网址 # 后面的部分也要打掉；是哪个网址还看得出来"""
         said = logsafe.redact('解析失败 https://example.invalid/a?token=dummy&hy_token=example_value#private_fragment')
         self.assertEqual([s for s in ('dummy', 'example_value', 'private_fragment') if s in said], [])
         self.assertIn('解析失败 https://example.invalid/a?', said)
 
-    @known_bug('9F-11', r'^True is not false : 明文的 Cookie 文件还在')
+    def test_plain_replaced(self):
+        text = b'.example.invalid\tTRUE\t/\tTRUE\t0\tsid\tsimulated\n'
+        plain = self.put('test.txt', text)
+        personal = self.put('personal.txt', b'notes')
+        self.swap(core, COOKIE_DIR=str(self.d), imported_plain=[], startup_log=[])
+        def changed(path, cookies):
+            Path(path).write_bytes(b'encrypted')
+            plain.write_bytes(b'user document')
+        self.swap(secure_store, save_cookies=changed)
+        core._encrypt_plain_cookies()
+        self.assertTrue(plain.exists())
+        self.assertEqual(plain.read_bytes(), b'user document')
+        self.assertEqual(personal.read_bytes(), b'notes')
+        self.assertFalse(core.imported_plain)
+        self.assertTrue(any('未删除' in msg for _, msg in core.startup_log))
+
     def test_P3_import(self):
         """明文的 Cookie 文件加密导入以后删不掉：不能说「已经删了」。删得掉的照常删，照常说"""
         text = b'.example.invalid\tTRUE\t/\tTRUE\t0\tsid\tsimulated\n'
         busy = self.put('busy.txt', text)
-        self.swap(core, COOKIE_DIR=str(self.d), imported_plain=[])
+        self.swap(core, COOKIE_DIR=str(self.d), imported_plain=[], startup_log=[])
         self.swap(secure_store, save_cookies=lambda path, cookies: Path(path).write_bytes(b'demo'))
         with mock.patch.object(secure_store.os, 'remove', side_effect=PermissionError('busy')):
             core._encrypt_plain_cookies()
             self.assertFalse(busy.exists() and busy.name in core.imported_plain, '明文的 Cookie 文件还在，却说已经删了')
+        self.assertEqual(busy.read_bytes(), text)
         fine = self.put('fine.txt', text)
         core._encrypt_plain_cookies()
         self.assertEqual((fine.exists(), (self.d / 'fine.bin').exists(), fine.name in core.imported_plain), (False, True, True))
@@ -731,7 +821,7 @@ def measure_volume():
         paths = [Path(_TMP) / f'{i}.bin' for i in range(n)]
         for p in paths:
             p.write_bytes(b'demo')
-        with mock.patch.object(gdrive, '_save_json', lambda path, items: sizes.append(len(items))):
+        with mock.patch.object(gdrive, '_save_queue', lambda items: sizes.append(len(items))):
             up.add_many((str(p), ['demo']) for p in paths)
             up.flush()
         assert sizes == [n], sizes

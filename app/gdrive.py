@@ -604,8 +604,41 @@ def import_client(path):
 QUEUED, RUNNING, DONE, FAILED, CANCELED = 'queued', 'running', 'done', 'failed', 'canceled'
 
 
+def _save_queue(jobs):
+    # 单独存放，旧版不认识账号，回退时不能让它接管这些任务。
+    if not secure_store.available():
+        # 没有系统加密的开发环境只记文件，重开时另建会话。
+        jobs = [dict(j, session='', error='') for j in jobs]
+    secure_store.write_json(QUEUE_PATH + '.bin', jobs)
+
+
+def _load_queue():
+    path = QUEUE_PATH + '.bin'
+    jobs = secure_store.read_json(path) if os.path.exists(path) else []
+    if not isinstance(jobs, list):
+        raise OSError('无法读取加密的云盘队列，已保留原文件')
+    original = _identity(QUEUE_PATH)
+    old = _load_json(QUEUE_PATH, [])
+    if not original or not isinstance(old, list) or not old:
+        return jobs
+    # 退回旧版后也可能又存过一批。不同批的编号可能撞车。
+    ids = {j['id'] for j in jobs}
+    next_id = max(ids, default=0) + 1
+    for j in old:
+        if j['id'] in ids:
+            j['id'] = next_id
+        ids.add(j['id'])
+        next_id = max(next_id, j['id'] + 1)
+        jobs.append(j)
+    if secure_store.available():
+        _save_queue(jobs)
+        if _identity(QUEUE_PATH) == original:
+            _save_json(QUEUE_PATH, [])
+    return jobs
+
+
 class Uploader:
-    """后台上传队列：同时传 2 个文件，没传完的记在 queue.json 里，下次打开软件接着传。
+    """后台上传队列：同时传 2 个文件，没传完的加密记在 queue.json.bin 里，下次打开软件接着传。
 
     任务（dict）：id, path, folder（文件夹列表）, title, group（界面用来归类：如 'task:12' / 'batch:3' / 'hist:45'）,
     keep_local, state, done, size, session, file_id, error。
@@ -621,7 +654,7 @@ class Uploader:
         self.jobs = {}
         self.uploaded = _load_json(UPLOADED_PATH, {})
         self._next = 1
-        for j in _load_json(QUEUE_PATH, []):
+        for j in _load_queue():
             if j.get('state') in (QUEUED, RUNNING, FAILED):
                 j['state'] = QUEUED if j['state'] == RUNNING else j['state']
                 self.jobs[j['id']] = j
@@ -748,7 +781,7 @@ class Uploader:
                 pending = [dict(j) for j in self.jobs.values() if j['state'] in (QUEUED, RUNNING, FAILED)]
                 self._dirty = False
             try:
-                _save_json(QUEUE_PATH, pending)
+                _save_queue(pending)
             except OSError as e:
                 logging.getLogger(__name__).warning('保存云盘队列失败：%s', e)
             with self._lock:

@@ -17,22 +17,48 @@ from .config import DATA, SUB_LANG_MODES
 PATH = os.path.join(DATA, 'tasks.json')
 UNFINISHED = (core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED)
 
-# 下载完才有意义、或者只是页面展示用的大块数据
-_DROP = {'cookies', 'heatmap', 'requested_formats', 'requested_downloads', 'requested_subtitles', '__files_to_move',
-         '__postprocessors', '__real_download', '__finaldir', '__write_download_archive', 'filepath', '_filename'}
+# 续传要用的身份、命名、媒体格式、分片和附件。其他站点私有字段不落盘。
+_MEDIA = set("""
+    url ext protocol manifest_url manifest_stream_number fragment_base_url fragments path duration
+    fragment_count fragment_index filesize filesize_approx http_headers format format_id format_note
+    language language_preference quality preference source_preference abr vbr tbr asr fps audio_channels
+    width height resolution vcodec acodec dynamic_range aspect_ratio container has_drm is_from_start
+    downloader_options hls_media_playlist_data extra_param_to_segment_url extra_param_to_key_url
+    is_dash_periods needs_testing name data h264 alt_urls live vd_kind vd_source_id
+""".split())
+_INFO = _MEDIA | set(core._IDENTITY_KEYS) | set("""
+    _type ie_key thumbnail thumbnails subtitles automatic_captions vd_gallery vd_gif vd_no_login
+    is_live was_live live_status timestamp release_timestamp upload_date description tags
+    channel_url uploader_url view_count like_count playlist playlist_id playlist_index playlist_title
+    season_number episode_number track artist album chapter_number section_start section_end
+""".split())
+_HEADERS = {'user-agent', 'referer', 'origin', 'accept', 'accept-language', 'accept-encoding', 'range', 'connection'}
 
 
-def _headers(h):
-    return {k: v for k, v in h.items() if k.lower() != 'cookie'} if isinstance(h, dict) else h
-
-
-def _clean(d):
-    return {k: (_headers(v) if k == 'http_headers' else v) for k, v in d.items() if k not in _DROP}
+def _clean(value, allowed=_MEDIA):
+    if isinstance(value, (list, tuple)):
+        return [_clean(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for key, item in value.items():
+        if key not in allowed:
+            continue
+        if key == 'http_headers':
+            if isinstance(item, dict):
+                out[key] = {k: v for k, v in item.items() if k.lower() in _HEADERS and isinstance(v, str)}
+        elif key in ('subtitles', 'automatic_captions'):
+            out[key] = {lang: _clean(tracks) for lang, tracks in (item or {}).items() if isinstance(tracks, list)}
+        elif key == 'downloader_options':
+            out[key] = _clean(item, {'http_chunk_size', 'ffmpeg_args', 'hls_use_mpegts'})
+        else:
+            out[key] = _clean(item)
+    return out
 
 
 def slim_info(info, option):
     """这个任务续传需要的视频信息（不含 Cookie）。"""
-    out = _clean(info)
+    out = _clean({k: v for k, v in info.items() if k != 'automatic_captions'}, _INFO)
     ids = {fid for fid, _ in option.streams or []}
     formats = info.get('formats') or []
     keep = [f for f in formats if f.get('format_id') in ids] or formats
@@ -43,7 +69,7 @@ def slim_info(info, option):
         want = set()
         for mode in SUB_LANG_MODES:
             want.update(core.pick_subtitles(info, mode)[1])
-        out['automatic_captions'] = {k: v for k, v in auto.items() if k in want}
+        out['automatic_captions'] = {k: _clean(v) for k, v in auto.items() if k in want}
     return out
 
 

@@ -1,8 +1,32 @@
+import base64
 import json
+import logging
 import os
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field, fields
+
+from . import secure_store
+
+_PRIVATE = ('proxy', 'yt_api_key')
+
+
+def _write_settings(data, locked=()):
+    for key in _PRIVATE:
+        value = data.get(key)
+        slot = 'encrypted_' + key
+        if value:
+            if not secure_store.available():
+                raise OSError('当前设备无法加密网络设置')
+            blob = secure_store.protect(value.encode('utf-8'))
+            data['extra'][slot] = base64.b64encode(blob).decode('ascii')
+            data[key] = ''
+        elif key not in locked:
+            data['extra'].pop(slot, None)
+    tmp = os.fspath(CONFIG_PATH) + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
 
 
 def app_root():
@@ -202,6 +226,9 @@ class Settings:
     window_geometry: str = ''
     extra: dict = field(default_factory=dict)
 
+    def __post_init__(self):
+        self._locked = set()
+
     @classmethod
     def load(cls):
         data = {}
@@ -231,18 +258,43 @@ class Settings:
         if s.theme not in ('system', 'light', 'dark'):
             s.theme = 'system'
         s.max_concurrent = min(max(int(s.max_concurrent or 3), 1), 10)
+        old_extra = dict(s.extra) if any(getattr(s, name) for name in _PRIVATE) else None
         if data.get('fragment_threads') == 4 and not s.extra.get('frag8'):
             s.fragment_threads = 8      # 2.7.1 及以前默认 4：没改过的跟着新的默认走（服务器远、延迟高时快一倍多）
-        s.extra['frag8'] = True         # 以后用户自己改成 4 的不再动
+        s.extra['frag8'] = True
+        migrate = False
+        for key in _PRIVATE:
+            if getattr(s, key):
+                migrate = True
+                continue
+            encoded = s.extra.get('encrypted_' + key)
+            if encoded:
+                try:
+                    blob = base64.b64decode(encoded, validate=True)
+                    if not blob.startswith(secure_store.MAGIC):
+                        raise ValueError
+                    setattr(s, key, secure_store.unprotect(blob).decode('utf-8'))
+                except (OSError, ValueError, TypeError):
+                    s._locked.add(key)   # 当前用户解不开，保存别的设置也要保留原件
+        if migrate and secure_store.available():
+            try:
+                # 只替换这两个值，其他旧字段保持原样。旧版保存设置也会保留 extra。
+                out = dict(data, extra=old_extra)
+                for key in _PRIVATE:
+                    out[key] = getattr(s, key)
+                _write_settings(out, s._locked)
+            except OSError as e:
+                logging.getLogger(__name__).warning('网络设置未能加密，保留原文件：%s', e)         # 以后用户自己改成 4 的不再动
         s.fragment_threads = min(max(int(s.fragment_threads or 8), 1), 16)
         s.connections = min(max(int(s.connections or 8), 1), 32)
         return s
 
     def save(self):
-        tmp = CONFIG_PATH + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(asdict(self), f, ensure_ascii=False, indent=2)
-        os.replace(tmp, CONFIG_PATH)
+        data = asdict(self)
+        _write_settings(data, self._locked)
+        for key in _PRIVATE:
+            if getattr(self, key):
+                self._locked.discard(key)
 
 
 def ffmpeg_dir():

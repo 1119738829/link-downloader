@@ -542,7 +542,10 @@ def _encrypt_plain_cookies():
             n = secure_store.import_plain_cookies(path, os.path.splitext(path)[0] + '.bin')
         except OSError:
             n = -1
-        if n > 0:
+        if n > 0 and os.path.lexists(path):
+            startup_log.append(('warning', f'{name} 已导入，原文件未删除，请检查 cookies 文件夹'))
+            _not_cookies[path] = mtime
+        elif n > 0:
             imported_plain.append(name)
         else:
             _not_cookies[path] = mtime

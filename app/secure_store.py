@@ -191,20 +191,22 @@ def import_plain_cookies(txt_path, bin_path):
     读不出来返回 -1、里面没有 cookie 返回 0，这两种情况文件都留着不动；加密失败抛 OSError（明文也留着）。"""
     try:
         with open(txt_path, 'rb') as f:
-            cookies = parse_cookies(f.read().decode('utf-8-sig', 'replace'))
+            st = os.fstat(f.fileno())
+            raw = f.read()
+            cookies = parse_cookies(raw.decode('utf-8-sig', 'replace'))
     except OSError:
         return -1
     if not cookies:
         return 0
-    try:
-        st = os.stat(txt_path)
-    except OSError:
-        st = None
     save_cookies(bin_path, cookies)
     try:
-        if st is not None:      # 保留原来的时间：界面上显示的「几天前导入」不会因为加密了一下就变成今天
-            os.utime(bin_path, (st.st_atime, st.st_mtime))
-        os.remove(txt_path)
+        os.utime(bin_path, (st.st_atime, st.st_mtime))
+        # 读完到写入密文之间可能被另存或替换，不能删掉新文件。
+        with open(txt_path, 'rb') as f:
+            if not os.path.samestat(st, os.fstat(f.fileno())) or f.read(len(raw) + 1) != raw:
+                return len(cookies)
+        if os.path.samestat(st, os.lstat(txt_path)):
+            os.remove(txt_path)
     except OSError:
         pass
     return len(cookies)
