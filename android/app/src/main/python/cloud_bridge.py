@@ -86,15 +86,14 @@ def add_video(paths_json, platform, ts, title, group, keep_local, owner):
     if not _uploader:
         return 0
     folder = _gd().video_folder(platform, ts or time.time())
-    n = 0
+    files = []
     for item in json.loads(paths_json):
         identity = item.get('identity')
         if isinstance(identity, str):
             identity = json.loads(identity)
         if isinstance(identity, list) and len(identity) == 5:
-            n += len(_uploader.add_many([(item['path'], folder, identity)], title, group,
-                                        bool(keep_local) and not item.get('cache'), owner=owner))
-    return n
+            files.append((item['path'], folder, identity, bool(keep_local) and not item.get('cache')))
+    return len(_uploader.add_many(files, title, group, owner=owner))
 
 
 def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local, owner):
@@ -103,29 +102,22 @@ def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local,
         return 0
     from app.task_files import batch_paths
     g = _gd()
-    n = 0
+    files = []
     for p, stamp in batch_paths(json.loads(paths_json)):
         rel = os.path.relpath(os.path.dirname(p), save_dir) if save_dir else ''
         folder = g.pan_folder(provider_name, ts or time.time(), '' if rel.startswith('..') else rel)
-        n += len(_uploader.add_many([(p, folder, stamp)], title, group, bool(keep_local), owner=owner))
-    return n
+        files.append((p, folder, stamp))
+    return len(_uploader.add_many(files, title, group, bool(keep_local), owner=owner))
 
 
 def summary():
     """每个上传组的状态：{group: {state, done, total, ndone, n, error}}，以及还没传完的个数"""
     if not _uploader:
         return json.dumps({'groups': {}, 'pending': 0})
-    account = _gd().account_key(_drive.auth)
-    titles = {}
-    for j in list(_uploader.jobs.values()):
-        if account and j.get('account') == account:
-            titles.setdefault(j['group'], j.get('title') or '')
-    out = {}
-    for gname, title in titles.items():
-        st = _uploader.group_state(gname)
-        if st:
-            out[gname] = {**dict(zip(('state', 'done', 'total', 'ndone', 'n', 'error'), st)), 'title': title}
-    return json.dumps({'account': account, 'groups': out, 'pending': _uploader.pending()})
+    account, groups, pending = _uploader.group_states()
+    fields = ('state', 'done', 'total', 'ndone', 'n', 'error')
+    out = {name: dict(zip(fields, st), title=title) for name, (title, st) in groups.items()}
+    return json.dumps({'account': account, 'groups': out, 'pending': pending})
 
 
 def uploaded(path):

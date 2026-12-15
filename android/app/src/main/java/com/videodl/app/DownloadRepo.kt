@@ -56,6 +56,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var note by mutableStateOf("")                  // 完成时的补充说明（如弹幕版失败改存原视频）
     var savedUri by mutableStateOf<Uri?>(null)
     var outputs: List<SavedOutput> = emptyList()
+    internal val gallery = GalleryProgress()
     var mime = "video/mp4"
     var subCount by mutableStateOf(0)
     /** 第一次下到字幕：在这个任务下面说明怎么显示（只出现这一次） */
@@ -434,9 +435,12 @@ object DownloadRepo {
             if (stop()) throw CancellationException("已取消")
             val mime = Storage.mimeOf(f.extension)
             val ext = if (f.name.endsWith(".MP.jpg")) "MP.jpg" else f.extension        // 动态照片：相册靠这个结尾认
-            val uri = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
+            val number = numbers.getInt(i)
             val role = if (mime.startsWith("video/")) "live" else "image"
-            outputs += SavedOutput.capture(app, uri, role, ext, numbers.getInt(i))
+            outputs += task.gallery.save(number, role) {
+                val uri = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
+                SavedOutput.capture(app, uri, role, ext, number)
+            }
             if (i == 0) task.mime = mime
             total += f.length()
         }

@@ -218,8 +218,8 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                     DownloadService.start(app)
                     if (manual) vm.toast("开始上传到谷歌云盘：$title")
                 } else if (manual) vm.toast("已经在云盘里了，或者本地文件已经不在了")
+                poll()
             }
-            poll()
         }
     }
 
@@ -310,12 +310,15 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
 
     fun retry(group: String) {
         val owner = account
-        vm.viewModelScope.launch(Dispatchers.IO) { runCatching { py.callAttr("retry", group, owner) }; poll() }
+        vm.viewModelScope.launch(Dispatchers.IO) {
+            runCatching { py.callAttr("retry", group, owner) }
+            withContext(Dispatchers.Main) { if (owner == account) poll() }
+        }
     }
 
-    /** 每秒刷新进度，直到全部传完 */
+    /** 新的一批唤醒进度刷新。只在主线程交接，免得上一轮刚要退出时漏掉。 */
     private fun poll() {
-        if (poller?.isActive == true) return
+        poller?.cancel()
         poller = vm.viewModelScope.launch(Dispatchers.IO) {
             while (true) {
                 val o = runCatching { JSONObject(py.callAttr("summary").toString()) }.getOrNull() ?: break
@@ -330,14 +333,16 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                 val busy = map.values.filter { it.state == "running" || it.state == "queued" }
                 val doneNow = busy.sumOf { it.done }
                 val now = System.currentTimeMillis()
-                if (lastAt > 0 && now > lastAt && doneNow >= lastDone)
-                    CloudKeepAlive.speed = (CloudKeepAlive.speed + (doneNow - lastDone) * 1000 / (now - lastAt)) / 2
-                lastDone = doneNow; lastAt = now
-                CloudKeepAlive.done = doneNow
-                CloudKeepAlive.total = busy.sumOf { it.total }
-                CloudKeepAlive.titles = busy.map { it.title }
-                CloudKeepAlive.pending = pending
                 withContext(Dispatchers.Main) {
+                    if (o.optString("account") != account) return@withContext
+                    if (lastAt > 0 && now > lastAt && doneNow >= lastDone)
+                        CloudKeepAlive.speed = (CloudKeepAlive.speed + (doneNow - lastDone) * 1000 / (now - lastAt)) / 2
+                    lastDone = doneNow; lastAt = now
+                    CloudKeepAlive.done = doneNow
+                    CloudKeepAlive.total = busy.sumOf { it.total }
+                    CloudKeepAlive.titles = busy.map { it.title }
+                    CloudKeepAlive.pending = pending
+                    if (groups == map) return@withContext
                     groups.clear(); groups.putAll(map)
                     for ((k, g) in map) {
                         if (g.state != "done" && g.state != "failed" || k in announced) continue
@@ -348,7 +353,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                     }
                 }
                 if (pending == 0) break
-                delay(1000)
+                delay(if (busy.any { it.state == "running" }) 1000L else 3000L)
             }
         }
     }

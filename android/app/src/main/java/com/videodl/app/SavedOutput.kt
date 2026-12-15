@@ -23,3 +23,11 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
         }
     }
 }
+
+/** 存到一半失败也保留系统已经返回的 URI。用原图序号和类型区分照片、实况视频。 */
+internal class GalleryProgress {
+    private val saved = mutableMapOf<Pair<Int, String>, SavedOutput>()
+
+    fun save(number: Int, role: String, write: () -> SavedOutput): SavedOutput =
+        saved.getOrPut(number to role, write)
+}

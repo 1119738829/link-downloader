@@ -104,3 +104,20 @@ class CloudCopyTest {
         }
     }
 }
+
+class GalleryProgressTest {
+    @Test fun partialSaveRetriesOnlyTheMissingUris() {
+        val progress = GalleryProgress()
+        val saved = mutableListOf<String>()
+        fun save(n: Int, role: String) = progress.save(n, role) {
+            saved += "$n:$role"
+            SavedOutput("uri-${saved.size}", role, "ext", n, "file")
+        }
+        val first = save(1, "image")
+        assertTrue(runCatching { progress.save(9, "image") { error("disk full") } }.isFailure)
+        assertSame(first, save(1, "image"))
+        save(9, "image")
+        save(9, "live")
+        assertEquals(listOf("1:image", "9:image", "9:live"), saved)
+    }
+}

@@ -702,19 +702,21 @@ class Uploader:
                 identity = _identity(path)
                 # 引擎给出文件编号、长度和时间。手机成品还带有内容摘要。
                 if identity and (not expected or identity[:4] == expected[0] or identity == expected[0]):
-                    candidates[key] = (path, folder, identity)
+                    # 同一批里可能混有临时副本，传完只清副本。
+                    keep = expected[1] if len(expected) > 1 else keep_local
+                    candidates[key] = (path, folder, identity, keep)
         added = []
         with self._lock:
             if owner is None and account != self._account():
                 return []
             active = {self._key(j['path']) for j in self.jobs.values()
                       if j.get('account') == account and j['state'] in (QUEUED, RUNNING)}
-            for key, (path, folder, identity) in candidates.items():
+            for key, (path, folder, identity, keep) in candidates.items():
                 rec = self.uploaded.get(account + ':' + key)
                 if not identity or key in active or (not force and rec and rec.get('identity') == identity):
                     continue
                 j = {'id': self._next, 'account': account, 'path': path, 'folder': list(folder),
-                     'title': title or os.path.basename(path), 'group': group, 'keep_local': bool(keep_local),
+                     'title': title or os.path.basename(path), 'group': group, 'keep_local': bool(keep),
                      'state': QUEUED, 'done': 0, 'size': identity[2], 'identity': identity,
                      'session': '', 'file_id': '', 'error': '', 'ts': time.time()}
                 self._next += 1
@@ -757,7 +759,22 @@ class Uploader:
 
     def group_state(self, group):
         """一组任务的汇总：(状态, 已传字节, 总字节, 已完成个数, 总个数, 错误)；没有任务返回 None"""
-        js = self.group_jobs(group)
+        return self._group_state(self.group_jobs(group))
+
+    def group_states(self):
+        """手机版同时显示各组。一次取齐当前账号的进度，释放锁再汇总。"""
+        groups = {}
+        pending = 0
+        with self._lock:
+            account = self._account()
+            for j in self.jobs.values():
+                if account and j.get('account') == account and j['state'] != CANCELED:
+                    groups.setdefault(j['group'], []).append(dict(j))
+                    pending += j['state'] in (QUEUED, RUNNING)
+        return account, {key: (js[0].get('title') or '', self._group_state(js)) for key, js in groups.items()}, pending
+
+    @staticmethod
+    def _group_state(js):
         js = [j for j in js if j['state'] != CANCELED]
         if not js:
             return None

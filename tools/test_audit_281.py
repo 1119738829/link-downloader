@@ -431,6 +431,33 @@ class OwnershipTest(Case):
         self.assertFalse(trash)
         self.assertEqual((a.read_bytes(), b.read_bytes()), (b'user replacement', b'other'))
 
+    def test_phone_many_only_one_write(self):
+        sent = []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        files = [self.put(f'{i}.bin') for i in range(40)]
+        other = self.put('ignore.bin')
+        paths = [dict(path=str(p), identity=gdrive._identity(p)) for p in files]
+        with mock.patch.object(up, '_persist', wraps=up._persist) as writes:
+            n = phone_cloud.add_video(json.dumps(paths * 2), 'demo', 1, 'many', 'g', True, gdrive.account_key(up.drive.auth))
+            up.flush()
+            self.assertEqual((n, writes.call_count), (40, 1))
+        self.drain(up)
+        self.assertCountEqual(sent, [str(p) for p in files])
+        self.assertEqual(other.read_bytes(), b'demo')
+
+    def test_phone_one_scan_per_summary(self):
+        up = self.phone_queue(lambda p: 'id')
+        class Count(dict):
+            scans = 0
+            def values(self):
+                self.scans += 1
+                return super().values()
+        up.jobs = Count({i: dict(group=str(i), account=gdrive.account_key(up.drive.auth), state='queued',
+                                 title='g', size=10, done=3, error='') for i in range(100)})
+        data = json.loads(phone_cloud.summary())
+        self.assertEqual((data['pending'], len(data['groups']), data['groups']['2']['done']), (100, 100, 3))
+        self.assertEqual(up.jobs.scans, 1)
+
     def test_phone_account_at_enqueue(self):
         received, recycled = [], []
         up = self.phone_queue(lambda p: received.append(Path(p).name) or 'id')
