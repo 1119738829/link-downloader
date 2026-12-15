@@ -131,3 +131,95 @@ func TestOfflineKeepsWrittenData(t *testing.T) {
 		t.Fatal("不应动别的任务的临时文件")
 	}
 }
+
+type resumeDrive struct {
+	calls   atomic.Int32
+	written chan struct{}
+}
+
+func (r *resumeDrive) Resolve(context.Context, json.RawMessage, bool) (*engine.Source, error) {
+	attempt := r.calls.Add(1)
+	return &engine.Source{Size: 6, MaxChunk: 2, MaxConns: 1, Open: func(ctx context.Context, off, end int64) (io.ReadCloser, error) {
+		if attempt == 1 && off >= 2 {
+			return nil, syscall.ENETDOWN
+		}
+		if attempt == 2 && off >= 4 {
+			close(r.written)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return io.NopCloser(strings.NewReader("abcdef"[off:end])), nil
+	}}, nil
+}
+
+func TestCheckpointAfterReconnect(t *testing.T) {
+	dl := t.TempDir()
+	m := newManager(t, t.TempDir(), dl, newRecorder(), nil)
+	defer m.Close()
+	r := &resumeDrive{written: make(chan struct{})}
+	m.Register("fake", r)
+	v, err := m.Add(AddRequest{Provider: "fake", Name: "a", Size: 6, Source: json.RawMessage("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-r.written:
+	case <-time.After(12 * time.Second):
+		t.Fatal("没有自动重连")
+	}
+	// 只拿运行时的检查点，不能用 Close 重新写过的进度。
+	m.tick(true)
+	if err = m.flush(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(m.tasksPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	restore := func() *Manager {
+		d := t.TempDir()
+		if err := os.WriteFile(filepath.Join(d, "tasks.json"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		n, err := New(Options{DataDir: d, Defaults: config.Defaults(dl)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(n.Close)
+		n.Register("fake", r)
+		n.Start()
+		waitFor(t, "从检查点恢复", func() bool {
+			s := status(n, v.ID)
+			return s == StatusFailed || s == StatusCompleted
+		})
+		return n
+	}
+	name := filepath.Join(dl, "a")
+	part := name + partialExt
+	if err = os.Rename(part, part+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(part, []byte("mine!!"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	n := restore()
+	if status(n, v.ID) != StatusFailed {
+		t.Fatal("误用替换文件")
+	}
+	n.Close()
+	sameFile(t, part, []byte("mine!!"))
+	if err = os.Rename(part, part+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(part+".saved", part); err != nil {
+		t.Fatal(err)
+	}
+	n = restore()
+	got, _ := n.Get(v.ID)
+	if got.Status != StatusCompleted {
+		t.Fatalf("重连后异常退出不能恢复：%s %s", got.Status, got.Error)
+	}
+	sameFile(t, name, []byte("abcdef"))
+	sameFile(t, part+".other", []byte("mine!!"))
+}

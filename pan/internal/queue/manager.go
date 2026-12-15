@@ -736,6 +736,7 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 		runErr = dl.Run(ctx)
 
 		m.mu.Lock()
+		j.dl = nil // 这轮已经交还文件，迟到的检查点不能覆盖最终进度和文件记录。
 		t.State = dl.State()
 		if s := dl.Size(); s >= 0 {
 			t.Size = s
@@ -1195,9 +1196,11 @@ func (m *Manager) tickLoop() {
 func (m *Manager) tick(checkpoint bool) {
 	now := time.Now()
 	type cp struct {
-		t  *Task
-		j  *job
-		dl *engine.Download
+		t       *Task
+		j       *job
+		dl      *engine.Download
+		partial string
+		output  OutputFile
 	}
 	var cps []cp
 	var p Progress
@@ -1223,7 +1226,11 @@ func (m *Manager) tick(checkpoint bool) {
 			}
 			item.Conns = j.dl.ActiveConns()
 			if checkpoint {
-				cps = append(cps, cp{t, j, j.dl})
+				c := cp{t: t, j: j, dl: j.dl}
+				if len(t.Outputs) == 1 && t.Outputs[0].Relative == "" {
+					c.partial = t.FilePath + partialExt
+				}
+				cps = append(cps, c)
 			}
 		} else if j.peers > 0 {
 			item.Conns = j.peers
@@ -1249,11 +1256,19 @@ func (m *Manager) tick(checkpoint bool) {
 		states := make([]engine.State, len(cps))
 		for i, c := range cps {
 			states[i] = c.dl.Checkpoint()
+			if c.partial != "" {
+				cps[i].output, _ = identify(c.partial, "", false)
+			}
 		}
 		m.mu.Lock()
 		for i, c := range cps {
 			if m.jobs[c.t.ID] == c.j && c.j.dl == c.dl {
 				c.t.State = states[i]
+				// 断网重连后同一个临时文件又有写入，进度与修改时间一起保存。
+				// 未识别或换过的文件不能重新认领，恢复时仍须逐项核对。
+				if c.output.ID != "" && c.output.ID == c.t.Outputs[0].ID {
+					c.t.Outputs[0] = c.output
+				}
 			}
 		}
 		m.saveLocked()
