@@ -84,6 +84,8 @@ def _get(s, path, params, sign=False, tries=3):
             j = r.json()
         except ListError as e:
             last = e
+            if attempt == tries - 1:
+                raise
             time.sleep(2 + 3 * attempt)
             continue
         except Exception as e:  # noqa: BLE001 - 网络错误

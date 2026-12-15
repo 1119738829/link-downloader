@@ -4,9 +4,9 @@
       … --memory     连着解析 300 个视频，手机版的内存里还留着多少（A2，9B-13）
       … --volume     一次往云盘队列加很多文件，一共写了多少条（9F-12）
 
-名字里的 D1、C1 是审计报告的编号，@known_bug 里的 9F-01 是任务书的编号：写着它的就是还没修的，修好一条去掉一条。
+名字里的 D1、C1 是审计报告的编号。审计用例已全部去掉已知失败标记，末尾的 KnownBugTest 只测试标记本身。
 每条都从软件真的走的入口进去，而且两头都查：不该动的没动，该做的也照样做了（不然「干脆什么都不删、不传」也会算修好）。
-引擎的那一条（G1）在 pan/internal/queue/audit_test.go。一共 16 条，2.9.0 发布前要全部去掉标记。"""
+引擎的那一条（G1）在 pan/internal/queue/audit_test.go。一共 16 条。"""
 import contextlib
 import errno
 import gc
@@ -1681,7 +1681,6 @@ class StabilityTest(Case):
             task_store.save([pc_task(self.d)])
         self.assertEqual(task_store._written, before, '没写成，却记成已经写过了')
 
-    @known_bug('9E', r'^Lists differ: \[2, 5, 8\] != \[2, 5\]')
     def test_B1_backoff(self):
         """B站 一直说「请求太频繁」：最后一次失败以后不用再白等"""
         session = SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=412))
