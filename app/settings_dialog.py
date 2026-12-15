@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_kit import label as _label
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
@@ -23,13 +24,6 @@ from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
 PAGES = [('general', '常规', 'settings'), ('fonts', '字体', 'type'), ('download', '下载', 'download'), ('danmaku', '字幕与弹幕', 'subtitles'),
          ('notify', '通知', 'bell'), ('network', '网络与登录', 'globe'), ('core', '解析内核', 'cube'),
          ('about', '关于', 'info')]
-
-
-def _label(text, name, wrap=False):
-    lab = QLabel(text)
-    lab.setObjectName(name)
-    lab.setWordWrap(wrap)
-    return lab
 
 
 def _btn(text, slot, name=''):
@@ -1127,7 +1121,7 @@ class SettingsPanel(ui.Overlay):
         lay.addSpacing(10)
         top = QHBoxLayout()
         top.setSpacing(16)
-        from .gui import app_icon_path
+        from .ui_kit import app_icon_path
         ic = QLabel()
         if app_icon_path():
             ic.setPixmap(QIcon(app_icon_path()).pixmap(64, 64))
@@ -1237,7 +1231,7 @@ class SettingsPanel(ui.Overlay):
 
 
 def ui_scroll(content):
-    from .gui import scroll_area
+    from .ui_kit import scroll_area
     return scroll_area(content)
 
 

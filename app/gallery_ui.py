@@ -279,7 +279,7 @@ class GalleryPicker(ui.Overlay):
             grid.addWidget(tile, k // self.COLS, k % self.COLS)
             self.tiles.append(tile)
         grid.setRowStretch(len(items) // self.COLS + 1, 1)
-        from .gui import scroll_area
+        from .ui_kit import scroll_area
         v.addWidget(scroll_area(body), 1)
         v.addSpacing(12)
         foot = QHBoxLayout()

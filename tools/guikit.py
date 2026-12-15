@@ -286,7 +286,10 @@ def guard():
         (subprocess.Popen, '__init__', deny('想开程序', lambda _self, args=(), *_a, **_k: args)),
         (QProcess, 'start', deny('想开程序', lambda *a: a[1:])),
         (os, 'startfile', opened('startfile')), (QDesktopServices, 'openUrl', opened('openUrl')),
-        (gui, 'reveal_in_explorer', opened('reveal')), (pan_ui, 'reveal', opened('reveal')),
+        # 各页和控件也会直接导入这个函数，逐处替换，真正的进程启动仍由上面拦截。
+        *((mod, 'reveal_in_explorer', opened('reveal')) for mod in app_modules().values()
+          if vars(mod).get('reveal_in_explorer') is gui.reveal_in_explorer),
+        (pan_ui, 'reveal', opened('reveal')),
         (gui, 'greeting', lambda name='', now=None: f'问候语，{name}' if name else '问候语'),        # 真的是随机挑一句
         (QFileDialog, 'getOpenFileName', lambda *_a, **_k: (FILES[0] if FILES else '', '')),
         (QFileDialog, 'getOpenFileNames', lambda *_a, **_k: (list(FILES), '')),

@@ -1519,10 +1519,10 @@ def parsed_file(*path):
         return ast.parse(f.read())
 
 
-def self_names(node):
+def self_names(node, only=None):
     """一个类的代码里：(给 self.xxx 赋过值的名字, [(用到的 self.xxx, 第几行)], [(叫的 self.xxx, 那一句)])"""
     made, used, called = set(), [], []
-    for fn in node.body:
+    for fn in (node.body if only is None else [only]):
         if isinstance(fn, ast.AnnAssign):               # dataclass 的字段
             made.add(fn.target.id)
         if not isinstance(fn, ast.FunctionDef) or not fn.args.args or 'staticmethod' in [getattr(d, 'id', '') for d in fn.decorator_list]:
@@ -1664,6 +1664,34 @@ class NameTest(unittest.TestCase):
         what, at = (n.value.attr, n.value.value) if isinstance(n.value, ast.Attribute) else (getattr(n.value, 'id', ''), None)
         mine = what == 'win' or getattr(at, 'id', '') in ('self', 'win') or getattr(at, 'attr', '') == 'win'
         return what if what in self.owners and mine else ''
+
+    def test_window_fields(self):
+        """主窗口和各混入类用到的实例字段，要在主窗口构造函数里先声明或赋值。"""
+        assigned, declared = set(), set()
+        for cls in gui.MainWindow.__mro__:
+            if cls not in self.classes:
+                continue
+            tree = self.trees[self.classes[cls][0]]
+            obj = next(x for x in tree.body if isinstance(x, ast.ClassDef) and x.name == cls.__name__)
+            for fn in obj.body:
+                if not isinstance(fn, ast.FunctionDef):
+                    continue
+                fields = self_names(obj, only=fn)[0]
+                fields.update(x.args[1].value for x in ast.walk(fn) if isinstance(x, ast.Call)
+                              and getattr(x.func, 'id', '') == 'setattr' and len(x.args) == 3
+                              and getattr(x.args[0], 'id', '') == 'self' and isinstance(x.args[1], ast.Constant))
+                (declared if cls is gui.MainWindow and fn.name == '__init__' else assigned).update(fields)
+        assigned.update(n.attr for tree in self.trees.values() for n in ast.walk(tree)
+                        if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and getattr(n.value, 'id', '') == 'win')
+        self.assertGreater(len(assigned | declared), 120)
+        self.assertEqual(set(), assigned - declared)
+
+    def test_widget_modules(self):
+        for cls, module in [(gui.TaskView, 'task_views'), (gui.TaskHint, 'task_views'),
+                            (gui.HistoryRow, 'history_rows'), (gui.ParseRow, 'history_rows'),
+                            (gui.AccountButton, 'sidebar_widgets'), (gui.ResultCard, 'result_card'),
+                            (gui.fmt_ago, 'fmt'), (gui.label, 'ui_kit')]:
+            self.assertEqual(cls.__module__, 'app.' + module)
 
     def test_self(self):
         self.none([f'app/{m}.py:{line} {cls.__name__} 里没有 self.{name}' for cls, (m, _made, used, _called) in self.classes.items()

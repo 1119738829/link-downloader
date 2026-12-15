@@ -333,7 +333,7 @@ class DetailsDialog(ui.Dialog):
 
     def __init__(self, win, rec, meta):
         super().__init__(win.central, rec.get('title') or rec.get('url') or '', width=640)
-        from .gui import clear_widget, reveal_in_explorer, scroll_area
+        from .ui_kit import clear_widget, reveal_in_explorer, scroll_area
         self.win, self.rec, self.meta = win, rec, meta
         self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         box = clear_widget()

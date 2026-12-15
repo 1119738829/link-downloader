@@ -10,24 +10,21 @@ import traceback
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
-
 import shiboken6
 from PySide6.QtCore import (
     QByteArray, QEvent, QLibraryInfo, QObject, QPoint, QRectF, QSize, Qt, QTimer, QTranslator, QUrl, Signal,
 )
 from PySide6.QtGui import (
-    QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter,
-    QShortcut,
+    QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence,
+    QPainter, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
-    QPlainTextEdit, QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit,
+    QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
-
 from . import (
-    collection, comments, explain, help_guide,
-    APP_NAME, APP_VERSION, avatar, bilibili, browser, core, core_update, greetings, icons, pan, proc_job, runtime_update,
-    logsafe, task_events, task_store, theme, ui,
+    collection, comments, explain, help_guide, APP_NAME, APP_VERSION, avatar, bilibili, browser, core,
+    core_update, greetings, icons, pan, proc_job, runtime_update, logsafe, task_events, task_store, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
@@ -45,10 +42,23 @@ from .titlebar import CAPTION_W, TITLE_H, Frameless
 from .sniff_ui import SniffMixin
 from .tg_ui import TgMixin, is_tg_url
 from .ui import (
-    Card, Chip, Combo, Composer, HLine, IconButton, NavItem, PlatformTag, ProgressLine, SelectButton, Spark, sync_layout,
+    Card, Chip, Combo, Composer, HLine, IconButton, NavItem, PlatformTag, ProgressLine, SelectButton, Spark,
+    sync_layout,
 )
 from .widgets import CoverDialog, CoverView, ElidedLabel, ShrinkLabel, ThumbLoader, cover_url, save_cover_bytes
+from . import ui_kit
+from .fmt import fmt_duration, fmt_speed, fmt_ago
+from .ui_kit import (
+    COLUMN, reveal_in_explorer, app_icon_path, set_btn_icon, _refresh_btn_icons, button, label,
+    restyle, clear_widget, centered, scroll_area,
+)
+from .result_card import will_burn, danmaku_tag, danmaku_chip_tip, ResultRow, ResultCard
+from .task_views import PROGRESS_STATE, TaskView, TaskHint
+from .history_rows import HistoryRow, ParseRow
+from .sidebar_widgets import _NavFilter, AccountButton, _SideGrip
 
+
+_themed_buttons = ui_kit._themed_buttons
 log = logging.getLogger('app')
 
 GITHUB_URL = 'https://github.com/MoyerZhang-Claude/link-downloader'
@@ -63,136 +73,7 @@ PRESETS = [('pick', '逐个选择', None, '每个视频默认最高画质，可�
 AUDIO_PRESETS = ('audio', 'mp3')
 PRESET_BY_KEY = {k: (name, val, tip) for k, name, val, tip in PRESETS}
 
-PROGRESS_STATE = {core.DONE: 'done', core.EXISTS: 'done', core.FAILED: 'failed', core.PAUSED: 'paused',
-                  core.CANCELED: 'paused', core.MERGING: 'merging'}
-
-COLUMN = 860        # 中间内容列的最大宽度
-
-
-def fmt_duration(sec):
-    if not sec:
-        return ''
-    sec = int(round(sec))
-    h, rem = divmod(sec, 3600)
-    m, s = divmod(rem, 60)
-    return f'{h}:{m:02d}:{s:02d}' if h else f'{m:02d}:{s:02d}'
-
-
-def fmt_speed(bps):
-    return f'{core.fmt_size(bps)}/s' if bps else ''
-
-
-def fmt_ago(ts):
-    d = time.time() - ts
-    if d < 60:
-        return '刚刚'
-    if d < 3600:
-        return f'{int(d // 60)} 分钟前'
-    then = datetime.datetime.fromtimestamp(ts)
-    days = (datetime.date.today() - then.date()).days
-    if days == 0:
-        return f'{int(d // 3600)} 小时前'
-    if days == 1:
-        return f'昨天 {then:%H:%M}'
-    if days < 7:
-        return f'{days} 天前'
-    return f'{then:%Y-%m-%d}' if then.year != datetime.date.today().year else f'{then:%m-%d}'
-
-
 greeting = greetings.greeting       # 首页问候语：按时间、星期、节日随机（见 greetings.py）
-
-
-def reveal_in_explorer(path):
-    if path and os.path.exists(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
-    elif path and os.path.isdir(os.path.dirname(path)):
-        os.startfile(os.path.dirname(path))
-
-
-def app_icon_path():
-    for base in (ROOT, getattr(sys, '_MEIPASS', ROOT)):
-        p = os.path.join(base, 'app', 'icon.ico')
-        if os.path.isfile(p):
-            return p
-    return ''
-
-
-# ---------------------------------------------------------------- 小工具
-
-_themed_buttons = weakref.WeakKeyDictionary()     # 带图标的按钮 → (图标名, 颜色令牌)，换主题时重新着色
-
-
-def set_btn_icon(btn, name, role):
-    _themed_buttons[btn] = (name, role)
-    btn.setIcon(icons.icon(name, c(role), 16))
-    btn.setIconSize(QSize(16, 16))
-
-
-def _refresh_btn_icons():
-    for btn, (name, role) in list(_themed_buttons.items()):
-        if shiboken6.isValid(btn):
-            btn.setIcon(icons.icon(name, c(role), 16))
-
-
-def button(text, slot=None, name='', tip='', icon=None, icon_role='text2'):
-    b = QPushButton(text)
-    if name:
-        b.setObjectName(name)
-    b.setCursor(Qt.PointingHandCursor)
-    if tip:
-        b.setToolTip(tip)
-    if slot:
-        b.clicked.connect(slot)
-    if icon:
-        set_btn_icon(b, icon, {'primary': 'on_primary', 'accent': 'on_accent'}.get(name, icon_role))
-    return b
-
-
-def label(text='', name='', wrap=False):
-    lab = QLabel(text)
-    if name:
-        lab.setObjectName(name)
-    lab.setWordWrap(wrap)
-    return lab
-
-
-def restyle(w, name=None):
-    if name is not None:
-        w.setObjectName(name)
-    w.style().unpolish(w)
-    w.style().polish(w)
-
-
-def clear_widget(name='clear'):
-    w = QWidget()
-    w.setObjectName(name)
-    return w
-
-
-def centered(inner, max_w=COLUMN, margins=(24, 0, 24, 0)):
-    """把 inner 放在居中、有最大宽度的一列里。"""
-    outer = clear_widget()
-    h = QHBoxLayout(outer)
-    h.setContentsMargins(*margins)
-    h.setSpacing(0)
-    inner.setMaximumWidth(max_w)
-    h.addStretch(1)
-    h.addWidget(inner, 100)
-    h.addStretch(1)
-    return outer
-
-
-def scroll_area(content, bar='fluent'):
-    """带平滑滚动和 Claude 款滚动条的滚动区（侧边栏、解析结果、历史、下载页、设置面板都用它，见 ui.FluentBar）。
-    bar='fluent_center'：左边也留出滚动条那么宽，里面居中的一列和滚动区外面居中的东西对齐。"""
-    sa = ui.SmoothScrollArea(bar=bar)
-    sa.setWidgetResizable(True)
-    sa.setFrameShape(QFrame.NoFrame)
-    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    sa.viewport().setAutoFillBackground(False)
-    sa.setWidget(content)
-    sa.verticalScrollBar().setSingleStep(24)
-    return sa
 
 
 class Bridge(QObject):
@@ -212,624 +93,6 @@ class Bridge(QObject):
     app_update = Signal(object)
 
 
-def will_burn(s, info, option):
-    """按现在的设置，这个选项下完以后会不会生成弹幕版"""
-    return bool(s.save_danmaku and s.burn_danmaku and option.kind == 'video' and core.has_danmaku(info))
-
-
-def danmaku_tag(s):
-    """解析卡片上「弹幕」标签的字、鼠标放上去的说明。有用户以为只能下弹幕版（#32）：写明会下成什么、在哪改。"""
-    if not s.save_danmaku:
-        return '有弹幕', '现在下到的是没有弹幕的原视频。想要弹幕：点亮输入框下面的「弹幕」'
-    if not s.burn_danmaku:
-        return '弹幕', ('下到的是原视频，另外存一份 .danmaku.ass 弹幕文件：PotPlayer、VLC 打开视频时自动显示，可以在播放器里关。\n'
-                      '不要弹幕：点一下输入框下面的「弹幕」关掉')
-    return '弹幕版', ('会下成弹幕版：弹幕画进视频里，' + ('原视频也会留下。' if s.keep_original else '不另外留原视频。') +
-                   '\n不要弹幕：点一下输入框下面的「弹幕」关掉')
-
-
-def danmaku_chip_tip(s):
-    on = ('另外存一份 .danmaku.ass 弹幕文件，PotPlayer、VLC 打开视频时自动显示' if not s.burn_danmaku else
-          '下成弹幕版（弹幕画进视频里），原视频也留下' if s.keep_original else '下成弹幕版（弹幕画进视频里），不另外留原视频')
-    return f'B站视频的弹幕\n打开：{on}\n关闭：只要原视频，没有弹幕'
-
-
-class ResultRow:
-    def __init__(self, token, url):
-        self.token = token
-        self.url = url
-        self.state = 'parsing'
-        self.video = None
-        self.error = ''
-        self.error_raw = ''
-        self.card = None
-        self.combo = None
-        self.cover = None
-        self.badge = None
-        self.dm_tag = None           # 「弹幕版」标签：改了设置要跟着变
-        self.dl_btn = None
-        self.spark = None
-        self.status_text = ''        # 解析前的准备工作（如「正在准备 YouTube 组件」）
-        self.status_label = None
-        self.outdated = False        # 报错像是解析内核过期了
-        self.why = None              # 为什么没解析成功、怎么办（explain.Why）
-        self.extra = None            # 网页嗅探到的资源：解析时要带上的请求头、Cookie、标题（见 sniff_ui.py）
-        self.hist = []               # 这个视频下载过的记录（后台查好的，「已下载」标记和「全部下载」用）
-        self.pending_render = True   # 卡片内容还在排队等着画（一次加入很多链接时分批画）
-        self.picked = None           # 用户在下拉框里手动选的清晰度（格式）：卡片重画后选回去
-        self.pick = None             # 图文帖：只下其中几张（第几张的元组）；None = 全部
-        self.auto_download = False   # 从选集加入：解析完自动下载
-        self.from_collection = False
-        self.collection = None       # 列表卡片（state='list'：B站 主页 / 收藏夹 / 播放列表）：选集窗口的内容
-
-    @property
-    def cover_url(self):
-        return cover_url(self.video.info) if self.video else ''
-
-
-# ---------------------------------------------------------------- 卡片
-
-class ResultCard(Card):
-    """一条解析结果：上半部分随解析状态重建，下半部分是这个视频的下载进度（一直保留）。"""
-
-    def __init__(self):
-        super().__init__(radius=16)
-        self.v = QVBoxLayout(self)
-        self.v.setContentsMargins(14, 14, 16, 14)
-        self.v.setSpacing(12)
-        self.body = None
-        self.tasks = QVBoxLayout()
-        self.tasks.setSpacing(10)
-        self.v.addLayout(self.tasks)
-
-    def set_body(self, w):
-        if self.body is not None:
-            self.v.removeWidget(self.body)
-            for sp in self.body.findChildren(Spark):
-                sp.set_busy(False)
-            self.body.deleteLater()
-        self.body = w
-        self.v.insertWidget(0, w)
-
-
-class TaskView(Card):
-    """一个下载任务。compact=True：嵌在解析结果卡片里的进度条；否则是「下载」页里的一张卡片。"""
-
-    def __init__(self, win, task, compact):
-        super().__init__(radius=14, fill=None if compact else 'surface', border=None if compact else 'border')
-        self.win, self.task, self.compact = win, task, compact
-        self.state = None
-        self._seen = {}             # 上次显示的内容：没变的部分刷新时不碰
-        self.b1 = IconButton('pause', '暂停', size=30, icon_size=17)
-        self.b2 = IconButton('x', '取消', size=30, icon_size=17)
-        self.b3 = IconButton('folder', '打开所在文件夹', size=30, icon_size=17)
-        self.b1.clicked.connect(lambda: win._task_primary(self.task))
-        self.b2.clicked.connect(lambda: win._task_secondary(self.task))
-        self.b3.clicked.connect(lambda: reveal_in_explorer(self.task.filepath or self.task._expected_name
-                                                           or self.task.out_dir))
-        self.bar = ProgressLine(height=5 if compact else 6)
-        self.status = label('', 'metaStrong')
-        self.detail = ElidedLabel('', 'meta')
-        self.note = label('', 'st_warn', wrap=True)         # 下完以后的说明，单独一行、完整显示
-        self.note.hide()
-        self.hint = None                                    # 第一次下到弹幕版、字幕时的说明（见 TaskHint）
-        self.name = None
-        self.cover = None
-        btns = QHBoxLayout()
-        btns.setSpacing(2)
-        for b in (self.b1, self.b2, self.b3):
-            btns.addWidget(b)
-        if compact:
-            v = QVBoxLayout(self)
-            v.setContentsMargins(0, 0, 0, 0)
-            v.setSpacing(6)
-            v.addWidget(HLine())
-            top = QHBoxLayout()
-            top.setSpacing(8)
-            icon = QLabel()
-            icon.setPixmap(icons.pixmap('download', c('text3'), 15))
-            self._icon = icon
-            self.tag = ShrinkLabel(self._tag_text(), 'metaStrong')
-            top.addWidget(icon)
-            top.addWidget(self.tag)
-            top.addWidget(self.status)
-            top.addWidget(self.detail, 1)
-            top.addLayout(btns)
-            self._line = top
-            v.addLayout(top)
-            v.addWidget(self.bar)
-            v.addWidget(self.note)
-            self._col = v
-        else:
-            h = QHBoxLayout(self)
-            h.setContentsMargins(12, 12, 12, 12)
-            h.setSpacing(14)
-            url = cover_url(task.video.info)
-            self.cover = CoverView(112, 63, radius=8)
-            self.cover.set_placeholder(task.video.platform)
-            self.cover_url = url
-            if win.thumbs.get(url):
-                self.cover.set_pixmap(win.thumbs.get(url))
-            elif url:
-                win.thumbs.request(url, task.video.info.get('webpage_url') or task.video.url)
-            h.addWidget(self.cover, 0, Qt.AlignTop)
-            col = QVBoxLayout()
-            col.setSpacing(6)
-            self.name = ElidedLabel(task.video.title, 'cardTitle')
-            col.addWidget(self.name)
-            line = QHBoxLayout()
-            line.setSpacing(8)
-            line.addWidget(PlatformTag(task.video.platform))
-            self.tag = ElidedLabel(self._tag_text(), 'meta')
-            line.addWidget(self.tag, 1)
-            col.addLayout(line)
-            col.addWidget(self.bar)
-            bottom = QHBoxLayout()
-            bottom.setSpacing(8)
-            bottom.addWidget(self.status)
-            bottom.addWidget(self.detail, 1)
-            self._line = bottom
-            col.addLayout(bottom)
-            col.addWidget(self.note)
-            self._col = col
-            h.addLayout(col, 1)
-            h.addLayout(btns)
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(lambda pos: win._task_menu(self.task, self.mapToGlobal(pos)))
-        self.refresh()
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if self.compact:        # 「高码率 · 片段 1h01m00s-1h02m10s · 弹幕版」这样很长的名字：最多占四成多一点，给进度、速度留位置
-            self.tag.setMaximumWidth(max(120, int(self.width() * 0.42)))
-
-    def _tag_text(self):
-        task = self.task
-        s = self.win.settings
-        extras = ['封面'] if task.save_cover else []
-        if task.save_danmaku and s.save_danmaku and core.has_danmaku(task.video.info):
-            extras.append('弹幕版' if self._will_burn() else '弹幕')
-        if task.save_subs and s.save_subs and any(core.pick_subtitles(task.video.info, s.sub_langs)):
-            extras.append('字幕')
-        pick = f' · {len(task.pick)}/{len(task.video.info.get("vd_gallery") or [])} 张' if task.pick else ''   # 图文只选了几张
-        return task.tag.replace('] [', ' · ') + pick + ''.join(f' + {x}' for x in extras)
-
-    def _will_burn(self):
-        """下完以后会不会生成弹幕版"""
-        return self.task.save_danmaku and will_burn(self.win.settings, self.task.video.info, self.task.option)
-
-    def mouseDoubleClickEvent(self, e):
-        if self.task.status in (core.DONE, core.EXISTS):
-            self.win._open_file(self.task)
-
-    def refresh(self, force=False):
-        """按任务当前的状态更新显示。下载时每个任务每秒要刷新好几次，所以只改真正变了的部分：
-        文字、图标、提示没变就不重设；状态颜色用样式类（st_ok、st_err…），只在状态变化时换一次，
-        不在每次进度更新时调用 setStyleSheet（那会触发样式重新计算，十来个任务同时下载时界面明显发涩）。
-        force：换主题后全部重设一遍。"""
-        task = self.task
-        s = task.status
-        seen = self._seen
-
-        def changed(key, value):
-            if force or seen.get(key, seen) != value:
-                seen[key] = value
-                return True
-            return False
-
-        if self.name is not None and task.filepath and changed('path', task.filepath):
-            self.name.set_full_text(os.path.basename(task.filepath), task.filepath)
-        if self.compact and force:
-            self._icon.setPixmap(icons.pixmap('download', c('text3'), 15))
-        state = PROGRESS_STATE.get(s, 'running')
-        role = {'done': 'ok', 'failed': 'err', 'paused': 'text4', 'merging': 'info'}.get(state, 'brand')
-        # 片段刚开始时 ffmpeg 还在找位置，没有进度：进度条来回走，不显示不动的 0%。录直播没有总长度，一直来回走
-        clip_wait = s == core.RUNNING and bool(task.section) and not task.downloaded
-        rec = s == core.RUNNING and task.live
-        saving = rec and bool(task._stop or task.stage)         # 点了「结束录制」，正在收尾
-        self.bar.set_state(task.progress, role, indeterminate=(s == core.MERGING or clip_wait or rec))
-
-        parts = []
-        if clip_wait:
-            if task.total:
-                parts.append(f'预计约 {core.fmt_size(task.total)}')
-        elif task.total:
-            parts.append(f'{core.fmt_size(task.downloaded) if task.downloaded else "0 MB"} / {core.fmt_size(task.total)}'
-                         if s in (core.RUNNING, core.PAUSED) and task.downloaded < task.total
-                         else core.fmt_size(task.total))
-        elif task.downloaded:
-            parts.append(core.fmt_size(task.downloaded))
-        if s == core.DONE and task.recorded:
-            parts.append(f'录了 {fmt_duration(task.recorded)}')
-        if s in (core.DONE, core.EXISTS) and task.extras:
-            subs = [core.sub_name(x) for x in task.extras if x not in ('danmaku', 'burned')]
-            burned = 'burned' in task.extras
-            only = burned and task.filepath == task.burned_path         # 只留了弹幕版：单独的弹幕文件也删了
-            bits = (['字幕 ' + '/'.join(subs) + ('（在视频里）' if task.subs_embedded else '')] if subs else []) \
-                + (['弹幕'] if 'danmaku' in task.extras and not only else []) \
-                + (['弹幕版视频'] if burned else [])
-            parts.append('已存 ' + ' + '.join(bits))
-        note = task.note if s == core.DONE else ''      # 「服务器上缺了 2 小段视频（约 4 秒），已跳过」
-        if changed('note', note):
-            self.note.setText(note)
-            self.note.setVisible(bool(note))
-        hint = task.hint if s in (core.DONE, core.EXISTS) else ''
-        if changed('hint', hint):
-            if self.hint is not None:
-                self.hint.deleteLater()
-                self.hint = None
-            if hint:
-                self.hint = TaskHint(self.win, task)
-                self._col.addWidget(self.hint)
-        if s == core.RUNNING:
-            if task.speed:
-                parts.append(fmt_speed(task.speed))
-            if task.eta:
-                parts.append(f'剩余 {fmt_duration(task.eta)}')
-        cloud_text, _ = task_cloud_text(self.win, task)
-        if cloud_text:
-            parts.append(cloud_text)
-        detail = '  ·  '.join(parts)
-        # 有用户奇怪：下载时显示的和最后的文件不一样大。放不下就不显示：先保证看得到速度和剩余时间
-        more = '  ·  弹幕版通常比这大' if detail and s in (core.RUNNING, core.PAUSED, core.MERGING) and self._will_burn() else ''
-        if changed('detail', (detail, more, task.error_raw)):
-            self.detail.set_full_text(detail, task.error_raw or None, more)
-
-        status = core.STATUS_TEXT.get(s, s)
-        if clip_wait:
-            status = '正在下载片段…'
-        elif rec:
-            status = '正在保存…' if saving else f'正在录制 {fmt_duration(task.recorded)}' if task.recorded else '正在连接直播…'
-        elif s == core.RUNNING:
-            stage = '正在停下来…' if task._stop else task.retry or task.stage
-            status = f'{task.progress * 100:.0f}%' + (f' · {stage}' if stage else '')
-        elif s == core.MERGING and task.stage:
-            status = f'{task.stage}…'
-        if s == core.FAILED and task.error:
-            status = f'失败：{task.error}'
-        if changed('status', status):
-            self.status.setText(status)
-        tip = task.error_raw or task.error or status
-        if s == core.FAILED and task.error and task.error_raw and task.error not in task.error_raw:
-            tip = f'{task.error}\n\n{task.error_raw}'
-        if changed('tip', tip):
-            self.status.setToolTip(tip)
-        if changed('role', theme.STATUS_ROLE.get(s, 'text2')):
-            restyle(self.status, 'st_' + seen['role'])
-        # 失败时原因占满整行、放不下就换行（以前切在 460 像素，长一点的提示看不到后半句）；文件大小这时没有用，不显示
-        failed = s == core.FAILED and bool(task.error)
-        if changed('wide', failed):
-            self.status.setWordWrap(failed)
-            self.detail.setVisible(not failed)
-            self._line.setStretchFactor(self.status, 1 if failed else 0)
-
-        done = s in (core.DONE, core.EXISTS)
-        b1 = {core.QUEUED: ('pause', '暂停'), core.RUNNING: ('pause', '暂停'), core.PAUSED: ('play', '继续'),
-              core.FAILED: ('refresh', '重试'), core.CANCELED: ('refresh', '重试'),
-              core.DONE: ('play_circle', '打开文件'), core.EXISTS: ('play_circle', '打开文件')}.get(s, ('pause', '暂停'))
-        if rec:
-            b1 = ('stop', '结束录制（录到的存成 MP4）')
-        elif task.live and s in (core.PAUSED, core.FAILED, core.CANCELED):
-            b1 = ('record', '开始录' if s == core.PAUSED else '重新录')
-        if changed('b1', (b1, done)):
-            self.b1.color_role = 'ok' if done else 'err' if rec else None
-            self.b1.set_icon(*b1)
-        if changed('b1_on', s != core.MERGING and not saving):
-            self.b1.setEnabled(s != core.MERGING and not saving)
-        finished = s in (core.DONE, core.EXISTS, core.CANCELED, core.FAILED)
-        if changed('b2', (finished, rec)):
-            self.b2.set_icon('trash' if finished else 'x',
-                             '从列表移除' if finished else '不要了（已经录到的会删掉）' if rec else '取消')
-        b2_on = s != core.MERGING or task.stage.startswith('弹幕版')      # 生成弹幕版时可以取消
-        if changed('b2_on', b2_on):
-            self.b2.setEnabled(b2_on)
-
-
-class TaskHint(QWidget):
-    """第一次下到弹幕版、第一次下到字幕时，在这个任务下面说明一下。各只出现一次（有用户不知道怎么回事，但每次都提醒又烦人）。"""
-    # task.hint → (说明, [(按钮, 改哪个设置, 改成什么, 改完说什么)])；改哪个设置是空的：只关掉这条说明
-    KINDS = {
-        'burned': ('下到的是弹幕版：弹幕已经画进视频里了，没有另外留原视频。不想要弹幕的话，可以在这里改：', [
-            ('以后只要原视频', 'save_danmaku', False,
-             '以后下 B站 视频不带弹幕（输入框下面的「弹幕」关掉了）。刚才这个视频：再点一次「下载」，就是没有弹幕的'),
-            ('以后两个都留', 'keep_original', True, '以后原视频和弹幕版都会留下（设置 → 字幕与弹幕 里可以改）'),
-            ('就要弹幕版', '', None, '')]),
-        'subs': ('字幕存成了和视频同名的 .srt 文件，放在一起：用 PotPlayer、VLC、MPC-HC 打开视频会自动显示。'
-                 'Windows 自带的播放器要在字幕菜单里手动选这个文件。', [
-                     ('以后把字幕放进视频文件里', 'embed_subs', True,
-                      '以后下载的字幕会放进视频文件里，在播放器的字幕菜单里开关（设置 → 字幕与弹幕 里可以改）'),
-                     ('知道了，不再提示', '', None, '')]),
-    }
-
-    def __init__(self, win, task):
-        super().__init__()
-        self.win, self.task = win, task
-        text, buttons = self.KINDS[task.hint]
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(4)
-        v.addWidget(label(text, 'metaStrong', wrap=True))
-        row = QHBoxLayout()
-        row.setSpacing(14)
-        self.buttons = []
-        for text, key, value, said in buttons:
-            b = QPushButton(text)
-            b.setObjectName('link')
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, k=key, x=value, t=said: self._pick(k, x, t))
-            self.buttons.append(b)
-            row.addWidget(b)
-        row.addStretch(1)
-        v.addLayout(row)
-
-    def _pick(self, key, value, said):
-        if key:
-            setattr(self.win.settings, key, value)
-            self.win.setting_changed(key)
-            self.win.notify(said, 'ok')
-        self.task.hint = ''
-        self.win._on_task_updated(self.task)
-
-
-class HistoryRow(QWidget):
-    """历史记录里的一行：平台、标题、清晰度 · 大小 · 时间；悬停时出现操作按钮。"""
-
-    def __init__(self, win, h):
-        super().__init__()
-        self.win, self.h = win, h
-        self.setAttribute(Qt.WA_Hover)
-        self.setFixedHeight(62)
-        # 文件还在不在：历史页是后台线程查好放在 h['exists'] 里的（下载目录在机械盘 / 移动硬盘 / 网络位置时查起来慢）
-        exists = h['exists'] if 'exists' in h else (bool(h['filepath']) and os.path.exists(h['filepath']))
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 8, 10, 8)
-        lay.setSpacing(12)
-        tag_box = clear_widget()
-        tag_box.setFixedWidth(92)
-        tl = QHBoxLayout(tag_box)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(PlatformTag(h['platform']))
-        tl.addStretch(1)
-        lay.addWidget(tag_box, 0, Qt.AlignVCenter)
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        title = ElidedLabel(h['title'] or h['url'], 'rowLabel')
-        title.set_full_text(h['title'] or h['url'], f'{h["title"]}\n{h["filepath"]}' +
-                            ('' if exists else '\n（文件已被移动或删除）'))
-        if not exists:
-            title.setStyleSheet(f'color: {c("text3").name()};')
-        in_cloud = win.cloud_uploaded(h['filepath'])
-        bits = [(h['quality'] or '').replace('] [', ' · '), core.fmt_size(h['size']) if h['size'] else '',
-                fmt_ago(h['ts'])] + ([] if exists else ['文件已不在原位置' if not in_cloud else '本地已删除'])
-        if in_cloud:
-            bits.append('已传到云盘')
-        col.addWidget(title)
-        meta = ElidedLabel('  ·  '.join(b for b in bits if b), 'meta')
-        col.addWidget(meta)
-        win.cloud_watch_record(h['id'], meta, lambda t, base=[b for b in bits if b and b != '已传到云盘']: meta.set_full_text(
-            '  ·  '.join(base + ([f'云盘 {t}' if t[0].isdigit() else f'云盘{"上传失败" if t == "失败" else "等待上传"}']
-                                 if t else ['已传到云盘'] if win.cloud_uploaded(h['filepath']) else []))))
-        lay.addLayout(col, 1)
-        self.ops = clear_widget()
-        oh = QHBoxLayout(self.ops)
-        oh.setContentsMargins(0, 0, 0, 0)
-        oh.setSpacing(2)
-        for icon, tip, slot, ok in (
-                ('play_circle', '打开', lambda: os.startfile(h['filepath']), exists),
-                ('folder', '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']), exists),
-                ('refresh', '重新解析', lambda: win._reparse_url(h['url']), True),
-                ('trash', '删除这条记录（不删文件）', lambda: win._delete_history(h['id']), True),
-                ('more', '详细信息、重命名、移至分区…', None, True)):
-            b = IconButton(icon, tip, size=30, icon_size=17)
-            if slot:
-                b.clicked.connect(slot)
-            else:
-                b.clicked.connect(lambda _=False, bb=b: win._item_menu(h, bb.mapToGlobal(QPoint(0, bb.height() + 4))))
-            b.setEnabled(ok)
-            oh.addWidget(b)
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(lambda pos: win._item_menu(h, self.mapToGlobal(pos)))
-        self.ops.setVisible(False)
-        lay.addWidget(self.ops)
-        self.exists = exists
-
-    def enterEvent(self, e):
-        self.ops.setVisible(True)
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self.ops.setVisible(False)
-        super().leaveEvent(e)
-
-    def mouseDoubleClickEvent(self, e):
-        if self.exists:
-            os.startfile(self.h['filepath'])
-
-    def paintEvent(self, e):
-        if self.underMouse():
-            p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(Qt.NoPen)
-            p.setBrush(c('hover'))
-            p.drawRoundedRect(QRectF(self.rect()), 10, 10)
-
-
-class ParseRow(QWidget):
-    """历史记录（解析记录）里的一行：平台、标题、信息 · 时间。点一下重新解析，悬停时出现操作按钮。"""
-
-    def __init__(self, win, rec):
-        super().__init__()
-        self.win, self.rec = win, rec
-        self.setAttribute(Qt.WA_Hover)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(62)
-        pan_rec = rec['kind'] == PAN
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 8, 10, 8)
-        lay.setSpacing(12)
-        tag_box = clear_widget()
-        tag_box.setFixedWidth(92)
-        tl = QHBoxLayout(tag_box)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(PlatformTag(rec['platform']))
-        tl.addStretch(1)
-        lay.addWidget(tag_box, 0, Qt.AlignVCenter)
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        title = ElidedLabel(rec['title'] or rec['url'], 'rowLabel')
-        title.set_full_text(rec['title'] or rec['url'], f'{rec["title"]}\n{rec["url"]}\n点击重新解析')
-        sec = win.sections.get(rec['section_id']) if rec.get('section_id') else None
-        bits = ['网盘分享' if pan_rec else '视频', rec['info'] or '', f'「{sec["name"]}」分区' if sec and not sec['builtin'] else '',
-                fmt_ago(rec['ts'])]
-        col.addWidget(title)
-        col.addWidget(ElidedLabel('  ·  '.join(b for b in bits if b), 'meta'))
-        lay.addLayout(col, 1)
-        self.ops = clear_widget()
-        oh = QHBoxLayout(self.ops)
-        oh.setContentsMargins(0, 0, 0, 0)
-        oh.setSpacing(2)
-        for icon, tip, slot in (
-                ('refresh', '重新解析', lambda: win._reparse_record(rec)),
-                ('copy', '复制链接', lambda: (QGuiApplication.clipboard().setText(rec['url']), win.notify('已复制链接'))),
-                ('trash', '删除这条记录', lambda: win._delete_parse(rec)),
-                ('more', '重命名、移至分区…', None)):
-            b = IconButton(icon, tip, size=30, icon_size=17)
-            if slot:
-                b.clicked.connect(slot)
-            else:
-                b.clicked.connect(lambda _=False, bb=b: win._parse_menu(rec, bb.mapToGlobal(QPoint(0, bb.height() + 4))))
-            oh.addWidget(b)
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(lambda pos: win._parse_menu(rec, self.mapToGlobal(pos)))
-        self.ops.setVisible(False)
-        lay.addWidget(self.ops)
-
-    def enterEvent(self, e):
-        self.ops.setVisible(True)
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self.ops.setVisible(False)
-        super().leaveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
-            self.win._reparse_record(self.rec)
-
-    def paintEvent(self, e):
-        if self.underMouse():
-            p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(Qt.NoPen)
-            p.setBrush(c('hover'))
-            p.drawRoundedRect(QRectF(self.rect()), 10, 10)
-
-
-class _NavFilter(QObject):
-    """鼠标侧键：后退 / 前进（在主窗口里，没有弹出菜单、对话框的时候）"""
-
-    def __init__(self, win):
-        super().__init__(win)
-        self.win = win
-
-    def eventFilter(self, obj, ev):
-        if (ev.type() == QEvent.MouseButtonPress and ev.button() in (Qt.BackButton, Qt.ForwardButton)
-                and isinstance(obj, QWidget) and obj.window() is self.win
-                and QApplication.activePopupWidget() is None and QApplication.activeModalWidget() is None):
-            self.win.nav_step(-1 if ev.button() == Qt.BackButton else 1)
-            return True
-        return False
-
-
-class AccountButton(ui._HoverButton):
-    """侧边栏左下角：头像 + 名字 + B站状态，点击弹出菜单（像 Claude 的账号菜单）。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(ui.side_h(52))
-        self.avatar = ui.Avatar(32, self)
-        self.avatar.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.name, self.sub = '', ''
-        self.collapsed = False
-
-    def set_info(self, name, sub, initial):
-        self.name, self.sub = name, sub
-        self.avatar.set_text(initial)
-        self.setToolTip(f'{name}\n{sub}')
-        self.update()
-
-    def set_collapsed(self, on):
-        self.collapsed = on
-        self.resizeEvent(None)
-        self.update()
-
-    def resizeEvent(self, e):
-        self.avatar.move((self.width() - 32) // 2 if self.collapsed else 8, 10)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        if self._hov() or self.isDown():
-            p.setPen(Qt.NoPen)
-            p.setBrush(c('press' if self.isDown() else 'hover'))
-            p.drawRoundedRect(QRectF(self.rect()), 10, 10)
-        if self.collapsed:
-            return
-        x, w = 50, self.width() - 50 - 30
-        f = ui.px_font(13, 600, area='side')
-        f2 = ui.px_font(12, area='side')
-        h1, h2 = QFontMetrics(f).height(), QFontMetrics(f2).height()      # 字号调大时两行一起往中间排
-        top = (self.height() - h1 - h2 - 2) / 2
-        p.setFont(f)
-        p.setPen(c('text'))
-        p.drawText(QRectF(x, top, w, h1), int(Qt.AlignLeft | Qt.AlignVCenter),
-                   QFontMetrics(f).elidedText(self.name, Qt.ElideRight, w))
-        p.setFont(f2)
-        p.setPen(c('text3'))
-        p.drawText(QRectF(x, top + h1 + 2, w, h2), int(Qt.AlignLeft | Qt.AlignVCenter),
-                   QFontMetrics(f2).elidedText(self.sub, Qt.ElideRight, w))
-        icons.paint(p, 'chevron_down', QRectF(self.width() - 26, 18, 16, 16), c('text3'))
-
-
-# ---------------------------------------------------------------- 主窗口
-
-class _SideGrip(QWidget):
-    """侧边栏右边那条分界线上一条看不见的窄条：按住左右拖改侧边栏宽度，双击恢复默认宽度。"""
-
-    def __init__(self, win, parent):
-        super().__init__(parent)
-        self.win = win
-        self._drag = None
-        self.setCursor(Qt.SizeHorCursor)
-        self.setProperty('titlebarInteractive', True)     # 窗口顶部那一段也是拖分界线，不是拖窗口
-        self.setToolTip('拖动调整侧边栏宽度（双击恢复默认）')
-        self.setAttribute(Qt.WA_NoSystemBackground)
-        self.place()
-
-    def place(self):
-        sb = self.win.sidebar
-        self.setGeometry(sb.x() + sb.width() - 3, 0, 7, self.parentWidget().height())
-        self.raise_()
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self._drag = (e.globalPosition().x(), self.win.sidebar.width())
-
-    def mouseMoveEvent(self, e):
-        if self._drag:
-            x0, w0 = self._drag
-            self.win.set_side_width(w0 + e.globalPosition().x() - x0)
-
-    def mouseReleaseEvent(self, e):
-        if self._drag and e.button() == Qt.LeftButton:
-            self._drag = None
-            self.win.set_side_width(self.win.sidebar.width(), save=True)
-
-    def mouseDoubleClickEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.win.set_side_width(self.win.SIDE_W, save=True)
-
-
 def _page_fetch(url, marks):
     """解析时要用真的浏览器打开网页（抖音实况图）：用到了才加载这个模块"""
     from . import webpage
@@ -839,6 +102,112 @@ def _page_fetch(url, marks):
 class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
     def __init__(self, instance=None):
         super().__init__()
+        # 在各页实际构建时才赋值。这里仅声明，不提前改变 hasattr 或 getattr 的结果。
+        self.central: QWidget
+        self.stack: QStackedWidget
+        self.pages: dict
+        self.side_grip: _SideGrip
+        self.toast: ui.Toast
+        self.notice: ui.NoticeBar
+        self.frameless: Frameless
+        self._nav_filter: _NavFilter
+        self._shown_once: bool
+        self._shutting_down: bool
+        self._guard_exit: bool
+        self._tour: QWidget
+        self._gallery_picker: QWidget
+        self.tray: QSystemTrayIcon | None
+        self._tray_tip: str
+        self.log_view: QPlainTextEdit
+
+        # 侧边栏和账号
+        self.sidebar: QFrame
+        self.side_spark: Spark
+        self.brand: ElidedLabel
+        self.collapse_btn: IconButton
+        self.side_top: QHBoxLayout
+        self.nav_new: NavItem
+        self.nav_search: NavItem
+        self.nav_tasks: NavItem
+        self.nav_hist: NavItem
+        self.navs: dict
+        self.side_lists: QWidget
+        self.recent_header: ui.SideHeader
+        self.recent_box: QVBoxLayout
+        self.expanded_sections: set
+        self.side_scroll: ui.SmoothScrollArea
+        self.update_hint: QWidget
+        self.account: AccountButton
+        self.sec_headers: dict
+        self.sec_boxes: dict
+        self._fav_loading: bool
+        self._account_menu_closed: float
+
+        # 解析、输入和剪贴板
+        self.res_label: ElidedLabel
+        self.parse_status: QLabel
+        self.retry_btn: QPushButton
+        self.parse_head: QWidget
+        self.parse_stack: QStackedWidget
+        self.hero_spark: Spark
+        self.greeting: QLabel
+        self.hero_slot: QVBoxLayout
+        self.back_chip: Chip
+        self.res_list: QVBoxLayout
+        self.res_scroll: ui.SmoothScrollArea
+        self.dock_slot: QVBoxLayout
+        self.clip_bar: Card
+        self.composer: Composer
+        self.chip_cover: Chip
+        self.chip_dm: Chip
+        self.chip_sub: Chip
+        self.chip_hdr: Chip
+        self.folder_btn: SelectButton
+        self.preset_btn: SelectButton
+        self.composer_box: QWidget
+        self.bili_chip: Chip
+        self.clip_icon: QLabel
+        self.clip_label: ElidedLabel
+        self._clip_text: str
+        self._greet_slot: str
+
+        # 下载和历史
+        self.tasks_status: ElidedLabel
+        self.task_list: QVBoxLayout
+        self.tasks_empty: QWidget
+        self.hist_count: QLabel
+        self.hist_clear_btn: QPushButton
+        self.hist_view: ui.Segmented
+        self.hist_search: QLineEdit
+        self._search_action: QAction
+        self._hist_timer: QTimer
+        self.hist_filters: QHBoxLayout
+        self.hist_list: QVBoxLayout
+        self.hist_scroll: ui.SmoothScrollArea
+
+        # 由网盘、Telegram、云盘和网页嗅探模块设置
+        self.pan: pan.Engine
+        self.pan_cards: dict
+        self.pan_batches: dict
+        self.pan_views: dict
+        self.pan_lines: dict
+        self._pan_captchas: set
+        self._pan_captcha_open: bool
+        self._pan_started: bool
+        self._pan_last_hit: QWidget | None
+        self.tg_cards: dict
+        self.tg_status: dict
+        self._tg_proxy: str
+        self.cloud: object | None
+        self.cloud_drive: object | None
+        self.chip_cloud: Chip | None
+        self._cloud_sig: QObject
+        self._cloud_flags: dict
+        self._cloud_announced: set
+        self._cloud_rec_views: dict
+        self.sniff_cards: list
+        self._sniff_titles: dict
+
         self.instance = instance         # 「只能开一个」的锁：重启软件时要先放开
         self._core_new = ''              # 查到的新内核版本
         self._core_pending = False       # 新内核已经下载好，等重启
@@ -4482,3 +3851,27 @@ def run(instance=None):
             lambda: win._show_from_tray() if instance.activation_requested() else None)
         activation_timer.start(150)
     sys.exit(app.exec())
+
+
+# 原先可从 gui 导入的名字保持不变。
+__all__ = (
+    'datetime', 'json', 'logging', 'os', 'subprocess', 'sys', 'threading', 'time', 'traceback', 'weakref',
+    'ThreadPoolExecutor', 'RotatingFileHandler', 'shiboken6', 'QByteArray', 'QEvent', 'QLibraryInfo', 'QObject',
+    'QPoint', 'QRectF', 'QSize', 'Qt', 'QTimer', 'QTranslator', 'QUrl', 'Signal', 'QAction', 'QActionGroup',
+    'QDesktopServices', 'QFont', 'QFontMetrics', 'QGuiApplication', 'QIcon', 'QKeySequence', 'QPainter',
+    'QShortcut', 'QApplication', 'QFileDialog', 'QFrame', 'QHBoxLayout', 'QLabel', 'QLineEdit', 'QMainWindow',
+    'QMenu', 'QPlainTextEdit', 'QPushButton', 'QSizePolicy', 'QStackedWidget', 'QSystemTrayIcon', 'QVBoxLayout',
+    'QWidget', 'collection', 'comments', 'explain', 'help_guide', 'APP_NAME', 'APP_VERSION', 'avatar', 'bilibili',
+    'browser', 'core', 'core_update', 'greetings', 'icons', 'pan', 'proc_job', 'runtime_update', 'logsafe',
+    'task_events', 'task_store', 'theme', 'ui', 'BiliLoginDialog', 'DATA', 'ROOT', 'Settings', 'ffmpeg_dir',
+    'EpisodeDialog', 'FolderDialog', 'TextDialog', 'CloudMixin', 'task_cloud_text', 'PanMixin', 'SearchPanel',
+    'PAN', 'VIDEO', 'History', 'video_key', 'GlobalHotkey', 'SectionDialog', 'SettingsPanel', 'c', 'CAPTION_W',
+    'TITLE_H', 'Frameless', 'SniffMixin', 'TgMixin', 'is_tg_url', 'Card', 'Chip', 'Combo', 'Composer', 'HLine',
+    'IconButton', 'NavItem', 'PlatformTag', 'ProgressLine', 'SelectButton', 'Spark', 'sync_layout', 'CoverDialog',
+    'CoverView', 'ElidedLabel', 'ShrinkLabel', 'ThumbLoader', 'cover_url', 'save_cover_bytes', 'log', 'GITHUB_URL',
+    'RETRY_PATH', 'PRESETS', 'AUDIO_PRESETS', 'PRESET_BY_KEY', 'PROGRESS_STATE', 'COLUMN', 'fmt_duration',
+    'fmt_speed', 'fmt_ago', 'greeting', 'reveal_in_explorer', 'app_icon_path', 'set_btn_icon', 'button', 'label',
+    'restyle', 'clear_widget', 'centered', 'scroll_area', 'Bridge', 'will_burn', 'danmaku_tag', 'danmaku_chip_tip',
+    'ResultRow', 'ResultCard', 'TaskView', 'TaskHint', 'HistoryRow', 'ParseRow', 'AccountButton', 'MainWindow',
+    'setup_app', 'APP_ID', 'run',
+)

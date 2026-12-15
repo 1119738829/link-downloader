@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .ui_kit import label as _label, clear_widget as _clear
 from . import icons, theme, ui
 from .folder_dialog import TextDialog
 from .history import PAN
@@ -88,14 +89,6 @@ def pixmap_from_data_uri(uri):
     return pm
 
 
-def _label(text='', name='', wrap=False):
-    lab = QLabel(text)
-    if name:
-        lab.setObjectName(name)
-    lab.setWordWrap(wrap)
-    return lab
-
-
 def _button(text, slot=None, name='', tip='', icon=None):
     b = QPushButton(text)
     if name:
@@ -110,12 +103,6 @@ def _button(text, slot=None, name='', tip='', icon=None):
     if slot:
         b.clicked.connect(slot)
     return b
-
-
-def _clear():
-    w = QWidget()
-    w.setObjectName('clear')
-    return w
 
 
 # ---------------------------------------------------------------- 小部件
