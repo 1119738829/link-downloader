@@ -26,6 +26,15 @@ class EnginePipeTest {
         assertTrue(released)
     }
 
+    @Test fun confirmedAfterTimeout() {
+        val events = mutableListOf<String>()
+        val reply = EngineReply({ r, e -> if (e.isEmpty()) events.add("saved $r") }, { _, e -> events.add("screen $e") })
+        val late = reply.withoutScreen()
+        reply.deliver(null, "timeout")
+        late.deliver("job", "")
+        assertEquals(listOf("screen timeout", "saved job"), events)
+    }
+
     @Test fun timeouts() {
         assertEquals(3000L, engineTimeout("detect"))
         assertEquals(3000L, engineTimeout("tgDetect"))

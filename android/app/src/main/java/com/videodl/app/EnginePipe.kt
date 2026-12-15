@@ -7,6 +7,7 @@ import java.util.concurrent.RejectedExecutionException
 /** 任务的登记不能随着窗口消失。界面更新单独保存，窗口离开时立即放手。 */
 internal class EngineReply(private val save: ((Any?, String) -> Unit)?, private var ui: ((Any?, String) -> Unit)?) {
     fun detach() { ui = null }
+    fun withoutScreen() = EngineReply(save, null)
 
     fun deliver(result: Any?, error: String) {
         try {

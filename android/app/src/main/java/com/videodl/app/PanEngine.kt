@@ -93,7 +93,11 @@ object PanEngine {
 
     private val main = Handler(Looper.getMainLooper())
     private val ids = AtomicLong(1)
-    private class Pending(val pipe: EnginePipe?, val reply: EngineReply, val expiry: Runnable)
+    private class Pending(val pipe: EnginePipe?, val reply: EngineReply, val expiry: Runnable) {
+        @Volatile var sending = false
+    }
+    // 添加任务时引擎可能已入队才收到超时取消。只留登记批次所需的值，不保留页面或重复通知超时。
+    private val lateAdditions = HashMap<Long, EngineReply>()
     private val callbacks = ConcurrentHashMap<Long, Pending>()
     var onMessage: ((String) -> Unit)? = null
     private var screen: Any? = null
@@ -191,7 +195,12 @@ object PanEngine {
         if (waiting) {
             val expiry = Runnable {
                 val request = take(id) ?: return@Runnable
-                if (request.pipe === writer) interrupt(id)
+                if (request.pipe === writer) {
+                    interrupt(id)
+                    if (request.sending && (method == "addShareTasks" || method == "tgDownload")) {
+                        lateAdditions[id] = request.reply.withoutScreen()
+                    }
+                }
                 deliver(request, null, "网盘解析组件没有响应，请重试")
             }
             callbacks[id] = Pending(pipe, EngineReply(save, cb), expiry)
@@ -203,8 +212,14 @@ object PanEngine {
         }
         val line = JSONObject().put("id", id).put("method", method).put("params", params ?: JSONObject()).toString() + "\n"
         // 写管道也可能等很久。这里不能捕获 cb，否则清除登记后仍然留着旧页面。
-        pipe.send(line, timeout, { writer === pipe && (!waiting || callbacks.containsKey(id)) }) {
-            main.post { take(id)?.let { deliver(it, null, "发送给网盘解析组件失败，请重试") } }
+        pipe.send(line, timeout, {
+            callbacks[id]?.sending = true
+            writer === pipe && (!waiting || callbacks.containsKey(id))
+        }) {
+            main.post {
+                lateAdditions.remove(id)
+                take(id)?.let { deliver(it, null, "发送给网盘解析组件失败，请重试") }
+            }
         }
         // 识别链接可以从后台发起，登记回调的同时原进程可能已退出。
         if (writer !== pipe) main.post { take(id)?.let { deliver(it, null, "网盘解析组件已退出") } }
@@ -213,8 +228,10 @@ object PanEngine {
 
     private fun take(id: Long): Pending? = callbacks.remove(id)?.also { main.removeCallbacks(it.expiry) }
 
-    private fun deliver(request: Pending, result: Any?, error: String) {
-        runCatching { request.reply.deliver(result, error) }.onFailure { Log.w(TAG, "回调出错 " + it.javaClass.simpleName) }
+    private fun deliver(request: Pending, result: Any?, error: String) = deliver(request.reply, result, error)
+
+    private fun deliver(reply: EngineReply, result: Any?, error: String) {
+        runCatching { reply.deliver(result, error) }.onFailure { Log.w(TAG, "回调出错 " + it.javaClass.simpleName) }
     }
 
     /** 在后台线程里等结果。超时或中断时也要取掉回调。 */
@@ -311,7 +328,8 @@ object PanEngine {
     private fun dispatch(msg: JSONObject) {
         val id = msg.optLong("id", 0)
         if (id != 0L) {
-            take(id)?.let { deliver(it, if (msg.isNull("result")) null else msg.opt("result"), msg.optString("error")) }
+            val reply = take(id)?.reply ?: lateAdditions.remove(id) ?: return
+            deliver(reply, if (msg.isNull("result")) null else msg.opt("result"), msg.optString("error"))
             return
         }
         val data = msg.opt("data")
@@ -371,6 +389,7 @@ object PanEngine {
         val closed = writer
         writer = null
         closed?.close()
+        lateAdditions.clear()
         proc = null
         for ((id, request) in callbacks) {
             if (request.pipe === closed) take(id)?.let { deliver(it, null, "网盘解析组件已退出") }
