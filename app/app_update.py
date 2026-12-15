@@ -111,9 +111,9 @@ def parse_release(data, platform, current=APP_VERSION):
     mirror 镜像上同一个安装包的地址，mirror_zip 镜像上免安装版的地址（这次发布没有免安装版就是空）。"""
     rx = _ASSET[platform]
     best, asset = None, None
-    names = set()
+    digests = {}
     for a in data.get('assets') or []:
-        names.add(a.get('name') or '')
+        digests[a.get('name') or ''] = a.get('digest') or ''
         m = rx.match(a.get('name') or '')
         if not m:
             continue
@@ -126,12 +126,14 @@ def parse_release(data, platform, current=APP_VERSION):
     digest = asset.get('digest') or ''
     body = data.get('body') or ''
     zip_name = f'LinkDownloader-{best}-windows.zip'
+    zip_digest = digests.get(zip_name, '') if platform == 'windows' else ''
     return {'version': best, 'page': data.get('html_url') or RELEASES_PAGE,
             'download': asset.get('browser_download_url') or '', 'notes': body[:4000],
             'sections': parse_notes(body, platform), 'published': data.get('published_at') or '',
             'size': int(asset.get('size') or 0), 'digest': digest[7:].lower() if digest.startswith('sha256:') else '',
             'name': asset['name'], 'mirror': MIRROR + asset['name'],
-            'mirror_zip': MIRROR + zip_name if platform == 'windows' and zip_name in names else ''}
+            'zip_digest': zip_digest[7:].lower() if zip_digest.startswith('sha256:') else '',
+            'mirror_zip': MIRROR + zip_name if platform == 'windows' and zip_name in digests else ''}
 
 
 def _opener(proxy=''):

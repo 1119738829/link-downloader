@@ -412,3 +412,17 @@ class QrImportTest(unittest.TestCase):
         self.assertIn('不是链接', msg)
         text, msg, kind = qr_import.explain([])
         self.assertIn('没有找到二维码', msg)
+
+
+@needs('PySide6')
+class MirrorTargetTest(unittest.TestCase):
+    def test_no_digest(self):
+        from app import update_ui
+        from unittest import mock
+        page = 'https://example.org/notes'
+        for mirror, digest, expected in [('setup', '', page), ('zip', '', page), ('zip', 'a' * 64, 'zip')]:
+            with self.subTest(mirror=mirror, digest=bool(digest)), mock.patch.object(update_ui.QDesktopServices, 'openUrl') as show:
+                rel = dict(page=page, digest='b' * 64 if mirror == 'zip' else digest, zip_digest=digest, mirror_zip='zip')
+                d = types.SimpleNamespace(direct=False, mirror=mirror, rel=rel, _set_status=mock.Mock())
+                update_ui.UpdateDialog._go_mirror(d)
+                self.assertEqual(show.call_args.args[0].toString(), expected)
