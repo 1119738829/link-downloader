@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.request
 import uuid
 import zipfile
@@ -120,6 +121,17 @@ def _retire(folder):
     os.rename(folder, folder + '.saved-' + uuid.uuid4().hex)
 
 
+def _rename(src, dest):
+    # Windows 上扫描刚解压的文件时整个目录可能暂时不能改名。
+    for delay in (0.05, 0.15, 0.3):
+        try:
+            os.rename(src, dest)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.rename(src, dest)
+
+
 def install_override():
     """程序最开始调用（在导入 yt_dlp 之前）。返回是否使用了在线更新的版本。"""
     global _verify_result
@@ -136,8 +148,8 @@ def install_override():
             if os.path.isdir(OVERRIDE_DIR):
                 if os.path.lexists(prev):
                     _retire(prev)
-                os.rename(OVERRIDE_DIR, prev)
-            os.rename(PENDING_DIR, OVERRIDE_DIR)
+                _rename(OVERRIDE_DIR, prev)
+            _rename(PENDING_DIR, OVERRIDE_DIR)
         except OSError:
             logging.getLogger(__name__).exception('未能换上新内核，保留更新包')
             return False

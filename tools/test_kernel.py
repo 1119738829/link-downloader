@@ -88,7 +88,17 @@ assert cu.current_version() != '2099.01.01'
             cu._write_manifest(str(folder))
             code = """
 from app import core_update as cu, core
-assert cu.install_override()
+import os
+from unittest.mock import patch
+rename = os.rename
+pending = [True]
+def busy(src, dest):
+    if src == cu.PENDING_DIR and pending:
+        pending.clear()
+        raise PermissionError('temporarily busy')
+    return rename(src, dest)
+with patch('os.rename', busy), patch('os.replace', busy):
+    assert cu.install_override()
 core.preload()
 assert cu.override_active(), core.startup_log
 assert cu.current_version() == '2099.01.01'
