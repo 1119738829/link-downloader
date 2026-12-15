@@ -1118,6 +1118,16 @@ class CardTest(kit.Smoke):
             with self.subTest(why):
                 self.check(f'tg-{why}', make)
 
+    def test_engine_codes_override_words(self):
+        kit.reset()
+        card = kit.tg_card()
+        for message, code, state in [('请先登录', 'other', 'error'), ('别的提示', 'login_expired', 'login'),
+                                     ('已取消', 'api_required', 'login'), ('请先登录', '', 'login')]:
+            with self.subTest(message=message, code=code):
+                card._on_open(None, pan.EngineMessage(message, code))
+                self.assertEqual(card.state, state)
+                self.assertEqual(card.error, message)
+
     def test_cloud_marks(self):
         """连了谷歌云盘时：开关、任务和记录上的上传进度；下载好的自动上传"""
         for state in ('queued', 'running', 'failed', 'done'):

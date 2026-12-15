@@ -528,3 +528,71 @@ class OldTlsTest(unittest.TestCase):
         seen.clear()
         self.assertRaises(RequestError, ydl.urlopen, 'https://bad.test/')       # 证书不对的不放宽
         self.assertEqual(seen, [('https://bad.test/', False)])
+
+class CodeTest(unittest.TestCase):
+    @needs('PySide6')
+    def test_reply(self):
+        from app import pan
+        e = pan.Engine()
+        for message, code, want in [('换过字', 'session_expired', 'session_expired'),
+                                    ('已取消', 'unknown', 'unknown'), ('过期', 'other', 'other'),
+                                    ('请先登录', '', 'login_required'), ('代理', '', 'proxy'),
+                                    ('解析过期', '', 'session_expired'), ('已取消', '', 'cancelled')]:
+            with self.subTest(code=code, message=message):
+                seen = []
+                e._callbacks[1] = lambda result, err: seen.append(err)
+                e._dispatch({'id': 1, 'error': message, 'code': code})
+                self.assertEqual(seen, [message])
+                self.assertEqual(getattr(seen[0], 'code', None), want)
+
+    @needs('PySide6')
+    def test_task_code_wins(self):
+        from app import pan
+        self.assertTrue(pan.needs_login({'code': 'login_expired'}))
+        self.assertTrue(pan.needs_login({'needLogin': True}))
+        self.assertFalse(pan.needs_login({'code': 'other', 'needLogin': True}))
+
+    def test_ambiguous_removal(self):
+        w = ExplainTest.why('https://www.bilibili.com/video/BV1', 'Video may be deleted or geo-restricted')
+        self.assertIn('可能已删除或受地区限制', help_guide.markdown())
+        self.assertIn('删除', w.head)
+        self.assertIn('地区', w.head)
+        self.assertNotIn('删除', ExplainTest.why('https://example.org/v', 'geo-restricted').head)
+
+    def test_album(self):
+        for phone in (True, False):
+            why = ExplainTest.why('https://www.tiktok.com/@u/photo/12?x=1', 'Video unavailable', phone=phone)
+            self.assertTrue(why.dead and '图集' in why.head, why)
+        self.assertIn('TikTok 图集', help_guide.markdown())
+        for url in ('https://www.tiktok.com/@u/video/12', 'https://nottiktok.com/@u/photo/12'):
+            self.assertNotIn('图集', ExplainTest.why(url, 'Video unavailable').head)
+
+    def test_rules(self):
+        from app.core import errors
+        cases = {
+            'full': ('disk is full', 'disk is busy'), 'size': ('File too large', 'File locked'),
+            'io': ('[Errno 5]', '[Errno 50]'), 'unsupported': ('Unsupported URL', 'Unsupported file'),
+            'format': ('Requested format is not available', 'format mismatch'),
+            'offline': ('is offline', 'is online'), 'soon': ('will begin shortly', 'will end shortly'),
+            'ended': ('live event has ended', 'live event has begun'),
+            'lock': ('[WinError 32]', '[WinError 5]'), 'access': ('[Errno 13]', '[Errno 130]'),
+            'bot': ('not a bot', 'not a member'), 'limited': ('rate-limited by YouTube', 'rate-limited'),
+            'login': ('sign in', 'sign out'), 'private': ('Private video', 'Public video'),
+            'member': ('members-only', 'members'), 'yuanbao': ('腾讯元宝网页', '腾讯视频'),
+            'drm': ('DRM protected', 'encrypted'), 'ip': ('IP address is blocked', 'IP address'),
+            'partial': ('IncompleteRead', 'Read'), 'missing': ('Video unavailable', 'Video available'),
+            'ambiguous': ('may be deleted or geo-restricted', 'geo-restricted'),
+            'geo': ('not available in your country', 'not available'),
+            'network': ('Unable to download', 'download completed'), 'ffmpeg': ('ffprobe', 'probe'),
+            'outdated': ('Unable to extract', 'Unable to download'),
+            'structure': ('KeyError', 'OSError'), 'hidden': ('NSFW', 'SFW'),
+            '4xx': ('HTTP Error 400', 'HTTP Error 500'), '5xx': ('HTTP Error 503', 'HTTP Error 403'),
+            **{str(n): (f'HTTP Error {n}', 'HTTP Error 500') for n in (401, 403, 404, 410, 412, 429)},
+        }
+        self.assertCountEqual([rule.key for rule in errors.RULES], list(cases))
+        for rule in errors.RULES:
+            with self.subTest(rule=rule.key):
+                yes, no = cases[rule.key]
+                self.assertRegex(yes, rule.regex)
+                self.assertNotRegex(no, rule.regex)
+                self.assertIn(rule, list(errors.matching(yes)))

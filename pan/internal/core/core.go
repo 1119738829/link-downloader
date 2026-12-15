@@ -19,6 +19,7 @@ import (
 	"pandl/internal/config"
 	"pandl/internal/engine"
 	"pandl/internal/fsutil"
+	"pandl/internal/problem"
 	"pandl/internal/provider/baidu"
 	"pandl/internal/provider/direct"
 	"pandl/internal/provider/mega"
@@ -347,7 +348,7 @@ func (c *Core) session(sid string) (*openShare, error) {
 	defer c.mu.Unlock()
 	s := c.sessions[sid]
 	if s == nil {
-		return nil, errors.New("解析结果已过期，请重新解析链接")
+		return nil, problem.With(problem.Session, errors.New("解析结果已过期，请重新解析链接"))
 	}
 	s.lastUsed = time.Now()
 	return s, nil

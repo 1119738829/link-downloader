@@ -87,6 +87,7 @@ func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
 				t.Status = StatusQueued
 				if t.Crashes >= 2 {
 					t.Status = StatusPaused
+					t.Code = "crash"
 					t.Error = "下载时组件连续退出，已暂停，请手动继续"
 				}
 			case StatusFailed:

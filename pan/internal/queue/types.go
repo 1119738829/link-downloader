@@ -81,6 +81,7 @@ type Task struct {
 	Downloaded  int64           `json:"downloaded"`
 	Status      Status          `json:"status"`
 	Error       string          `json:"error,omitempty"`
+	Code        string          `json:"code,omitempty"`
 	NeedLogin   bool            `json:"needLogin,omitempty"` // 失败是因为没登录或登录失效：界面给「登录」按钮，登录好了自动重试
 	Conns       int             `json:"conns,omitempty"`
 	Files       int             `json:"files,omitempty"` // 一个任务里有几个文件（BT 种子里勾选的那些）；0 表示就是一个文件
@@ -106,6 +107,7 @@ type TaskView struct {
 	Status     Status       `json:"status"`
 	Phase      string       `json:"phase"` // 当前阶段的文字说明
 	Error      string       `json:"error"`
+	Code       string       `json:"code,omitempty"`
 	NeedLogin  bool         `json:"needLogin,omitempty"` // 失败是因为没登录或登录失效
 	Speed      int64        `json:"speed"`               // 字节/秒
 	ETA        int64        `json:"eta"`                 // 剩余秒数，-1 表示未知

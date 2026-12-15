@@ -116,6 +116,35 @@ def fmt_bytes(n):
     return ''
 
 
+def error_code(error):
+    """仅兼容上一个版本的引擎和没有编号的旧回复。未知的新编号也不能按文字猜。"""
+    if code := getattr(error, 'code', ''):
+        return code
+    if not error:
+        return ''
+    if error == '已取消':
+        return 'cancelled'
+    for text, code in (('请先登录', 'login_required'), ('登录已', 'login_expired'), ('API ID', 'api_required'),
+                       ('过期', 'session_expired'), ('代理', 'proxy')):
+        if text in error:
+            return code
+    return 'other'
+
+
+class EngineMessage(str):
+    """保留回调的字符串接口，显示用原文，判断用编号。"""
+    def __new__(cls, message, code=''):
+        obj = super().__new__(cls, message)
+        obj.code = code or error_code(str(obj))
+        return obj
+
+
+def needs_login(task):
+    if task.get('code'):
+        return task['code'] in ('login_required', 'login_expired')
+    return bool(task.get('needLogin'))
+
+
 class Engine(QObject):
     """网盘下载引擎（后台进程）。所有回调都在界面线程里执行。"""
     ready = Signal(dict)             # 启动完成：{'version':…, 'settings':…}
@@ -254,7 +283,7 @@ class Engine(QObject):
             with self._lock:
                 self._waiters.pop(rid, None)
         if box.get('error'):
-            raise RuntimeError(box['error'])
+            raise RuntimeError(EngineMessage(box['error'], box.get('code')))
         return box.get('result')
 
     def _take(self, rid):
@@ -369,7 +398,7 @@ class Engine(QObject):
         if rid:
             cb = self._take(rid)
             if cb is not None:
-                self._invoke(cb, msg.get('result'), msg.get('error') or '')
+                self._invoke(cb, msg.get('result'), EngineMessage(msg.get('error') or '', msg.get('code')))
             return
         ev, data = msg.get('event'), msg.get('data')
         if ev in ('ready', 'tasks', 'progress') and not isinstance(data, dict):

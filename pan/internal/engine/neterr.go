@@ -102,8 +102,9 @@ func proxyFor(proxy string) (func(*http.Request) (*url.URL, error), error) {
 
 // NetError 是连不上网站的错误：Error 给用户看，原来的错误在 Err 里。
 type NetError struct {
-	Msg string
-	Err error
+	Proxy bool
+	Msg   string
+	Err   error
 }
 
 func (e *NetError) Error() string { return e.Msg }
@@ -138,10 +139,10 @@ func Friendly(err error) error {
 	}
 	var op *net.OpError
 	if errors.As(err, &op) && op.Op == "proxyconnect" {
-		return &NetError{"代理连不上，请确认代理软件已经打开、代理地址没填错", err}
+		return &NetError{Proxy: true, Msg: "代理连不上，请确认代理软件已经打开、代理地址没填错", Err: err}
 	}
 	if site := abroadSite(host); site != "" {
-		return &NetError{"连不上 " + site + "：这个网站在国内要开代理（VPN）才能用，请确认代理已打开、节点能用后重试", err}
+		return &NetError{Proxy: true, Msg: "连不上 " + site + "：这个网站在国内要开代理（VPN）才能用，请确认代理已打开、节点能用后重试", Err: err}
 	}
 	var cert *tls.CertificateVerificationError
 	var ca x509.UnknownAuthorityError
@@ -149,13 +150,13 @@ func Friendly(err error) error {
 	var to net.Error
 	switch {
 	case errors.As(err, &cert), errors.As(err, &ca):
-		return &NetError{"连接 " + host + " 时证书不对，可能被代理或杀毒软件拦截了，请关掉它们后重试", err}
+		return &NetError{Proxy: true, Msg: "连接 " + host + " 时证书不对，可能被代理或杀毒软件拦截了，请关掉它们后重试", Err: err}
 	case errors.As(err, &dns):
-		return &NetError{"网络不通（找不到 " + host + "），请检查网络后重试", err}
+		return &NetError{Proxy: false, Msg: "网络不通（找不到 " + host + "），请检查网络后重试", Err: err}
 	case errors.As(err, &to) && to.Timeout():
-		return &NetError{"连接 " + host + " 超时，请检查网络后重试", err}
+		return &NetError{Proxy: false, Msg: "连接 " + host + " 超时，请检查网络后重试", Err: err}
 	}
-	return &NetError{"连接 " + host + " 出错，请检查网络后重试（" + root(ue.Err).Error() + "）", err}
+	return &NetError{Proxy: false, Msg: "连接 " + host + " 出错，请检查网络后重试（" + root(ue.Err).Error() + "）", Err: err}
 }
 
 // root 返回最里面的那个错误（外面几层是网址、端口这些，不用给用户看）。

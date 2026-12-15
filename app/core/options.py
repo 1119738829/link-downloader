@@ -109,16 +109,6 @@ def ensure_js_runtime(url, settings, status=None, log=None):
         status('')
 
 
-# 这些报错多半是网站改版、解析内核跟不上了（YouTube 最常见）：更新内核通常就能好
-_OUTDATED_RE = re.compile(
-    r'nsig|n-sig|signature|Requested format is not available|Unable to extract|No video formats found|'
-    r'Failed to (?:parse|extract)|please report this issue|challenge solving failed|player response', re.I)
-
-
-def looks_outdated(raw):
-    return bool(raw) and bool(_OUTDATED_RE.search(raw)) and not re.search(r'not a bot|Sign in to confirm', raw, re.I)
-
-
 def _retry_sleep(n):
     """下载断了以后第 n+1 次重试前等几秒：1、2、4、8，之后每次 10 秒（10 次重试共等 75 秒）。
     以前不等、立刻连试 10 次：电脑刚从睡眠中醒来、Wi-Fi 还没连上时一两秒就试完了，任务直接变成「失败」。

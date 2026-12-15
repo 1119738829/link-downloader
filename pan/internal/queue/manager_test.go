@@ -368,7 +368,16 @@ func TestNeedLogin(t *testing.T) {
 	}
 	for p, want := range map[string]bool{"gone": true, "none": true, "full": false} {
 		waitFor(t, p+" 失败", func() bool { return status(m, ids[p]) == StatusFailed })
-		if v, _ := m.Get(ids[p]); v.NeedLogin != want || v.Error == "" || v.RetryAt != 0 {
+		v, _ := m.Get(ids[p])
+		b, _ := json.Marshal(v)
+		var wire map[string]any
+		if err := json.Unmarshal(b, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if wire["code"] != map[string]string{"gone": "login_expired", "none": "login_required", "full": "other"}[p] {
+			t.Errorf("%s code=%v", p, wire["code"])
+		}
+		if v.NeedLogin != want || v.Error == "" || v.RetryAt != 0 {
 			t.Errorf("%s：%+v", p, v)
 		}
 	}
@@ -381,7 +390,7 @@ func TestNeedLogin(t *testing.T) {
 	// 重新打开：标记还在；登录好了再试，成不成都不能留着旧标记
 	m2 := newManager(t, dataDir, t.TempDir(), newRecorder(), nil)
 	defer m2.Close()
-	if v, _ := m2.Get(ids["none"]); !v.NeedLogin {
+	if v, _ := m2.Get(ids["none"]); !v.NeedLogin || v.Code != "login_required" {
 		t.Error("重启以后还要知道是因为没登录")
 	}
 	m2.Register("none", refuseLogin{engine.Permanent(errors.New("别的错"))})
@@ -389,7 +398,7 @@ func TestNeedLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "重试后失败", func() bool { v, _ := m2.Get(ids["none"]); return v.Error == "别的错" })
-	if v, _ := m2.Get(ids["none"]); v.NeedLogin {
+	if v, _ := m2.Get(ids["none"]); v.NeedLogin || v.Code != "other" {
 		t.Error("这次不是登录的问题了")
 	}
 }

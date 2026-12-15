@@ -22,6 +22,7 @@ import (
 	"pandl/internal/config"
 	"pandl/internal/engine"
 	"pandl/internal/fsutil"
+	"pandl/internal/problem"
 )
 
 var (
@@ -415,7 +416,7 @@ func (m *Manager) resumeLocked(t *Task) bool {
 	m.stopTimerLocked(t.ID)
 	t.Crashes = 0
 	t.Status = StatusQueued
-	t.Error, t.NeedLogin = "", false
+	t.Error, t.NeedLogin, t.Code = "", false, ""
 	t.RetryAt = 0
 	m.saveLocked()
 	m.events.TaskUpdated(m.viewLocked(t))
@@ -585,7 +586,7 @@ func (m *Manager) startLocked(t *Task) {
 	j := &job{cancel: cancel, phase: "正在解析"}
 	m.jobs[t.ID] = j
 	t.Status = StatusRunning
-	t.Error, t.NeedLogin = "", false
+	t.Error, t.NeedLogin, t.Code = "", false, ""
 	t.RetryAt = 0
 	m.saveLocked()
 	m.events.TaskUpdated(m.viewLocked(t))
@@ -1012,7 +1013,7 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 	case err == nil:
 		t.Status = StatusCompleted
 		t.FinishedAt = time.Now().UnixMilli()
-		t.Error, t.NeedLogin = "", false
+		t.Error, t.NeedLogin, t.Code = "", false, ""
 		t.AutoRetries = 0
 		t.Downloaded = t.Size
 		t.State = engine.State{Size: t.Size, Started: true}
@@ -1027,7 +1028,7 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 		if shown != err {
 			log.Printf("下载出错（%s）：%v", t.Provider, err) // 界面上显示的是看得懂的话，原文记在日志里
 		}
-		t.Error, t.NeedLogin = shown.Error(), account.NeedsLogin(err)
+		t.Error, t.NeedLogin, t.Code = shown.Error(), account.NeedsLogin(err), problem.Code(shown)
 		m.noteExpired(t.Provider, err)
 		if !engine.IsPermanent(err) && t.AutoRetries < m.settings.MaxAutoRetries && !m.closed {
 			t.AutoRetries++
@@ -1130,6 +1131,7 @@ func (m *Manager) viewLocked(t *Task) TaskView {
 		Downloaded: t.Downloaded,
 		Status:     t.Status,
 		Error:      t.Error,
+		Code:       t.Code,
 		NeedLogin:  t.NeedLogin,
 		ETA:        -1,
 		CreatedAt:  t.CreatedAt,

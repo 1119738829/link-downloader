@@ -23,7 +23,7 @@ from .folder_dialog import TextDialog
 from .history import PAN
 from .pan import (
     BROWSER_LOGIN, COMPLETED, FAILED, LOGIN_PROVIDERS, PAUSED, PROVIDERS, QUEUED, RUNNING, Batch, Engine, fmt_bytes, human_eta,
-    now,
+    error_code, needs_login, now,
 )
 from .theme import c
 from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine, SelectButton, Spark
@@ -640,7 +640,7 @@ class PanCard(Card):
                 col.addLayout(line)
                 col.addStretch(1)
                 act.addWidget(_button('移除', self.remove, 'ghost'))
-                if '代理' in self.error:           # 连不上 Mega、PikPak：要开代理
+                if error_code(self.error) == 'proxy':           # 连不上 Mega、PikPak：要开代理
                     act.addWidget(_button('代理设置', lambda: self.win._open_settings('network'), icon='globe'))
                 act.addWidget(_button('重试', lambda: self.open(), icon='refresh'))
             col.addLayout(act)
@@ -949,7 +949,7 @@ class PanCard(Card):
                 self.add_label.setText('')
                 self._update_summary()
             if err:
-                if '过期' in err and shiboken6.isValid(self):
+                if error_code(err) == 'session_expired' and shiboken6.isValid(self):
                     self.win.notify('解析结果过期了，已重新打开分享，请再点一次下载', 'error')
                     self.open()
                 else:
@@ -1218,7 +1218,7 @@ class PanBatchView(Card):
             self.reason.setText(reason)
         self.reason.setVisible(bool(reason))
         self.login_btn.setVisible(bool(st['failed'] and not st['active'] and b.provider in LOGIN_PROVIDERS and
-                                       any(t.get('needLogin') for t in b.tasks(eng) if t.get('status') == FAILED)))
+                                       any(needs_login(t) for t in b.tasks(eng) if t.get('status') == FAILED)))
         if self.expanded:
             self._render_files()
 
@@ -1817,7 +1817,7 @@ class PanMixin:
             self.pan_recheck_cards(provider)
             # 之前因为没登录、登录失效而失败的：登录好了接着下，不用一个个点重试
             again = [t['id'] for t in self.pan.tasks.values()
-                     if t.get('provider') == provider and t.get('status') == FAILED and t.get('needLogin')]
+                     if t.get('provider') == provider and t.get('status') == FAILED and needs_login(t)]
             if again:
                 self.pan.call('resumeMany', {'ids': again})
             if after:

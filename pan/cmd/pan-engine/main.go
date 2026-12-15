@@ -5,7 +5,7 @@
 // 通信（UTF-8，一行一个 JSON）：
 //
 //	标准输入：请求 {"id":1,"method":"openShare","params":{...}}（id 为 0 表示不需要回复）
-//	标准输出：回复 {"id":1,"result":...} 或 {"id":1,"error":"..."}；
+//	标准输出：回复 {"id":1,"result":...} 或 {"id":1,"error":"...","code":"..."}；
 //	          事件 {"event":"ready"|"tasks"|"progress"|"addProgress"|"listProgress"|"tgScanProgress"|"captcha"|"fatal","data":...}
 //	标准错误：日志
 //
@@ -32,6 +32,7 @@ import (
 	"pandl/internal/config"
 	"pandl/internal/core"
 	"pandl/internal/engine"
+	"pandl/internal/problem"
 	"pandl/internal/provider/telegram"
 	"pandl/internal/queue"
 	"pandl/internal/share"
@@ -118,6 +119,7 @@ func main() {
 // ---------------------------------------------------------------- 输出
 
 type reply struct {
+	Code   string `json:"code,omitempty"`
 	ID     int64  `json:"id"`
 	Result any    `json:"result"`
 	Error  string `json:"error,omitempty"`
@@ -272,7 +274,7 @@ func (s *server) reply(id int64, res any, err error) {
 		if errors.Is(err, context.Canceled) {
 			msg = "已取消"
 		}
-		s.out.send(reply{ID: id, Error: msg})
+		s.out.send(reply{ID: id, Error: msg, Code: problem.Code(shown)})
 		return
 	}
 	s.out.send(reply{ID: id, Result: res})

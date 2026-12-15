@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from . import icons, theme, ui
 from .history import PAN
-from .pan import fmt_bytes
+from .pan import error_code, fmt_bytes
 from .tg import (  # noqa: F401  （is_tg_url 等给 gui.py 用）
     KIND_ICONS, KIND_NAMES, KINDS, MY_TELEGRAM, NAME, PRIVATE_KINDS, PROVIDER, SAVED_URL, SCAN_BATCH, fmt_count, fmt_dur,
     has_tg_link, is_tg_url, item_meta, link_key, peer_label, safe_dir_name, system_proxy,
@@ -372,7 +372,7 @@ class TgCard(Card):
                 self.engine.call('tgClose', {'sessionId': res['sessionId']})
             return
         if err:
-            need_login = '请先登录' in err or '登录已' in err or 'API ID' in err
+            need_login = error_code(err) in ('login_required', 'login_expired', 'api_required')
             self.state, self.error = ('login' if need_login else 'error'), err
         else:
             self.state, self.res, self.session = 'list', res, res.get('sessionId', '')
@@ -418,11 +418,11 @@ class TgCard(Card):
             if not shiboken6.isValid(self):
                 return
             if err:
-                if '过期' in err:
+                if error_code(err) == 'session_expired':
                     self.win.notify('打开太久了，已重新打开', 'error')
                     self.open()
                     return
-                if err != '已取消':
+                if error_code(err) != 'cancelled':
                     self.win.notify(f'扫描失败：{err}', 'error')
                 self._update_scan_row()
                 return
@@ -563,7 +563,7 @@ class TgCard(Card):
                 line.addWidget(_label('要先登录 Telegram 才能读取（公开频道也要）', 'meta'))
                 line.addStretch(1)
                 col.addLayout(line)
-                if self.error and '请先登录' not in self.error:
+                if self.error and error_code(self.error) != 'login_required':
                     col.addWidget(_label(self.error, 'metaError', wrap=True))
                 col.addStretch(1)
                 act.addWidget(_button('移除', self.remove, 'ghost'))
@@ -866,7 +866,7 @@ class TgCard(Card):
                 self.adding = False
                 self.add_label.setText('')
             if err:
-                if '过期' in err and shiboken6.isValid(self):
+                if error_code(err) == 'session_expired' and shiboken6.isValid(self):
                     self.win.notify('打开太久了，已重新打开，请重新勾选后再点下载', 'error')
                     self.open()
                 else:
