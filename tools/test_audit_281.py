@@ -742,6 +742,32 @@ class OwnershipTest(Case):
         self.assertEqual(hist.add_record.call_args.args[5], 'SD')
         self.assertEqual(f.read_bytes(), b'demo')
 
+    def test_A2_release(self):
+        """卡片、暂停待重试的任务和列表各自持有。几百个后来者不能挤掉它。"""
+        live = phone_card(1, 720)['key']
+        other = phone_card(2, 720)['key']
+        sheet = bridge._list_sheet({'kind': 'list', 'entries': []})['key']
+        retain = getattr(bridge, 'retain_result', lambda k: None)
+        release = getattr(bridge, 'release_result', lambda k: None)
+        retain(live)
+        retain(live)
+        retain(sheet)
+        release(live)
+        release(sheet)
+        for i in range(300):
+            k = phone_card(i + 3, 720)['key']
+            release(k)
+            self.assertNotIn(k, bridge._infos)
+        release(live)
+        self.assertIn(live, bridge._infos)
+        self.assertIn(sheet, bridge._cols)
+        release(live)
+        release(sheet)
+        self.assertNotIn(live, bridge._infos)
+        self.assertNotIn(sheet, bridge._cols)
+        self.assertIn(other, bridge._infos)
+        release(other)
+
     def test_settings_migration(self):
         self.swap(secure_store, _backend=(lambda b: b[::-1], lambda b: b[::-1]))
         path = self.d / 'config.json'
@@ -983,10 +1009,11 @@ class KnownBugTest(unittest.TestCase):
 # ---------------------------------------------------------------- 两个量一量的实验（不是测试）
 
 def measure_memory():
-    phone_card(1, 720)
+    release = getattr(bridge, 'release_result', lambda k: None)
+    release(phone_card(1, 720)['key'])
     tracemalloc.start()
     for i in range(2, 302):
-        phone_card(i, 720, 65536)
+        release(phone_card(i, 720, 65536)['key'])
     gc.collect()
     print(f'留着 {len(bridge._infos)} 个解析结果，{tracemalloc.get_traced_memory()[0] / 1e6:.0f} MB')
 

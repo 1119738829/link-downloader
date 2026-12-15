@@ -41,6 +41,21 @@ object PyBridge {
     fun parse(url: String, probe: Boolean, note: ParseNote): JSONObject =
         JSONObject(module.callAttr("parse", url, probe, note).toString())
 
+    fun retain(key: String) = key.isNotEmpty() && module.callAttr("retain_result", key).toBoolean()
+
+    fun release(key: String) {
+        if (key.isNotEmpty()) module.callAttr("release_result", key)
+    }
+
+    /** 归还解析调用本身持有的份额，包括界面关掉、去重后没显示的那些。 */
+    fun releaseParsed(r: JSONObject) {
+        release(r.optString("key"))
+        r.optJSONObject("playlist")?.let { release(it.optString("key")) }
+        r.optJSONArray("videos")?.let { a ->
+            for (i in 0 until a.length()) release(a.getJSONObject(i).optString("key"))
+        }
+    }
+
     fun collectionEntries(key: String): JSONObject = JSONObject(module.callAttr("collection_entries", key).toString())
 
     /** B站 列表（UP 主主页 / 收藏夹…）的选集面板换来源：{entries, source} 或 {error} */

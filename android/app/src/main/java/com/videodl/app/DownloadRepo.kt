@@ -127,6 +127,7 @@ object DownloadRepo {
 
     fun enqueue(item: VideoItem, index: Int, section: Pair<Double, Double>? = null) {
         val task = DownloadTask(ids.getAndIncrement(), item, index, willBurn(item, index), wantCover, section)
+        if (!PyBridge.retain(task.parseKey)) return
         task.cloud = wantCloud
         if (item.options.getOrNull(index)?.kind == "gallery") task.pick = item.pick?.sorted()
         tasks.add(0, task)
@@ -134,6 +135,7 @@ object DownloadRepo {
     }
 
     fun retry(task: DownloadTask) {
+        if (task !in tasks || task.status !in setOf("failed", "cancelled")) return
         task.status = "queued"; task.error = ""; task.note = ""; task.stage = ""; task.progress = 0f; task.done = 0; task.speed = 0
         start(task)
     }
@@ -152,7 +154,7 @@ object DownloadRepo {
     fun remove(task: DownloadTask) {
         if (task.active) return
         if (task.status == "paused" || task.status == "failed") workDir(task).deleteRecursively()
-        tasks.remove(task)
+        if (tasks.remove(task) && task.status != "done") PyBridge.release(task.parseKey)
     }
 
     /**
@@ -341,6 +343,7 @@ object DownloadRepo {
                         task.subCount = subCount
                         task.coverSaved = coverOk
                         task.progress = 1f
+                        PyBridge.release(task.parseKey)
                         task.status = "done"
                         val extras = listOfNotNull(
                             if (task.burned) "弹幕版" else null,
@@ -400,6 +403,7 @@ object DownloadRepo {
             task.done = total
             task.total = total
             task.progress = 1f
+            PyBridge.release(task.parseKey)
             task.status = "done"
             onMessage?.invoke("✓ 已保存 $count 张图片到$where")
             onDone?.invoke(task)

@@ -108,6 +108,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     val identity = Any()             // 卡片重解析后仍能找到自己的任务，不用让任务一直拿着卡片
     var key = ""                    // 这次解析
     var videoKey = ""               // 同一个视频，重新解析也不变
+    var generation = 0
     var fromCollection = false
     /** 列表卡片（state = "list"：B站 主页 / 收藏夹 / 播放列表）：选集面板的内容，点「选择视频」再打开 */
     var sheet: JSONObject? = null
@@ -163,7 +164,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf("")
     var ready by mutableStateOf(false)
     var bili by mutableStateOf<BiliAccount?>(null)
-    var episodeSheet by mutableStateOf<EpisodeSheet?>(null)
+    private var shownSheet by mutableStateOf<EpisodeSheet?>(null)
+    var episodeSheet: EpisodeSheet?
+        get() = shownSheet
+        set(value) {
+            value?.let { PyBridge.retain(it.key) }
+            shownSheet?.let { PyBridge.release(it.key) }
+            shownSheet = value
+        }
     var loadingEpisodes by mutableStateOf(false)
     var duplicate by mutableStateOf<Pair<VideoItem, HistoryHit>?>(null)
     /** 正在选「只下一段」的视频 */
@@ -580,6 +588,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        episodeSheet = null
+        clearVideos()
         DownloadRepo.onMessage = null
         DownloadRepo.onDone = null
         AppUpdate.onMessage = null
@@ -1026,16 +1036,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ 封面
 
     fun saveCoverNow(item: VideoItem) {
-        if (item.key.isEmpty()) return
+        val key = item.key
+        if (!PyBridge.retain(key)) return
         viewModelScope.launch(Dispatchers.IO) {
             val work = java.io.File(getApplication<Application>().cacheDir, "cover_${item.id}")
-            val ok = DownloadRepo.saveCover(item.key, Storage.safeName(item.title), work)
+            val ok = DownloadRepo.saveCover(key, Storage.safeName(item.title), work)
             work.deleteRecursively()
             withContext(Dispatchers.Main) {
                 toast(if (ok) "✓ 封面已保存到" + Storage.describePictures(getApplication()).let { if (it.startsWith("相册")) it else "「$it」" }
                       else "保存封面失败，请稍后重试")
             }
-        }
+        }.invokeOnCompletion { PyBridge.release(key) }
     }
 
     private suspend fun awaitReady() { while (!ready) delay(100) }
@@ -1106,7 +1117,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 homeRequest = true
                 if (fresh) {        // 新的一批：清掉之前的解析结果（下载不受影响）
-                    items.clear()
+                    clearVideos()
                     pan.clear()
                     tg.clear()
                     fresh = false
@@ -1147,7 +1158,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
                    batch: Int = ++batchNo): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
-            items.clear()
+            clearVideos()
             pan.clear()
             tg.clear()
             fresh = false
@@ -1178,6 +1189,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun parse(item: VideoItem) {
+        val generation = ++item.generation
+        releaseCard(item)
         item.state = "parsing"
         item.error = ""
         item.errorBody = ""
@@ -1194,7 +1207,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { PyBridge.parse(item.url, !item.fromCollection) { item.note = it; item in items } }
                     .getOrElse { JSONObject().put("error", it.message ?: "解析出错") }
             }
-            withContext(Dispatchers.Main) { applyParse(item, r) }
+            try {
+                withContext(Dispatchers.Main) {
+                    if (item in items && generation == item.generation) applyParse(item, r)
+                }
+            } finally {
+                PyBridge.releaseParsed(r)
+            }
         }
     }
 
@@ -1243,6 +1262,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // 先弹出选集。Python 那边记了一条解析记录（历史记录里点一下就能重新打开）
             val p = r.getJSONObject("playlist")
             item.sheet = p
+            item.key = p.optString("key")
+            PyBridge.retain(item.key)
             item.title = p.optString("title").ifEmpty { item.url }
             item.platform = p.optString("platform")
             item.uploader = p.optString("uploader").takeIf { it != item.title } ?: ""
@@ -1270,6 +1291,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         item.key = r.getString("key")
+        PyBridge.retain(item.key)
         item.videoKey = r.getString("video_key")
         item.title = r.getString("title")
         item.platform = r.optString("platform")
@@ -1308,13 +1330,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun releaseCard(item: VideoItem) {
+        PyBridge.release(item.key)
+        item.key = ""
+        item.sheet = null
+    }
+
+    private fun clearVideos() {
+        items.forEach { releaseCard(it) }
+        items.clear()
+    }
+
     fun remove(item: VideoItem) {
-        items.remove(item)
+        if (items.remove(item)) releaseCard(item)
         if (items.isEmpty() && pan.shares.isEmpty() && tg.shares.isEmpty()) { fresh = false; refreshGreeting(force = true) }
     }
 
     fun clearItems() {
-        items.clear()
+        clearVideos()
         pan.clear()
         tg.clear()
         fresh = false
@@ -1341,15 +1374,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openCollection(item: VideoItem) {
         if (loadingEpisodes) return
+        val key = item.key
+        if (!PyBridge.retain(key)) return
         loadingEpisodes = true
         if (item.collection?.count == -1) toast("正在获取视频列表…")
         viewModelScope.launch(Dispatchers.IO) {
-            val r = runCatching { PyBridge.collectionEntries(item.key) }.getOrElse { JSONObject().put("error", it.message) }
+            val r = runCatching { PyBridge.collectionEntries(key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
                 loadingEpisodes = false
                 if (r.has("error")) toast("获取列表失败：${r.optString("error")}") else episodeSheet = sheetOf(r)
             }
-        }
+        }.invokeOnCompletion { PyBridge.release(key) }
     }
 
     private fun sheetOf(o: JSONObject): EpisodeSheet {
@@ -1389,10 +1424,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             awaitReady()
             val r = runCatching { PyBridge.biliFavorites() }.getOrElse { JSONObject().put("error", it.message) }
-            withContext(Dispatchers.Main) {
-                loadingEpisodes = false
-                val p = r.optJSONObject("playlist")
-                if (p == null) toast("读取收藏夹失败：${r.optString("error")}") else episodeSheet = sheetOf(p)
+            try {
+                withContext(Dispatchers.Main) {
+                    loadingEpisodes = false
+                    val p = r.optJSONObject("playlist")
+                    if (p == null) toast("读取收藏夹失败：${r.optString("error")}") else episodeSheet = sheetOf(p)
+                }
+            } finally {
+                PyBridge.releaseParsed(r)
             }
         }
     }
@@ -1707,7 +1746,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 从「我的 Telegram 对话」里选的：放进首页（和粘贴链接一样） */
     fun openTelegramLinks(links: List<org.json.JSONObject>) {
         if (fresh) {
-            items.clear()
+            clearVideos()
             pan.clear()
             tg.clear()
             fresh = false

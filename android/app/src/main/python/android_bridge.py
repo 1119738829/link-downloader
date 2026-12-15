@@ -15,12 +15,66 @@ import time
 _ready = False
 _core_override = False
 _core_override_error = ['']
+_users = {}
+_pending = threading.local()
 _serial = itertools.count(1)
 _infos = {}          # key -> (info, options)
 _cols = {}           # key -> 所属合集/播放列表（见 app/collection.py）
 _lock = threading.Lock()
 _core = None
 _history = None
+
+
+def _remember(video=None, col=None):
+    """初始一份由解析调用持有，Kotlin 接收完（包括丢弃的卡片）在 finally 归还。"""
+    with _lock:
+        key = f'parse:{next(_serial)}'
+        _users[key] = 1
+        if video:
+            _infos[key] = video
+        if col:
+            _cols[key] = col
+    if getattr(_pending, 'keys', None) is not None:
+        _pending.keys.append(key)
+    return key
+
+
+def retain_result(key):
+    with _lock:
+        if key not in _users:
+            return False
+        _users[key] += 1
+        return True
+
+
+def release_result(key):
+    with _lock:
+        if key not in _users:
+            return
+        _users[key] -= 1
+        if not _users[key]:
+            del _users[key]
+            _infos.pop(key, None)
+            _cols.pop(key, None)
+
+
+def _publishing(func):
+    """同一链接可能解析出多张卡片。中途出错、JSON 没交出去时由 Python 归还。"""
+    import functools
+
+    @functools.wraps(func)
+    def run(*args, **kwargs):
+        previous = getattr(_pending, 'keys', None)
+        _pending.keys = []
+        try:
+            return func(*args, **kwargs)
+        except BaseException:
+            for key in _pending.keys:
+                release_result(key)
+            raise
+        finally:
+            _pending.keys = previous
+    return run
 
 
 def init(files_dir, cache_dir, crypto=None):
@@ -322,6 +376,7 @@ def needs_queue(url):
     return bool(_core.needs_queue(url))
 
 
+@_publishing
 def parse(url, probe=True, note=None):
     """解析链接，返回 JSON 字符串。note：Kotlin 的 ParseNote，要多等一会儿时在卡片上说一声；它返回 False 表示卡片已经移除了。
 
@@ -423,9 +478,7 @@ def _list_record(col, url):
 
 def _list_sheet(col):
     """B站 列表 → 选集面板的内容；列表本身留在 _cols 里（切换来源时用）"""
-    key = f'list:{next(_serial)}'
-    with _lock:
-        _cols[key] = col
+    key = _remember(col=col)
     from app import collection
     return {'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': -1,
             'platform': col.get('platform') or '', 'uploader': col.get('uploader') or '',
@@ -449,6 +502,7 @@ def collection_switch(key, source):
     return json.dumps({'entries': entries, 'source': source}, ensure_ascii=False)
 
 
+@_publishing
 def bili_favorites():
     """「我的 B站 收藏夹」：自己的全部收藏夹（含私密）、收藏的合集、稍后再看。返回 {playlist} 或 {error}"""
     from app import bili_lists
@@ -503,15 +557,11 @@ def _video_result(info, url, s, logger, probe=True):
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
     from app.history import video_key
-    key = f'parse:{next(_serial)}'
     col = None
     if probe:
         from app import collection
         col = collection.probe(info, url, lambda u: core.Parser._flat(u, s))
-    with _lock:
-        _infos[key] = (info, options)
-        if col:
-            _cols[key] = col
+    key = _remember((info, options), col)
     human, autos = core.pick_subtitles(info, 'zh_orig')
     subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
     hist = []
@@ -869,6 +919,8 @@ def _refresh_info(key, opt, callback, strict=False):
     # 新的里没有的格式留着旧的：界面上的选项还能点，再过期时再解析一次，说不定又有了
     new['formats'] += [f for f in old.get('formats') or [] if f.get('format_id') not in have]
     with _lock:
+        if key not in _infos:
+            return None
         _infos[key] = (new, options)
     return new if all(fid in have for fid, _ in opt.streams) else None
 
