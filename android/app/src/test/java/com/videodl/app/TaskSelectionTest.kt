@@ -2,6 +2,7 @@ package com.videodl.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -106,15 +107,37 @@ class CloudCopyTest {
 }
 
 class GalleryProgressTest {
+    @Test fun retryOnlyReusesAnUnchangedFile() {
+        val progress = GalleryProgress()
+        val album = mutableMapOf("neighbor" to "other-task")
+        var count = 0
+        fun save() = progress.save(1, "image", { album[it.uri] == it.identity }) {
+            val uri = "file-" + (++count)
+            album[uri] = "photo"
+            SavedOutput(uri, "image", "jpg", 1, "photo")
+        }
+        val first = save()
+        album[first.uri] = "personal"
+        val second = save()
+        assertNotEquals(first.uri, second.uri)
+        assertSame(second, save())
+        album.remove(second.uri)
+        val third = save()
+        assertEquals("photo", album[third.uri])
+        assertEquals("personal", album[first.uri])
+        assertEquals("other-task", album["neighbor"])
+        assertEquals(3, count)
+    }
+
     @Test fun partialSaveRetriesOnlyTheMissingUris() {
         val progress = GalleryProgress()
         val saved = mutableListOf<String>()
-        fun save(n: Int, role: String) = progress.save(n, role) {
+        fun save(n: Int, role: String) = progress.save(n, role, { true }) {
             saved += "$n:$role"
             SavedOutput("uri-${saved.size}", role, "ext", n, "file")
         }
         val first = save(1, "image")
-        assertTrue(runCatching { progress.save(9, "image") { error("disk full") } }.isFailure)
+        assertTrue(runCatching { progress.save(9, "image", { true }) { error("disk full") } }.isFailure)
         assertSame(first, save(1, "image"))
         save(9, "image")
         save(9, "live")

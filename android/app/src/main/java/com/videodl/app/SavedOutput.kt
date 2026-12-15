@@ -9,6 +9,9 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
     fun json(): JSONObject = JSONObject().put("uri", uri).put("role", role).put("format", format).put("number", number)
         .put("identity", identity)
 
+    fun unchanged(ctx: Context): Boolean = identity.isNotEmpty() &&
+        capture(ctx, Uri.parse(uri), role, format, number).identity == identity
+
     companion object {
         fun from(row: JSONObject) = SavedOutput(row.getString("uri"), row.getString("role"),
             row.getString("format"), row.optInt("number"), row.optString("identity"))
@@ -28,6 +31,10 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
 internal class GalleryProgress {
     private val saved = mutableMapOf<Pair<Int, String>, SavedOutput>()
 
-    fun save(number: Int, role: String, write: () -> SavedOutput): SavedOutput =
-        saved.getOrPut(number to role, write)
+    fun save(number: Int, role: String, unchanged: (SavedOutput) -> Boolean, write: () -> SavedOutput): SavedOutput {
+        val key = number to role
+        // 两次尝试之间可能删过或换过照片。只复用还在的原件，另存时照常让系统处理同名文件。
+        saved[key]?.takeIf(unchanged)?.let { return it }
+        return write().also { saved[key] = it }
+    }
 }
