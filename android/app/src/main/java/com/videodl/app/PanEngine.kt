@@ -121,7 +121,7 @@ object PanEngine {
         stopping = false
         thread(name = "pan-out", isDaemon = true) { readOut(p) }
         thread(name = "pan-log", isDaemon = true) {
-            runCatching { p.errorStream.bufferedReader().forEachLine { Log.i(TAG, it) } }
+            runCatching { p.errorStream.bufferedReader().forEachLine { Log.i(TAG, CrashLog.engine(it)) } }
         }
     }
 
@@ -277,6 +277,7 @@ object PanEngine {
         writer = null
         for (id in callbacks.keys.toList()) callbacks.remove(id)?.let { runCatching { it(null, "网盘解析组件已退出") } }
         if (stopping) return
+        appCtx?.let { ctx -> thread(name = "pan-crash", isDaemon = true) { CrashLog.save(ctx.filesDir, exit = code) } }
         if (error.isEmpty()) error = "网盘解析组件意外退出（$code）"
         Log.w(TAG, error)
         if (wasAlive && restarts < 3) {
