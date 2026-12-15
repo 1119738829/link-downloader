@@ -1,4 +1,5 @@
 """「已下载的视频」：大封面网格（和列表可以切换）、「详细信息」窗口（电脑版）。"""
+import logging
 import glob
 import hashlib
 import html
@@ -101,8 +102,8 @@ class LibraryCovers(QObject):
                     os.makedirs(CACHE, exist_ok=True)
                     img.convertToFormat(QImage.Format_RGB32).save(path + '.tmp', 'JPG', 88)
                     os.replace(path + '.tmp', path)
-        except Exception:  # noqa: BLE001 - 没有封面就显示图标
-            pass
+        except Exception as fallback:  # noqa: BLE001 - 没有封面就显示图标
+            logging.getLogger(__name__).info('缓存视频库封面失败：%s', type(fallback).__name__)
         self._made.emit(key, img)
 
     def _find(self, rec, meta):

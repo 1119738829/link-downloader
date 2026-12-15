@@ -328,8 +328,8 @@ class Auth:
         if token:       # 顺便在谷歌那边撤销授权（失败也没关系）
             try:
                 self._session().post('https://oauth2.googleapis.com/revoke', data={'token': token}, timeout=10)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as fallback:  # noqa: BLE001
+                logging.getLogger(__name__).info('远端撤销云盘授权失败：%s', type(fallback).__name__)
 
     def access_token(self, force=False, account=''):
         with self._lock:

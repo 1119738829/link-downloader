@@ -1315,6 +1315,39 @@ class PanClientTest(Case):
 
 
 class StabilityTest(Case):
+    def test_fallback_logs(self):
+        """非预期异常走降级分支时，不能静默吞掉。"""
+        import ast
+        root = Path(core.__file__).parent
+        silent = []
+        for name in ('bilibili', 'browser', 'comments', 'core_update', 'fastfd', 'fragfix', 'gdrive',
+                     'gui', 'library_ui', 'page_sniff', 'pan', 'proc_job', 'runtime_update', 'ui'):
+            for node in ast.walk(ast.parse((root / (name + '.py')).read_text(encoding='utf-8'))):
+                if (isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Name) and node.type.id == 'Exception'
+                        and isinstance(node.body[0], ast.Pass)):
+                    silent.append((name, node.lineno))
+        self.assertEqual(silent, [])
+
+    @needs('PySide6')
+    def test_history_fallback(self):
+        from app import gui
+        window = SimpleNamespace(history=mock.Mock())
+        window.history.lookup.side_effect = ValueError('token=TestOnly123')
+        with self.assertLogs('app', level='INFO') as seen:
+            self.assertEqual(gui.MainWindow._history_of(window, pc_task(self.d).video), [])
+        self.assertNotIn('TestOnly123', str(seen.output))
+
+
+    def test_one_failure_log(self):
+        m = manager()
+        task = pc_task(self.d)
+        with self.assertLogs('app', level='ERROR') as seen:
+            m._download_gallery(task)
+        self.assertEqual(task.status, core.FAILED)
+        self.assertEqual(len(seen.output), 1)
+        self.assertIn(task.error, seen.output[0])
+
+
     def test_R1_config(self):
         """设置文件写坏了一处：照样打得开，坏的那一项用默认值，别的设置都还在"""
         self.swap(config, CONFIG_PATH=self.d / 'config.json')
@@ -1405,14 +1438,17 @@ class StabilityTest(Case):
         m._download = download
         def run(**kw):
             return SimpleNamespace(start=lambda: kw['target'](*kw['args']))
-        with mock.patch.object(threading, 'Thread', run):
+        with mock.patch.object(threading, 'Thread', run), self.assertLogs('app', level='ERROR') as file_log:
             try:
                 m._schedule()
             except RuntimeError:
                 pass
             self.assertEqual(seen.count((a, core.FAILED)), 1)
             self.assertEqual(b.status, core.DONE)
-            self.assertTrue(any('Traceback' in x and 'early error' in x for x in logs))
+            self.assertFalse(any('early error' in x for x in logs))  # 只记文件，避免重复
+            self.assertEqual(len(file_log.output), 1)
+            self.assertIn('Traceback', file_log.output[0])
+            self.assertIn('early error', file_log.output[0])
             m.resume(a)
         self.assertEqual((m._running, a.status), (0, core.DONE))
 

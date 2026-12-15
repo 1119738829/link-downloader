@@ -26,6 +26,7 @@ yt-dlp 的两个毛病（都只在几个线程一起下分片时出现）：
 - 断点文件（.ytdl）没了、半成品（.part）还在：yt-dlp 从第 1 片重新下、接在后面，也是整个重复一遍。最常见的是下完改名时
   文件被杀毒软件占着：它先删了断点文件才改名，改名失败再来一次就重复了。出错时把断点补写回去；真的没有断点就清空了从头写。
 """
+import logging
 import math
 import mmap
 import os
@@ -279,7 +280,8 @@ def install(target):
                 return 'ok' if got and not fastdl.is_page(got) else 'down'
         except HTTPError as e:
             return 'refused' if e.status < 500 and e.status != 429 else 'down'       # 服务器整个忙不过来：也等一等
-        except Exception:  # noqa: BLE001
+        except Exception as fallback:  # noqa: BLE001
+            logging.getLogger(__name__).info('分片网络探测失败：%s', type(fallback).__name__)
             return 'down'
 
     def is_page(name):
@@ -390,8 +392,8 @@ def install(target):
                 ctx['dest_stream'].close()
                 if ctx.get('vd_merged') and os.path.isfile(ctx['tmpfilename']) and not os.path.isfile(self.ytdl_filename(ctx['filename'])):
                     self._write_ytdl_file(ctx)      # 下完了、改名失败（文件被占着）：断点文件已经删了，补上，再来一次直接改名
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as fallback:  # noqa: BLE001
+                logging.getLogger(__name__).info('改名失败后补存分片进度失败：%s', type(fallback).__name__)
             raise
 
 

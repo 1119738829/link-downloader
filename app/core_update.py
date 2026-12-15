@@ -279,8 +279,8 @@ def _version_from_file():
                 v = _read_version(path)
                 if v:
                     return v
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as fallback:  # noqa: BLE001
+        logging.getLogger(__name__).info('读取内核版本失败：%s', type(fallback).__name__)
     return None
 
 
@@ -296,7 +296,8 @@ def current_version(block=True):
     try:
         from yt_dlp.version import __version__
         return __version__
-    except Exception:  # noqa: BLE001
+    except Exception as fallback:  # noqa: BLE001
+        logging.getLogger(__name__).info('获取当前版本失败：%s', type(fallback).__name__)
         return '未知'
 
 
@@ -384,8 +385,8 @@ def installed_version(dist):
     try:
         from importlib import metadata
         return metadata.version(dist)
-    except Exception:  # noqa: BLE001 - 打包版里没有元数据
-        pass
+    except Exception as fallback:  # noqa: BLE001 - 打包版里没有元数据
+        logging.getLogger(__name__).info('无法从安装信息读取依赖版本：%s', type(fallback).__name__)
     try:        # 打包时记下的版本（build.spec 写的 bundled_deps.json）
         with open(os.path.join(getattr(sys, '_MEIPASS', ROOT), 'bundled_deps.json'), encoding='utf-8') as f:
             v = (json.load(f) or {}).get(dist)

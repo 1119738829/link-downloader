@@ -22,6 +22,8 @@ from . import bilibili, clip, collection, core_update, danmaku, explain, fastdl,
 from .config import DATA, ROOT, ffmpeg_dir
 
 # yt-dlp 首次导入较慢（冷启动可达数秒），延迟到第一次使用或后台预加载时再导入，让窗口先显示出来
+_task_log = logging.getLogger(__name__ + '.download')
+_task_log.addHandler(logging.NullHandler())  # 没启用电脑版文件日志时，不能把原始报错打到标准错误
 _yt = None
 _yt_lock = threading.Lock()
 startup_log = []        # 界面还没接上日志时产生的消息：[(级别, 文字)]，界面启动后取走
@@ -260,7 +262,8 @@ def site_logged_in(url):
         from . import site_login
         site = site_login.for_url(url)
         return bool(site and site_login.logged_in(site.key))
-    except Exception:  # noqa: BLE001
+    except Exception as fallback:  # noqa: BLE001
+        logging.getLogger(__name__).info('查询登录状态失败：%s', type(fallback).__name__)
         return False
 
 
@@ -627,7 +630,8 @@ def pick_fast_urls(info, format_ids, ydl, is_cancelled=None):
                    if k.lower() != 'cookie'}
         try:
             ranked = fastdl.rank_urls(cands, headers, ydl_opener(ydl), is_cancelled=is_cancelled, known=known)
-        except Exception:  # noqa: BLE001 - 测速失败就用原来的顺序
+        except Exception as fallback:  # noqa: BLE001 - 测速失败就用原来的顺序
+            logging.getLogger(__name__).info('测速失败，沿用原顺序：%s', type(fallback).__name__)
             continue
         f['url_candidates'] = ranked
         f['url'] = ranked[0]
@@ -862,7 +866,8 @@ def _extract(opts, url, cookies, log):
                 log('warning', f'YouTube 带着登录信息解析不出视频（{str(e)[:160]}），不带登录再试一次')
             try:
                 return run({**opts, _NO_LOGIN_KEY: _YT_LOGIN})
-            except Exception:  # noqa: BLE001
+            except Exception as fallback:  # noqa: BLE001
+                logging.getLogger(__name__).info('不带登录重试失败：%s', type(fallback).__name__)
                 raise e from None
         if not state.get('dead'):
             raise
@@ -1990,13 +1995,18 @@ class DownloadManager:
             self.on_update(task)
             threading.Thread(target=self._worker, args=(task,), daemon=True, name=f'dl-{task.id}').start()
 
+    def _fail_task(self, task, *, error, error_raw, trace='', **changes):
+        self._transition(task, FAILED, error=error, error_raw=error_raw, **changes)
+        # 用 app.log 的打码格式写一条，不多弹提示，也不重复发送到界面日志。
+        detail = trace or (error_raw if error_raw != error else '')
+        _task_log.error('[任务%s] 下载失败：%s%s', task.id, error, ('\n' + detail) if detail else '')
+
     def _worker(self, task):
         try:
             self._download(task)
         except Exception as exc:  # 初始化、重解析或收尾也可能在下载循环之外抛错
             hint, raw = friendly_error(exc, task.video.url)
-            self._transition(task, FAILED, error=hint, error_raw=raw, speed=0, eta=None, retry='')
-            self.log('error', f'[任务{task.id}] 下载异常：{traceback.format_exc()}')
+            self._fail_task(task, error=hint, error_raw=raw, speed=0, eta=None, retry='', trace=traceback.format_exc())
         finally:
             with self._lock:
                 self._running -= task._slot
@@ -2196,7 +2206,7 @@ class DownloadManager:
                     # 网页里找到的地址：webpage_url 是网页本身，拿它重新解析没有用，要回到网页重新找一次
                     # （只是某几片没有的话，先跳过它们试试：下面的 can_skip）
                     if not task._frag.can_skip():
-                        self._transition(task, FAILED, error='下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）',
+                        self._fail_task(task, error='下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）',
                                          error_raw=text, speed=0, eta=None)
                         return
                 elif idle < self.REPARSE_IDLE and reparsed < self.REPARSE_MAX:
@@ -2220,7 +2230,7 @@ class DownloadManager:
                                     f'还是不行就跳过：{text[:160]}')
                 continue
             msg, raw = friendly_error(error, task.video.url)
-            self._transition(task, FAILED, retry='', error=msg, error_raw=raw, speed=0, eta=None)
+            self._fail_task(task, retry='', error=msg, error_raw=raw, speed=0, eta=None)
             return
         # 被暂停或取消
         if self._stopped(task):
@@ -2243,7 +2253,7 @@ class DownloadManager:
         logger = _Logger(self.log, f'[任务{task.id}] ')
         jobs = gallery_files(info, task.option.format == 'gallery+live', task.pick, s.codec_preference)
         if not jobs:
-            self._transition(task, FAILED, error='这个图文里没有找到图片', error_raw='')
+            self._fail_task(task, error='这个图文里没有找到图片', error_raw='')
             return
         site_cookies_fresh(info.get('webpage_url') or task.video.url, self.log)
         lock = threading.Lock()
@@ -2332,8 +2342,7 @@ class DownloadManager:
         if errors:
             msg, raw = friendly_error(errors[0], task.video.url)
             hint = f'{len(errors)} 个文件下载失败：{msg}（点重试会接着下没下好的）' if got['done'] else msg
-            self._transition(task, FAILED, error=hint, error_raw=raw)
-            self.log('warning', f'[任务{task.id}] 图文有 {len(errors)} 个文件下载失败：{raw[:200]}')
+            self._fail_task(task, error=hint, error_raw=raw)
             return
         task.outputs = [outputs[k] for k in sorted(outputs) if outputs[k]]
         task.filepath = task._expected_name

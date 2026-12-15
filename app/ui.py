@@ -6,6 +6,7 @@
 - Card / ProgressLine / Toggle / Segmented / Avatar / PlatformTag / Overlay
 - 窗口外观：Win11 标题栏配色、菜单圆角
 """
+import logging
 import ctypes
 import math
 import sys
@@ -1915,8 +1916,8 @@ def style_window(w, caption_role='bg'):
         _dwm(hwnd, 35, _colorref(caption_role))        # 标题栏背景
         _dwm(hwnd, 36, _colorref('text'))               # 标题文字
         _dwm(hwnd, 34, _colorref('border_strong'))      # 窗口边框
-    except Exception:  # noqa: BLE001 - 旧系统不支持
-        pass
+    except Exception as fallback:  # noqa: BLE001 - 旧系统不支持
+        logging.getLogger(__name__).info('设置窗口样式失败：%s', type(fallback).__name__)
 
 
 def round_popup(w):
@@ -1926,8 +1927,8 @@ def round_popup(w):
         hwnd = int(w.winId())
         _dwm(hwnd, 33, 3)                               # 小圆角
         _dwm(hwnd, 34, _colorref('border_strong'))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as fallback:  # noqa: BLE001
+        logging.getLogger(__name__).info('更新窗口边框失败：%s', type(fallback).__name__)
 
 
 class ChromeFilter(QObject):

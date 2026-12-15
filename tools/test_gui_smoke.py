@@ -1463,6 +1463,31 @@ sys.argv = ['main.py']
 ''')
         self.assertLess(end - float(said.split('quit-time ')[1].splitlines()[0]), 10, said)
 
+    def test_error_reports(self):
+        said, log, files, _ = self._probe('''
+    import threading, faulthandler
+    def problem():
+        raise RuntimeError('thread-report token=TestOnly123')
+    def fail():
+        t = threading.Thread(target=problem)
+        t.start()
+        t.join(2)
+        try:
+            raise ValueError('paint-report token=TestOnly123')
+        except ValueError as e:
+            sys.last_exc, sys.last_value, sys.last_traceback = e, e, e.__traceback__
+            sys.excepthook(*sys.exc_info())
+        print('handled', faulthandler.is_enabled(), all(getattr(sys, k, None) is None
+              for k in ('last_exc', 'last_value', 'last_traceback')), flush=True)
+        win._quit()
+    QTimer.singleShot(350, fail)
+''')
+        self.assertIn('thread-report', log)
+        self.assertIn('paint-report', log)
+        self.assertNotIn('TestOnly123', log)
+        self.assertIn('handled True True', said)
+        self.assertIn('crash.log', files)
+
     def test_start_and_quit(self):
         """真的从 main.py 启动（上面的窗口是 guikit 自己搭的，不走 main.py 和 gui.run()，那几行改坏了看不出来）：
         不用屏幕、不连网、不开网盘引擎，数据放在另一个临时文件夹，窗口出来 1.5 秒后退出"""

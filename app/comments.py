@@ -15,6 +15,7 @@ B站：
 整个文件夹拷到哪里都能打开）、Excel（评论.xlsx，楼中楼可以在 Excel 里折叠）、CSV（评论.csv）。
 不依赖界面（Qt），以后 AI 总结等功能也可以直接用 fetch() 的结果。
 """
+import logging
 import csv
 import hashlib
 import json
@@ -244,8 +245,8 @@ class Fetcher:
             if d.get('b_3'):
                 self.s.cookies.set('buvid3', d['b_3'], domain='.bilibili.com')
                 self.s.cookies.set('buvid4', d.get('b_4', ''), domain='.bilibili.com')
-        except Exception:  # noqa: BLE001 - 拿不到也能试
-            pass
+        except Exception as fallback:  # noqa: BLE001 - 拿不到也能试
+            logging.getLogger(__name__).info('读取评论前获取设备信息失败：%s', type(fallback).__name__)
 
     # ------------------------------------------------------------ 视频信息
     def resolve(self, url):
@@ -620,8 +621,8 @@ class Fetcher:
 
         try:
             core.ensure_js_runtime(url, st)
-        except Exception:  # noqa: BLE001 - 没装好 JS 运行环境也先试试
-            pass
+        except Exception as fallback:  # noqa: BLE001 - 没装好 JS 运行环境也先试试
+            logging.getLogger(__name__).info('准备评论运行环境失败：%s', type(fallback).__name__)
         opts = core.base_options(st, Log())
         opts['getcomments'] = True
         opts['skip_download'] = True

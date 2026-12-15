@@ -1,4 +1,5 @@
 """自定义控件：单行省略文本、封面缩略图（含后台加载）、封面预览窗口。"""
+import logging
 import hashlib
 import os
 import re
@@ -263,7 +264,8 @@ class ThumbLoader(QObject):
             if fresh:
                 self._store_raw(url, data)
             self._signal.done.emit(url, True)
-        except Exception:  # noqa: BLE001 - 封面失败不影响下载
+        except Exception as fallback:  # noqa: BLE001 - 封面失败不影响下载
+            logging.getLogger(__name__).info('获取视频封面失败：%s', type(fallback).__name__)
             self._signal.done.emit(url, False)
 
     def _on_done(self, url, ok):

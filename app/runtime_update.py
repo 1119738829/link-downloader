@@ -6,6 +6,7 @@ YouTube 就会少清晰度或者直接失败。Deno 约 40 MB（解压后 110 MB
 解压到 %APPDATA%\\VideoDownloader\\runtime\\deno.exe；之后每周检查一次新版本。
 启动后第一次使用前还会核对 deno.exe 的哈希（数据目录用户可写，文件被换掉就删除重下，不运行来路不明的程序）。
 """
+import logging
 import hashlib
 import json
 import os
@@ -35,8 +36,8 @@ def _log(level, msg):
     if log:
         try:
             log(level, msg)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as fallback:  # noqa: BLE001
+            logging.getLogger(__name__).info('记录运行环境更新消息失败：%s', type(fallback).__name__)
 
 
 def _asset_name():

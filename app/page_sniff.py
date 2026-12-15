@@ -11,6 +11,7 @@
 找到的每个地址都带着这个网页的 Referer / User-Agent（很多视频站有防盗链）。只认视频、音频、播放列表；
 播放列表声明了 DRM 加密的标为「受版权保护」，不做任何绕过。
 """
+import logging
 import html
 import json
 import re
@@ -214,8 +215,8 @@ def _read(r, limit):
     finally:
         try:
             r.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as fallback:  # noqa: BLE001
+            logging.getLogger(__name__).info('关闭探测响应失败：%s', type(fallback).__name__)
     return bytes(data[:limit])
 
 
@@ -286,8 +287,8 @@ def _probe(session, res, timeout=12):
                         si = parse_m3u8(_text(sub, 2_000_000), str(sub.url))
                         res.duration, res.live = si['duration'], si['live']
                         res.protected = res.protected or si['protected']
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as fallback:  # noqa: BLE001
+                        logging.getLogger(__name__).info('读取视频信息失败：%s', type(fallback).__name__)
             else:
                 res.duration, res.live = info['duration'], info['live']
                 # fMP4 分片：读一下初始化段（几 KB），认出编码和分辨率
@@ -303,14 +304,14 @@ def _probe(session, res, timeout=12):
                                 res.heights = [height]
                         else:
                             init.close()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as fallback:  # noqa: BLE001
+                        logging.getLogger(__name__).info('关闭初始化片段失败：%s', type(fallback).__name__)
         else:
             info = parse_mpd(body)
             res.duration, res.heights, res.live, res.protected = (info['duration'], info['heights'], info['live'],
                                                                   info['protected'])
-    except Exception:  # noqa: BLE001 - 读不到只是少了清晰度信息
-        pass
+    except Exception as fallback:  # noqa: BLE001 - 读不到只是少了清晰度信息
+        logging.getLogger(__name__).info('读取视频清晰度失败：%s', type(fallback).__name__)
     return True
 
 
@@ -343,7 +344,8 @@ def sniff_static(url, cookies=None, log=None, timeout=20):
                     found += find_in_html(_text(fr, 3_000_000), str(fr.url))
                 else:
                     fr.close()
-            except Exception:  # noqa: BLE001
+            except Exception as fallback:  # noqa: BLE001
+                logging.getLogger(__name__).info('探测资源失败：%s', type(fallback).__name__)
                 continue
     out = _resources(session, found, page, title)
     if log:
@@ -444,7 +446,8 @@ def sniff_dynamic(url, on_change=None, stopped=lambda: False, max_wait=30, quiet
             for r in list(sn.resources):
                 try:
                     cookies[r.key] = sn.cookies_for(r.url)
-                except Exception:  # noqa: BLE001
+                except Exception as fallback:  # noqa: BLE001
+                    logging.getLogger(__name__).info('获取资源登录信息失败：%s', type(fallback).__name__)
                     cookies[r.key] = []
         finally:
             sn.stop()

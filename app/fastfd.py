@@ -14,6 +14,7 @@ HLS / DASH 分片格式照旧走 yt-dlp（它们本来就是几个片段同时�
 yt-dlp 自己的下载器只看 .part 的大小，会把这种文件当成下完了 —— 所以有 .vdstate 时一定用 FastHttpFD 接着下。
 单连接留下的 .part 要先核对内容，确认是同一个资源才接着下。
 """
+import logging
 import importlib
 import inspect
 import json
@@ -231,8 +232,8 @@ def install():
             a = bound.arguments
             if eligible(a['info_dict'], a.get('params'), a.get('protocol'), a.get('to_stdout')):
                 return fd_class()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as fallback:  # noqa: BLE001
+            logging.getLogger(__name__).info('创建原下载器失败：%s', type(fallback).__name__)
         return fd
 
     get_suitable_downloader._vd_patched = True

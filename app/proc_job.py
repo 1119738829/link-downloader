@@ -13,6 +13,7 @@ Windows 上父进程退出不会带走子进程：退出软件时如果正在合
 顺便：干重活的后台子进程（ffmpeg / ffprobe：合并音视频、转音频格式、嵌封面、生成弹幕版；网盘引擎：下载、校验大文件）
 用「低于正常」优先级启动（1-11，有用户反馈下载时电脑卡顿）。电脑空闲时速度不受影响，用户在用别的程序时让着它们。
 """
+import logging
 import ctypes
 import os
 import subprocess
@@ -114,8 +115,8 @@ def install():
             return
         try:
             k32.AssignProcessToJobObject(_job, int(self._handle))
-        except Exception:  # noqa: BLE001 - 放不进去就算了，不影响子进程运行
-            pass
+        except Exception as fallback:  # noqa: BLE001 - 放不进去就算了，不影响子进程运行
+            logging.getLogger(__name__).info('子进程未能加入进程组：%s', type(fallback).__name__)
 
     subprocess.Popen.__init__ = init
     return True

@@ -3306,7 +3306,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             return []
         try:
             return self.history.lookup(video.info)
-        except Exception:  # noqa: BLE001
+        except Exception as fallback:  # noqa: BLE001
+            logging.getLogger(__name__).info('读取下载历史失败：%s', type(fallback).__name__)
             return []
 
     def _update_badge(self, row):
@@ -3373,7 +3374,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
             try:
                 import winsound
                 winsound.MessageBeep(winsound.MB_ICONASTERISK)
-            except Exception:  # noqa: BLE001
+            except Exception as fallback:  # noqa: BLE001
+                logging.getLogger(__name__).info('系统提示音不可用：%s', type(fallback).__name__)
                 QApplication.beep()
         if self.settings.open_dir_when_done:
             self._open_dir()
@@ -4424,8 +4426,8 @@ def setup_app(argv):
     try:     # 跟随系统深浅色
         QGuiApplication.styleHints().colorSchemeChanged.connect(
             lambda _: theme.mode() == 'system' and theme.apply(app))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as fallback:  # noqa: BLE001
+        logging.getLogger(__name__).info('跟随系统主题失败：%s', type(fallback).__name__)
     if app_icon_path():
         app.setWindowIcon(QIcon(app_icon_path()))
     return app
@@ -4444,16 +4446,28 @@ def run(instance=None):
         try:
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
-        except Exception:  # noqa: BLE001
-            pass
-    app = setup_app(sys.argv)
-
+        except Exception as fallback:  # noqa: BLE001
+            logging.getLogger(__name__).info('设置任务栏标识失败：%s', type(fallback).__name__)
     def excepthook(etype, value, tb):
-        msg = ''.join(traceback.format_exception(etype, value, tb))
-        log.error('未处理的异常:\n%s', msg)
-        sys.__stderr__ and sys.__stderr__.write(msg)
-    sys.excepthook = excepthook
+        try:
+            msg = logsafe.redact(''.join(traceback.format_exception(etype, value, tb)))
+            log.error('未处理的异常:\n%s', msg)
+            if sys.__stderr__:
+                sys.__stderr__.write(msg)
+        finally:
+            # Qt 画图时报错，堆栈引用可能让 QPainter 一直留到窗口销毁。
+            if tb is not None:
+                traceback.clear_frames(tb)
+            sys.last_exc = sys.last_value = sys.last_traceback = None
 
+    def thread_error(args):
+        if args.exc_type is not SystemExit:
+            log.error('后台线程 %s 出错', args.thread.name if args.thread else '?',
+                      exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    sys.excepthook = excepthook
+    threading.excepthook = thread_error
+    app = setup_app(sys.argv)
     app.setQuitOnLastWindowClosed(False)    # 关窗口只是缩小到托盘，由「退出」来真正退出
     proc_job.install()                      # 之后启动的 ffmpeg、网盘引擎等子进程跟着软件一起退出
     proc_job.free_children()                # 打开的播放器等不用我们的 DLL

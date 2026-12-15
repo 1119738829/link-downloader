@@ -6,7 +6,9 @@
 - 请求头里的 Cookie、Authorization 整行打码；
 - 用户文件夹（C:\\Users\\名字）换成 %USERPROFILE%，不暴露 Windows 用户名。
 """
+import faulthandler
 import logging
+import os
 import re
 
 # 网址参数、Cookie 里常见的敏感名字（不分大小写，允许下划线、点、短横线分隔的前缀：design= 不会被当成 sign=）
@@ -49,3 +51,19 @@ class Formatter(logging.Formatter):
 
     def format(self, record):
         return redact(super().format(record))
+
+
+_crash_file = None  # faulthandler 只记文件描述符，文件要一直保持打开
+
+
+def enable_crash_log(data):
+    global _crash_file
+    if _crash_file is not None:
+        return
+    try:
+        folder = os.path.join(data, 'logs')
+        os.makedirs(folder, exist_ok=True)
+        _crash_file = open(os.path.join(folder, 'crash.log'), 'ab', buffering=0)
+        faulthandler.enable(file=_crash_file, all_threads=True)
+    except (OSError, RuntimeError) as exc:
+        logging.getLogger(__name__).info('无法启用崩溃日志：%s', type(exc).__name__)
