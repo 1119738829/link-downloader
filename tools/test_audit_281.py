@@ -333,7 +333,83 @@ class OwnershipTest(Case):
         with mock.patch.object(up._cv, 'wait', side_effect=Idle), contextlib.suppress(Idle):
             up._worker()
 
-    @known_bug('9F-05', r"^Lists differ: \[\('B', 'a\.bin'\), \('B', 'b\.bin'\)\] != \[\('B', 'b\.bin'\)\]")
+    def test_switch_during_upload(self):
+        self.own_queue()
+        path = str(self.put('mine.bin', b'mine'))
+        def change(p):
+            drive.auth.email = 'B'
+            return 'old-id'
+        drive = self.drive(change)
+        recycled = []
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        up = gdrive.Uploader(drive, workers=0)
+        up.add(path, ['demo'], group='demo', keep_local=False)
+        self.drain(up)
+        self.assertIsNone(up.uploaded_info(path))
+        self.assertFalse(up.group_jobs('demo'))
+        self.assertFalse(recycled)
+        self.assertEqual(Path(path).read_bytes(), b'mine')
+        drive.upload = lambda *a, **k: 'B-id'
+        up.add(path, ['demo'], group='demo')
+        self.drain(up)
+        self.assertEqual(up.uploaded_info(path)['id'], 'B-id')
+        drive.auth.logged_in = False
+        self.assertFalse(up.pending())
+        self.assertFalse(up.uploaded_info(path))
+        drive.auth.email, drive.auth.logged_in = 'a', True
+        self.assertFalse(up.uploaded_info(path))
+        self.assertEqual(up.pending(), 1)
+        drive.upload = lambda *a, **k: 'A-id'
+        self.drain(up)
+        self.assertEqual(up.uploaded_info(path)['id'], 'A-id')
+        self.assertEqual(recycled, [path])
+
+    def test_unbound_and_folder(self):
+        self.own_queue()
+        sent = []
+        drive = self.drive(lambda p: sent.append(p) or 'id')
+        path = str(self.put('unbound.bin'))
+        up = gdrive.Uploader(drive, workers=0)
+        j = up.add(path, ['demo'])
+        j.pop('account', None)
+        gdrive._save_json(gdrive.QUEUE_PATH, [j])
+        self.drain(gdrive.Uploader(drive, workers=0))
+        self.assertFalse(sent)
+        self.assertEqual(Path(path).read_bytes(), b'demo')
+        self.swap(gdrive, FOLDERS_PATH=str(self.d / 'folders.json'))
+        with mock.patch.object(gdrive, 'Auth', lambda s: drive.auth):
+            real = gdrive.Drive()
+        real.find = lambda *a, **k: drive.auth.email + '-folder'
+        real._exists = lambda fid: True
+        self.assertEqual(real.ensure_folder(['same']), 'A-folder')
+        drive.auth.email = 'B'
+        self.assertNotIn('A-folder', real.folder_link(['same']))
+        self.assertEqual(real.ensure_folder(['same']), 'B-folder')
+
+    @needs('PySide6')
+    def test_batch_account(self):
+        from app import cloud_ui
+        self.swap(cloud_ui, _FLAGS_PATH=str(self.d / 'flags.json'))
+        self.swap(gdrive, DIR=str(self.d))
+        sent = []
+        class Win(cloud_ui.CloudMixin):
+            def _cloud_activate(win):
+                win.cloud, win.cloud_drive = True, self.drive(None)
+
+            def cloud_upload_batch(self, b):
+                sent.append(b.id)
+
+        w = Win()
+        w._cloud_init()
+        b = SimpleNamespace(id='42')
+        w.cloud_flag_batch(b.id)
+        w.cloud_drive.auth.email = 'B'
+        w.cloud_batch_finished(b)
+        self.assertFalse(sent)
+        w.cloud_drive.auth.email = 'A'
+        w.cloud_batch_finished(b)
+        self.assertEqual(sent, ['42'])
+
     def test_C2_account(self):
         """账号 A 排队的文件，换成账号 B 以后不能传进 B 的云盘；换回 A，接着传 A 的"""
         sent = []

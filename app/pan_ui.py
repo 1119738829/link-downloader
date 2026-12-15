@@ -1165,7 +1165,7 @@ class PanBatchView(Card):
             if st['size'] and not st['unknown_size']:
                 bits.append(fmt_bytes(st['size']))
             cloud_text, _ = self.win.cloud_status(f'batch:{b.id}')
-            if not cloud_text and getattr(self.win, '_cloud_flags', None) and b.id in self.win._cloud_flags:
+            if not cloud_text and getattr(self.win, '_cloud_flags', None) and self.win._cloud_flags.get(str(b.id)) == self.win.cloud_account():
                 cloud_text = '下完后上传云盘'
             bits.append(cloud_text)
             self.tag.set_full_text(' · '.join(x for x in bits if x), b.save_dir)

@@ -256,6 +256,7 @@ class SidecarTest(unittest.TestCase):
 
 class _FakeDrive:
     def __init__(self, remote):
+        self.auth = types.SimpleNamespace(email="a@example.invalid", logged_in=True)
         self.remote = remote          # [{'id', 'size', 'md5Checksum'}]
         self.uploads = 0
 
@@ -291,7 +292,7 @@ class UploaderDedupTest(unittest.TestCase):
         orig = gdrive.to_recycle_bin
         gdrive.to_recycle_bin = lambda p: recycled.append(p) or True
         try:
-            j = {'path': path, 'folder': ['a'], 'size': 4, 'session': '', 'keep_local': False, 'state': 'running',
+            j = {'path': path, 'account': gdrive.account_key(drive.auth), 'folder': ['a'], 'size': 4, 'session': '', 'keep_local': False, 'state': 'running',
                  'done': 0}
             up._run(j)
         finally:

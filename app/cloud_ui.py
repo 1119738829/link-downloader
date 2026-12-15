@@ -36,10 +36,12 @@ class CloudMixin:
         self.chip_cloud = None
         self._cloud_sig = _CloudSignals()
         self._cloud_sig.changed.connect(self._cloud_on_change)
-        self._cloud_flags = set()
+        self._cloud_flags = {}
         try:
             with open(_FLAGS_PATH, encoding='utf-8') as f:
-                self._cloud_flags = set(json.load(f))
+                flags = json.load(f)
+                if isinstance(flags, dict):        # 旧的批次号列表不知道是哪个账号
+                    self._cloud_flags = flags
         except (OSError, ValueError):
             pass
         self._cloud_announced = set()
@@ -177,17 +179,20 @@ class CloudMixin:
         self._cloud_refresh_batch(b.id)
 
     def cloud_flag_batch(self, batch_id, on=True):
-        (self._cloud_flags.add if on else self._cloud_flags.discard)(batch_id)
+        if on:
+            self._cloud_flags[str(batch_id)] = self.cloud_account()
+        else:
+            self._cloud_flags.pop(str(batch_id), None)
         try:
             os.makedirs(gdrive.DIR, exist_ok=True)
             with open(_FLAGS_PATH, 'w', encoding='utf-8') as f:
-                json.dump(sorted(self._cloud_flags), f)
+                json.dump(self._cloud_flags, f)
         except OSError:
             pass
 
     def cloud_batch_finished(self, b):
         """网盘批次全部下完：开始下载时开着「云盘」开关的，现在上传"""
-        if self.cloud is not None and b.id in self._cloud_flags:
+        if self.cloud_ready and self._cloud_flags.get(str(b.id)) == self.cloud_account():
             self.cloud_flag_batch(b.id, False)
             self.cloud_upload_batch(b)
 
@@ -235,6 +240,8 @@ class CloudMixin:
 
     # ------------------------------------------------------------ 进度刷新
     def _cloud_on_change(self, job):
+        if job.get('account') and job['account'] != self.cloud_account():
+            return
         group = job.get('group', '')
         kind, _, gid = group.partition(':')
         if kind == 'task':
@@ -292,7 +299,10 @@ class CloudMixin:
             try:
                 self.cloud_drive.auth.login()
                 user = self.cloud_drive.account().get('user') or {}
-                email = user.get('emailAddress') or user.get('displayName') or ''
+                email = user.get('emailAddress')
+                if not email:
+                    self.cloud_drive.auth.logout()
+                    raise gdrive.AuthError('没有取得谷歌账号邮箱，请重新连接')
                 self.cloud_drive.auth.set_email(email)
                 self._cloud_sig.login_done.emit(email, '')
             except Exception as e:  # noqa: BLE001
@@ -301,6 +311,7 @@ class CloudMixin:
 
     def cloud_logout(self):
         self.cloud_drive.auth.logout()
+        self.cloud.wake()
         self._cloud_sync_chip()
 
     def cloud_open_root(self):
