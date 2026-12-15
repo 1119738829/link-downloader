@@ -1540,6 +1540,8 @@ class PanMixin:
     def _pan_on_ready(self, data):
         if self.notice._on_click == self._pan_retry_engine:
             self.notice.hide()
+        if data.get('loginWarning'):
+            self.notice.show_notice(data['loginWarning'])
         self._pan_apply_proxy()
         for b in sorted(self.pan_batches.values(), key=lambda x: x.ts):
             if b.state == 'done' and not getattr(self, '_pan_started', False):

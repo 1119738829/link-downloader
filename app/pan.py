@@ -7,6 +7,7 @@
 数据目录：%APPDATA%\\VideoDownloader\\pan（任务列表、加密保存的网盘账号、网盘下载设置）。
 第一次启动时，如果用过 PanDL，会把它保存的网盘账号复制过来，不用重新扫码。
 """
+import glob
 import itertools
 import json
 import logging
@@ -95,7 +96,8 @@ def migrate_pandl_accounts():
     """用过 PanDL 网盘下载器时，把它保存的网盘账号复制过来（同一个 Windows 用户才能解密，换电脑无效）。"""
     src = os.path.join(OLD_PANDL_DIR, 'accounts.dat')
     dst = os.path.join(DATA_DIR, 'accounts.dat')
-    if os.path.isfile(src) and not os.path.exists(dst):
+    # 读不出的登录刚刚改了名，不能因此把另一个软件的账号重新拷回来。
+    if os.path.isfile(src) and not os.path.exists(dst) and not glob.glob(glob.escape(dst) + '.broken*'):
         try:
             os.makedirs(DATA_DIR, exist_ok=True)
             shutil.copy2(src, dst)

@@ -1172,6 +1172,29 @@ class PanClientTest(Case):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication(['audit', '-platform', 'offscreen'])
 
+    def test_preserved_login_is_not_a_new_install(self):
+        from app import pan
+        old = self.d / 'previous'
+        old.mkdir()
+        other = old / 'accounts.dat'
+        other.write_bytes(b'other login')
+        backup = self.d / 'accounts.dat.broken'
+        backup.write_bytes(b'preserved')
+        self.swap(pan, OLD_PANDL_DIR=str(old), DATA_DIR=str(self.d))
+        pan.migrate_pandl_accounts()
+        self.assertFalse((self.d / 'accounts.dat').exists())
+        self.assertEqual((other.read_bytes(), backup.read_bytes()), (b'other login', b'preserved'))
+        backup.unlink()
+        pan.migrate_pandl_accounts()
+        self.assertEqual((self.d / 'accounts.dat').read_bytes(), b'other login')
+
+    def test_login_warning(self):
+        from app import gui
+        win = SimpleNamespace(notice=mock.Mock(), _pan_retry_engine=mock.Mock(), _pan_apply_proxy=mock.Mock(),
+                              pan_batches={}, settings_panel=None)
+        gui.MainWindow._pan_on_ready(win, {'loginWarning': '已备份'})
+        win.notice.show_notice.assert_called_once_with('已备份')
+
     def test_bad_line_then_exit(self):
         from app import pan
         client = pan.Engine()

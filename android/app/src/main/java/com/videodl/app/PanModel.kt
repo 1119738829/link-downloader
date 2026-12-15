@@ -201,7 +201,10 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         }
         PanEngine.onListProgress = { onListProgress(it) }
         PanEngine.onTgScanProgress = { vm.tg.onScanProgress(it) }
-        PanEngine.onReady = { onReady() }
+        PanEngine.onReady = { warning ->
+            onReady()
+            if (warning.isNotEmpty()) vm.toast(warning)
+        }
         PanEngine.start(app)
     }
 

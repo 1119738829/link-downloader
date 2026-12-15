@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -78,7 +79,7 @@ object PanEngine {
     var onListProgress: ((JSONObject) -> Unit)? = null
     /** Telegram 频道「全部扫描」的进度：{sessionId, kind, loaded, total} */
     var onTgScanProgress: ((JSONObject) -> Unit)? = null
-    var onReady: (() -> Unit)? = null
+    var onReady: ((String) -> Unit)? = null
 
     val activeCount get() = tasks.values.count { it.active }
     /** 断网、服务器忙失败了的，引擎等几秒到一分钟自己再试（一共 3 次） */
@@ -106,10 +107,13 @@ object PanEngine {
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libpanengine.so")
         if (!exe.exists()) { fail("找不到网盘解析组件"); return }
         val data = File(ctx.filesDir, "pan").apply { mkdirs() }
-        val key = runCatching { PanKey.get(ctx) }.onFailure { Log.w(TAG, "账号密钥", it) }.getOrNull()
+        val key = runCatching { PanKey.get(ctx) }.getOrElse {
+            fail("无法读取网盘登录密钥，已停止启动网盘组件，请稍后重试")
+            return
+        }
         val ver = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: ""
         val pb = ProcessBuilder(exe.path, "-data", data.path, "-download", downloadRoot().path, "-app-version", ver)
-        if (key != null) pb.environment()["PAN_ENGINE_KEY"] = key
+        pb.environment()["PAN_ENGINE_KEY"] = key
         val p = try {
             pb.start()
         } catch (e: Exception) {
@@ -230,7 +234,7 @@ object PanEngine {
                         onTasks?.invoke()
                     }
                 }
-                onReady?.invoke()
+                onReady?.invoke((data as? JSONObject)?.optString("loginWarning").orEmpty())
             }
             "tasks" -> {
                 val o = data as? JSONObject ?: return
@@ -291,29 +295,51 @@ object PanEngine {
 object PanKey {
     private const val ALIAS = "pan_engine_key"
 
-    fun get(ctx: Context): String {
-        val prefs = ctx.getSharedPreferences("pan", Context.MODE_PRIVATE)
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val wrap = (ks.getKey(ALIAS, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,
-            "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256).build())
-        }.generateKey()
-        prefs.getString("key", null)?.let { stored ->
-            runCatching {
-                val blob = Base64.decode(stored, Base64.NO_WRAP)
-                val c = Cipher.getInstance("AES/GCM/NoPadding")
-                c.init(Cipher.DECRYPT_MODE, wrap, GCMParameterSpec(128, blob, 0, 12))
-                return c.doFinal(blob, 12, blob.size - 12).joinToString("") { "%02x".format(it) }
-            }
+    private var saveFailed = false
+
+    /** 暂时取不到、系统服务异常、数据不完整都不能盖掉旧密钥。只有认证标签不匹配才换新。 */
+    internal fun resolve(stored: String?, decrypt: (String) -> ByteArray, create: () -> ByteArray): ByteArray {
+        if (stored == null) return create()
+        return try {
+            decrypt(stored).also { check(it.size == 32) }
+        } catch (_: AEADBadTagException) {
+            create()
         }
-        // 第一次（或密钥丢失）：生成新密钥。旧的加密账号解不开，引擎会当作没登录。
-        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, wrap)
-        val blob = c.iv + c.doFinal(raw)
-        prefs.edit().putString("key", Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
-        return raw.joinToString("") { "%02x".format(it) }
+    }
+
+    @Synchronized
+    fun get(ctx: Context): String {
+        // commit 失败也可能改了内存里的设置，重启前不要把这份当成已存好。
+        check(!saveFailed)
+        val prefs = ctx.getSharedPreferences("pan", Context.MODE_PRIVATE)
+        val saved = prefs.getString("key", null)
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val wrap = (ks.getKey(ALIAS, null) as? SecretKey) ?: run {
+            check(saved == null && !ks.containsAlias(ALIAS))
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256).build())
+            }.generateKey()
+        }
+        val key = resolve(saved, { stored ->
+            val blob = Base64.decode(stored, Base64.NO_WRAP)
+            check(blob.size == 12 + 32 + 16)
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, wrap, GCMParameterSpec(128, blob, 0, 12))
+            c.doFinal(blob, 12, blob.size - 12)
+        }, {
+            val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.ENCRYPT_MODE, wrap)
+            val blob = c.iv + c.doFinal(raw)
+            val edit = prefs.edit().putString("key", Base64.encodeToString(blob, Base64.NO_WRAP))
+            if (saved != null) edit.putString("broken-" + java.util.UUID.randomUUID(), saved)
+            saveFailed = true
+            check(edit.commit())
+            saveFailed = false
+            raw
+        })
+        return key.joinToString("") { "%02x".format(it) }
     }
 }

@@ -79,13 +79,14 @@ type Options struct {
 
 // Core 是软件核心。所有方法都可以并发调用。
 type Core struct {
-	interactive bool
-	captchas    *captchaBroker
-	Queue       *queue.Manager
-	accounts    *account.Store
-	loginers    map[string]account.Loginer
-	providers   map[string]share.Provider
-	stagers     map[string]stager
+	LoginWarning string
+	interactive  bool
+	captchas     *captchaBroker
+	Queue        *queue.Manager
+	accounts     *account.Store
+	loginers     map[string]account.Loginer
+	providers    map[string]share.Provider
+	stagers      map[string]stager
 	// Telegram 是 Telegram 频道 / 群组的解析和登录（下载走同一个队列）。
 	Telegram *telegram.Manager
 	torrents *torrent.Manager // 磁力链接 / BT 种子
@@ -164,6 +165,9 @@ func New(opts Options) (*Core, error) {
 		asking:      map[string]*sync.Mutex{},
 		asked:       map[string]time.Time{},
 	}
+	if err != nil {
+		c.LoginWarning = err.Error()
+	}
 	c.base, c.cancel = context.WithCancel(context.Background())
 	c.seen = loadSeenLinks(filepath.Join(opts.DataDir, "clipboard-seen.json"))
 	c.torrents = torrent.New(opts.DataDir, q.Client())
@@ -191,6 +195,13 @@ func New(opts Options) (*Core, error) {
 		return nil, err
 	}
 	c.Telegram = tgm
+	if tgm.LoginWarning != "" {
+		if c.LoginWarning != "" {
+			c.LoginWarning = "网盘和 Telegram 登录信息" + account.ErrPreserved.Error()
+		} else {
+			c.LoginWarning = tgm.LoginWarning
+		}
+	}
 	q.Register(telegram.ProviderID, telegram.NewResolver(tgm))
 	return c, nil
 }

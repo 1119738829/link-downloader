@@ -88,7 +88,7 @@ func main() {
 	c.Start()
 	s := &server{core: c, out: out, inflight: map[int64]context.CancelFunc{}}
 	s.base, s.stop = context.WithCancel(context.Background())
-	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings()}})
+	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings(), "loginWarning": c.LoginWarning}})
 
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	for {
