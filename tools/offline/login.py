@@ -347,6 +347,48 @@ class LoginCheckTest(unittest.TestCase):
                 self.assertEqual(self.lc.key_of('https://' + host + '/v'), key)
                 self.assertEqual(bridge._site_of('.' + host.upper()), key)
 
+    def test_reimport_split_site_preserves_legacy_neighbors(self):
+        from app import core, secure_store
+        from app.core import cookies as sources
+        from pathlib import Path
+        sys.path.insert(0, BRIDGE)
+        self.addCleanup(sys.path.pop, 0)
+        import android_bridge as bridge
+
+        def row(site, value):
+            return f'.{site}.co.uk\tTRUE\t/\tFALSE\t0\tmarker\t{value}\n'
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(core, 'COOKIE_DIR', tmp),
+            mock.patch.object(bridge, '_core', core),
+            mock.patch.object(secure_store, '_backend', (bytes, bytes)),
+            mock.patch.object(secure_store, '_cookie_cache', {}),
+            mock.patch.object(sources.bilibili, 'load_cookies', return_value=[]),
+        ):
+            folder = Path(tmp)
+            legacy = str(folder / 'co.uk.bin')
+            own = folder / 'mine.mp4'
+            neighbor = folder / 'other.task'
+            for p in [own, neighbor]:
+                p.write_bytes(p.name.encode())
+            secure_store.save_cookies(legacy, secure_store.parse_cookies(row('a', 'old') + row('b', 'keep')))
+            src = folder / 'demo.input'
+            src.write_text(row('a', 'new'), encoding='utf-8')
+            def loaded():
+                return [(c.domain, c.value) for c in sources.folder_cookies() if c.name == 'marker']
+            before = Path(legacy).read_bytes()
+            with mock.patch.object(secure_store, 'save_cookies', side_effect=OSError('test')):
+                with self.assertRaises(OSError):
+                    bridge.cookies_import(str(src))
+            self.assertEqual(Path(legacy).read_bytes(), before)
+            self.assertIn('imported', bridge.cookies_import(str(src)))
+            self.assertCountEqual(loaded(), [('.a.co.uk', 'new'), ('.b.co.uk', 'keep')])
+            bridge.cookies_clear('a.co.uk')
+            self.assertEqual(loaded(), [('.b.co.uk', 'keep')])
+            for p in [own, neighbor]:
+                self.assertEqual(p.read_bytes(), p.name.encode())
+            self.assertEqual(src.read_text(encoding='utf-8'), row('a', 'new'))
+
     def test_sibling_sites_keep_their_files(self):
         sys.path.insert(0, BRIDGE)
         import android_bridge as b

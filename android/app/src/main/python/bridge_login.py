@@ -135,6 +135,23 @@ def login_test(site):
     return json.dumps({'state': r.state, 'text': r.text, 'offline': r.offline}, ensure_ascii=False)
 
 
+def _save_site(site, cookies):
+    """旧版按最后两段域名存放。先确认新文件写好，再只移除旧文件里同一站的记录。"""
+    from app import secure_store
+    secure_store.save_cookies(_cookie_path(site), cookies)
+    old_names = {alias for alias, target in _sites.ALIASES.items() if target == site}
+    if site.count('.') > 1:
+        old_names.add('.'.join(site.split('.')[-2:]))
+    for name in old_names - {site}:
+        if not re.fullmatch(r'[\w.-]+', name):
+            continue
+        path = _cookie_path(name)
+        old = secure_store.load_cookies(path)
+        keep = [c for c in old if _site_of(c.domain) != site]
+        if len(keep) != len(old):
+            secure_store.save_cookies(path, keep)
+
+
 def cookies_import(src_path):
     """导入用户选的 cookies 文件（任意网站）。返回 cookies_status()（含 imported：这次导入的网站）或 {error}"""
     import collections
@@ -166,7 +183,7 @@ def cookies_import(src_path):
         return json.dumps({'error': f'没有导入：文件里没有 {name} 的登录信息，多半是没登录就导出了。先在电脑浏览器里登录 {name}，再导出一次'},
                           ensure_ascii=False)
     for site, items in by_site.items():
-        secure_store.save_cookies(_cookie_path(site), items)       # 加密保存，手机上不留明文
+        _save_site(site, items)
     if 'youtube.com' in by_site:                                   # 旧版本只存 YouTube 的文件名
         secure_store.remove(_cookie_path('youtube'))
         secure_store.forget(_cookie_path('youtube'))
@@ -179,7 +196,6 @@ def site_cookies_save(site, cookies_json):
     """App 里网页登录后保存这个网站的 Cookie。site：主域名（如 tiktok.com）；
     cookies_json：{域名: {名字: 值}}（WebView 的 CookieManager 只给名字和值）。返回 cookies_status() 或 {error}。"""
     import http.cookiejar
-    from app import secure_store
     try:
         by_domain = json.loads(cookies_json)
     except ValueError:
@@ -194,7 +210,7 @@ def site_cookies_save(site, cookies_json):
     if not cookies:
         return json.dumps({'error': '没有拿到登录信息，请确认已经登录成功'}, ensure_ascii=False)
     site = re.sub(r'[^\w.-]+', '_', site)[:80] or 'site'
-    secure_store.save_cookies(_cookie_path(site), cookies)        # 加密保存，和导入的 cookies.txt 同一个位置
+    _save_site(site, cookies)
     return cookies_status()
 
 
