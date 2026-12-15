@@ -1224,6 +1224,56 @@ class PanClientTest(Case):
         self.assertEqual(sent[-1]['method'], 'cancel')
         self.assertFalse(client._callbacks)
 
+    def test_task_list_timeout(self):
+        from app import pan
+        client = pan.Engine()
+        sent = []
+        client._send = lambda msg: sent.append(msg['method']) or True
+        client._dispatch({'event': 'ready', 'data': {}})
+        if hasattr(client, '_expire'):
+            client._expire(1)
+        self.assertEqual(sent.count('listTasks'), 2)
+        client._dispatch({'id': 1, 'result': []})  # 迟到的空表不能把活跃的批次当成已删除
+        done = {'id': 'new', 'status': 'completed'}
+        client._dispatch({'event': 'tasks', 'data': {'updated': [done]}})
+        self.assertFalse(client.tasks_loaded)
+        client._dispatch({'id': 2, 'result': [{'id': 'old', 'status': 'paused'}, done]})
+        self.assertTrue(client.tasks_loaded)
+        self.assertEqual(set(client.tasks), {'old', 'new'})
+        self.assertFalse(client._timers)
+
+    def test_task_list_retry_notice(self):
+        from app import gui, pan
+        client = pan.Engine()
+        client.start = mock.Mock()
+        win = SimpleNamespace(pan=client, settings=SimpleNamespace(download_dir='test'),
+                              notice=mock.Mock(), _append_log=mock.Mock())
+        for name in ('_pan_failed', '_pan_retry_engine'):
+            setattr(win, name, getattr(gui.MainWindow, name).__get__(win))
+        client.failed.connect(win._pan_failed)
+        sent = []
+        client._send = lambda msg: sent.append(msg['method']) or True
+        client._dispatch({'event': 'ready', 'data': {}})
+        for rid, result in enumerate([None, {}, [{'id': 'a'}, None]], 1):
+            client._dispatch({'id': rid, 'result': result})
+        self.assertTrue(client.alive)
+        self.assertFalse(client.tasks_loaded)
+        self.assertEqual(sent, ['listTasks'] * 3)
+        msg, button, retry = win.notice.show_notice.call_args.args
+        self.assertIn('列表', msg)
+        self.assertEqual(button, '重试')
+        retry()
+        retry()
+        self.assertEqual(sent, ['listTasks'] * 4)
+        client.start.assert_not_called()
+        client._dispatch({'id': 4, 'result': []})
+        self.assertTrue(client.tasks_loaded)
+        client._dispatch({'event': 'ready', 'data': {}})
+        client._stopping = True
+        client._on_exit(1)
+        self.assertEqual(sent, ['listTasks'] * 5)
+        self.assertFalse(client._callbacks)
+
     def test_async_paste(self):
         from app import gui, pan
         client = pan.Engine()

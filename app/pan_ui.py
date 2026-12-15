@@ -1532,7 +1532,7 @@ class PanMixin:
 
     def _pan_failed(self, msg):
         self._append_log('error', f'网盘：{msg}')
-        self.notice.show_notice('网盘解析组件未运行', '重试', self._pan_retry_engine)
+        self.notice.show_notice(msg if self.pan.alive else '网盘解析组件未运行', '重试', self._pan_retry_engine)
 
     def _pan_retry_engine(self):
         self.pan.retry(self.settings.download_dir)
@@ -1679,6 +1679,8 @@ class PanMixin:
         self._refresh_status()
 
     def _pan_on_tasks(self, updated, removed):
+        if self.pan.tasks_loaded and self.notice._on_click == self._pan_retry_engine:
+            self.notice.hide()
         self._pan_check_batches()
         self._pan_refresh_views()
 

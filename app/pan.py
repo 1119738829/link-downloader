@@ -135,6 +135,7 @@ class Engine(QObject):
         self.settings = {}
         self.tasks = {}              # 任务 ID → 任务信息（引擎的 TaskView + 实时进度）
         self.tasks_loaded = False    # 已经拿到完整的任务列表（之前收到的只是零星的变化）
+        self._list_failed = False
         self.total_speed = 0
         self._ids = itertools.count(1)
         self._callbacks = {}
@@ -174,7 +175,13 @@ class Engine(QObject):
         threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True, name='pan-log').start()
 
     def retry(self, download_dir):
-        if self._stopping or (self.proc is not None and self.proc.poll() is None):
+        if self._stopping:
+            return
+        if self.alive:
+            if self._list_failed:
+                self._request_tasks()
+            return
+        if self.proc is not None and self.proc.poll() is None:
             return
         self._restarts = 0
         self.start(download_dir)
@@ -371,7 +378,7 @@ class Engine(QObject):
             self.version = data.get('version', '')
             self.settings = data.get('settings') or {}
             self._ready_since = time.monotonic()
-            self.call('listTasks', callback=self._on_task_list)
+            self._request_tasks()
             self.ready.emit(data)
         elif ev == 'tasks':
             updated = data.get('updated') or []
@@ -411,10 +418,28 @@ class Engine(QObject):
         elif ev == '_exit':
             self._on_exit(data)
 
-    def _on_task_list(self, result, error):
-        if error:
+    def _request_tasks(self, retries=2):
+        self._list_failed = False
+        proc = self.proc
+
+        def received(result, error):
+            if self.alive and not self._stopping and self.proc is proc:
+                self._on_task_list(result, error, retries)
+
+        self.call('listTasks', callback=received)
+
+    def _on_task_list(self, result, error, retries):
+        # 只有收到完整列表才核对批次。超时或坏回复不能当成任务已删光。
+        if error or not isinstance(result, list) or not all(
+                isinstance(t, dict) and isinstance(t.get('id'), str) and t['id']
+                and t.get('status') in (QUEUED, RUNNING, PAUSED, COMPLETED, FAILED) for t in result):
+            if retries:
+                self._request_tasks(retries - 1)
+            else:
+                self._list_failed = True
+                self.failed.emit('网盘任务列表读取失败')
             return
-        self.tasks = {t['id']: t for t in result or []}
+        self.tasks = {t['id']: t for t in result}
         self.tasks_loaded = True
         self.tasks_changed.emit(list(self.tasks.values()), [])
 
