@@ -97,8 +97,15 @@ object PyBridge {
         JSONObject(module.callAttr("danmaku_prepare", key, choice, outDir, start, end, area).toString())
 
     // ---------------------------------------------------------- 下载历史
-    fun historyAdd(key: String, choice: String, uri: String, size: Long, suffix: String = "") {
-        module.callAttr("history_add", key, choice, uri, size, suffix)
+    fun historyAdd(key: String, choice: String, uri: String, size: Long, outputs: List<SavedOutput>, suffix: String = "") {
+        module.callAttr("history_add", key, choice, uri, size, suffix, JSONArray(outputs.map { it.json() }).toString())
+    }
+
+    fun historyOutputs(rowId: Long): List<SavedOutput>? {
+        val raw = module.callAttr("history_outputs", rowId).toString()
+        if (raw == "null") return null
+        val rows = JSONArray(raw)
+        return List(rows.length()) { SavedOutput.from(rows.getJSONObject(it)) }
     }
 
     /** section：-1 = 全部，其它 = 某个分区 */

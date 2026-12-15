@@ -638,12 +638,12 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     if opt.kind == 'gallery':
         chosen = tuple(int(x) for x in str(pick or '').split(',') if x.strip().isdigit()) or None
         try:
-            files = _download_gallery(info, opt, out_dir, callback, chosen)
+            files, numbers = _download_gallery(info, opt, out_dir, callback, chosen)
         except _Cancelled:
             return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
         except Exception as e:  # noqa: BLE001
             return json.dumps({'error': core.friendly_error(e)[0]}, ensure_ascii=False)
-        return json.dumps({'files': files, 'gallery': True, 'subs': [], 'title': info.get('title') or info.get('id'),
+        return json.dumps({'files': files, 'numbers': numbers, 'gallery': True, 'subs': [], 'title': info.get('title') or info.get('id'),
                            'tag': opt.tag, 'index': index, 'choice': _choice(opt), 'fallback': '', 'nodes': [],
                            'ext': os.path.splitext(files[0])[1].lstrip('.') or 'jpg',
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
@@ -920,8 +920,11 @@ def _download_gallery(info, opt, out_dir, callback, pick=None):
     if errors:
         raise errors[0]
     if opt.format == 'gallery+motion':
-        results = _join_motion(jobs, results)
-    return [p for p in results if p]
+        numbers = []
+        results = _join_motion(jobs, results, numbers)
+    else:
+        numbers = [job[0] for job in jobs]
+    return results, numbers
 
 
 def _phone_brand():
@@ -964,7 +967,7 @@ def _as_jpeg(path):
     return path
 
 
-def _join_motion(jobs, files):
+def _join_motion(jobs, files, numbers=None):
     """实况图的照片和视频合成动态照片（motion_photo.py）。实在合不成的还是两个文件，都留着"""
     from app import motion_photo
     photo, out = {}, []
@@ -987,6 +990,8 @@ def _join_motion(jobs, files):
                 out[k] = dest
                 continue
         out.append(path)
+        if numbers is not None:
+            numbers.append(job[0])
     return out
 
 
@@ -1463,7 +1468,7 @@ def _download_subs(info, opt, out_dir, callback, size=0):
 
 # ---------------------------------------------------------------- 下载历史
 
-def history_add(key, index, uri, size, suffix=''):
+def history_add(key, index, uri, size, suffix='', outputs=''):
     info, options, index = results.selection(key, index)
     if not info:
         return
@@ -1471,9 +1476,18 @@ def history_add(key, index, uri, size, suffix=''):
     from app.history import video_key
     count = len(info.get('vd_gallery') or []) if options[index].kind == 'gallery' else 0     # 图文：几张图
     from app import details
+    meta = details.collect(info, options[index])
+    if outputs:
+        meta['outputs'] = json.loads(outputs)
     _history.add_record(video_key(info), v_title, _core.platform_name(info), info.get('uploader') or '',
                         info.get('webpage_url') or '', options[index].tag + suffix, uri, int(size or 0), count=count,
-                        meta=details.collect(info, options[index]))
+                        meta=meta)
+
+
+def history_outputs(row_id):
+    """只在手动上传一条记录时读成品清单。旧版只认识主文件的 URI。"""
+    meta = _history.details([row_id]).get(int(row_id), {})
+    return json.dumps(meta.get('outputs'), ensure_ascii=False)
 
 
 def history_details(row_id, media_json, where):

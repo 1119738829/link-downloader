@@ -29,6 +29,7 @@ from app import bili_lists, config, core, fastdl, gdrive, logsafe, secure_store,
 
 sys.path.insert(0, BRIDGE)
 import android_bridge as bridge  # noqa: E402
+import cloud_bridge as phone_cloud  # noqa: E402
 
 bridge._core = core
 
@@ -392,6 +393,69 @@ class OwnershipTest(Case):
         with mock.patch.object(up._cv, 'wait', side_effect=Idle), contextlib.suppress(Idle):
             up._worker()
         up.flush()
+
+    def phone_queue(self, receive):
+        self.own_queue()
+        drive = self.drive(receive)
+        up = gdrive.Uploader(drive, workers=0)
+        self.swap(phone_cloud, _drive=drive, _uploader=up)
+        self.addCleanup(up.flush)
+        return up
+
+    def test_phone_gallery_outputs(self):
+        sent, recycled = [], []
+        up = self.phone_queue(lambda p: sent.append(Path(p).name) or 'ok')
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        photos = [self.put(f'{i:02}.jpg', bytes([i])) for i in range(1, 11)]
+        live = self.put('09.mp4')
+        sub = self.put('09.zh.srt', b'not mine')
+        other = self.put('notes.txt', b'mine')
+        for group, picks in [('first', [photos[0], photos[8], live]), ('next', [photos[3]])]:
+            rows = [{'path': str(p), 'identity': gdrive._identity(str(p))} for p in picks]
+            # 旧桥只接收第一张的路径。
+            arg = str(picks[0]) if hasattr(phone_cloud, '_sidecars') else json.dumps(rows)
+            phone_cloud.add_video(arg, 'demo', 1, 'test', group, False)
+            self.drain(up)
+        self.assertEqual(sent, ['01.jpg', '09.jpg', '09.mp4', '04.jpg'])
+        self.assertEqual([Path(p).name for p in recycled], sent)
+        self.assertEqual((sub.read_bytes(), other.read_bytes()), (b'not mine', b'mine'))
+        self.assertEqual([p.read_bytes() for p in photos], [bytes([i]) for i in range(1, 11)])
+
+    def test_phone_batch_manifest(self):
+        sent, recycled = [], []
+        up = self.phone_queue(lambda p: sent.append(Path(p).name) or 'id')
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        root = self.d / 'album'
+        root.mkdir()
+        a, b = self.put('album/chosen.txt'), self.put('album/mine.txt', b'do not send')
+        other = self.put('other.txt', b'other task')
+        stamp = gdrive._stamp(a)
+        volume = stamp[0] & 0xffffffff if os.name == 'nt' else stamp[0]
+        item = dict(relative=a.name, id=f'{volume:x}:{stamp[1]:x}', size=stamp[2], modified=stamp[3])
+        row = dict(filePath=str(root), status='completed', outputs=[item, dict(item, relative='../other.txt')])
+        old = dict(filePath=str(root), status='completed')
+        args = [str(root)] if hasattr(phone_cloud, '_sidecars') else [row, old]
+        phone_cloud.add_files(json.dumps(args), 'torrent', 1, str(self.d), 'batch', 'group', False)
+        self.drain(up)
+        self.assertEqual(sent, ['chosen.txt'])
+        self.assertEqual(recycled, [str(a)])
+        self.assertEqual((b.read_bytes(), other.read_bytes()), (b'do not send', b'other task'))
+
+    def test_phone_history_outputs(self):
+        from app.history import History
+        history = History(str(self.d / 'history.db'))
+        self.addCleanup(history.conn.close)
+        self.swap(bridge, _history=history)
+        outputs = [dict(uri=f'content://demo/{i}', number=i, role='image', format='jpg') for i in [1, 9]]
+        key = phone_card(15, 720)['key']
+        params = [key, 0, outputs[0]['uri'], 4, '']
+        if hasattr(bridge, 'history_outputs'):
+            params.append(json.dumps(outputs))
+        bridge.history_add(*params)
+        rid = history.recent()[0]['id']
+        self.assertEqual(history.details([rid])[rid].get('outputs'), outputs)
+        self.assertEqual(json.loads(bridge.history_outputs(rid)), outputs)
+        self.assertIsNone(json.loads(bridge.history_outputs(-1)))
 
     def test_switch_during_upload(self):
         self.own_queue()

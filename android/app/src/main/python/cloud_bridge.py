@@ -80,52 +80,29 @@ def logout():
         _drive.auth.logout()
 
 
-def _sidecars(path):
-    """同名的字幕、封面：手机版字幕在旁边的「字幕」文件夹里"""
-    g = _gd()
-    out = g.sidecars(path)
-    d, base = os.path.split(path)
-    stem = os.path.splitext(base)[0]
-    subs = os.path.join(d, '字幕')
-    try:
-        out += [os.path.join(subs, n) for n in sorted(os.listdir(subs)) if g.is_sidecar(stem, n)]
-    except OSError:
-        pass
-    return out
-
-
-def add_video(path, platform, ts, title, group, keep_local):
-    """上传一个视频（连同字幕等附属文件）。返回加入队列的文件数。"""
-    if not _uploader or not path or not os.path.isfile(path):
+def add_video(paths_json, platform, ts, title, group, keep_local):
+    """自动和手动都用同一份已保存清单，不按名字猜字幕或相册里的其他照片。"""
+    if not _uploader:
         return 0
     folder = _gd().video_folder(platform, ts or time.time())
     n = 0
-    for p in [path] + _sidecars(path):
-        if _uploader.add(p, folder, title, group, bool(keep_local)):
+    for item in json.loads(paths_json):
+        if _uploader.add(item['path'], folder, title, group, bool(keep_local) and not item.get('cache')):
             n += 1
     return n
 
 
 def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local):
-    """上传一批网盘文件（保留分享里的目录结构）。返回加入队列的文件数。"""
+    """引擎给的本次成品清单；旧版只认明确的单文件，不递归上传目录。"""
     if not _uploader:
         return 0
+    from app.task_files import batch_paths
     g = _gd()
     n = 0
-    files = []
-    for p in json.loads(paths_json):
-        if os.path.isdir(p):        # BT 种子下下来是一个文件夹：里面的文件逐个上传（保留子文件夹）
-            for root, _dirs, names in os.walk(p):
-                files += sorted(os.path.join(root, x) for x in names if not x.endswith('.part'))
-        else:
-            files.append(p)
-    for p in files:
-        if not os.path.isfile(p):
-            continue
+    for p, stamp in batch_paths(json.loads(paths_json)):
         rel = os.path.relpath(os.path.dirname(p), save_dir) if save_dir else ''
         folder = g.pan_folder(provider_name, ts or time.time(), '' if rel.startswith('..') else rel)
-        if _uploader.add(p, folder, title, group, bool(keep_local)):
-            n += 1
+        n += len(_uploader.add_many([(p, folder, stamp)], title, group, bool(keep_local)))
     return n
 
 

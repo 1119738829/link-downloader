@@ -1040,7 +1040,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!PyBridge.retain(key)) return
         viewModelScope.launch(Dispatchers.IO) {
             val work = java.io.File(getApplication<Application>().cacheDir, "cover_${item.id}")
-            val ok = DownloadRepo.saveCover(key, Storage.safeName(item.title), work)
+            val ok = DownloadRepo.saveCover(key, Storage.safeName(item.title), work) != null
             work.deleteRecursively()
             withContext(Dispatchers.Main) {
                 toast(if (ok) "✓ 封面已保存到" + Storage.describePictures(getApplication()).let { if (it.startsWith("相册")) it else "「$it」" }

@@ -200,40 +200,52 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
         }
     }
 
+    private fun addOutputs(outputs: List<SavedOutput>, platform: String, ts: Double, title: String, group: String): Int {
+        val paths = JSONArray()
+        for (output in outputs) {
+            val uri = Uri.parse(output.uri)
+            val path = Storage.pathOf(app, uri)
+            val local = path ?: cachePath(uri, title) ?: continue
+            paths.put(JSONObject().put("path", local).put("cache", path == null))
+        }
+        return py.callAttr("add_video", paths.toString(), platform, ts, title, group, keepLocal).toInt()
+    }
+
     /** 视频下载完（开着「同时上传」时） */
     fun uploadTask(task: DownloadTask) {
-        val uri = task.savedUri ?: return
-        enqueue("task:${task.id}", task.title, false) {
-            val (path, keep) = localPath(uri, task.title) ?: return@enqueue 0
-            py.callAttr("add_video", path, task.platform, System.currentTimeMillis() / 1000.0, task.title,
-                "task:${task.id}", keep).toInt()
+        val group = "task:${task.id}"
+        enqueue(group, task.title, false) {
+            addOutputs(task.outputs, task.platform, System.currentTimeMillis() / 1000.0, task.title, group)
         }
     }
 
     /** 已下载的视频（侧边栏、历史记录里长按） */
     fun uploadRecord(h: HistoryRecord) {
-        val uri = Uri.parse(h.uri)
-        if (!vm.uriExists(h.uri)) { vm.toast("找不到本地文件"); return }
-        enqueue("rec:${h.id}", h.title, true) {
-            val (path, keep) = localPath(uri, h.title) ?: return@enqueue 0
-            py.callAttr("add_video", path, h.platform, h.ts, h.title, "rec:${h.id}", keep).toInt()
+        val group = "rec:${h.id}"
+        enqueue(group, h.title, true) {
+            val outputs = PyBridge.historyOutputs(h.id) ?: listOf(SavedOutput(h.uri, "main", ""))
+            addOutputs(outputs, h.platform, h.ts, h.title, group)
         }
     }
 
     /** 上传用的本地路径和「传完留不留」。自选文件夹里的文件读不到路径：复制一份到缓存再传，传完删掉缓存（原文件留着） */
-    private fun localPath(uri: Uri, title: String): Pair<String, Boolean>? {
-        Storage.pathOf(app, uri)?.let { return it to keepLocal }
+    private fun cachePath(uri: Uri, title: String): String? {
         val name = runCatching {
             app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: "$title.mp4"
-        return Storage.cacheCopy(app, uri, name)?.let { it to false }
+        return Storage.cacheCopy(app, uri, name)
     }
 
     fun uploadBatch(b: PanBatch, manual: Boolean = true) {
-        val paths = b.tasks().filter { it.status == "completed" && it.filePath.isNotEmpty() }.map { it.filePath }
+        val tasks = b.tasks().filter { it.status == "completed" && it.filePath.isNotEmpty() }
         enqueue("batch:${b.id}", b.title, manual) {
-            py.callAttr("add_files", JSONArray(paths).toString(), b.name, b.ts / 1000.0, b.saveDir, b.title,
+            val paths = JSONArray(tasks.map { t ->
+                JSONObject().put("status", t.status).put("filePath", t.filePath).apply {
+                    t.outputs?.let { put("outputs", JSONArray(it)) }
+                }
+            })
+            py.callAttr("add_files", paths.toString(), b.name, b.ts / 1000.0, b.saveDir, b.title,
                 "batch:${b.id}", keepLocal).toInt()
         }
     }

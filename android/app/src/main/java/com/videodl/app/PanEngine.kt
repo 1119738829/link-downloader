@@ -36,6 +36,7 @@ data class PanTask(val id: String, val provider: String, val name: String, val s
                    val size: Long, val downloaded: Long, val status: String, val phase: String, val error: String,
                    val speed: Long, val eta: Long, val verified: String, val files: Int = 0,
                    val needLogin: Boolean = false,          // 失败是因为没登录、登录失效
+                   val outputs: String? = null,             // 完成时引擎给的文件清单
                    val retryAt: Long = 0) {                 // 失败了，引擎到这个时间自己再试（0 = 不会再试）
     val active get() = status == "running" || status == "queued"
 
@@ -43,7 +44,7 @@ data class PanTask(val id: String, val provider: String, val name: String, val s
         fun from(o: JSONObject) = PanTask(o.optString("id"), o.optString("provider"), o.optString("name"),
             o.optString("saveDir"), o.optString("filePath"), o.optLong("size", -1), o.optLong("downloaded"),
             o.optString("status"), o.optString("phase"), o.optString("error"), o.optLong("speed"), o.optLong("eta", -1),
-            o.optString("verified"), o.optInt("files"), o.optBoolean("needLogin"), o.optLong("retryAt"))
+            o.optString("verified"), o.optInt("files"), o.optBoolean("needLogin"), o.optJSONArray("outputs")?.toString(), o.optLong("retryAt"))
     }
 }
 

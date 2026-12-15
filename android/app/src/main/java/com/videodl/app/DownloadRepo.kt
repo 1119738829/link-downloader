@@ -55,6 +55,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var error by mutableStateOf("")
     var note by mutableStateOf("")                  // 完成时的补充说明（如弹幕版失败改存原视频）
     var savedUri by mutableStateOf<Uri?>(null)
+    var outputs: List<SavedOutput> = emptyList()
     var mime = "video/mp4"
     var subCount by mutableStateOf(0)
     /** 第一次下到字幕：在这个任务下面说明怎么显示（只出现这一次） */
@@ -341,9 +342,13 @@ object DownloadRepo {
                                 else "「${Storage.describe(app)}」"
                     setStatus(task, "finishing")          // 视频已经存好：剩下的收尾很快，不再响应取消
                     val savedBase = name.substringBeforeLast('.')
+                    val outputs = mutableListOf(SavedOutput(uri.toString(), "main", ext))
                     // 原始弹幕存进「弹幕数据」文件夹（和电脑版一样，留给以后的播放器用）
                     danmakuXml?.let { xml ->
-                        runCatching { Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER) }
+                        runCatching {
+                            val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER)
+                            outputs += SavedOutput(saved.toString(), "danmaku", "xml")
+                        }
                     }
                     // 字幕放进「字幕」文件夹，文件名和视频同名（如 标题 [1080P].zh-CN.srt）：主文件夹里只有视频
                     val subs = r.optJSONArray("subs")
@@ -351,16 +356,20 @@ object DownloadRepo {
                     for (i in 0 until (subs?.length() ?: 0)) {
                         val sub = subs!!.getJSONObject(i)
                         runCatching {
-                            Storage.saveExtra(app, File(sub.getString("path")),
+                            val saved = Storage.saveExtra(app, File(sub.getString("path")),
                                 "$savedBase.${sub.getString("lang")}.${sub.optString("ext", "srt")}", "application/x-subrip",
                                 Storage.SUBS_FOLDER)
+                            outputs += SavedOutput(saved.toString(), "subtitle", sub.optString("ext", "srt"))
                             subCount++
                         }
                     }
-                    val coverOk = task.saveCover && saveCover(task.parseKey, Storage.safeName(r.getString("title")), work)
+                    val cover = if (task.saveCover) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work) else null
+                    if (cover != null) outputs += SavedOutput(cover.toString(), "cover", "jpg")
+                    val coverOk = cover != null
+                    task.outputs = outputs
                     val suffix = (task.section?.let { (a, b) -> "] [片段 ${Clip.label(a)}-${Clip.label(b)}" } ?: "") +      // 和电脑版记的一样
                         if (task.burned) DownloadTask.DANMAKU_SUFFIX else ""
-                    runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, uri.toString(), output.length(), suffix) }
+                    runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, uri.toString(), output.length(), outputs, suffix) }
                     withContext(Dispatchers.Main) {
                         task.savedUri = uri
                         task.savedWhere = where
@@ -417,19 +426,24 @@ object DownloadRepo {
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
         val multi = files.size > 1 || r.optInt("count", files.size) > 1
         val folder = if (multi) title else ""
-        var first: Uri? = null
+        val outputs = mutableListOf<SavedOutput>()
+        val numbers = r.getJSONArray("numbers")
         var total = 0L
-        for (f in files) {
+        for ((i, f) in files.withIndex()) {
             if (stop()) throw CancellationException("已取消")
             val mime = Storage.mimeOf(f.extension)
             val ext = if (f.name.endsWith(".MP.jpg")) "MP.jpg" else f.extension        // 动态照片：相册靠这个结尾认
             val uri = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
-            if (first == null) { first = uri; task.mime = mime }
+            val role = if (mime.startsWith("video/")) "live" else "image"
+            outputs += SavedOutput(uri.toString(), role, ext, numbers.getInt(i))
+            if (i == 0) task.mime = mime
             total += f.length()
         }
         setStatus(task, "finishing")
         val usedChoice = r.getString("choice")
-        runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total) }
+        val first = Uri.parse(outputs.first().uri)
+        task.outputs = outputs
+        runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total, outputs) }
         val count = r.optInt("images", r.optInt("count", files.size))
         val where = Storage.describePictures(app).let { w ->
             if (w.startsWith("相册「")) w.dropLast(1) + (if (folder.isNotEmpty()) "/$folder" else "") + "」"
@@ -489,12 +503,11 @@ object DownloadRepo {
     }
 
     /** 下载封面并存到相册；失败不影响视频。 */
-    fun saveCover(key: String, safeTitle: String, work: File): Boolean = runCatching {
+    fun saveCover(key: String, safeTitle: String, work: File): Uri? = runCatching {
         val r = PyBridge.cover(key, File(work, "cover").absolutePath)
         if (r.has("error")) error(r.getString("error"))
         Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]")
-        true
-    }.getOrDefault(false)
+    }.getOrNull()
 
     private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =
         withContext(Dispatchers.Main) { task.status = status; task.error = error; if (status != "running") task.speed = 0 }
