@@ -538,13 +538,17 @@ class CoreLayoutTest(unittest.TestCase):
 
     def test_task_fields(self):
         import dataclasses
-        from app import core
+        from app import core, task_store
         task = core.DownloadTask
         self.assertTrue(dataclasses.is_dataclass(task))
         fields = {f.name for f in dataclasses.fields(task)}
         video = core.ParsedVideo('url', {}, '', '', 0, '', [])
         opt = core.QualityOption('label', 'tag', 'id', 'video', size=7)
         a, b = (task(video, opt, '.', save_cover=True) for _ in range(2))
+        self.assertFalse(hasattr(a, '_slim_info'))
+        task_store._snapshot([a])
+        self.assertIs(a._slim_info[0], video.info)
+        self.assertFalse(hasattr(b, '_slim_info'))
         self.assertEqual(set(vars(a)) | {'_slot', '_last_emit', '_new_gallery_dir'}, fields)
         self.assertIs(task.__eq__, object.__eq__)
         self.assertIs(task.__repr__, object.__repr__)

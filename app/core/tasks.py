@@ -68,6 +68,7 @@ class DownloadTask:
     _slot: bool
     _new_gallery_dir: str
     _last_emit: float
+    _slim_info: tuple[dict, dict]  # 保存或恢复任务时才缓存原始信息和精简副本
 
     def __init__(self, video: ParsedVideo, option: QualityOption, out_dir, save_cover=False):
         self.id = DownloadTask._next_id
