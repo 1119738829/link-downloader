@@ -1,5 +1,5 @@
 // Package core 是软件的核心层：把链接识别、各网盘分享解析、下载队列串起来。
-// 电脑版（Wails）和以后的安卓版外壳都只调用这一层，不直接碰下面的模块。
+// 电脑版和安卓版都通过这一层使用网盘引擎，不直接碰下面的模块。
 package core
 
 import (
@@ -103,7 +103,6 @@ type Core struct {
 	mu       sync.Mutex
 	asked    map[string]time.Time // 最近一次问到登录有没有效的时间
 	sessions map[string]*openShare
-	seen     *seenLinks // 剪贴板里已经提醒过的链接
 
 	stop      chan struct{}
 	stopOnce  sync.Once
@@ -169,7 +168,6 @@ func New(opts Options) (*Core, error) {
 		c.LoginWarning = err.Error()
 	}
 	c.base, c.cancel = context.WithCancel(context.Background())
-	c.seen = loadSeenLinks(filepath.Join(opts.DataDir, "clipboard-seen.json"))
 	c.torrents = torrent.New(opts.DataDir, q.Client())
 	pk := pikpak.New(api, accounts)
 	c.pikpak = pk
@@ -330,7 +328,6 @@ func (c *Core) OpenShare(ctx context.Context, link share.Link, pwd string) (Open
 	c.mu.Lock()
 	c.sessions[sid] = &openShare{link: link, sess: sess, lastUsed: time.Now()}
 	c.mu.Unlock()
-	c.seen.mark(link) // 之后再从剪贴板复制到这个链接时不再弹出
 	if asked != nil {
 		select {
 		case <-asked:

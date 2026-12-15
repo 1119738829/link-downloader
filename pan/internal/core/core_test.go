@@ -71,6 +71,42 @@ func newTestCore(t *testing.T) (*Core, string) {
 	return c, dl
 }
 
+func TestOpenShareLeavesClipboardHistoryAlone(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "clipboard-seen.json")
+		keep := map[string]string{"other-task.part": "其他任务的下载", "我的文件.txt": "原文"}
+		if existing {
+			keep["clipboard-seen.json"] = `["fake:old:"]`
+		}
+		for name, data := range keep {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c, err := New(Options{DataDir: dir, Defaults: config.Defaults(t.TempDir())})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.providers["fake"] = fakeProvider{}
+		result, err := c.OpenShare(context.Background(), share.Link{Provider: "fake", ID: "new", Pwd: "1234"}, "")
+		c.Close()
+		if err != nil || result.SessionID == "" {
+			t.Fatalf("测试分享打开失败：%v", err)
+		}
+		if !existing {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Error("打开分享不应新建剪贴板记录")
+			}
+		}
+		for name, want := range keep {
+			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+				t.Errorf("打开分享后 %s 被改动", name)
+			}
+		}
+	}
+}
+
 func TestPasswordFlow(t *testing.T) {
 	c, _ := newTestCore(t)
 	ctx := context.Background()

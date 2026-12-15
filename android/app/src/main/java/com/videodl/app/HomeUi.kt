@@ -287,7 +287,7 @@ private fun ResultList(vm: MainViewModel) {
     }
 }
 
-/** Claude 式输入框：圆角大框，左下「+」和选项胶囊，右下黑色按钮（空着时一键粘贴解析，有字时变成橙色发送箭头）。 */
+/** Claude 式输入框：圆角大框，左下「+」和选项胶囊，右下操作按钮（空着时一键粘贴解析，有字时变成橙色发送箭头）。 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(vm: MainViewModel, focus: FocusRequester) {

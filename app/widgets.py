@@ -281,12 +281,6 @@ class ThumbLoader(QObject):
             self.failed.add(url)
         self.loaded.emit(url)
 
-    def fetch_raw_sync(self, url, referer=''):
-        """缩略图还没加载完时，保存封面直接同步下载一次。"""
-        data = self._download(url, referer, timeout=20)
-        self._store_raw(url, data)
-        return data
-
 
 class _ThumbSignal(QObject):
     done = Signal(str, bool)
