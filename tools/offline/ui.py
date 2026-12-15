@@ -1,0 +1,414 @@
+"""设置、详情、日志、帮助和二维码。"""
+import json
+import os
+import shutil
+import tempfile
+import types
+import unittest
+from testkit import needs
+from app import core, help_guide
+from .sites import core_pan_url
+
+
+class DetailsTest(unittest.TestCase):
+    """下载好的视频的详细信息：下载时记什么、怎么显示（两端共用）"""
+
+    INFO = {'id': 'BV1', 'title': '标题', 'extractor_key': 'BiliBili', 'uploader': 'UP主', 'timestamp': 1577835803, 'duration': 212.36,
+            'view_count': 109477615, 'like_count': 9999, 'description': '  第一行\n第二行 ', 'tags': ['a', 'b', None], 'thumbnail': 'https://x/c.jpg',
+            'webpage_url': 'https://b/BV1', 'formats': [
+                {'format_id': 'v', 'vcodec': 'hvc1.1', 'acodec': 'none', 'width': 1920, 'height': 1080, 'fps': 29.97, 'dynamic_range': 'HDR10', 'url': 'u'},
+                {'format_id': 'a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'url': 'u'}]}
+
+    def setUp(self):
+        from app import details
+        self.d = details
+        self.opt = core.QualityOption('', '1080p', 'v+a', 'video', streams=[('v', 1), ('a', 1)])
+
+    def test_collect(self):
+        got = self.d.collect(self.INFO, self.opt)
+        self.assertEqual((got['author'], got['pub'], got['dur'], got['desc'], got['tags']), ('UP主', 1577835803, 212.4, '第一行\n第二行', ['a', 'b']))
+        self.assertEqual((got['w'], got['h'], got['vc'], got['ac'], got['hdr']), (1920, 1080, 'hvc1.1', 'mp4a.40.2', 'HDR10'))
+        self.assertNotIn('date', got)
+        self.assertEqual(self.d.loads(self.d.dumps(got)), got)
+        # 只有日期；简介和标题一样（抖音）、B站 的「-」、B站 的透明封面都不记
+        bare = self.d.collect({'id': 1, 'title': 't', 'description': 't', 'upload_date': '20240506', 'thumbnail': 'https://x/transparent.png'})
+        self.assertEqual(bare, {'id': '1', 'date': '20240506'})
+        self.assertNotIn('desc', self.d.collect({'title': 't', 'description': '-'}))
+        self.assertEqual(len(self.d.collect({'description': 'x' * 9999})['desc']), self.d.MAX_DESC)
+
+    def test_rows(self):
+        rec = {'platform': 'B站', 'quality': '1080p] [片段 1m00s-1m20s', 'size': 50_000_000, 'ts': 1577835803, 'url': 'https://b/BV1',
+               'filepath': r'D:\a.mp4', 'count': 0}
+        meta = self.d.collect(self.INFO, self.opt)
+        got = {name: value for name, value, _ in self.d.rows(rec, meta)}
+        self.assertEqual((got['时长'], got['分辨率'], got['画面编码'], got['声音编码']), ('3:32', '1920×1080 · 30 帧', 'H.265 · HDR', 'AAC'))
+        self.assertEqual((got['下载的是'], got['下载时的数据'], got['文件位置']), ('1080p · 片段 1m00s-1m20s', '播放 1.1 亿 · 点赞 9999', r'D:\a.mp4'))
+        # 以文件为准：只下了一段、转过编码、没有声音
+        media = {'dur': 20.02, 'w': 1280, 'h': 720, 'fps': 60.1, 'vc': 'h264', 'ac': '', 'rate': 0}
+        got = {name: value for name, value, _ in self.d.rows(rec, meta, media, '「下载」文件夹')}
+        self.assertEqual((got['时长'], got['分辨率'], got['画面编码'], got['声音编码'], got['总码率'], got['文件位置']),
+                         ('0:20（完整视频 3:32）', '1280×720 · 60 帧', 'H.264', '没有声音', '20.0 Mbps', '「下载」文件夹'))
+        # 旧版本的记录：有多少显示多少
+        old = self.d.rows({**rec, 'uploader': '作者'}, {})
+        self.assertEqual([n for n, _, _ in old], ['作者', '平台', '下载的是', '大小', '下载时间', '文件位置', '原链接'])
+        self.assertIn('作者：作者\n平台：B站', self.d.as_text('标题', old))
+        self.assertEqual([self.d.codec_name(x) for x in ('avc1.64', 'x-vnd', 'none', None, 'dvh1.08')], ['H.264', 'x-vnd', '', '', '杜比视界'])
+
+    def test_history(self):
+        """存进数据库再读出来；旧版本的数据库升级后照样能用"""
+        from app.history import History
+        box = tempfile.mkdtemp(prefix='vd_det_')
+        self.addCleanup(shutil.rmtree, box, True)
+        path = os.path.join(box, 'h.db')
+        h = History(path)
+        a = h.add_record('k:1', 't', 'B站', 'u', 'url', '1080p', 'p', 1, meta=self.d.collect(self.INFO, self.opt))
+        b = h.add_record('k:2', 't2', 'X', 'u', 'url', '720p', 'p2', 1)
+        self.assertEqual((h.details([a, b, 999])[a]['author'], h.details([b]), h.details([])), ('UP主', {b: {}}, {}))
+        self.assertNotIn('meta', h.recent()[0])         # 列表里不带：简介可能很长
+        self.assertEqual((h.record(a), h.record(999)), (h.recent()[1], None))
+        h.conn.execute('ALTER TABLE downloads DROP COLUMN meta')
+        h.conn.execute('PRAGMA user_version=7')
+        h.conn.commit()
+        h.conn.close()
+        h = History(path)                               # 从旧版本升级
+        c = h.add_record('k:3', 't3', 'X', 'u', 'url', '720p', 'p3', 1, meta={'dur': 5})
+        self.assertEqual((h.details([a, c]), h.count()), ({a: {}, c: {'dur': 5}}, 3))
+        h.conn.close()
+
+
+@needs('PySide6')
+class SettingsPanelTest(unittest.TestCase):
+    """设置面板（不打开窗口）"""
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_pan_rows_refreshed_twice(self):
+        """在设置里登录网盘，登录完会连着刷新两次：每一行还是只有一份按钮（#31：以前变成两份）"""
+        import shiboken6
+        from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+        from app import pan
+        from app.settings_dialog import SettingsPanel, _Desc
+        waiting, rows = [], {}
+        for p in pan.LOGIN_PROVIDERS:
+            host = QWidget()
+            rows[p] = _Desc(), QHBoxLayout(host)
+            for w in (host, rows[p][0]):
+                self.addCleanup(shiboken6.delete, w)        # 留到程序退出时再删，顺序不对会崩
+        eng = types.SimpleNamespace(alive=False, error='', call=lambda method, params, cb: waiting.append(cb))
+        panel = self._pan_panel(eng, rows)
+
+        def buttons(p):
+            box = rows[p][1]
+            return [box.itemAt(i).widget().text() for i in range(box.count())]
+
+        def answer(logged_in):
+            for cb in waiting:
+                cb([{'provider': p, 'loggedIn': p == logged_in} for p in pan.LOGIN_PROVIDERS], None)
+            waiting.clear()
+        SettingsPanel.refresh_pan_accounts(panel)
+        self.assertIn('正在启动', rows['quark'][0].text())
+        eng.alive = True
+        SettingsPanel.refresh_pan_accounts(panel)
+        answer('')
+        self.assertEqual(buttons('quark'), ['扫码登录'])
+        SettingsPanel.refresh_pan_accounts(panel)
+        SettingsPanel.refresh_pan_accounts(panel)
+        answer('quark')
+        self.assertEqual(buttons('quark'), ['重新扫码', '退出登录'])
+        self.assertEqual(buttons('baidu'), ['扫码登录'])
+        self.assertEqual(buttons('pikpak'), ['登录'])          # 在浏览器里登录，不是扫码
+        SettingsPanel.refresh_pan_accounts(panel)
+        answer('pikpak')
+        self.assertEqual(buttons('pikpak'), ['重新登录', '退出登录'])
+
+    @staticmethod
+    def _pan_panel(eng, rows, page='别的页'):
+        """只有网盘账号那几行的假设置面板"""
+        from app.settings_dialog import SettingsPanel
+        rechecked = []
+        panel = types.SimpleNamespace(win=types.SimpleNamespace(pan=eng, rechecked=rechecked, pan_recheck_cards=rechecked.append),
+                                      pan_rows=rows, pan_accounts={}, pan_busy=False,
+                                      pages={'network': '网络与登录'}, stack=types.SimpleNamespace(currentWidget=lambda: page))
+        panel._pan_login = panel._pan_logout = lambda p: None
+        panel._show_pan_account = lambda a, offline=False: SettingsPanel._show_pan_account(panel, a, offline)
+        panel._check_pans = lambda force=False: SettingsPanel._check_pans(panel, force)
+        return panel
+
+    def test_pan_login_checked(self):
+        """设置里要真的去问网盘登录还有没有效：123云盘失效了一个月，以前一直写着「已登录」（2026-12-12）"""
+        import shiboken6
+        from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+        from app import pan
+        from app.settings_dialog import SettingsPanel, _Desc
+        asked, rows = [], {}
+        for p in pan.LOGIN_PROVIDERS:
+            host = QWidget()
+            rows[p] = _Desc(), QHBoxLayout(host)
+            for w in (host, rows[p][0]):
+                self.addCleanup(shiboken6.delete, w)
+        eng = types.SimpleNamespace(alive=True, error='', call=lambda m, params, cb: asked.append((m, params, cb)))
+        panel = self._pan_panel(eng, rows, '网络与登录')
+
+        def buttons(p):
+            box = rows[p][1]
+            return [(box.itemAt(i).widget().text(), box.itemAt(i).widget().objectName()) for i in range(box.count())]
+
+        def acc(p, **k):
+            return {'provider': p, 'loggedIn': True, 'nickname': '甲', 'vip': '', **k}
+        SettingsPanel.refresh_pan_accounts(panel)
+        self.assertEqual([m for m, *_ in asked], ['accounts'])
+        asked.pop()[2]([acc('pan123'), acc('baidu'), acc('pikpak'), {'provider': 'quark', 'loggedIn': False},
+                        {'provider': 'mega', 'loggedIn': False}], None)
+        self.assertEqual(rows['pan123'][0].text(), '已登录：甲')                # 还没问到
+        self.assertEqual([(m, p['provider'], p['force']) for m, p, _ in asked],    # 没登录的、Mega 不问
+                         [('refreshAccount', x, False) for x in ('pan123', 'baidu', 'pikpak')])
+        keep = rows['baidu'][1].itemAt(0).widget()
+        asked[0][2](acc('pan123', checked=True, expired=True), None)
+        asked[1][2](acc('baidu', checked=True, vip='普通用户'), None)
+        asked[2][2](None, '连不上')
+        self.assertEqual(rows['pan123'][0].text(), '登录已经失效（甲）：点右边的「重新扫码」再登一次')
+        self.assertEqual(rows['pan123'][0].objectName(), 'metaError')               # 红字
+        self.assertEqual(buttons('pan123'), [('重新扫码', 'primary'), ('退出登录', 'danger')])
+        self.assertEqual(rows['baidu'][0].text(), '登录有效：甲 · 普通用户')
+        self.assertIs(rows['baidu'][1].itemAt(0).widget(), keep)                    # 按钮没变就不重画
+        self.assertEqual(rows['pikpak'][0].text(), '已登录：甲 · 没连上 PikPak，不知道登录还有没有效')
+        self.assertEqual(rows['quark'][0].objectName(), 'rowDesc')
+        asked.clear()
+        # 登录窗口开着的时候问到了：不能重画（会删掉正在响应点击的按钮），记着，关了再刷新
+        panel.pan_busy = True
+        SettingsPanel._check_pans(panel, True)
+        self.assertTrue(all(p['force'] for _, p, _ in asked))
+        self.assertEqual(panel.win.rechecked, [])
+        asked[0][2](acc('pan123', checked=True), None)
+        asked[1][2](acc('baidu', checked=True, vip='普通用户'), None)
+        self.assertEqual(panel.win.rechecked, ['pan123'])       # 原来以为失效、其实有效：已经打开的分享重新看一下
+        self.assertIn('失效', rows['pan123'][0].text())
+        panel.pan_busy = False
+        panel._show_pan_account(panel.pan_accounts['pan123'])
+        self.assertEqual(rows['pan123'][0].text(), '登录有效：甲')
+        self.assertEqual(buttons('pan123'), [('重新扫码', ''), ('退出登录', 'danger')])
+        # 问的时候退出了登录：结果回来不能又写成「登录有效」
+        asked.clear()
+        SettingsPanel._check_pans(panel)
+        panel.pan_accounts['baidu'] = {'provider': 'baidu', 'loggedIn': False}
+        panel._show_pan_account(panel.pan_accounts['baidu'])
+        next(cb for _, p, cb in asked if p['provider'] == 'baidu')(None, '还没有登录')
+        self.assertTrue(rows['baidu'][0].text().startswith('未登录'))
+
+    def test_batch_login_button(self):
+        """没登录、登录失效造成的失败：卡片上直接给登录按钮；登录好了只重试这些，别的原因失败的、别的网盘的不动"""
+        import shiboken6
+        from unittest import mock
+
+        from app import pan, pan_ui
+        sent = []
+
+        def task(i, provider, status, err='', need=False):
+            return {'id': i, 'provider': provider, 'name': f'{i}.zip', 'size': 10, 'status': status, 'error': err, 'needLogin': need}
+        eng = types.SimpleNamespace(alive=True, error='', call=lambda *a: sent.append(a), tasks={
+            'a': task('a', 'pan123', pan.FAILED, '123云盘登录已失效，请重新登录', True),
+            'b': task('b', 'pan123', pan.FAILED, '123云盘：文件被删除了'),
+            'c': task('c', 'baidu', pan.FAILED, '百度网盘需要登录后才能下载', True),
+            'd': task('d', 'pan123', pan.RUNNING)})
+
+        def batch(provider, *ids):
+            return pan.Batch({'id': 1, 'provider': provider, 'share_id': '', 'title': '测试', 'url': '', 'save_dir': 'D:\\x',
+                              'task_ids': ids, 'ts': 0, 'state': 'active', 'record_id': 0})
+        logins = []
+        win = types.SimpleNamespace(pan=eng, cloud_status=lambda g: ('', None), pan_login=logins.append)
+        for compact in (True, False):
+            view = pan_ui.PanBatchView(win, batch('pan123', 'a'), compact)
+            self.addCleanup(shiboken6.delete, view)
+            self.assertFalse(view.login_btn.isHidden())
+            self.assertEqual(view.login_btn.text(), '登录 123云盘')
+            self.assertIn('失效', view.reason.text())
+            view.login_btn.click()
+            self.assertEqual(logins.pop(), 'pan123')
+            eng.tasks['a']['status'] = pan.QUEUED        # 登录好了，接着下
+            view.refresh()
+            self.assertTrue(view.login_btn.isHidden())
+            eng.tasks['a']['status'] = pan.FAILED
+            for ids in (('b',), ('a', 'd'), ('没有这个任务',)):      # 别的原因；还有在下的；任务已经删了
+                view = pan_ui.PanBatchView(win, batch('pan123', *ids), compact)
+                self.addCleanup(shiboken6.delete, view)
+                self.assertTrue(view.login_btn.isHidden(), ids)
+
+        class Dialog:
+            account = {'nickname': '甲'}
+
+            def __init__(self, *a):
+                pass
+
+            def exec(self):
+                return True
+        rechecked = []
+        host = types.SimpleNamespace(pan=eng, settings_panel=None, pan_recheck_cards=rechecked.append, notify=lambda *a: None)
+        with mock.patch.object(pan_ui, 'QRLoginDialog', Dialog):
+            self.assertTrue(pan_ui.PanMixin.pan_login(host, 'pan123'))
+        self.assertEqual(rechecked, ['pan123'])
+        self.assertEqual(sent, [('resumeMany', {'ids': ['a']})])
+
+    def test_browser_login(self):
+        """PikPak 的登录窗口：在浏览器里授权；没给二维码时不留空白；没登录成写明原因、能重新开始"""
+        import shiboken6
+
+        from app import pan_ui
+        waiting, opened = [], []
+        eng = types.SimpleNamespace(call=lambda method, params, cb: waiting.append((method, cb)) or len(waiting))
+
+        def answer(method, res, err=None):
+            name, cb = waiting.pop()
+            self.assertEqual(name, method)
+            cb(res, err)
+        desktop = types.SimpleNamespace(openUrl=lambda u: opened.append(u.toString()) or True)
+        old, pan_ui.QDesktopServices = pan_ui.QDesktopServices, desktop
+        self.addCleanup(setattr, pan_ui, 'QDesktopServices', old)
+        dlg = pan_ui.QRLoginDialog(None, eng, 'pikpak')
+        self.addCleanup(shiboken6.delete, dlg)
+        dlg.show()          # 窗口关了以后不再理会查到的结果
+        self.assertEqual((dlg.windowTitle(), dlg.open_btn.isEnabled()), ('登录 PikPak', False))
+        page = 'https://example.com/auth?state=a%2Fb'
+        answer('startQR', {'id': 'x', 'image': '', 'hint': '说明', 'link': page})
+        self.assertEqual((dlg.open_btn.isEnabled(), dlg.img.isHidden(), dlg.or_scan.isHidden()), (True, True, True))
+        dlg._open()
+        self.assertEqual(opened, [page])
+        dlg._poll()
+        answer('pollQR', {'state': 'waiting'})
+        self.assertIn('等你在浏览器里授权', dlg.status.text())
+        self.assertTrue(dlg.refresh_btn.isHidden())
+        dlg._poll()
+        answer('pollQR', {'state': 'rejected', 'message': '授权页上的「管理文件」没有勾上'})
+        self.assertEqual((dlg.status.text(), dlg.refresh_btn.isHidden(), dlg.open_btn.isEnabled()),
+                         ('授权页上的「管理文件」没有勾上', False, False))
+        dlg.start()
+        answer('startQR', None, '连接不上')
+        self.assertEqual((dlg.status.text(), dlg.refresh_btn.isHidden()), ('连不上：连接不上', False))
+        dlg.start()
+        gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+        answer('startQR', {'id': 'y', 'image': gif, 'hint': '说明', 'link': page})
+        self.assertEqual((dlg.img.isHidden(), dlg.or_scan.isHidden()), (False, False))
+        dlg.timer.stop()
+        dlg._poll()
+        answer('pollQR', {'state': 'expired'})
+        self.assertIn('失效', dlg.status.text())
+        self.assertEqual(waiting, [])
+
+    def test_same_colors_not_redrawn(self):
+        """浅色时开关「纯黑」看不出变化：不把整个界面重画一遍（卡片多、电脑慢时要卡好几秒，#31）"""
+        from app import theme
+        self.addCleanup(theme.apply, self.app, 'light', oled=False)
+        theme.apply(self.app, 'light', oled=False)
+        drawn = []
+        theme.signals.changed.connect(lambda: drawn.append(dict(theme.P)))
+        theme.apply(self.app, oled=True)
+        theme.apply(self.app, 'light')
+        self.assertEqual(drawn, [])
+        theme.apply(self.app, 'dark')           # 刚才开的「纯黑」记着，换成深色时用上
+        self.assertEqual([p['bg'] for p in drawn], [theme.OLED['bg']])
+        theme.apply(self.app, oled=False)
+        self.assertEqual([p['bg'] for p in drawn], [theme.OLED['bg'], theme.DARK['bg']])
+
+
+class LogSafeTest(unittest.TestCase):
+    def test_redact(self):
+        """日志是让用户复制给别人看的：登录信息、签名参数、用户名都要打码，别的照样看得清"""
+        from app import logsafe
+        s = logsafe.redact('https://pan.baidu.com/api/list?dir=/a&bdstoken=T0K&sekey=K%2Be&num=100 '
+                           'https://x/y?st=S1&uniID=99&design=ok C:\\Users\\Somebody\\x Cookie: a=1; b=2')
+        for secret in ('T0K', 'K%2Be', 'S1', '99', 'Somebody', 'a=1'):
+            self.assertNotIn(secret, s)
+        for keep in ('dir=/a', 'num=100', 'design=ok', 'bdstoken=***', '%USERPROFILE%'):
+            self.assertIn(keep, s)
+
+
+class HelpGuideTest(unittest.TestCase):
+    """新手帮助（长期要求：每次改功能都要同步帮助，使用文档/新手帮助.md 里有同样一份）"""
+
+    def test_doc_is_in_sync(self):
+        import gen_help
+        self.assertEqual(gen_help.read_doc(), help_guide.markdown(),
+                         '使用文档/新手帮助.md 不是最新的：运行 .venv\\Scripts\\python.exe tools\\gen_help.py')
+
+    def test_doc_contents_links(self):
+        """开头的目录：每一条都能跳到下面的标题，没有两个标题撞在一起"""
+        titles = [e['t'] for e in (*help_guide.USAGE, *help_guide.FAQ)] + ['用法', '常见问题', '新手帮助']
+        anchors = [help_guide.anchor(t) for t in titles]
+        self.assertEqual(len(anchors), len(set(anchors)))
+        self.assertEqual(help_guide.anchor('YouTube 提示人机验证（not a bot）/ 要登录 / 只有 360p'),
+                         'youtube-提示人机验证not-a-bot-要登录--只有-360p')       # 和 GitHub 生成的一样
+        doc = help_guide.markdown()
+        for t in titles[:-3]:
+            self.assertIn(f'- [{t}](#{help_guide.anchor(t)})', doc)
+            self.assertIn(f'\n### {t}\n', doc)
+
+    def test_every_entry_has_text_and_both_ends_have_content(self):
+        for entries in (help_guide.TOUR, help_guide.USAGE, help_guide.FAQ):
+            for e in entries:
+                self.assertTrue(e.get('t'), e)
+                self.assertTrue(e.get('both') or e.get('pc') or e.get('phone'), e['t'])
+                self.assertFalse(e.get('both') and (e.get('pc') or e.get('phone')), f'{e["t"]}：both 和 pc/phone 只能二选一')
+        for platform in ('pc', 'phone'):
+            self.assertEqual(len(help_guide.items(help_guide.TOUR, platform)), 4)
+            self.assertGreater(len(help_guide.items(help_guide.USAGE, platform)), 10)
+            self.assertGreater(len(help_guide.items(help_guide.FAQ, platform)), 10)
+            data = json.loads(help_guide.as_json(platform))
+            self.assertEqual(data['qq'], '1139904997')
+            # 分组显示：一条不多、一条不少，最常遇到的在最前面
+            shown = [tuple(e) for _title, entries in data['groups'] for e in entries]
+            self.assertEqual(sorted(shown), sorted(help_guide.items(help_guide.USAGE + help_guide.FAQ, platform)))
+            self.assertEqual([e[0] for e in data['groups'][0][1]], list(help_guide.TOP))
+
+    def test_failed_cards_point_to_real_entries(self):
+        """卡片上「看详细步骤」打开的那一条，电脑版、手机版都要有；手机版的字里不能出现电脑版才有的位置"""
+        from app import explain as e
+        for w, title in ((e.Why('要登录 TikTok 才能看', 'x', e.LOGIN, 'tiktok.com'), help_guide.LOGIN), (e.Why('这条推文里没有找到视频', 'x', '', 'x.com'), help_guide.X_VIDEO),
+                         (e.Why('连不上 X', 'x', e.PROXY), help_guide.PROXY), (e.Why('网络连接失败', 'x'), help_guide.PROXY), (e.Why('没有解析出来', 'x'), help_guide.FAIL),
+                         (e.Why('YouTube 拦住了当前的网络', 'x', e.LOGIN, 'youtube.com'), help_guide.YT_BOT), (e.Why('解析视频号', 'x', e.LOGIN, 'tencent.com'), help_guide.CHANNELS),
+                         (e.Why('要登录 B站 才能看', 'x', e.LOGIN, 'bilibili.com'), help_guide.BILI), (e.Why('加了密', 'x', dead=True), '')):
+            self.assertEqual(w.help, title, w)
+            for platform in ('pc', 'phone'):
+                self.assertTrue(not title or help_guide.find(title, platform), (title, platform))
+        for entry in help_guide.TOUR + help_guide.USAGE + help_guide.FAQ:
+            self.assertNotRegex(entry.get('phone') or '', '网络与登录|左下角头像菜单', entry['t'])
+            self.assertNotRegex(entry.get('pc') or '', '网站登录信息|后台与网站登录|网盘与 Telegram', entry['t'])
+
+    def test_search_matches_all_words(self):
+        self.assertTrue(help_guide.matches('网盘下载很慢', '百度 **非会员** 限速', '百度 非会员'))
+        self.assertFalse(help_guide.matches('网盘下载很慢', '百度非会员限速', '百度 夸克'))
+        self.assertTrue(help_guide.matches('X 提示要登录', '', 'x'))
+        self.assertTrue(help_guide.matches('任何标题', '正文', ''))
+
+
+class QrImportTest(unittest.TestCase):
+    """识别图片里的二维码（1-6）"""
+
+    @needs('PySide6', 'zxingcpp', 'segno')
+    def test_decode_generated_qr(self):
+        import io
+
+        import segno
+        from PySide6.QtGui import QImage
+        from app import qr_import
+        buf = io.BytesIO()
+        segno.make('https://pan.baidu.com/p/s/1AbCdEf?pwd=ab12', error='m').save(buf, kind='png', scale=6, border=4)
+        img = QImage.fromData(buf.getvalue())
+        self.assertFalse(img.isNull())
+        texts = qr_import.decode_qimage(img)
+        self.assertEqual(texts, ['https://pan.baidu.com/p/s/1AbCdEf?pwd=ab12'])
+        text, msg, kind = qr_import.explain(texts)
+        self.assertEqual(text, texts[0])
+        self.assertEqual(kind, 'ok')
+        self.assertTrue(core_pan_url(texts[0]))
+
+    def test_explain_non_link_and_empty(self):
+        from app import qr_import
+        text, msg, kind = qr_import.explain(['WIFI:S:home;T:WPA;P:secret;;'])
+        self.assertEqual(text, '')
+        self.assertIn('不是链接', msg)
+        text, msg, kind = qr_import.explain([])
+        self.assertIn('没有找到二维码', msg)

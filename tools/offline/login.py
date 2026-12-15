@@ -1,0 +1,536 @@
+"""登录、嗅探和登录状态。"""
+import contextlib
+import http.cookiejar
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+from testkit import PROGRAMS, needs, needs_program, BRIDGE, ROOT
+from app import core, page_sniff
+from .support import _Server, _cookie
+from . import _TMP
+
+
+class SniffCookieTest(unittest.TestCase):
+    def test_same_site_handles_two_part_suffix(self):
+        self.assertFalse(page_sniff._same_site('https://a.sina.com.cn/x', 'https://evil.com.cn/y'))
+        self.assertTrue(page_sniff._same_site('https://www.weibo.com/x', 'https://video.weibo.com/y'))
+        self.assertFalse(page_sniff._same_site('https://www.weibo.com/x', 'https://evilweibo.com/y'))
+
+    def test_cookies_matched_per_url(self):
+        jar = [_cookie('SID', 'google', '.google.com'), _cookie('YSC', 'yt', '.youtube.com'),
+               _cookie('sec', 's', '.youtube.com', secure=True), _cookie('p', 'root', '.youtube.com'),
+               _cookie('p', 'deep', '.youtube.com', path='/watch'), _cookie('host', 'h', 'm.youtube.com')]
+        self.assertEqual(page_sniff._cookies_for('https://www.youtube.com/watch?v=1', jar),
+                         {'YSC': 'yt', 'sec': 's', 'p': 'deep'})
+        self.assertEqual(page_sniff._cookies_for('http://www.youtube.com/', jar), {'YSC': 'yt', 'p': 'root'})
+        self.assertEqual(page_sniff._cookies_for('https://m.youtube.com/watchlater', jar),
+                         {'YSC': 'yt', 'sec': 's', 'p': 'root', 'host': 'h'})
+        self.assertIsNone(page_sniff._cookies_for('https://evil.com/', jar))
+
+    def test_redirect_to_other_host_drops_cookies(self):
+        def handle(h, n):
+            if h.path == '/start':
+                h.send_response(302)
+                h.send_header('Location', f'http://localhost:{srv.port}/landed')
+                h.end_headers()
+            else:
+                h.send_response(200)
+                h.send_header('Content-Type', 'text/html')
+                h.end_headers()
+                h.wfile.write(b'<html></html>')
+        srv = _Server(handle)
+        try:
+            import requests
+            r = page_sniff._fetch(requests.Session(), f'http://127.0.0.1:{srv.port}/start',
+                                  cookies=[_cookie('SESSDATA', 'secret', '127.0.0.1')])
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(srv.seen[0][2], 'SESSDATA=secret')     # 本站请求带着
+            self.assertTrue(srv.seen[1][0].startswith('localhost'))
+            self.assertIsNone(srv.seen[1][2])                       # 跳到别的主机就不带
+        finally:
+            srv.close()
+
+
+class PageWatchTest(unittest.TestCase):
+    """手机版「从网页里找视频」的第二步：网页组件在后台打开网页，把看到的交给 page_sniff.from_browser"""
+    M3U8 = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\nv720.m3u8\n'
+
+    def setUp(self):
+        self.asked = []
+
+        def handle(h, n):
+            self.asked.append((h.path, h.headers.get('Referer'), h.headers.get('User-Agent')))
+            body = {'/m/a.m3u8?t=1': self.M3U8, '/m/v720.m3u8': '#EXTM3U\n#EXTINF:8.0,\na.ts\n#EXT-X-ENDLIST'}.get(h.path, '').encode()
+            size = 9_000_000 if '/stream/' in h.path else 50_000 if '/ad' in h.path else len(body)
+            h.send_response(200)
+            h.send_header('Content-Type', 'video/mp4' if size != len(body) else 'application/vnd.apple.mpegurl')
+            h.send_header('Content-Length', str(size))
+            h.end_headers()
+            if h.command == 'GET':
+                h.wfile.write(body)
+        self.srv = _Server(handle)
+        self.addCleanup(self.srv.close)
+        self.b = f'http://127.0.0.1:{self.srv.port}'
+
+    def look(self, hits=(), html='', drm=False):
+        return page_sniff.from_browser({'title': ' 第 1\n集 ', 'url': 'https://site.com/v/1', 'html': html, 'ua': 'UA-PHONE', 'drm': drm,
+                                        'hits': [{'url': self.b + u, 'referer': r} for u, r in hits]}, 'https://site.com/short')
+
+    def test_player_requests(self):
+        title, found, drm = self.look([('/ads/1.mp4', ''), ('/m/a.m3u8?t=1', 'https://player.com/x?k=1'), ('/stream/123?sign=1', '')])
+        self.assertEqual((title, drm), ('第 1 集', False))
+        self.assertEqual([(r.kind, r.label, r.heights, r.small) for r in found], [('hls', 'HLS', [720], False), ('file', '视频', [], False)])      # 广告不要
+        # 带着播放器那一页的来源去要（很多网站有防盗链）；没有的话用这个网页的
+        self.assertEqual(found[0].headers, {'Referer': 'https://player.com/x?k=1', 'Origin': 'https://player.com', 'User-Agent': 'UA-PHONE'})
+        self.assertEqual(found[1].headers['Referer'], 'https://site.com/v/1')
+        self.assertIn(('/m/a.m3u8?t=1', 'https://player.com/x?k=1', 'UA-PHONE'), self.asked)
+        self.assertEqual(found[0].page_url, 'https://site.com/v/1')
+
+    def test_address_in_the_finished_page(self):
+        """播放器没去请求，但是地址写在网页最后的样子里；请求过的不重复列"""
+        _t, found, _d = self.look([('/stream/9.mp4', '')], f'<video src="{self.b}/stream/9.mp4?x=2"></video><source src="{self.b}/stream/8.mp4">')
+        self.assertEqual([r.url for r in found], [f'{self.b}/stream/9.mp4', f'{self.b}/stream/8.mp4'])
+
+    def test_encrypted(self):
+        _t, found, drm = self.look([('/m/a.m3u8?t=1', '')], drm=True)
+        self.assertTrue(drm and found[0].protected)
+        self.assertEqual(self.look(drm=True)[1:], ([], True))
+
+    def test_bridge_falls_back_to_the_page(self):
+        """android_bridge._sniff_page：网页源码里没有，或者不让读，就打开网页看；都没有时说得出网页的标题、是不是加了密"""
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        ok = lambda found, title, opts: {'title': title, 'n': len(found)} if found else None
+        for static in (mock.Mock(side_effect=page_sniff.SniffError('网页打不开（HTTP 403）')), mock.Mock(return_value=('源码标题', []))):
+            # 说明是打印到手机日志里的；GitHub 上的 Windows 命令行印不出中文，会报错
+            with mock.patch.object(page_sniff, 'sniff_static', static), mock.patch.object(b, '_first_video', ok), \
+                    mock.patch.object(page_sniff, 'from_browser', lambda data, url, log: data), contextlib.redirect_stdout(io.StringIO()):
+                with mock.patch.object(b, '_page_watch', lambda url: ('网页标题', ['r'], False)):
+                    self.assertEqual(b._sniff_page('https://a.com/1', {}), ({'title': '网页标题', 'n': 1}, False, '网页标题'))
+                with mock.patch.object(b, '_page_watch', lambda url: ('Just a moment...', [], False)):
+                    self.assertEqual(b._sniff_page('https://a.com/1', {}), (None, False, 'Just a moment...'))
+                with mock.patch.object(b, '_page_watch', lambda url: ('', [], True)):
+                    self.assertEqual(b._sniff_page('https://a.com/1', {})[:2], (None, True))
+                with mock.patch.object(b, '_page_watch', None):             # 系统没有网页组件
+                    self.assertEqual(b._sniff_page('https://a.com/1', {})[:2], (None, False))
+
+
+class SniffReadLimitTest(unittest.TestCase):
+    """网页嗅探读内容有上限：服务器不理 Range、一直发几十 MB 时，读到上限就断开，不整个读进内存"""
+
+    def _serve(self, ctype, total):
+        sent = [0]
+
+        def handle(h, n):
+            h.send_response(200)
+            h.send_header('Content-Type', ctype)
+            h.send_header('Content-Length', str(total))
+            h.end_headers()
+            block = b'<p>' + b'x' * 65530 + b'\n'
+            try:
+                while sent[0] < total:
+                    h.wfile.write(block)
+                    sent[0] += len(block)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+        return _Server(handle), sent
+
+    def test_huge_page_is_cut_at_limit(self):
+        srv, sent = self._serve('text/html', 40 << 20)
+        try:
+            import requests
+            r = page_sniff._fetch(requests.Session(), f'http://127.0.0.1:{srv.port}/big')
+            text = page_sniff._text(r, 1 << 20)
+            self.assertEqual(len(text.encode()), 1 << 20)
+            threading.Event().wait(0.5)
+            self.assertLess(sent[0], 20 << 20)           # 远没发完 40 MB 就被断开了
+        finally:
+            srv.close()
+
+    def test_video_url_is_not_read_at_all(self):
+        srv, sent = self._serve('video/mp4', 40 << 20)
+        orig = page_sniff._session
+        try:
+            page_sniff._session = lambda: (__import__('requests').Session(), False)
+            with self.assertRaises(page_sniff.SniffError):
+                page_sniff.sniff_static(f'http://127.0.0.1:{srv.port}/v.mp4')
+            threading.Event().wait(0.5)
+            self.assertLess(sent[0], 20 << 20)
+        finally:
+            page_sniff._session = orig
+            srv.close()
+
+    def test_charset_from_meta(self):
+        def handle(h, n):
+            h.send_response(200)
+            h.send_header('Content-Type', 'text/html')
+            h.end_headers()
+            h.wfile.write('<meta charset="gbk"><title>中文标题</title>'.encode('gbk'))
+        srv = _Server(handle)
+        try:
+            import requests
+            r = page_sniff._fetch(requests.Session(), f'http://127.0.0.1:{srv.port}/')
+            self.assertIn('中文标题', page_sniff._text(r, 1 << 20))
+        finally:
+            srv.close()
+
+
+class LoginCheckTest(unittest.TestCase):
+    """登录还有没有效：带着登录信息去问网站。没连上、说不准的不能说成「失效」"""
+
+    class Net:
+        def __init__(self, answers, cookies):
+            self.answers, self.asked = answers, []
+            self.jar = http.cookiejar.CookieJar()
+            for domain, name in cookies:
+                self.jar.set_cookie(http.cookiejar.Cookie(0, name, 'v', None, False, domain, True, True, '/', True, True, int(time.time()) + 9999, False, None, None, {}))
+
+        def get(self, url, headers=None, data=None, size=0):
+            self.asked.append((url, headers or {}))
+            got = self.answers(url) if callable(self.answers) else self.answers
+            if isinstance(got, Exception):
+                raise got
+            return (*got, url)[:3]
+
+        def cookie(self, key, name):
+            return 'v'
+
+    def setUp(self):
+        from app import login_check
+        self.lc = login_check
+        login_check.forget()
+        self.addCleanup(login_check.forget)
+
+    def ask(self, key, answers, cookies=None, **k):
+        net = self.Net(answers, cookies if cookies is not None else [('.' + key, self.lc.SITES[key][2][0])])
+        r = self.lc.check(key, None, net=net, **k)
+        return r.state, r.who, r.offline
+
+    def test_answers(self):
+        for key, answer, want in (
+                ('youtube.com', (200, '{"LOGGED_IN":true}'), ('ok', '')), ('youtube.com', (200, '{"LOGGED_IN": false}'), ('bad', '')), ('youtube.com', (200, '请同意条款'), ('saved', '')),
+                ('x.com', (200, '{"users":[{"screen_name":"abc"}]}'), ('ok', '@abc')), ('x.com', (401, '{"errors":[{"code":32}]}'), ('bad', '')), ('x.com', (404, ''), ('saved', '')),
+                ('tiktok.com', (200, '{"data":{"user_id_str":"1","username":"abc"},"message":"success"}'), ('ok', '@abc')),
+                ('tiktok.com', (200, '{"data":{"name":"session_expired","error_code":13},"message":"error"}'), ('bad', '')), ('tiktok.com', (200, '<html>'), ('saved', '')),
+                ('instagram.com', (200, '{"username":"a.b_c"}'), ('ok', '@a.b_c')), ('instagram.com', (200, '', 'https://www.instagram.com/'), ('bad', '')),
+                ('instagram.com', (200, '', 'https://www.instagram.com/accounts/login/?next=x'), ('bad', '')), ('instagram.com', (200, '', 'https://www.instagram.com/challenge/'), ('saved', '')),
+                ('vimeo.com', (200, '{"user":null,"jwt":"x"}'), ('bad', '')), ('vimeo.com', (200, '{"user":{"display_name":"小明"}}'), ('ok', '小明')), ('vimeo.com', (200, '{}'), ('saved', '')),
+                ('facebook.com', (200, '"USER_ID":"0"'), ('bad', '')), ('facebook.com', (200, '"USER_ID":"123"'), ('ok', '')),
+                ('twitch.tv', (200, '{"login":"abc"}'), ('ok', 'abc')), ('twitch.tv', (401, '{}'), ('bad', '')),
+                ('weibo.com', (200, '{"data":{"login":false}}'), ('saved', '')), ('weibo.com', (200, '{"data":{"login":true}}'), ('ok', '')),
+                ('xiaohongshu.com', (200, '"loggedIn":true'), ('ok', '')), ('xiaohongshu.com', (200, '', 'https://www.xiaohongshu.com/login?r=1'), ('bad', '')),
+                ('tencent.com', (401, '{"error":{"code":"20000"}}'), ('bad', '')), ('tencent.com', (200, '{"code":0,"data":{}}'), ('ok', '')), ('tencent.com', (500, ''), ('saved', '')),
+                ('reddit.com', (200, ''), ('saved', ''))):
+            with self.subTest(key=key, answer=answer):
+                self.lc.forget()
+                self.assertEqual(self.ask(key, answer), (*want, False))
+
+    def test_offline_is_not_expired(self):
+        self.assertEqual(self.ask('x.com', OSError('timed out')), ('saved', '', True))
+        self.assertEqual(self.ask('x.com', (200, '{"users":[{"screen_name":"abc"}]}')), ('ok', '@abc', False))       # 没连上的结果不留着
+
+    def test_without_login_cookie(self):
+        """有这个网站的 Cookie、可是没有登录的那一条：不用问网站。保存过登录信息的算失效（以前照样写「已登录」）"""
+        boom = AssertionError('不该去问')
+        self.assertEqual(self.ask('vimeo.com', boom, []), ('none', '', False))
+        self.assertEqual(self.ask('vimeo.com', boom, [('.vimeo.com', 'vuid')]), ('none', '', False))
+        self.assertEqual(self.ask('vimeo.com', boom, [('.vimeo.com', 'vuid')], saved=True), ('bad', '', False))
+        self.assertEqual(self.ask('abc.com', boom, [('.abc.com', 'sid')]), ('saved', '', False))               # 不认得的网站：有 Cookie，说不准
+        self.assertEqual(self.ask('abc.com', boom, []), ('none', '', False))
+
+    def test_asked_once(self):
+        """一批链接一起失败时只问一次；换了登录、点「重新检查」才再问"""
+        asked = []
+
+        def answer(url):
+            asked.append(url)
+            return 200, '{"users":[{"screen_name":"abc"}]}'
+        for _ in range(3):
+            self.ask('x.com', answer)
+        self.assertEqual(len(asked), 1)
+        self.ask('x.com', answer, force=True)
+        self.ask('x.com', answer, [('.x.com', 'auth_token'), ('.twitter.com', 'auth_token')])
+        self.assertEqual(len(asked), 2)
+        net = self.Net(answer, [('.x.com', 'auth_token')])
+        next(iter(net.jar)).value = '换了一个账号'
+        self.lc.check('x.com', None, net=net)
+        self.assertEqual(len(asked), 3)
+
+    def test_dead_login_does_not_block_public_posts(self):
+        """X 收到失效的登录，连公开的推文也不给看（Could not authenticate you）：不带登录再试一次；
+        登录还有效、没登录过、没连上网的不多试。网站自己在回应里把登录那条 Cookie 删了，也算失效"""
+        cookie = lambda name, domain: http.cookiejar.Cookie(0, name, 'v', None, False, domain, True, True, '/', True, True, int(time.time()) + 9999, False, None, None, {})
+
+        def go(url, error, state, login=True, dropped=False, second=None):
+            calls, asked = [], []
+
+            class Ydl:
+                urlopen, params = None, {}
+
+                def __init__(self, opts):
+                    self.cookiejar = http.cookiejar.CookieJar()
+                    for d, n in (('.x.com', 'auth_token'), ('.twitter.com', 'auth_token'), ('.x.com', 'guest_id'), ('.twitch.tv', 'auth-token'), ('.bilibili.com', 'buvid3')):
+                        if login or n in ('guest_id', 'buvid3'):
+                            self.cookiejar.set_cookie(cookie(n, d))
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    pass
+
+                def sanitize_info(self, info):
+                    return info
+
+                def extract_info(self, u, download):
+                    have = sorted(f'{c.domain} {c.name}' for c in self.cookiejar)
+                    calls.append(have)
+                    if len(calls) > 1 and not second:
+                        return {'id': 'ok'}
+                    if dropped:
+                        self.cookiejar.clear()
+                    raise RuntimeError(second if len(calls) > 1 else error)
+
+            def ask(net):
+                asked.append(1)
+                return state
+            fake = type('M', (), {'YoutubeDL': staticmethod(lambda o, auto_init=False: Ydl(o)), 'extractors': type('E', (), {'register': staticmethod(lambda y: None)})})
+            self.lc.forget()
+            with mock.patch.object(core, 'yt', lambda: fake), mock.patch.object(core, 'folder_cookies', lambda: []), \
+                    mock.patch.dict(self.lc._ASK, {'x.com': ask, 'twitch.tv': ask}):
+                try:
+                    r = core.extract({}, url, log=lambda *a: None)
+                except RuntimeError as e:
+                    r = str(e)
+            return r, calls, len(asked)
+
+        x, denied = 'https://x.com/a/status/1', '[twitter] 1: Error(s) while querying API: Could not authenticate you; please report this issue on'
+        r, calls, asked = go(x, denied, 'saved')
+        self.assertEqual((r, asked), ({'id': 'ok'}, 0))                                              # X 已经明说了：不用再问
+        self.assertEqual(calls[1], ['.bilibili.com buvid3', '.twitch.tv auth-token'])                # 只去掉 X 的，别的网站照旧
+        self.assertEqual(go('https://www.twitch.tv/videos/1', 'HTTP Error 401: Unauthorized', 'bad')[::2], ({'id': 'ok'}, 1))
+        self.assertEqual(go(x, 'Something odd', 'ok')[0], 'Something odd')                           # 登录还有效：就是别的原因
+        self.assertEqual(go(x, 'Something odd', 'saved')[0], 'Something odd')                        # 说不准
+        self.assertEqual(go(x, 'Something odd', 'saved', dropped=True)[0], {'id': 'ok'})             # 网站自己删掉了登录
+        r, calls, asked = go(x, 'Something odd', 'bad', login=False)
+        self.assertEqual((r, len(calls), asked), ('Something odd', 1, 0))
+        r, calls, asked = go(x, '[twitter] 1: timed out', 'bad')
+        self.assertEqual((len(calls), asked), (1, 0))                                                # 没连上网：不用问，也不多试
+        r, calls, asked = go('https://www.twitch.tv/videos/1', '[twitch:vod] 1: Unable to download JSON metadata: HTTP Error 401: Unauthorized (caused by <HTTPError 401>)', 'bad')
+        self.assertEqual((r, len(calls), asked), ({'id': 'ok'}, 2, 1))                               # 「Unable to download」后面写着 401：不是网络问题
+        self.assertEqual(go(x, denied, 'bad', second='[twitter] 1: No video could be found in this tweet')[0], '[twitter] 1: No video could be found in this tweet')
+
+    def test_which_site(self):
+        for url, key in (('https://t.co/abc', 'x.com'), ('https://twitter.com/a/status/1', 'x.com'), ('https://youtu.be/a', 'youtube.com'), ('https://b23.tv/a', 'bilibili.com'),
+                         ('https://xhslink.com/a', 'xiaohongshu.com'), ('https://xhslink.cn/o/a', 'xiaohongshu.com'), ('https://weixin.qq.com/sph/A', 'tencent.com'), ('https://www.google.com/', 'google.com'),
+                         ('https://box.com.cn/v', 'box.com.cn'), ('https://a.b.co.uk/v', 'b.co.uk'), ('', ''), ('不是网址', '')):
+            self.assertEqual(self.lc.key_of(url), key, url)
+
+    def test_same_table_everywhere(self):
+        """电脑版的登录页、手机版 Kotlin 里的网站，认「已登录」用的 Cookie 要和 login_check.SITES 一致"""
+        from app import site_login
+        for s in site_login.SITES:
+            self.assertEqual((s.name, s.domains, s.names), self.lc.SITES[s.key])
+        root = ROOT
+        with open(os.path.join(root, 'android', 'app', 'src', 'main', 'java', 'com', 'videodl', 'app', 'SiteLoginActivity.kt'), encoding='utf-8') as f:
+            found = re.findall(r'LoginSite\("([\w.]+)", "([^"]+)", "[^"]+", listOf\(([^)]*)\), listOf\(([^)]*)\)', f.read())
+        self.assertGreaterEqual(len(found), 5)
+        for key, name, domains, names in found:
+            self.assertEqual((name, tuple(re.findall(r'"([^"]+)"', domains)), tuple(re.findall(r'"([^"]+)"', names))), self.lc.SITES[key])
+
+
+@unittest.skipUnless(os.name == 'nt', '只有 Windows 电脑版有内置浏览器')
+class LoginBrowserTest(unittest.TestCase):
+    """登录网站用哪个浏览器（#20）：每个浏览器一个配置目录，每个网站记住是用哪个登录的"""
+
+    def setUp(self):
+        from app import browser, site_login
+        self.b, self.sl = browser, site_login
+        self.box = tempfile.mkdtemp(prefix='vd_lb_')
+        self.have = [('Edge', 'e'), ('Chrome', 'c')]
+        self.cookies, self.read = {}, []
+
+        def read(name=''):
+            self.read.append(name)
+            if isinstance(self.cookies.get(name), Exception):
+                raise self.cookies[name]
+            return self.cookies.get(name) or []
+        for target, name, value in ((browser, 'PROFILE_DIR', os.path.join(self.box, 'browser')), (browser, 'installed', lambda: list(self.have)),
+                                    (browser, 'read_cookies', read), (site_login, 'COOKIE_DIR', os.path.join(self.box, 'cookies')),
+                                    (site_login, 'META_PATH', os.path.join(self.box, 'cookies', 'sites.json')), (site_login, '_meta', None),
+                                    (browser, '_prefer', '')):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(shutil.rmtree, self.box, True)
+
+    def test_choice(self):
+        b = self.b
+        self.assertEqual(b.find_browser(), ('e', 'Edge'))
+        b.prefer('Chrome')
+        self.assertEqual((b.find_browser(), b.find_browser('Edge')), (('c', 'Chrome'), ('e', 'Edge')))
+        b.prefer('Brave')                   # 选了以后又卸载了：用第一个装了的
+        self.assertEqual(b.find_browser(), ('e', 'Edge'))
+        b.prefer('Firefox')                 # 不认识的当成自动
+        self.assertEqual(b._prefer, '')
+        self.have = []
+        self.assertEqual(b.find_browser(), (None, ''))
+
+    def test_profiles(self):
+        """Cookie 是浏览器各自加密的：不能换一个浏览器打开同一个目录"""
+        b = self.b
+        self.assertEqual((b.owner(), b.profile_dir('Chrome')), ('', b.PROFILE_DIR))         # 全新的：谁先用归谁
+        self.assertEqual(b._make_profile('Chrome'), b.PROFILE_DIR)
+        self.assertEqual((b.owner(), b.profile_dir('Chrome'), b.profile_dir('Edge')), ('Chrome', b.PROFILE_DIR, b.PROFILE_DIR + '-edge'))
+        b._make_profile('Edge')
+        self.assertEqual((b.owner(), b.used('Chrome')), ('Chrome', False))
+        os.makedirs(os.path.join(b.PROFILE_DIR, 'Default'))
+        self.assertEqual((b.used('Chrome'), b.used('Edge')), (True, False))
+
+    def test_old_profile(self):
+        """以前的版本没有记是哪个浏览器的：那时自动挑 Edge，没有 Edge 才是 Chrome。登录信息不能丢"""
+        b = self.b
+        os.makedirs(os.path.join(b.PROFILE_DIR, 'Default'))
+        self.assertEqual((b.owner(), b.profile_dir('Edge'), b.profile_dir('Brave')), ('Edge', b.PROFILE_DIR, b.PROFILE_DIR + '-brave'))
+        self.have = [('Chrome', 'c'), ('Brave', 'x')]
+        self.assertEqual((b.owner(), b.profile_dir('Chrome')), ('Chrome', b.PROFILE_DIR))
+
+    def test_refresh(self):
+        """刷新登录信息：每个网站从登录它的那个浏览器里读；换了设置、有一个浏览器打不开，都不影响别的"""
+        sl, b = self.sl, self.b
+        os.makedirs(os.path.join(b.PROFILE_DIR, 'Default'))
+        c = lambda domain, value: {'name': 'n', 'value': value, 'domain': domain, 'path': '/'}
+        saved = {}
+        with mock.patch.object(sl.secure_store, 'save_cookies', lambda path, cs: saved.__setitem__(os.path.basename(path), [x.value for x in cs]) or
+                               (os.makedirs(os.path.dirname(path), exist_ok=True), open(path, 'w').close())):
+            sl.save(sl.get('x.com'), [c('.x.com', 'old')])                                  # 旧版本存的：没记浏览器
+            sl._meta['sites']['x.com'].pop('browser')
+            sl.save(sl.get('vimeo.com'), [c('.vimeo.com', 'old')], 'Chrome')
+            self.assertEqual((sl.browser_of('x.com'), sl.browser_of('vimeo.com'), sl.browser_of('tiktok.com')), ('Edge', 'Chrome', ''))
+            self.assertEqual((sl.browser_for('https://vimeo.com/1'), sl.browser_for('https://www.tiktok.com/@a')), ('Chrome', ''))
+            b.prefer('Brave')
+            self.cookies = {'Edge': [c('.x.com', 'new-e'), c('.vimeo.com', '错的')], 'Chrome': [c('.vimeo.com', 'new-c')]}
+            self.assertTrue(sl.refresh(True))
+            self.assertEqual((self.read, saved), (['Edge', 'Chrome'], {'site_x.com.bin': ['new-e'], 'site_vimeo.com.bin': ['new-c']}))
+            self.cookies = {'Edge': b.BrowserError('打不开'), 'Chrome': [c('.vimeo.com', 'newer')]}
+            self.assertTrue(sl.refresh(True))
+            self.assertEqual(saved, {'site_x.com.bin': ['new-e'], 'site_vimeo.com.bin': ['newer']})
+            self.cookies = {'Edge': b.BrowserError('打不开'), 'Chrome': b.BrowserError('打不开')}
+            self.assertRaises(b.BrowserError, sl.refresh, True)
+            self.assertEqual((sl.browser_of('x.com'), sl.browser_of('vimeo.com')), ('Edge', 'Chrome'))
+
+
+class YouTubeLoginTest(unittest.TestCase):
+    """YouTube 登录以后要算 JS 验证：算不出来时不带登录再试一次；手机的 JS 引擎缺的函数自己补"""
+
+    def run_extract(self, url, error, login=True, second=None):
+        calls = []
+
+        class Ydl:
+            urlopen, params = None, {}
+
+            def __init__(self, opts):
+                self.cookiejar = http.cookiejar.CookieJar()
+                if login:
+                    for d in ('.youtube.com', '.google.com', '.bilibili.com'):
+                        self.cookiejar.set_cookie(http.cookiejar.Cookie(0, 'SID', 'v', None, False, d, True, True, '/', True, True, 9e9, False, '', '', {}))
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def sanitize_info(self, info):
+                return info
+
+            def extract_info(self, u, download):
+                have = sorted(c.domain for c in self.cookiejar)
+                calls.append(have)
+                if '.youtube.com' in have or not login:
+                    raise RuntimeError(error)
+                if second:
+                    raise RuntimeError(second)
+                return {'id': 'ok'}
+
+        real_yt, real_folder = core.yt, core.folder_cookies
+        core.yt = lambda: type('M', (), {'YoutubeDL': staticmethod(lambda o, auto_init=False: Ydl(o)),
+                                         'extractors': type('E', (), {'register': staticmethod(lambda y: None)})})
+        core.folder_cookies = lambda: []
+        try:
+            return core.extract({}, url, log=lambda *a: None), calls
+        except RuntimeError as e:
+            return str(e), calls
+        finally:
+            core.yt, core.folder_cookies = real_yt, real_folder
+
+    @needs('yt_dlp')
+    def test_retry_without_login(self):
+        none = 'ERROR: [youtube] x: Requested format is not available. Use --list-formats'
+        r, calls = self.run_extract('https://www.youtube.com/watch?v=x', none)
+        self.assertEqual(r, {'id': 'ok'})
+        self.assertEqual(calls, [['.bilibili.com', '.google.com', '.youtube.com'], ['.bilibili.com']])     # 只去掉 YouTube 的，别的网站不动
+        r, calls = self.run_extract('https://www.youtube.com/watch?v=x', none, second='Private video')
+        self.assertEqual((r, len(calls)), (none, 2))                # 不登录也不行：报原来的错
+        r, calls = self.run_extract('https://www.youtube.com/watch?v=x', none, login=False)
+        self.assertEqual(len(calls), 1)
+        r, calls = self.run_extract('https://www.youtube.com/watch?v=x', 'Video unavailable')
+        self.assertEqual(len(calls), 1)
+        r, calls = self.run_extract('https://www.bilibili.com/video/x', none)
+        self.assertEqual(len(calls), 1)
+
+    @needs_program('node')
+    def test_v8_head(self):
+        node = PROGRAMS['node']
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        code = b.v8_script('''
+            const a = {n: 1, s: "x", nil: null, list: [1, [2, 3]], r: /a+/gi, m: new Map([["k", {v: 1}]]), u: undefined};
+            a.self = a;
+            const c = structuredClone(a);
+            c.list[1].push(4); c.m.get("k").v = 2;
+            let bad = "";
+            try { structuredClone({f: function () {}}); } catch (e) { bad = e.message; }
+            console.log(JSON.stringify([a.list, c.list, a.m.get("k").v, c.self === c, c !== a, c.r.source + c.r.flags, "u" in c, bad, structuredClone(5)]));
+            console.warn("不算结果");
+        ''')
+        path = os.path.join(_TMP, 'v8.js')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('const vm = require("vm");\nconst ctx = vm.createContext(Object.create(null));\n'
+                    f'process.stdout.write(String(vm.runInContext({json.dumps(code)}, ctx)));')
+        r = subprocess.run([node, path], capture_output=True)
+        self.assertEqual(json.loads(r.stdout or b'null'),
+                         [[1, [2, 3]], [1, [2, 3, 4]], 1, True, True, 'a+gi', True, 'DataCloneError', 5], r.stderr.decode('utf-8', 'replace')[-400:])
+
+
+class PhoneLoginExpiryTest(unittest.TestCase):
+    """手机版设置里「网站登录信息」那行的「已过期」：只看表示已登录的 Cookie，别的 Cookie 过期了不算"""
+
+    def test_only_login_cookies_count(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        now = int(time.time())
+        old, later = now - 600, now + 86400
+
+        def jar(**kw):
+            return [types.SimpleNamespace(name=n, expires=e) for n, e in kw.items()]
+        self.assertEqual(b._login_expires('xiaohongshu.com', jar(acw_tc=old, web_session=later)), later)    # 统计用的过期了，登录还在
+        self.assertEqual(b._login_expires('xiaohongshu.com', jar(acw_tc=later, web_session=old)), old)      # 登录真的过期了
+        # 不认识的网站：看不出来，不说过期；全部过期很久了才说
+        self.assertGreater(b._login_expires('example.com', jar(acw_tc=old)), now)
+        self.assertEqual(b._login_expires('example.com', jar(token=None)), 0)
+        self.assertLess(b._login_expires('zhihu.com', jar(z_c0=now - 90 * 86400, _xsrf=now - 60 * 86400)), now)
+        self.assertEqual(b._login_expires('twitter.com', jar(auth_token=old, guest_id=later)), old)         # 就是 x.com
+        self.assertEqual(b._login_expires('youtube.com', jar(SID=-1, SAPISID=old)), old)                    # -1 = 没写期限
+        self.assertEqual(b._login_expires('youtube.com', jar(YSC=old, SAPISID=later)), later)

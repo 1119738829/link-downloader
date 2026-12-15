@@ -1,0 +1,530 @@
+"""手机版断网、恢复和取消。"""
+import itertools
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+from testkit import needs, BRIDGE
+from app import core
+from .support import _Server, _small_buffer, slow_suite
+from . import _TMP
+
+
+class _FakeNet:
+    """假的网站和网络：两个清晰度（hi / lo）和单独的声音（a），直链、HLS、DASH 三种给法。能在下到一半时出各种毛病：
+    mode：'' 正常 / 'drop' 一连上就断（断网）/ 503、429 服务器忙 / 不管要什么都给登录网页（公共 Wi-Fi）：'page'、
+    'bare' 没写类型的、'static' 跳转到支持分段的静态网页
+    ip：手机现在的出口 IP。地址里带着解析时的 IP，对不上就 403（YouTube 这样）"""
+    SIZE, SEGS, SEG = 12_000_000, 60, 20_000
+    PAGE = ('<!DOCTYPE html><html><body>请先登录 Wi-Fi' + ' ' * 1500 + '</body></html>').encode()
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data = {q: os.urandom(self.SIZE) for q in ('hi', 'lo')}
+        self.parts = {q: [bytes([i]) + os.urandom(self.SEG - 1) for i in range(self.SEGS)] for q in ('hi', 'lo', 'a')}
+        self.mode, self.ip, self.refused = '', 0, 0
+        self.at = []                # [(直链一共发了多少字节时, 做什么)]
+        self.before = lambda q, name: None      # 每个请求回答之前
+        self.gone = set()           # 服务器上没有的片
+        self.cut = set()            # 一要这几片就断开（网络是好的）
+        self.soft = set()           # 这几片（或者这个清晰度）给的是网页，不是 404
+        self.empty = set()          # 这几片是空的
+        self.init = b''             # 头部单独放（#EXT-X-MAP）
+        self.tail_cut = ''          # 这个清晰度的后半截给不出来（网络是好的）
+        self.hates_range = False    # 请求里有 Range 就断开
+        self.page_if_range = False  # 请求里有 Range 就给网页
+        self.free_list = False      # 换了出口 IP，列表（m3u8）还拿得到，只有分片 403
+        self.sent = {'hi': 0, 'lo': 0, 'a': 0}
+        self.asked = []
+        self.srv = _Server(self.handle)
+        self.srv.srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)      # 发数据的缓冲也改小，见 _small_buffer
+
+    def formats(self, kind, ip=0):
+        base, out = f'http://127.0.0.1:{self.srv.port}/{ip}', []
+        for q in ('hi', 'lo', 'a'):
+            f = {'format_id': q, 'ext': 'mp4', 'vcodec': 'none' if q == 'a' else 'avc1', 'acodec': 'mp4a'}
+            if kind == 'direct':
+                f.update(url=f'{base}/{q}/v.mp4', protocol='http')
+            elif kind == 'hls':
+                f.update(url=f'{base}/{q}/i.m3u8', protocol='m3u8_native')
+            else:
+                f.update(url=f'{base}/{q}/i.m3u8', protocol='http_dash_segments',
+                         fragments=[{'url': f'{base}/{q}/s{i}', 'duration': 4.0} for i in range(self.SEGS)])
+            out.append(f)
+        return out
+
+    @staticmethod
+    def drop(h):
+        h.close_connection = True
+        try:
+            h.connection.shutdown(2)
+        except OSError:
+            pass
+
+    @staticmethod
+    def reply(h, code, body=b'', ctype='video/mp4', extra=()):
+        h.send_response(code)
+        for k, v in (('Content-Type', ctype), ('Content-Length', str(len(body))), *extra):
+            h.send_header(k, v)
+        h.end_headers()
+
+    def page(self, h, ctype, rng=''):
+        m, size = re.match(r'bytes=(\d+)-(\d*)', rng), len(self.PAGE)
+        a, z = (int(m[1]), min(int(m[2] or size), size - 1)) if m else (0, size - 1)
+        if a >= size:
+            return self.reply(h, 416, ctype=ctype)
+        h.send_response(206 if m else 200)
+        if ctype:
+            h.send_header('Content-Type', ctype)
+        h.send_header('Content-Length', str(z - a + 1))
+        if m:
+            h.send_header('Content-Range', f'bytes {a}-{z}/{size}')
+        h.end_headers()
+        h.wfile.write(self.PAGE[a:z + 1])
+
+    def handle(self, h, _n):
+        rng = h.headers.get('Range') or ''
+        if h.path == '/login.html':
+            return self.page(h, 'text/html', rng)
+        _, ip, q, name = h.path.split('/')
+        self.before(q, name)
+        with self.lock:
+            mode = self.mode
+            self.refused += bool(mode)
+            self.asked.append((q, name, rng))
+        if mode == 'drop' or name in self.cut or self.hates_range and rng:
+            return self.drop(h)
+        if mode == 'static':
+            return self.reply(h, 302, extra=[('Location', f'http://127.0.0.1:{self.srv.port}/login.html')])
+        if mode in ('page', 'bare') or not mode and (name in self.soft or q in self.soft or self.page_if_range and rng):
+            return self.page(h, '' if mode == 'bare' else 'text/html; charset=utf-8')
+        if mode or int(ip) != self.ip and not (self.free_list and name == 'i.m3u8') or name in self.gone:
+            return self.reply(h, mode or (404 if name in self.gone else 403))
+        if name in self.empty:
+            return self.reply(h, 200)
+        if name == 'v.mp4':
+            m, size = re.match(r'bytes=(\d+)-(\d*)', rng), self.SIZE
+            a, z = (int(m[1]), min(int(m[2] or size), size - 1)) if m else (0, size - 1)
+            body, off = memoryview(self.data[q])[a:z + 1], a
+            self.reply(h, 206 if m else 200, body, extra=[('Content-Range', f'bytes {a}-{z}/{size}')] if m else ())
+        else:
+            off = 0
+            body = self.init if name == 'init' else self.parts[q][int(name[1:])] if name[0] == 's' else (
+                '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' + '#EXT-X-MAP:URI="init"\n' * bool(self.init)
+                + ''.join(f'#EXTINF:4,\ns{i}\n' for i in range(self.SEGS)) + '#EXT-X-ENDLIST\n').encode()
+            self.reply(h, 200, body)
+        for i in range(0, len(body), 65536):
+            with self.lock:
+                if self.mode or int(ip) != self.ip and not self.free_list or self.tail_cut == q and off + i >= self.SIZE // 2:
+                    return self.drop(h)
+                self.sent[q] += len(body[i:i + 65536])
+                if self.at and sum(self.sent.values()) >= self.at[0][0]:
+                    self.at.pop(0)[1]()
+            h.wfile.write(body[i:i + 65536])
+
+
+@needs('yt_dlp')
+@slow_suite
+class PhoneOfflineTest(unittest.TestCase):
+    """手机版下到一半网络出毛病（换 Wi-Fi、VPN 重连、服务器忙）：等一会儿接着下，已经下好的不重下、不换清晰度、一片都不能少；
+    一直连不上才报错，下好的留着"""
+    WAIT = '网络没有反应，正在重新连接'
+
+    def setUp(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        self.b, self.net = b, _FakeNet()
+        self.addCleanup(self.net.srv.close)
+        self.dir = tempfile.mkdtemp(dir=_TMP)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(b._halfway.clear)
+        self.stages, self.dones, self.said = [], [], 0
+        self.back_after = 0         # 卡片上说了几次「正在重新连接」以后，网络恢复正常
+        self.stop = lambda: False
+        real, base = time.sleep, core.base_options
+        core.yt()
+        from yt_dlp.networking.exceptions import TransportError
+        for p in (mock.patch.object(b, '_core', core), mock.patch.object(b, '_download_subs', lambda *a: []),
+                  mock.patch.object(socket.socket, 'connect', _small_buffer),
+                  mock.patch.object(core, 'extract', mock.Mock(side_effect=TransportError('getaddrinfo failed'))),     # 重新解析：默认连不上
+                  mock.patch.object(core, '_retry_sleep', lambda n: 0.01),
+                  mock.patch.object(core, 'base_options', lambda *a, **k: dict(base(*a, **k), fixup='never')),
+                  mock.patch.object(time, 'sleep', lambda sec: real(min(sec, 0.01)))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def say(self, stage):
+        if stage == self.WAIT or stage.endswith('等一会儿接着下'):
+            self.said += 1
+            if self.said == self.back_after:
+                self.net.mode = ''
+
+    def run_phone(self, kind='direct', options=2, audio=False):
+        size = self.net.SIZE if kind == 'direct' else self.net.SEGS * self.net.SEG
+
+        def opt(tag, res, q):
+            return core.QualityOption(tag, tag, q, 'video', res=res, streams=[(q, size)] + ([('a', size)] if audio else []))
+        self.b._infos['off'] = ({'id': 'v', 'title': 'v', 'extractor': 't', 'extractor_key': 'T', 'webpage_url': 'http://x/v',
+                                 'duration': 4 * self.net.SEGS, 'formats': self.net.formats(kind)},
+                                [opt('1080p', 1080, 'hi'), opt('720p', 720, 'lo')][:options])
+        self.addCleanup(self.b._infos.pop, 'off', None)
+        return self.again()
+
+    def again(self):
+        """同一个任务接着下（暂停后继续、失败后点「重试」）"""
+        outer = self
+
+        class _Cb:
+            def on_progress(self, done, total, speed, stage):
+                outer.stages.append(stage)
+                outer.dones.append(done)
+                outer.say(stage)
+
+            def is_cancelled(self):
+                return outer.stop()
+        return json.loads(self.b.download('off', 0, self.dir, _Cb()))
+
+    def complete(self, r, kind='direct', audio=False):
+        """选的那个清晰度，一个字节不少"""
+        self.assertNotIn('error', r)
+        self.assertEqual((r['tag'], r['fallback'], r['note']), ('1080p', '', ''))
+        want = [self.net.data['hi'] if kind == 'direct' else self.net.init + b''.join(self.net.parts['hi'])] + (
+            [b''.join(self.net.parts['a'])] if audio else [])
+        for path, data in zip(r['files'], want, strict=True):
+            with open(path, 'rb') as f:
+                self.assertTrue(f.read() == data, f'{path} 的内容不对')
+        self.assertFalse([x for x in self.stages if x.startswith('换成')])
+
+    def drop_at(self, size, mode='drop'):
+        self.net.at.append((size, lambda: setattr(self.net, 'mode', mode)))
+
+    # ---------------------------------------------------------- 直链
+
+    def test_network_comes_back(self):
+        self.drop_at(6_000_000)
+        self.back_after = 3
+        self.complete(self.run_phone())
+        self.assertLess(self.net.sent['hi'], 18_000_000)                    # 从头下的话至少要发 1800 万字节
+        cut = next(i for i, d in enumerate(self.dones) if d > 3_000_000)
+        self.assertGreater(min(self.dones[cut:]), 2_000_000)                # 进度没有回到 0
+
+    def test_network_never_comes_back_then_retry(self):
+        self.drop_at(6_000_000)
+        with mock.patch.object(self.b, '_NET_WAIT', -1):
+            r = self.run_phone()
+        self.assertTrue(r['error'].startswith('网络连接失败'), r)
+        self.assertTrue(self.b._half_done(self.dir))
+        self.net.mode, self.dones = '', []                                  # 网络好了，用户点「重试」
+        self.complete(self.again())
+        self.assertLess(self.net.sent['hi'], 18_000_000)
+        self.assertGreater(self.dones[0], 2_000_000)                        # 一开始就从原来的地方显示
+
+    def test_no_network_at_the_start(self):
+        """一开始就连不上：等网络好了还是选的那个清晰度、还是多连接；只断一下的也一样"""
+        for says in (1, 5):
+            with self.subTest(says=says):
+                self.net.mode, self.back_after, self.said = 'drop', says, 0
+                self.net.asked.clear()
+                self.complete(self.run_phone())
+                self.assertGreater(sum(r.startswith('bytes=') and r != 'bytes=0-0' for _q, _n, r in self.net.asked), 3)
+                self.b._clear_dir(self.dir)
+
+    def test_address_expires_twice(self):
+        """地址绑着出口 IP：换了两次网络，其中一次重新解析时还没连上"""
+        fails = [1]
+
+        def extract(opts, url, **kw):
+            if fails.pop() if fails else 0:
+                from yt_dlp.networking.exceptions import TransportError
+                raise TransportError('Network is unreachable')
+            return {'id': 'v', 'title': 'v', 'webpage_url': url, 'formats': self.net.formats('direct', self.net.ip)}
+        self.net.at += [(3_000_000, lambda: setattr(self.net, 'ip', 1)), (8_000_000, lambda: setattr(self.net, 'ip', 2))]
+        with mock.patch.object(core, 'extract', extract), mock.patch.object(self.b, '_phone_options', lambda info: (info, [])):
+            self.complete(self.run_phone())
+        self.assertLess(self.net.sent['hi'], 18_000_000)
+
+    def test_this_quality_cannot_be_finished(self):
+        """网络是好的、就是这个清晰度的后半截给不出来：换低一档下完，不能一直等"""
+        self.net.tail_cut = 'hi'
+        r = self.run_phone()
+        self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
+        with open(r['files'][0], 'rb') as f:
+            self.assertTrue(f.read() == self.net.data['lo'])
+
+    def test_server_is_busy(self):
+        for code, text in ((503, '服务器出错（503），等一会儿接着下'), (429, '请求太频繁，等一会儿接着下')):
+            with self.subTest(code=code):
+                self.drop_at(sum(self.net.sent.values()) + 6_000_000, code)
+                self.back_after, self.said, before = 2, 0, self.net.sent['hi']
+                self.complete(self.run_phone())
+                self.assertIn(text, self.stages)
+                self.assertLess(self.net.sent['hi'] - before, 18_000_000)
+                self.b._clear_dir(self.dir)
+
+    def test_wifi_login_page(self):
+        """连上了要登录的公共 Wi-Fi：不能把登录网页存成视频，也不能盖掉下了一半的"""
+        for at, mode in itertools.product((0, 6_000_000), ('page', 'bare', 'static')):
+            with self.subTest(at=at, mode=mode):
+                if at:
+                    self.drop_at(sum(self.net.sent.values()) + at, mode)
+                else:
+                    self.net.mode = mode
+                self.back_after, self.said, before = 2, 0, self.net.sent['hi']
+                self.complete(self.run_phone())
+                self.assertLess(self.net.sent['hi'] - before, 18_000_000)
+                self.b._clear_dir(self.dir)
+
+    def test_quality_is_always_a_page(self):
+        """这个清晰度的地址给的总是网页（不是 Wi-Fi 的事，别的清晰度好好的）：换低一档，不能把网页存下来"""
+        self.net.soft = {'hi'}
+        r = self.run_phone()
+        self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
+        with open(r['files'][0], 'rb') as f:
+            self.assertTrue(f.read() == self.net.data['lo'])
+
+    def reparse(self, kind='direct', fails=(), have=('hi', 'lo', 'a')):
+        """重新解析：前几次抛 fails 里的异常，之后给新地址（have：新的里还有哪几个格式）"""
+        left, calls = list(fails), []
+
+        def extract(opts, url, **kw):
+            calls.append(url)
+            if left:
+                raise left.pop(0)
+            return {'id': 'v', 'title': 'v', 'webpage_url': url, 'duration': 240,
+                    'formats': [f for f in self.net.formats(kind, self.net.ip) if f['format_id'] in have]}
+        for p in (mock.patch.object(core, 'extract', extract), mock.patch.object(self.b, '_phone_options', lambda info: (info, []))):
+            p.start()
+            self.addCleanup(p.stop)
+        return calls
+
+    def test_site_refuses_to_parse_again(self):
+        """地址过期，重新解析时网站要验证「不是机器人」：已经下好的留着，说清楚原因，换了节点点「重试」接着下"""
+        from yt_dlp.utils import DownloadError
+        self.reparse(fails=[DownloadError('ERROR: [youtube] v: Sign in to confirm you are not a bot')])
+        self.net.at.append((8_000_000, lambda: setattr(self.net, 'ip', 1)))
+        r = self.run_phone()
+        self.assertIn('拦截了当前网络', r['error'])
+        self.assertTrue(self.b._half_done(self.dir))
+        before = self.net.sent['hi']
+        self.complete(self.again())
+        self.assertLess(self.net.sent['hi'] - before, 9_000_000)
+
+    def test_quality_is_gone_after_parsing_again(self):
+        """地址过期，重新解析后没有这个清晰度了：换低一档，用的是新地址"""
+        calls = self.reparse(have=('lo', 'a'))
+        self.net.at.append((6_000_000, lambda: setattr(self.net, 'ip', 1)))
+        r = self.run_phone()
+        self.assertEqual((r.get('tag'), r.get('fallback'), len(calls)), ('720p', '1080p', 1), r)
+
+    def test_every_quality_is_gone_after_parsing_again(self):
+        """重新解析以后原来的清晰度一个都没有了：换哪一档都下不了，已经下好的要留着"""
+        calls = self.reparse(have=('a',))
+        self.net.at.append((8_000_000, lambda: setattr(self.net, 'ip', 1)))
+        r = self.run_phone()
+        self.assertIn('403', r['error'])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(self.b._half_done(self.dir))
+        self.net.ip, before = 0, self.net.sent['hi']        # 过一会儿又能下了，点「重试」
+        self.complete(self.again())
+        self.assertLess(self.net.sent['hi'] - before, 9_000_000)
+
+    def test_range_gives_a_page(self):
+        """请求里带 Range 就给网页、不带才给视频的服务器：单连接能下，不能当成登录网页"""
+        self.net.page_if_range = True
+        self.complete(self.run_phone())
+
+    def test_cancel_while_parsing_again(self):
+        """重新解析时网站不回应：点了取消马上停，已经下好的留着（暂停也是这样停的）"""
+        hold, started = threading.Event(), threading.Event()
+        self.addCleanup(hold.set)
+        with mock.patch.object(core, 'extract', lambda *a, **k: started.set() or hold.wait(30)):
+            self.net.at.append((6_000_000, lambda: setattr(self.net, 'ip', 1)))
+            self.stop = started.is_set
+            t0 = time.monotonic()
+            r = self.run_phone()
+        self.assertTrue(r.get('cancelled'), r)
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertIn(self.dir, self.b._halfway)
+
+    def test_server_that_hates_range(self):
+        """请求里有 Range 就断开的服务器：网络是好的，改用单连接下"""
+        self.net.hates_range = True
+        for options in (1, 2):
+            with self.subTest(options=options):
+                self.complete(self.run_phone(options=options))
+                self.b._clear_dir(self.dir)
+
+    def test_single_connection_can_be_resumed(self):
+        """单连接下了一半的，接着下时换成多连接补剩下的"""
+        with open(os.path.join(self.dir, 'v.hi.mp4.part'), 'wb') as f:
+            f.write(self.net.data['hi'][:7_000_000])
+        self.complete(self.run_phone())
+        ranges = [rng for q, _, rng in self.net.asked if q == 'hi' and rng != 'bytes=0-0']      # 0-0：只是问文件多大
+        spans = [tuple(map(int, r[6:].split('-'))) for r in ranges]
+        samples = [(a, b) for a, b in spans if a < 7_000_000]
+        self.assertEqual(sum(b - a + 1 for a, b in samples), 3 * 128)  # 没有进度文件，只核对头、中、尾
+        self.assertEqual(min(a for a, b in spans if (a, b) not in samples), 7_000_000)
+        self.assertGreaterEqual(min(self.dones), 7_000_000)
+
+    # ---------------------------------------------------------- 分片
+
+    def trap(self, seg=20, q='hi'):
+        """第 seg 片正在下的时候断网；它后面的几片已经下好了，在磁盘上等着合并"""
+        later, sent = threading.Event(), set()
+
+        def before(qq, name):
+            if qq != q or name[0] != 's' or self.net.mode:
+                return
+            sent.add(int(name[1:]))
+            if seg + 4 in sent:
+                later.set()
+            if int(name[1:]) == seg and later.wait(5):
+                self.net.mode, self.net.before = 'drop', lambda *a: None
+        self.net.before = before
+
+    def test_segments_lose_nothing(self):
+        for kind in ('hls', 'dash'):
+            with self.subTest(kind=kind):
+                self.trap()
+                self.back_after, self.said = 2, 0
+                self.complete(self.run_phone(kind), kind)
+                self.assertEqual(self.said, 2)
+                self.b._clear_dir(self.dir)
+
+    def test_audio_after_video_is_complete(self):
+        """画面已经下完、声音刚开始时断网：画面不能重下"""
+        self.trap(0, 'a')
+        self.back_after = 2
+        self.complete(self.run_phone('hls', audio=True), 'hls', True)
+        self.assertEqual(self.net.sent['hi'], self.net.SEGS * self.net.SEG + len(self.playlist()))
+        self.assertEqual(self.net.sent['lo'], 0)
+
+    def playlist(self):
+        return '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' + ''.join(f'#EXTINF:4,\ns{i}\n' for i in range(self.net.SEGS)) + '#EXT-X-ENDLIST\n'
+
+    def test_segments_behind_login_page(self):
+        """下到第 20 片时连上了要登录的 Wi-Fi，之后每个请求（m3u8 也是）都回登录网页：不能混进视频里，也不能当成下完了"""
+        def before(_q, name):
+            if name == 's20' and not self.said:
+                self.net.mode = 'page'
+        for kind in ('hls', 'dash'):
+            with self.subTest(kind=kind):
+                self.net.before, self.back_after, self.said = before, 2, 0
+                self.complete(self.run_phone(kind), kind)
+                self.b._clear_dir(self.dir)
+
+    def test_bad_segment_is_still_skipped(self):
+        """网络是好的、就是某一片下不下来：跳过它，把别的都下完，并告诉用户（断网时不跳过，见上面几个）"""
+        for kind in ('hls', 'dash'):
+            for why, note in (('gone', '服务器上缺了 1 小段视频（约 4 秒），已跳过'),
+                              ('cut', '有 1 小段视频（约 4 秒）一直下不下来，已跳过；想要完整的可以过会儿重新下载')):
+                with self.subTest(kind=kind, why=why):
+                    self.net.gone, self.net.cut = {'s12'} if why == 'gone' else set(), {'s12'} if why == 'cut' else set()
+                    r = self.run_phone(kind)
+                    self.assertEqual((r.get('tag'), r.get('note')), ('1080p', note), r)
+                    with open(r['files'][0], 'rb') as f:
+                        self.assertTrue(f.read() == b''.join(p for i, p in enumerate(self.net.parts['hi']) if i != 12))
+                    self.b._clear_dir(self.dir)
+
+    def test_segment_is_a_page_or_empty(self):
+        """缺的那一片给的是网页（跳到首页）、或者是空的，不是 404：也跳过，不能当成断网一直等"""
+        for kind, what in itertools.product(('hls', 'dash'), ('soft', 'empty')):
+            with self.subTest(kind=kind, what=what):
+                self.net.soft, self.net.empty = set(), set()
+                setattr(self.net, what, {'s55'})
+                r = self.run_phone(kind)
+                self.assertEqual((r.get('tag'), r.get('note')), ('1080p', '有 1 小段视频（约 4 秒）一直下不下来，已跳过；想要完整的可以过会儿重新下载'), r)
+                with open(r['files'][0], 'rb') as f:
+                    self.assertTrue(f.read() == b''.join(p for i, p in enumerate(self.net.parts['hi']) if i != 55))
+                self.b._clear_dir(self.dir)
+
+    def test_header_segment_is_not_repeated(self):
+        """头部单独放的 HLS（fMP4）：断网，刚连上又断一次。头部不能重复，前面下好的也不能再来一遍"""
+        self.net.init = b'\0\0\0\x18ftypINIT' + os.urandom(100)
+        for times in (1, 2):
+            with self.subTest(times=times):
+                cuts, self.said = [], 0
+
+                def before(_q, name):
+                    if name == 's24' and len(cuts) < 1 or name[0] == 's' and len(cuts) == 1 < times and self.said:
+                        cuts.append(name)
+                        self.net.mode = 'drop'
+
+                def say(stage):
+                    if stage == self.WAIT:
+                        self.said += 1
+                        self.net.mode = ''
+                self.net.before = before
+                with mock.patch.object(self, 'say', say):
+                    self.complete(self.run_phone('hls'), 'hls')
+                self.assertEqual(len(cuts), times)
+                self.b._clear_dir(self.dir)
+
+    def test_expired_segments_without_network(self):
+        """换了出口 IP、分片全是 403，重新解析连着好几次没连上：等网络，不能清空换清晰度。
+        列表还拿得到的也一样：列表给，不等于分片给"""
+        from yt_dlp.networking.exceptions import TransportError
+        for kind, free, fails in (('hls', False, 3), ('dash', False, 3), ('hls', True, 8), ('dash', True, 8)):
+            with self.subTest(kind=kind, free=free):
+                self.net.ip, self.net.before, self.net.free_list = 0, lambda q, name: name == 's20' and setattr(self.net, 'ip', 1), free
+                calls = self.reparse(kind, [TransportError('Network is unreachable')] * fails)
+                self.complete(self.run_phone(kind), kind)
+                self.assertEqual(len(calls), fails + 1)
+                self.b._clear_dir(self.dir)
+
+    def test_empty_segments_for_a_while(self):
+        """服务器有几秒给的分片全是空的：等一会儿接着下，不能当成这几片坏了"""
+        def say(stage):
+            if stage == self.WAIT:
+                self.said += 1
+                if self.said == 2:
+                    self.net.empty = set()
+        every = {f's{i}' for i in range(self.net.SEGS)}
+        for kind in ('hls', 'dash'):
+            with self.subTest(kind=kind), mock.patch.object(self, 'say', say):
+                self.said, self.net.empty = 0, set()
+                self.net.before = lambda q, name: name == 's20' and not self.said and setattr(self.net, 'empty', every)
+                self.complete(self.run_phone(kind), kind)
+                self.assertGreaterEqual(self.said, 2)
+                self.b._clear_dir(self.dir)
+
+    def test_clip_of_expired_segments(self):
+        """只下一段（DASH）时地址过期：重新解析以后能接着下完"""
+        calls = self.reparse('dash')
+        self.net.ip = 1
+        self.b._infos['off'] = ({'id': 'v', 'title': 'v', 'webpage_url': 'http://x/v', 'duration': 240, 'formats': self.net.formats('dash')},
+                                [core.QualityOption('1080p', '1080p', 'hi', 'video', res=1080, streams=[('hi', 1)])])
+        self.addCleanup(self.b._infos.pop, 'off', None)
+        cb = types.SimpleNamespace(on_progress=lambda *a: None, on_retry=lambda *a: None, is_cancelled=lambda: False)
+        r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
+        self.assertEqual((r.get('error'), len(calls)), (None, 1))
+
+    def test_network_lost_before_the_first_segment(self):
+        """刚拿到 m3u8 就断网，一片都还没下成：等网络好了接着下，不换清晰度"""
+        self.net.before = lambda q, name: name[0] == 's' and not self.said and setattr(self.net, 'mode', 'drop')
+        self.back_after = 2
+        self.complete(self.run_phone('hls'), 'hls')
+
+    def test_playlist_fails_once(self):
+        self.net.mode, self.back_after = 'drop', 1
+        self.complete(self.run_phone('hls'), 'hls')
+
+    def test_missing_segments_are_still_told_after_pause(self):
+        """跳过了一片以后暂停过（流量保护会自动暂停），下完还是要告诉用户缺了多少"""
+        self.net.gone, pause = {'s12'}, []
+        self.net.before = lambda q, name: pause.append(1) if name == 's40' else None
+        self.stop = lambda: bool(pause)
+        r = self.run_phone('hls')
+        self.assertTrue(r.get('cancelled'), r)
+        self.stop = lambda: False
+        r = self.again()
+        self.assertEqual((r.get('tag'), r.get('note')), ('1080p', '服务器上缺了 1 小段视频（约 4 秒），已跳过'), r)
+        self.assertFalse(self.b._halfway)

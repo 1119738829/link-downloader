@@ -1,0 +1,626 @@
+"""清晰度、分段、字幕和片段。"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from testkit import PROGRAMS, needs, needs_program, BRIDGE
+from app import core, fastdl
+from .support import core_settings
+from . import _TMP
+
+
+class CodecPreferenceTest(unittest.TestCase):
+    """同一清晰度有几种编码时选哪个：兼容 / 体积 / 画质 / 指定编码，电脑版和手机版一致（2-8）"""
+
+    @staticmethod
+    def info():
+        def v(fid, codec, h, tbr, proto='https'):
+            return {'format_id': fid, 'url': 'https://x/' + fid, 'ext': 'mp4', 'vcodec': codec, 'acodec': 'none',
+                    'width': h * 16 // 9, 'height': h, 'tbr': tbr, 'protocol': proto}
+
+        def a(fid, codec, ext, abr):
+            return {'format_id': fid, 'url': 'https://x/' + fid, 'ext': ext, 'vcodec': 'none', 'acodec': codec, 'abr': abr,
+                    'protocol': 'https'}
+        return {'id': '1', 'duration': 100, 'formats': [
+            a('m4a', 'mp4a.40.2', 'm4a', 129), a('opus', 'opus', 'webm', 140),
+            v('h720', 'avc1.64', 720, 2000), v('v720', 'vp09.00', 720, 1500),
+            v('h1080', 'avc1.64', 1080, 4000), v('v1080', 'vp09.00', 1080, 2500), v('a1080', 'av01.0', 1080, 1800),
+            v('hls1080', 'avc1.64', 1080, 4300, 'm3u8_native'),          # 和 h1080 是同一个版本，列表里写的码率高一点
+            v('premium', 'vp09.00', 1080, 6000, 'm3u8_native'),          # YouTube 的「1080p 高码率版」只有 HLS
+            v('v2160', 'vp09.00', 2160, 18000), v('a2160', 'av01.0', 2160, 12000)]}
+
+    def picks(self, options):
+        return [o.streams[0][0] for o in options if o.kind == 'video']
+
+    def test_desktop(self):
+        info = self.info()
+        for pref, want in {'compat': ['v2160', 'h1080', 'h720'],
+                           'quality': ['a2160', 'a1080', 'v720'],
+                           'best': ['v2160', 'premium', 'h720'],
+                           'h264': ['v2160', 'h1080', 'h720'],           # 4K 没有 H.264：按兼容优先选
+                           'h265': ['v2160', 'h1080', 'h720'],           # 这个视频没有 H.265
+                           'av1': ['a2160', 'a1080', 'h720'],
+                           'vp9': ['v2160', 'v1080', 'v720']}.items():
+            self.assertEqual(self.picks(core.build_options(info, pref)), want, pref)
+        # 没有高码率版时，画质优先不会为了虚高一点的码率去选 HLS
+        info['formats'] = [f for f in info['formats'] if f['format_id'] != 'premium']
+        self.assertEqual(self.picks(core.build_options(info, 'best')), ['v2160', 'h1080', 'h720'])
+        # 有的格式不知道码率：没法比，直链优先
+        next(f for f in info['formats'] if f['format_id'] == 'h1080')['tbr'] = None
+        self.assertEqual(self.picks(core.build_options(info, 'best'))[1], 'v1080')
+
+    def test_every_setting_is_known(self):
+        from app.config import CODEC_PREFERENCES
+        self.assertEqual(set(CODEC_PREFERENCES), set(core.CODEC_PREFS))
+
+    def test_phone(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+
+        class Caps:                             # 安卓 14 以上的手机：AV1 能装进 MP4，VP9 只能存成 WebM
+            @staticmethod
+            def container_for(codec, w, h, fps, hdr):
+                return {'av1': 'mp4', 'vp9': 'webm'}[codec]
+
+        saved = (b._core, b._media_caps, b._codec_pref)
+        b._core, b._media_caps = core, Caps
+        try:
+            for pref, want in {'compat': ['a2160', 'v2160', 'h1080', 'h720'],
+                               'quality': ['a2160', 'v2160', 'a1080', 'v720', 'h720'],
+                               'best': ['v2160', 'a2160', 'premium', 'h1080', 'h720'],
+                               'av1': ['a2160', 'v2160', 'a1080', 'h720'],
+                               'vp9': ['v2160', 'a2160', 'v1080', 'h1080', 'v720', 'h720'],
+                               '不认识的': ['a2160', 'v2160', 'h1080', 'h720']}.items():
+                b.set_codec_pref(pref)
+                options = b._phone_options(self.info())[1]
+                self.assertEqual(self.picks(options), want, pref)
+                for o in options:                   # VP9 配 Opus 存成 WebM，其余配 AAC
+                    if o.kind == 'video':
+                        self.assertEqual(o.streams[1][0], 'opus' if 'VP9' in o.label else 'm4a', o.label)
+        finally:
+            b._core, b._media_caps, b._codec_pref = saved
+
+
+class SeparateHlsAudioTest(unittest.TestCase):
+    """HLS 把声音单独放、又没写编码：要和画面合并，不能下出没有声音的视频"""
+
+    INFO = {'id': '1', 'title': 't', 'duration': 60, 'extractor_key': 'Generic', 'formats': [
+        {'format_id': 'aud1', 'url': 'a1', 'ext': 'mp4', 'protocol': 'm3u8_native', 'vcodec': 'none', 'acodec': None, 'language': 'en'},
+        {'format_id': 'aud2', 'url': 'a2', 'ext': 'mp4', 'protocol': 'm3u8_native', 'vcodec': 'none', 'acodec': None, 'language': 'en'},
+        {'format_id': 'v720', 'url': 'v', 'ext': 'mp4', 'protocol': 'm3u8_native', 'vcodec': 'avc1.64001f', 'acodec': 'none', 'width': 1280, 'height': 720, 'tbr': 2000},
+    ]}
+
+    def test_merge(self):
+        o = core.build_options(self.INFO)
+        self.assertEqual(o[0].format, 'v720+aud2')
+        self.assertNotIn('无音轨', o[0].label)
+        self.assertEqual([x.label for x in o[1:]], ['仅音频 · 原始音轨 · MP4 · 约 938 KB', '仅音频 · 转为 MP3'])
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        saved, b._core = b._core, core
+        try:
+            self.assertEqual([len(x.streams) for x in b._phone_options(self.INFO)[1]], [2, 1])
+        finally:
+            b._core = saved
+
+    def test_later_is_better_without_rate(self):
+        """YouTube 的 233（低）、234（高）都没写码率：选后面的"""
+        fs = [dict(f) for f in self.INFO['formats']]
+        fs[0]['format_id'], fs[1]['format_id'] = '233', '234'
+        self.assertEqual(core.build_options({**self.INFO, 'formats': fs})[0].format, 'v720+234')
+        # 有写明编码和码率的 AAC 时还是选它
+        fs.insert(2, {'format_id': '140', 'url': 'a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 129, 'language': 'en'})
+        self.assertEqual(core.build_options({**self.INFO, 'formats': fs})[0].format, 'v720+140')
+
+    @needs('yt_dlp')
+    def test_codec_from_master(self):
+        """苹果的例子：aud1 是 AAC、aud2 是 AC-3、aud3 是 E-AC-3，yt-dlp 都没写编码"""
+        master = '\n'.join(['#EXTM3U', *(f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud{i}",NAME="English",DEFAULT=YES,URI="a{i}/prog.m3u8"' for i in (1, 2, 3)),
+                            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub1",NAME="English",URI="s1/prog.m3u8"',
+                            '#EXT-X-STREAM-INF:BANDWIDTH=2,CODECS="avc1.640020,mp4a.40.2",RESOLUTION=960x540,AUDIO="aud1",SUBTITLES="sub1"', 'v5/prog.m3u8',
+                            '#EXT-X-STREAM-INF:BANDWIDTH=2,CODECS="avc1.640020,ac-3",RESOLUTION=960x540,AUDIO="aud2"', 'v5/prog.m3u8',
+                            '#EXT-X-STREAM-INF:BANDWIDTH=2,CODECS="avc1.640020,ec-3",RESOLUTION=960x540,AUDIO="aud3"', 'v5/prog.m3u8'])
+        asked = []
+
+        class Ydl:
+            def urlopen(self, req):
+                asked.append(req.url)
+                return types.SimpleNamespace(url='https://cdn.x/m/master.m3u8', read=lambda: master.encode())       # 跳转过：按跳转后的地址拼
+
+            def write_debug(self, msg):
+                raise AssertionError(msg)
+
+        def info():
+            return {'formats': [*({'format_id': f'aud{i}', 'vcodec': 'none', 'acodec': None, 'ext': 'mp4', 'protocol': 'm3u8_native',
+                                   'url': f'https://cdn.x/m/a{i}/prog.m3u8', 'manifest_url': 'https://x/master.m3u8'} for i in (1, 3, 2)),
+                                {'format_id': 'v', 'vcodec': 'avc1', 'acodec': 'none', 'ext': 'mp4', 'protocol': 'm3u8_native', 'height': 540, 'width': 960,
+                                 'url': 'https://cdn.x/m/v5/prog.m3u8'}], 'duration': 10}
+        got = core.name_hls_audio(Ydl(), info())
+        self.assertEqual({f['format_id']: f['acodec'] for f in got['formats'][:3]}, {'aud1': 'mp4a.40.2', 'aud2': 'ac-3', 'aud3': 'ec-3'})
+        self.assertEqual((core.build_options(got)[0].format, asked), ('v+aud1', ['https://x/master.m3u8']))
+        known = info()
+        known['formats'].append({'format_id': '140', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'ext': 'm4a', 'url': 'u'})
+        core.name_hls_audio(Ydl(), known)
+        core.name_hls_audio(Ydl(), {'formats': [{'format_id': 'h', 'vcodec': 'avc1', 'acodec': 'mp4a', 'ext': 'mp4', 'url': 'u'}]})
+        core.name_hls_audio(Ydl(), {'_type': 'playlist', 'entries': []})
+        self.assertEqual(len(asked), 1)                 # 有写明编码的声音、或者没有单独的声音：不多读
+
+    def test_strip_id3(self):
+        from app import fragfix
+        tag = b'ID3\x03\x00\x00\x00\x00\x00\x0fPRIV\x00\x00\x00\x05\x00\x00owner'
+        self.assertEqual(len(tag), 25)
+        aac = [b'\xff\xf1' + bytes([i]) * 500 + b'ID3 not a tag' + b'x' * 30 for i in range(3)]
+        path = os.path.join(_TMP, 'packed.aac')
+        with open(path, 'wb') as f:
+            f.write(b''.join(tag + a for a in aac) + tag)
+        self.assertEqual(fragfix.strip_id3(path), 4)
+        with open(path, 'rb') as f:
+            self.assertEqual(f.read(), b''.join(aac))
+        self.assertEqual(fragfix.strip_id3(path), 0)            # 没有标签的不动
+        self.assertFalse(os.path.exists(path + '.noid3'))
+        with open(path, 'wb') as f:
+            f.write(tag + b'not audio')                         # 后面不是声音：不动
+        self.assertEqual(fragfix.strip_id3(path), 0)
+
+    def test_storyboards_are_not_audio(self):
+        self.assertFalse(core._is_audio({'vcodec': 'none', 'acodec': 'none', 'ext': 'mhtml'}))
+        self.assertFalse(core._is_audio({'vcodec': 'none', 'ext': 'jpg'}))
+        self.assertTrue(core._is_audio({'vcodec': 'none', 'acodec': 'opus', 'ext': 'webm'}))
+
+
+class HlsSubsTest(unittest.TestCase):
+    """片头和正片拼在一起的 HLS 字幕（TED）：时间要加上片头的长度，第一句不能和占位的空字幕粘在一起"""
+
+    LIST = '\n'.join(['#EXTM3U', '#EXT-X-VERSION:4', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXTINF:3.5040,', 'en.vtt?segment=-2', '#EXT-X-DISCONTINUITY',
+                      '#EXTINF:30.0,', 'en.vtt?segment=0', '#EXTINF:30.0,', 'en.vtt?segment=1', '#EXT-X-ENDLIST'])
+    SEGS = {'en.vtt?segment=-2': 'WEBVTT\n\n00:00:00.000 --> 00:00:00.001\n\xa0',
+            'en.vtt?segment=0': 'WEBVTT\n\n00:00:02.103 --> 00:00:04.678\nGood <c.x>morning</c>.\nHow &amp; <i>are</i> you?\n\n'
+                                '00:29.000 --> 00:31.500 align:start\nacross',
+            'en.vtt?segment=1': 'WEBVTT\r\n\r\n00:29.000 --> 00:31.500 align:start\r\nacross\r\n\r\n00:00:40.000 --> 00:00:41.000\r\nend\r\n'}
+
+    def test_join(self):
+        text = core._hls_srt(self.LIST, self.SEGS.__getitem__, True)
+        self.assertEqual(text, '1\n00:00:05,607 --> 00:00:08,182\nGood morning.\nHow & <i>are</i> you?\n\n'
+                               '2\n00:00:32,504 --> 00:00:35,004\nacross\n\n3\n00:00:43,504 --> 00:00:44,504\nend\n\n')
+        self.assertIn('1\n00:00:02,103 --> 00:00:04,678\n', core._hls_srt(self.LIST, self.SEGS.__getitem__, False))       # 直链没有片头
+
+    def test_left_alone(self):
+        self.assertIsNone(core._hls_srt(self.LIST.replace('#EXT-X-DISCONTINUITY\n', ''), self.SEGS.__getitem__, True))
+        stamped = {k: v.replace('WEBVTT', 'WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000') for k, v in self.SEGS.items()}
+        self.assertIsNone(core._hls_srt(self.LIST, stamped.__getitem__, True))          # 自己写了时间对照的：yt-dlp 能处理
+
+    @needs('yt_dlp')
+    def test_replace_in_info(self):
+        info = {'formats': [{'format_id': 'v', 'protocol': 'm3u8_native'}, {'format_id': 'd', 'protocol': 'https'}],
+                'subtitles': {'en': [{'ext': 'vtt', 'protocol': 'm3u8_native', 'url': 'https://x/a/en.m3u8?z=1'}],
+                              'fr': [{'ext': 'vtt', 'url': 'https://x/fr.vtt'}]}}
+        asked = []
+
+        class Ydl:
+            def urlopen(self, req):
+                asked.append(req.url)
+                body = HlsSubsTest.LIST if 'm3u8' in req.url else HlsSubsTest.SEGS[req.url.rsplit('/', 1)[1]]
+                return types.SimpleNamespace(read=lambda: body.encode())
+
+            def write_debug(self, msg):
+                raise AssertionError(msg)
+
+        def opt(fid):
+            return core.QualityOption('', '', fid, 'video', streams=[(fid, 0)])
+        new = core.fix_hls_subs(Ydl(), info, ['en', 'fr', 'de'], opt('v'))
+        self.assertIn('00:00:05,607', new['subtitles']['en'][0]['data'])
+        self.assertEqual((new['subtitles']['en'][0]['ext'], new['subtitles']['fr']), ('srt', info['subtitles']['fr']))
+        self.assertIn('https://x/a/en.vtt?segment=0', asked)
+        self.assertIn('00:00:02,103', core.fix_hls_subs(Ydl(), info, ['en'], opt('d'))['subtitles']['en'][0]['data'])
+        self.assertIs(core.fix_hls_subs(Ydl(), info, ['fr'], opt('v')), info)
+
+
+class ClipTest(unittest.TestCase):
+    """安卓「只下一段」（2-2）：裁分片列表、按需读取"""
+
+    M3U8 = '\n'.join(['#EXTM3U', '#EXT-X-VERSION:6', '#EXT-X-TARGETDURATION:6', '#EXT-X-MEDIA-SEQUENCE:10', '#EXT-X-PLAYLIST-TYPE:VOD',
+                      '#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-KEY:METHOD=AES-128,URI="k1"', '#EXT-X-MAP:URI="init.mp4"',
+                      *(x for i in range(10) for x in (
+                          *(['#EXT-X-KEY:METHOD=AES-128,URI="k2"'] if i == 5 else []),
+                          *(['#EXT-X-DISCONTINUITY'] if i == 6 else []), '#EXTINF:6.0,', f'seg{i}.m4s')), '#EXT-X-ENDLIST'])
+
+    def test_m3u8(self):
+        from app import clip
+        text, offset = clip.trim_m3u8(self.M3U8, 31, 41)            # 第 5、6 片（30～42 秒）
+        self.assertEqual(offset, 30.0)
+        self.assertEqual([x for x in text.splitlines() if not x.startswith('#')], ['seg5.m4s', 'seg6.m4s'])
+        self.assertIn('#EXT-X-MEDIA-SEQUENCE:15', text)             # 没写 IV 的加密分片用序号当 IV，不能变
+        self.assertIn('k2', text)
+        self.assertNotIn('k1', text)
+        self.assertIn('init.mp4', text)
+        self.assertLess(text.index('init.mp4'), text.index('seg5'))
+        self.assertLess(text.index('DISCONTINUITY'), text.index('seg6'))
+        self.assertTrue(text.startswith('#EXTM3U\n'))
+        self.assertTrue(text.endswith('#EXT-X-ENDLIST\n'))
+        text, offset = clip.trim_m3u8(self.M3U8, 0, 1000)
+        self.assertEqual((offset, text.count('.m4s')), (0.0, 10))
+        text, offset = clip.trim_m3u8(self.M3U8.replace('#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-FOO'), 31, 41)
+        self.assertEqual((offset, text.count('.m4s')), (24.0, 3))   # 没说每片都能单独解码：往前多留一片
+        self.assertIsNone(clip.trim_m3u8(self.M3U8, 60, 70))        # 超出视频长度
+        self.assertIsNone(clip.trim_m3u8(self.M3U8.replace('#EXT-X-ENDLIST', ''), 5, 9))         # 直播中
+        self.assertIsNone(clip.trim_m3u8('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n#EXT-X-ENDLIST', 5, 9))
+
+    def test_byterange(self):
+        from app import clip
+        src = '\n'.join(['#EXTM3U', '#EXT-X-INDEPENDENT-SEGMENTS', '#EXTINF:4,', '#EXT-X-BYTERANGE:100@50', 'a.ts', '#EXTINF:4,',
+                         '#EXT-X-BYTERANGE:200', 'a.ts', '#EXTINF:4,', '#EXT-X-BYTERANGE:300', 'a.ts', '#EXT-X-ENDLIST'])
+        text, offset = clip.trim_m3u8(src, 8.5, 9)
+        self.assertEqual(offset, 8.0)
+        self.assertIn('#EXT-X-BYTERANGE:300@350', text)             # 没写起点的接着上一片：裁掉前面的以后要写明白
+        self.assertEqual(text.count('a.ts'), 1)
+
+    def test_dash(self):
+        from app import clip
+        frags = [{'url': 'init'}] + [{'url': f's{i}', 'duration': 5.0} for i in range(6)]
+        kept, offset = clip.trim_fragments(frags, 12, 16)
+        self.assertEqual(([f['url'] for f in kept], offset), (['init', 's2', 's3'], 10.0))
+        self.assertIsNone(clip.trim_fragments([{'url': 'a'}, {'url': 'b'}], 1, 2))
+        self.assertIsNone(clip.trim_fragments(None, 1, 2))
+
+    @needs_program('ffmpeg')
+    def test_mp4_start(self):
+        from app import clip
+        ff = PROGRAMS['ffmpeg']
+        d = tempfile.mkdtemp(dir=_TMP)
+        subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=25:duration=12', '-g', '25', '-pix_fmt', 'yuv420p',
+                        '-f', 'hls', '-hls_time', '3', '-hls_list_size', '0', '-hls_segment_type', 'fmp4', 'v.m3u8'], check=True, cwd=d)
+        with open(os.path.join(d, 'v.m3u8'), encoding='utf-8') as f:
+            text, offset = clip.trim_m3u8(f.read(), 7, 8)
+        self.assertEqual(text.count('.m4s'), 2)                     # 没有 INDEPENDENT-SEGMENTS：多留前一片
+        joined = os.path.join(d, 'cut.mp4')
+        with open(joined, 'wb') as out:
+            for name in ['init.mp4'] + [x for x in text.splitlines() if x.endswith('.m4s')]:
+                with open(os.path.join(d, name), 'rb') as f:
+                    out.write(f.read())
+        self.assertAlmostEqual(clip.mp4_start(joined), offset, places=2)
+        self.assertEqual(offset, 3.0)
+        self.assertIsNone(clip.mp4_start(os.path.join(d, 'v.m3u8')))
+
+    def test_range_reader(self):
+        from app import clip
+        data = bytes(range(256)) * 40
+        asked = []
+
+        class Resp:
+            def __init__(self, status, body, headers):
+                self.status, self.body, self.headers = status, body, headers
+
+            def read(self, n):
+                out, self.body = self.body[:n], self.body[n:]
+                return out
+
+            def close(self):
+                pass
+
+        def urlopen(url, headers):
+            asked.append(url)
+            self.assertNotEqual(headers['Range'], 'x')
+            if url == 'bad':
+                raise OSError('断开了')
+            if url == 'whole':
+                return Resp(200, data, {})
+            a, b = re.match(r'bytes=(\d+)-(\d+)', headers['Range']).groups()
+            a, b = int(a), min(int(b), len(data) - 1)
+            return Resp(206, data[a:b + 1], {'Content-Range': f'bytes {a}-{b}/{len(data)}'})
+
+        r = clip.RangeReader(['bad', 'good'], {'Range': 'x', 'User-Agent': 'u'}, urlopen)
+        self.assertEqual(r.open(), len(data))
+        self.assertEqual(asked, ['bad', 'good'])                    # 一个地址连不上换下一个
+        self.assertEqual(r.read(1000, 3000), data[1000:3000])
+        self.assertEqual(r.read(len(data) - 10, len(data) + 500), data[-10:])       # 最后一块不满
+        with self.assertRaises(fastdl.RangeUnsupported):
+            clip.RangeReader(['whole'], {}, urlopen).open()
+
+    def reader(self, answers, **kw):
+        """answers：每次请求依次怎么回（'ok'、状态码、异常）；返回 (reader, 请求过的地址, 重试时说的话)"""
+        from app import clip
+        asked, said = [], []
+
+        class Resp:
+            def __init__(self, a, b):
+                self.status, self.body = 206, b'x' * (b - a + 1)
+                self.headers = {'Content-Range': f'bytes {a}-{b}/5000'}
+
+            def read(self, n):
+                out, self.body = self.body[:n], self.body[n:]
+                return out
+
+            def close(self):
+                pass
+
+        def urlopen(url, headers):
+            asked.append(url)
+            a = answers.pop(0) if answers else 'ok'
+            if a == 'ok':
+                return Resp(*(int(x) for x in re.match(r'bytes=(\d+)-(\d+)', headers['Range']).groups()))
+            if isinstance(a, int):
+                e = OSError(f'HTTP Error {a}')
+                e.status = a
+                raise e
+            raise a
+
+        r = clip.RangeReader(kw.pop('urls', ['u1']), {}, urlopen, on_retry=lambda e, n, total: said.append((str(e), n, total)), **kw)
+        r._wait = lambda sec: r._check()                            # 测试不真的等
+        return r, asked, said
+
+    def test_range_reader_retries(self):
+        r, asked, said = self.reader([OSError('断开')] * 9)
+        self.assertEqual(len(r.read(0, 100)), 100)                  # 断网一阵子：第 10 次连上了
+        self.assertEqual((len(asked), said[0], said[-1]), (10, ('断开', 2, 10), ('断开', 10, 10)))
+        self.assertIsNone(r.error)
+        r, asked, said = self.reader([OSError('断开')] * 20)
+        with self.assertRaises(OSError):
+            r.read(0, 100)
+        self.assertEqual((len(asked), str(r.error)), (10, '断开'))
+        r, asked, said = self.reader([500] * 20)                    # 一开始服务器就报错：不用试那么多次
+        with self.assertRaises(OSError):
+            r.open()
+        self.assertEqual(len(asked), 3)
+
+    def test_range_reader_expired(self):
+        new = []
+
+        def renew():
+            new.append(1)
+            return ['v1']
+        r, asked, said = self.reader([403, 403], urls=['u1', 'u2'], renew=renew)
+        self.assertEqual(len(r.read(0, 100)), 100)
+        self.assertEqual((asked, new, r.urls), (['u1', 'u2', 'v1'], [1], ['v1']))       # 两个地址都被拒绝了才重新解析
+        self.assertEqual(len(r.read(100, 200)), 100)
+        self.assertEqual(asked[-1], 'v1')
+        r, asked, said = self.reader([403] * 9, renew=renew)
+        with self.assertRaises(OSError):
+            r.read(0, 100)
+        self.assertEqual((asked, len(new)), (['u1', 'v1'], 2))      # 新地址也不行：不再折腾
+        r, asked, said = self.reader([404])
+        with self.assertRaises(OSError):
+            r.read(0, 100)
+        self.assertEqual(asked, ['u1'])
+
+    def test_range_reader_stops(self):
+        r, asked, said = self.reader([OSError('断开')] * 20)
+        r.on_retry = lambda *a: setattr(r, 'closed', True)
+        with self.assertRaises(fastdl.Cancelled):
+            r.read(0, 100)
+        self.assertEqual((len(asked), r.error), (1, None))
+        r, asked, said = self.reader([], is_cancelled=lambda: True)
+        with self.assertRaises(fastdl.Cancelled):
+            r.read(0, 100)
+        self.assertEqual(asked, [])
+
+    def test_label(self):
+        from app import clip
+        self.assertEqual(clip.label((83, 125.7)), '1m23s-2m05s')
+        self.assertEqual(clip.label((0, 3723)), '0m00s-1h02m03s')
+
+
+class SubtitlePickTest(unittest.TestCase):
+    """选哪几种字幕、没写大小的声音怎么算（TED 上发现的）"""
+
+    @staticmethod
+    def info(*langs, **kw):
+        return {'subtitles': {x: [{'url': 'u', 'ext': 'srt'}] for x in langs}, **kw}
+
+    def test_case(self):
+        """TED 的语言代码全是小写"""
+        self.assertEqual(core.pick_subtitles(self.info('pt-br', 'en', 'zh-cn', 'zh-tw', language='en')), (['zh-cn', 'en'], []))
+        self.assertEqual(core.pick_subtitles(self.info('en', 'zh_TW', language='en')), (['zh_TW', 'en'], []))
+        self.assertEqual(core.pick_subtitles(self.info('zh-Hant', 'zh-Hans', 'ja', language='ja')), (['zh-Hans', 'ja'], []))
+        self.assertEqual(core.pick_subtitles(self.info('en', 'zh-cn', language='en'), 'zh'), (['zh-cn'], []))
+        self.assertEqual([core.sub_name(x) for x in ('zh-cn', 'zh_TW', 'zh-Hans', 'en-US', 'pt-br', 'en-orig', 'mfe')],
+                         ['简中', '繁中', '简中', '英文', '葡文', '英文', 'mfe'])
+
+    def test_original_language(self):
+        """选中的格式没写语言时，从声音那条格式上看；好几种配音、没说哪个是原声时不猜"""
+        audio = {'format_id': 'a', 'vcodec': 'none', 'acodec': 'mp4a'}
+        got = core.pick_subtitles(self.info('pt-br', 'en', 'zh-cn', formats=[{**audio, 'language': 'en'}, {'format_id': 'v', 'vcodec': 'avc1'}]))
+        self.assertEqual(got, (['zh-cn', 'en'], []))
+        dubbed = [{**audio, 'language': 'fr', 'language_preference': -1}, {**audio, 'language': 'en-US', 'language_preference': 10}]
+        self.assertEqual(core.pick_subtitles(self.info('fr', 'en', formats=dubbed)), (['en'], []))
+        self.assertEqual(core._orig_lang({'formats': [{**audio, 'language': 'fr'}, {**audio, 'language': 'en'}]}), '')
+        # 既有 pt 又有 pt-br：先要完全一样的
+        self.assertEqual(core.pick_subtitles(self.info('pt-br', 'pt', language='pt'), 'zh_orig'), (['pt'], []))
+
+    def test_all(self):
+        """「全部」最多 20 种：中文、原语言、英文一定在里面"""
+        langs = [f'x{i}' for i in range(30)] + ['en', 'ja', 'zh-cn']
+        got = core.pick_subtitles(self.info(*langs, language='ja'), 'all')[0]
+        self.assertEqual((got[:4], len(got)), (['zh-cn', 'ja', 'en', 'x0'], 20))
+        self.assertEqual(core.pick_subtitles(self.info('en', 'fr'), 'all'), (['en', 'fr'], []))
+        self.assertEqual(core.pick_subtitles(self.info('danmaku', 'live_chat'), 'all'), ([], []))
+
+    def test_audio_size(self):
+        """HLS 里单独放的声音不写码率：按 128 kbps 估，选项里的大小才和存下来的差不多"""
+        hls = {'ext': 'mp4', 'protocol': 'm3u8_native', 'url': 'u'}
+        info = {'duration': 1000, 'formats': [{**hls, 'format_id': 'a', 'vcodec': 'none', 'acodec': 'mp4a.40.2'},
+                                              {**hls, 'format_id': 'd', 'vcodec': 'none', 'acodec': 'ec-3'},
+                                              {**hls, 'format_id': 'v', 'vcodec': 'avc1', 'acodec': 'none', 'height': 360, 'width': 640, 'tbr': 800}]}
+        best = core.build_options(info)[0]
+        self.assertEqual((best.streams, best.size), ([('v', 100_000_000), ('a', 16_000_000)], 116_000_000))
+        self.assertEqual(core._size(info['formats'][1], 1000), 0)       # 杜比的码率差很多：不猜
+        self.assertEqual(core._size({'format_id': 'v', 'vcodec': 'avc1', 'height': 360}, 1000), 0)
+
+
+@needs_program('ffmpeg')
+class EmbedSubsTest(unittest.TestCase):
+    """把字幕嵌入视频（2-4）：视频、声音、封面都不动，字幕按语言排好、第一条默认显示，放好后删掉单独的字幕文件"""
+
+    FF = os.path.dirname(PROGRAMS['ffmpeg'])
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=_TMP)
+        self.logs = []
+
+    def ff(self, *args):
+        subprocess.run([os.path.join(self.FF, 'ffmpeg.exe'), '-v', 'error', '-y', *args], check=True, cwd=self.dir)
+
+    def make(self, name='片 [1080p].mp4', codec=('libx264', 'aac')):
+        """和真下载的一样：先有视频，再把封面放进去（封面只有 MP4 有）"""
+        self.ff('-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=2', '-f', 'lavfi', '-i', 'sine=duration=2',
+                '-pix_fmt', 'yuv420p', '-c:v', codec[0], '-c:a', codec[1], name)
+        if name.endswith('.mp4'):
+            self.ff('-f', 'lavfi', '-i', 'color=red:size=64x64', '-frames:v', '1', 'cover.jpg')
+            self.ff('-i', name, '-i', 'cover.jpg', '-map', '0', '-map', '1', '-c', 'copy', '-disposition:v:1', 'attached_pic', 'tmp.mp4')
+            os.replace(os.path.join(self.dir, 'tmp.mp4'), os.path.join(self.dir, name))
+            os.remove(os.path.join(self.dir, 'cover.jpg'))
+        path = os.path.join(self.dir, name)
+        self.assertEqual([x['codec_type'] for x in self.streams(path)][:2], ['video', 'audio'])      # 素材本身要有画面和声音
+        return path
+
+    def sub(self, video, lang, text):
+        path = f'{os.path.splitext(video)[0]}.{lang}.srt'
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(f'1\n00:00:00,500 --> 00:00:01,500\n{text}\n')
+        return path
+
+    def streams(self, path):
+        out = subprocess.run([os.path.join(self.FF, 'ffprobe.exe'), '-v', 'error', '-show_streams', '-of', 'json', path],
+                             capture_output=True, check=True).stdout
+        return json.loads(out)['streams']
+
+    def subs(self, path):
+        return [x for x in self.streams(path) if x['codec_type'] == 'subtitle']
+
+    def md5(self, path):
+        return subprocess.run([os.path.join(self.FF, 'ffmpeg.exe'), '-v', 'error', '-i', path, '-map', '0:v:0', '-map', '0:a', '-c', 'copy',
+                               '-f', 'streamhash', '-hash', 'md5', '-'], capture_output=True, check=True).stdout
+
+    def embed(self, video, langs, autos=(), burned=''):
+        from app.config import Settings
+        m = core.DownloadManager(Settings, lambda t: None, lambda lv, msg: self.logs.append((lv, msg)))
+        v = core.ParsedVideo(url='u', info={'id': '1'}, title='片', platform='X', duration=2, uploader='', options=[])
+        t = core.DownloadTask(v, core.QualityOption('1080p', '1080p', 'x', 'video', streams=[('x', 0)]), self.dir)
+        t.filepath, t.burned_path = video, burned
+        m._embed_subs(t, list(langs), list(autos))
+        return t
+
+    def test_mp4(self):
+        video = self.make()
+        subs = [self.sub(video, 'zh-Hans', '你好'), self.sub(video, 'en', 'hello')]
+        before = self.md5(video)
+        t = self.embed(video, ['zh-Hans', 'en'], autos=['en'])
+        self.assertTrue(t.subs_embedded, self.logs)
+        self.assertEqual(self.md5(video), before)                       # 画面、声音一个字节都没变
+        s = self.streams(video)                                         # 封面在 MP4 里不是一条轨道，ffprobe 总把它列在最后
+        self.assertEqual([(x['codec_type'], x['codec_name']) for x in s],
+                         [('video', 'h264'), ('audio', 'aac'), ('subtitle', 'mov_text'), ('subtitle', 'mov_text'), ('video', 'mjpeg')])
+        self.assertEqual(s[4]['disposition']['attached_pic'], 1)        # 封面还在
+        subs_in = self.subs(video)
+        self.assertEqual([x['tags']['language'] for x in subs_in], ['chi', 'eng'])
+        self.assertEqual([x['tags']['handler_name'] for x in subs_in], ['简中', '英文(自动)'])
+        self.assertEqual([x['disposition']['default'] for x in subs_in], [1, 0])
+        self.assertFalse([p for p in subs if os.path.exists(p)])
+        self.assertEqual(os.listdir(self.dir), [os.path.basename(video)])      # 没留下临时文件
+        self.sub(video, 'zh-Hans', '再来一次')                             # 重新下载：不会越放越多
+        self.embed(video, ['zh-Hans'])
+        self.assertEqual(len(self.subs(video)), 1)
+        self.ff('-i', video, '-map', '0:s:0', 'out.srt')
+        with open(os.path.join(self.dir, 'out.srt'), encoding='utf-8') as f:
+            self.assertIn('再来一次', f.read())
+
+    def test_only_burned_kept(self):
+        video = self.make('片 [1080p] [弹幕版].mp4')
+        self.sub(video, 'zh-CN', '你好')
+        t = self.embed(video, ['zh-CN'], burned=video)
+        self.assertTrue(t.subs_embedded)
+        self.assertEqual([x['codec_name'] for x in self.subs(video)], ['mov_text'])
+
+    def test_original_and_burned(self):
+        video, burned = self.make(), self.make('片 [1080p] [弹幕版].mp4')
+        self.sub(video, 'zh-CN', '你好')                                  # 两个都留时字幕和原视频同名
+        self.embed(video, ['zh-CN'], burned=burned)
+        for p in (video, burned):
+            self.assertEqual([x['codec_name'] for x in self.subs(p)], ['mov_text'], p)
+
+    def test_webm(self):
+        video = self.make('片.webm', ('libvpx', 'libopus'))
+        self.sub(video, 'zh-CN', '你好')
+        self.embed(video, ['zh-CN'])
+        self.assertEqual([x['codec_name'] for x in self.subs(video)], ['webvtt'])
+
+    def test_failure_keeps_files(self):
+        video = self.make()
+        path = self.sub(video, 'en', 'x')
+        with open(path, 'wb') as f:
+            f.write(b'\0\1\2 not a subtitle')
+        with open(video, 'rb') as f:
+            before = f.read()
+        t = self.embed(video, ['en'])
+        self.assertFalse(t.subs_embedded)
+        self.assertTrue(os.path.exists(path))
+        with open(video, 'rb') as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(len(os.listdir(self.dir)), 2)
+        self.assertEqual(self.logs[-1][0], 'warning')
+
+
+@needs('PySide6')
+class SectionTwiceTest(unittest.TestCase):
+    """同一段又点一次「下载片段」：正在下的提醒一声；下载过的先问；快速剪过、这次要精确剪的直接下"""
+
+    def setUp(self):
+        import types
+        from unittest import mock
+        from app import gui, results_page
+        self.gui = gui
+        opt = core.QualityOption('1080P', '1080P', '1080P', 'video')
+        video = core.ParsedVideo(url='https://x.com/v', info={'id': 'v1', 'extractor_key': 'Generic'}, title='测试', platform='网页',
+                                 duration=100, uploader='', options=[opt])
+        self.recs, self.said, self.asked, self.answer = [], [], [], None
+        manager = types.SimpleNamespace(tasks=[])
+        manager.add = manager.tasks.append
+        self.win = types.SimpleNamespace(
+            rows={1: types.SimpleNamespace(state='ok', video=video, combo=None)}, manager=manager, settings=core_settings(), task_row={},
+            notify=lambda text, *a: self.said.append(text), cloud_wanted=lambda: False, _history_of=lambda v: self.recs)
+        self.win._ask_again = lambda *a: gui.MainWindow._ask_again(self.win, *a)
+        self.pick = dict(section=(10.0, 20.0), precise=False)
+
+        class Dialog:
+            option = opt
+            section = property(lambda d: self.pick['section'])
+            precise = property(lambda d: self.pick['precise'])
+
+            def __init__(self, *a):
+                pass
+
+            def exec(self):
+                return True
+
+        def ask(_win, title, *a, **k):
+            self.asked.append(title)
+            return self.answer
+        for target, new in ((results_page, {'SectionDialog': Dialog}), (gui.ui, {'ask': ask})):
+            p = mock.patch.multiple(target, **new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def go(self):
+        self.gui.MainWindow._download_section(self.win, 1)
+        return self.win.manager.tasks
+
+    def test_running(self):
+        self.assertEqual(len(self.go()), 1)
+        self.assertEqual(len(self.go()), 1)
+        self.assertEqual(self.said[-1], '这一段已经在下载列表里了')
+        self.pick['precise'] = True
+        self.assertEqual(len(self.go()), 2)                    # 精确剪切的是另一个文件
+
+    def test_done(self):
+        t = self.go().pop()
+        self.recs = [dict(quality=t.tag, filepath='D:/x.mp4', ts=0, exists=True)]
+        self.assertEqual(self.go(), [])                        # 点了「取消」
+        self.assertEqual(self.asked, ['「1080P · 片段 0m10s-0m20s」已经下载过了'])
+        self.answer = 'again'
+        self.assertTrue(self.go().pop().overwrite)
+        self.pick['precise'] = True
+        self.assertFalse(self.go().pop().overwrite)            # 只有快速剪的：精确的没下载过，不问
+        self.assertEqual(len(self.asked), 2)

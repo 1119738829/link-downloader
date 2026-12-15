@@ -467,6 +467,16 @@ def app_imports(src, depth=1):
     return list(walk(ast.parse(src), ''))
 
 
+class OfflineLayoutTest(unittest.TestCase):
+    def test_offline_entry_and_slow_suites(self):
+        import test_core_offline as entry
+        self.assertEqual({c.__name__ for c in vars(entry).values() if isinstance(c, type) and getattr(c, 'slow', False)},
+                         {'FastDownloadTest', 'PhoneOfflineTest', 'FragFixTest'})
+        for cls in (entry.FastDownloadTest, entry.PhoneOfflineTest, entry.FragFixTest, entry.CommentFetchTest):
+            self.assertTrue(cls.__module__.startswith('offline.'), cls.__name__)
+            self.assertTrue(unittest.defaultTestLoader.getTestCaseNames(cls))
+
+
 class SharedHelpersTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
