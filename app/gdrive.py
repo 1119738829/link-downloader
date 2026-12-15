@@ -21,6 +21,7 @@ import mimetypes
 import os
 import re
 import secrets
+import stat
 import threading
 import time
 import urllib.parse
@@ -125,11 +126,34 @@ def sidecars(video_path):
     return sorted(out)
 
 
-def _mtime(path):
+def _stamp(path):
     try:
-        return round(os.path.getmtime(path), 1)
+        st = os.lstat(path)
+        if stat.S_ISREG(st.st_mode) and st.st_ino:
+            return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+    except (OSError, ValueError):
+        pass
+
+
+def _identity(path):
+    """排队时不通读大视频。小文件算全文，大文件取头、中、尾各 16 KiB。"""
+    stamp = _stamp(path)
+    if not stamp:
+        return None
+    size, block = stamp[2], 16384
+    h = hashlib.sha256()
+    try:
+        with open(path, 'rb') as f:
+            if size <= block * 3:
+                h.update(f.read(block * 3))
+            else:
+                for offset in (0, (size - block) // 2, size - block):
+                    f.seek(offset)
+                    h.update(f.read(block))
     except OSError:
         return None
+    if stamp == _stamp(path):
+        return stamp + [h.hexdigest()]
 
 
 def file_md5(path, cancelled=lambda: False):
@@ -619,16 +643,9 @@ class Uploader:
         rec = self.uploaded.get(self._account() + ':' + self._key(path))
         if not rec:
             return None
-        try:
-            size = os.path.getsize(path)
-        except OSError:
+        if not os.path.lexists(path):
             return rec                    # 本地文件已经不在了：照旧显示传过
-        mtime = _mtime(path)
-        if rec.get('size') is not None and rec['size'] != size:
-            return None
-        if rec.get('mtime') is not None and mtime is not None and abs(rec['mtime'] - mtime) > 2:
-            return None
-        return rec
+        return rec if rec.get('identity') and _identity(path) == rec['identity'] else None
 
     def add(self, path, folder, title='', group='', keep_local=True, force=False):
         """加入上传队列。同一个文件已经在队列里或已经传过（force=True 时不管传没传过）就不重复加，返回 None。"""
@@ -641,12 +658,11 @@ class Uploader:
                     j.get('account') == account and self._key(j['path']) == key and j['state'] in (QUEUED, RUNNING)
                     for j in self.jobs.values()):
                 return None
-            try:
-                size = os.path.getsize(path)
-            except OSError:
+            identity = _identity(path)
+            if not identity:
                 return None
             j = {'id': self._next, 'account': account, 'path': path, 'folder': list(folder), 'title': title or os.path.basename(path),
-                 'group': group, 'keep_local': bool(keep_local), 'state': QUEUED, 'done': 0, 'size': size,
+                 'group': group, 'keep_local': bool(keep_local), 'state': QUEUED, 'done': 0, 'size': identity[2], 'identity': identity,
                  'session': '', 'file_id': '', 'error': '', 'ts': time.time()}
             self._next += 1
             self.jobs[j['id']] = j
@@ -734,16 +750,35 @@ class Uploader:
         path, account = j['path'], j['account']
         drive = self.drive.for_account(account) if isinstance(self.drive, Drive) else self.drive
 
+        identity = j.get('identity')
+        changed = '本地文件已变动，请重新选择要上传的文件'
+
         def cancelled():
-            return j['state'] == CANCELED or not account or account != self._account()
+            if j['state'] == CANCELED or not account or account != self._account():
+                return True
+            if not identity or _stamp(path) != identity[:4]:
+                raise DriveError(changed)
+            return False
 
         def check():
             if cancelled():
                 raise InterruptedError
+            if _identity(path) != identity:
+                raise DriveError(changed)
 
-        check()
         if not os.path.isfile(path):
             raise FileNotFoundError('本地文件已经不在了')
+        check()
+        # 不保留本地的大文件在工作线程再比全文，续传沿用第一次的摘要。
+        if not j['keep_local'] and identity[2] > 3 * 16384:
+            if not j.get('digest'):
+                j['digest'] = file_md5(path, cancelled)
+            if not j['digest']:
+                check()
+                raise DriveError(changed)
+            if j['session'] and j['digest'] != file_md5(path, cancelled):
+                check()
+                raise DriveError(changed)
         parent = drive.ensure_folder(j['folder'])
         check()
         name = os.path.basename(path)
@@ -768,13 +803,16 @@ class Uploader:
                         j['session'], j['done'] = '', 0
                         continue
                     raise
+        if j.get('digest') and j['digest'] != file_md5(path, cancelled):
+            check()
+            raise DriveError(changed)
         with self._lock:
             check()
             j.update(state=DONE, file_id=file_id, done=j['size'], session='')
-            self.uploaded[account + ':' + self._key(path)] = {'id': file_id, 'folder': j['folder'], 'ts': time.time(), 'size': j['size'],
-                                              'mtime': _mtime(path)}
+            self.uploaded[account + ':' + self._key(path)] = {
+                'id': file_id, 'folder': j['folder'], 'ts': time.time(), 'size': j['size'], 'identity': identity}
             _save_json(UPLOADED_PATH, self.uploaded)
-        if not j['keep_local'] and not cancelled():
+        if not j['keep_local'] and account == self._account() and _identity(path) == identity:
             to_recycle_bin(path)
 
     def _progress(self, j):

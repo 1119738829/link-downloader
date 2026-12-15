@@ -425,7 +425,55 @@ class OwnershipTest(Case):
         self.drain(gdrive.Uploader(drive, workers=0))
         self.assertEqual(sent, [('B', 'b.bin'), ('A', 'a.bin')])
 
-    @known_bug('9F-06', r"^\{'changed\.bin': \(True, True\), 'same\.bin': \(True, True\)\} != ")
+    def test_replace_before_resume_and_recycle(self):
+        self.own_queue()
+        sent, recycled = [], []
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        up = gdrive.Uploader(self.drive(lambda p: sent.append(p) or 'file'), workers=0)
+        before, during, other = [self.put(s, b'AAAA') for s in ('resume', 'later', 'other')]
+        job = up.add(str(before), ['test'], keep_local=False)
+        job['session'] = 'old'
+        up.add(str(during), ['test'], keep_local=False)
+
+        def change(p):
+            old = p.stat()
+            p.write_bytes(b'BBBB')
+            os.utime(p, ns=(old.st_atime_ns, old.st_mtime_ns))
+        change(before)
+        save = gdrive._save_json
+
+        def save_then_replace(path, data):
+            save(path, data)
+            if path == gdrive.UPLOADED_PATH:
+                change(during)
+        self.swap(gdrive, _save_json=save_then_replace)
+        self.drain(up)
+        self.assertEqual(sent, [str(during)])
+        self.assertEqual(recycled, [])
+        for path in (before, during):
+            self.assertIsNone(up.uploaded_info(str(path)))
+            self.assertEqual(path.read_bytes(), b'BBBB')
+        self.assertEqual(other.read_bytes(), b'AAAA')
+
+    def test_large_replace(self):
+        self.own_queue()
+        recycled = []
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        def upload(path):
+            old = os.stat(path)
+            with open(path, 'r+b') as f:
+                f.seek(25000)
+                f.write(b'B')
+            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+            return 'id'
+        up = gdrive.Uploader(self.drive(upload), workers=0)
+        path = self.put('video', b'A' * 100000)
+        up.add(str(path), ['demo'], keep_local=False)
+        self.drain(up)
+        self.assertFalse(recycled)
+        self.assertIsNone(up.uploaded_info(str(path)))
+        self.assertEqual(path.read_bytes()[25000:25001], b'B')
+
     def test_C3_replaced(self):
         """传的时候，同一个位置换成了另一个文件：新文件不能算「已上传」，也不能进回收站。没换过的照常"""
         recycled = []
