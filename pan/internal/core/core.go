@@ -413,6 +413,7 @@ func (c *Core) AddShareTasks(ctx context.Context, sid string, entries []share.En
 			Name:      f.Name,
 			NameFixed: true,
 			SaveDir:   localDir(saveDir, f.Path),
+			Root:      saveDir,
 			Size:      f.Size,
 		})
 		names = append(names, f.Name)

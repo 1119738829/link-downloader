@@ -289,6 +289,7 @@ func (m *Manager) addLocked(req AddRequest) (TaskView, error) {
 	}
 	t := &Task{
 		ID:        newID(),
+		Root:      req.Root,
 		Provider:  req.Provider,
 		Source:    req.Source,
 		Name:      fsutil.SanitizeName(req.Name),
@@ -637,6 +638,7 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 			name = src.FileName
 		}
 		name = fsutil.SanitizeName(name)
+		parents := m.newParentsLocked(t)
 		if err := os.MkdirAll(t.SaveDir, 0o755); err != nil {
 			m.mu.Unlock()
 			return engine.Permanent(fmt.Errorf("无法创建下载目录：%w", err))
@@ -655,6 +657,8 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 			return engine.Permanent(err)
 		}
 		t.FilePath = p
+		t.Tracking = true
+		t.Parents = recordParents(t.Root, parents)
 		t.Name = filepath.Base(t.FilePath)
 	}
 	if src.Size >= 0 {
@@ -699,6 +703,13 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 			t.Size = s
 		}
 		t.Downloaded = dl.Downloaded()
+		m.mu.Unlock()
+	}
+	if t.Tracking {
+		// 文件句柄已关闭。成功时下一步只改根路径的名字，文件身份不变。
+		outputs := recordOutputs(partial, src.RelativeFiles, runErr != nil && src.Fetch != nil)
+		m.mu.Lock()
+		t.Outputs = outputs
 		m.mu.Unlock()
 	}
 	if runErr != nil {
@@ -982,10 +993,14 @@ func (m *Manager) stopTimerLocked(id string) {
 // removeLocked 从列表删除任务，并删除临时文件；completed && deleteFile 时连正式文件也删除。
 func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) {
 	m.finishInBackgroundLocked(t) // 例如删除临时转存到网盘里的文件
-	if t.FilePath != "" {
-		removePath(t.FilePath + partialExt)
-		if completed && deleteFile {
-			removePath(t.FilePath)
+	if t.Tracking && t.FilePath != "" && (!completed || deleteFile) {
+		path := t.FilePath
+		if !completed {
+			path += partialExt
+		}
+		removeOutputs(path, t.Outputs)
+		for _, p := range t.Parents {
+			p.remove(t.Root, true)
 		}
 	}
 	delete(m.tasks, t.ID)
@@ -997,15 +1012,6 @@ func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) {
 	}
 	m.saveLocked()
 	m.events.TaskRemoved(t.ID)
-}
-
-// removePath 删除下载的文件；BT 种子的任务是一个文件夹，连里面的东西一起删。
-func removePath(p string) {
-	if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
-		_ = os.RemoveAll(p)
-		return
-	}
-	_ = os.Remove(p)
 }
 
 // pathTakenLocked 判断某个路径是否已被其他任务占用。
@@ -1038,6 +1044,9 @@ func (m *Manager) viewLocked(t *Task) TaskView {
 		RetryAt:    t.RetryAt,
 		Verified:   t.Verified,
 		Files:      t.Files,
+	}
+	if t.Status == StatusCompleted {
+		v.Outputs = t.Outputs
 	}
 	if j := m.jobs[t.ID]; j != nil {
 		v.Phase = m.phaseLocked(t, j)

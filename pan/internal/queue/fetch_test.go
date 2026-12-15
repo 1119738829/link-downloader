@@ -18,10 +18,12 @@ type folderResolver struct {
 
 func (r *folderResolver) Resolve(context.Context, json.RawMessage, bool) (*engine.Source, error) {
 	var size int64
-	for _, b := range r.files {
+	var selected []string
+	for name, b := range r.files {
+		selected = append(selected, filepath.FromSlash(name))
 		size += int64(len(b))
 	}
-	return &engine.Source{Size: size, FileName: "种子名", Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {
+	return &engine.Source{RelativeFiles: selected, Size: size, FileName: "种子名", Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {
 		var done int64
 		for rel, b := range r.files {
 			p := filepath.Join(path, filepath.FromSlash(rel))

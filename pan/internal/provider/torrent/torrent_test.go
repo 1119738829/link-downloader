@@ -161,6 +161,9 @@ func TestFetchSelectedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(src.RelativeFiles) != 2 || src.RelativeFiles[0] != "a.bin" || src.RelativeFiles[1] != "c.txt" {
+		t.Fatalf("交给队列的文件清单不对：%v", src.RelativeFiles)
+	}
 	dest := filepath.Join(t.TempDir(), "测试种子.pandl")
 	var last int64
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

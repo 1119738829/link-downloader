@@ -485,9 +485,17 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 		}
 		size += files[i].Length
 	}
+	var selected []string
+	if !single(&info) {
+		_, rel := layout(&info, "")
+		for _, i := range src.Files {
+			selected = append(selected, rel(i))
+		}
+	}
 	return &engine.Source{
-		Size:     size,
-		FileName: info.BestName(),
+		RelativeFiles: selected,
+		Size:          size,
+		FileName:      info.BestName(),
 		Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {
 			return r.m.fetch(ctx, mi, &info, src.Files, size, path, report)
 		},
