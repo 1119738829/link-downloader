@@ -584,6 +584,14 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		t.Drop()
 		waitClosed(t)
 	}()
+	// 种子库默认只停下载，不会让下面的等待结束。不要在回调中等待或关闭种子。
+	writeErr := make(chan error, 1)
+	t.SetOnWriteChunkError(func(err error) {
+		select {
+		case writeErr <- err:
+		default:
+		}
+	})
 	if m.testAdded != nil {
 		m.testAdded(t)
 	}
@@ -642,6 +650,8 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case err := <-writeErr:
+			return engine.WriteError(err)
 		case <-tk.C:
 		}
 	}

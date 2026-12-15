@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 )
 
 // ---------------------------------------------------------------- 国外的网盘
@@ -106,8 +109,24 @@ type NetError struct {
 func (e *NetError) Error() string { return e.Msg }
 func (e *NetError) Unwrap() error { return e.Err }
 
+// WriteError 本地文件系统的错误不消耗网络重试次数。保留原始错误以便定位。
+func WriteError(err error) error {
+	msg := "写入磁盘失败，请检查保存位置和磁盘连接"
+	switch {
+	case errors.Is(err, syscall.ENOSPC) || runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(39))):
+		msg = "磁盘空间不足"
+	case errors.Is(err, syscall.EFBIG) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(223)):
+		msg = "文件太大，超出磁盘支持的大小"
+	}
+	return Permanent(fmt.Errorf("%s：%w", msg, err))
+}
+
 // Friendly 把 Go 的网络错误（Get "https://…": dial tcp …）换成看得懂的话；不是网络错误的原样返回。
 func Friendly(err error) error {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && (pathErr.Op == "truncate" || pathErr.Op == "write" || pathErr.Op == "sync") {
+		return WriteError(pathErr)
+	}
 	var ne *NetError
 	var ue *url.Error
 	if err == nil || errors.As(err, &ne) || !errors.As(err, &ue) || errors.Is(err, context.Canceled) {

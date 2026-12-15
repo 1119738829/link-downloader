@@ -10,6 +10,7 @@
 这样代理、Cookie、证书等设置和解析时完全一致。
 """
 import collections
+import errno
 import hashlib
 import json
 import os
@@ -853,10 +854,20 @@ class FastDownloader:
                         seg.writing = wpos + n
                 if n <= 0:
                     break           # 这段的后半截被别的连接接走了，到头了
-                me.file.seek(wpos)
-                left = memoryview(block)[:n]
-                while left:
-                    left = left[me.file.write(left):]       # 空间快用光时，系统可能只写进去一部分，不报错：接着写剩下的，写不了才报错
+                try:
+                    me.file.seek(wpos)
+                    left = memoryview(block)[:n]
+                    while left:
+                        written = me.file.write(left)
+                        if not written:
+                            raise OSError(errno.EIO, '写入磁盘失败')
+                        left = left[written:]     # 空间快用光时可能只写了一部分
+                except OSError as exc:
+                    # 文件操作失败，换下载地址也没用。不能把连接中断的 OSError 一起拦下来。
+                    with self._lock:
+                        if not me.dropped:
+                            self._fatal = self._fatal or exc
+                    return
                 now = time.monotonic()
                 with self._lock:
                     seg.done += n

@@ -8,6 +8,7 @@
 每条都从软件真的走的入口进去，而且两头都查：不该动的没动，该做的也照样做了（不然「干脆什么都不删、不传」也会算修好）。
 引擎的那一条（G1）在 pan/internal/queue/audit_test.go。一共 16 条，2.9.0 发布前要全部去掉标记。"""
 import contextlib
+import errno
 import gc
 import io
 import json
@@ -1315,6 +1316,38 @@ class PanClientTest(Case):
 
 
 class StabilityTest(Case):
+    def test_disk_errors_first(self):
+        cases = [(OSError(errno.ENOSPC, 'full'), '磁盘空间不足'),
+                 (OSError(errno.EFBIG, 'large'), '文件太大'),
+                 (OSError(errno.EIO, 'io'), '磁盘'),
+                 (RuntimeError('Unable to download video: [WinError 112] 磁盘空间不足'), '磁盘空间不足'),
+                 (RuntimeError('Unable to download video: No space left on device'), '磁盘空间不足')]
+        for exc, expected in cases:
+            with self.subTest(exc=exc):
+                try:
+                    raise RuntimeError('Unable to download video: ' + str(exc)) from exc
+                except RuntimeError as wrapped:
+                    self.assertIn(expected, core.friendly_error(wrapped)[0])
+        self.assertEqual(core.friendly_error(ConnectionError('Connection reset'))[0], core.NETWORK_FAIL)
+
+    def test_fast_write_stops(self):
+        for code in (errno.ENOSPC, errno.EIO):
+            with self.subTest(code=code):
+                def reply(*args):
+                    stream = io.BytesIO(b'bytes')
+                    stream.status = 206
+                    return stream
+                opener = mock.Mock(side_effect=reply)
+                dl = fastdl.FastDownloader(['http://test.invalid'], {}, str(self.d / 'part'), opener, total_hint=5)
+                dl._segs = [fastdl._Seg(0, 5)]
+                me = fastdl._Conn(0)
+                me.file = mock.Mock()
+                me.file.write.side_effect = OSError(code, 'write failure')
+                with mock.patch.object(fastdl, 'RETRY_STEP', 0):
+                    dl._work(me, None)
+                self.assertEqual((opener.call_count, dl.done, dl._fatal.errno), (1, 0, code))
+
+
     def test_fallback_logs(self):
         """非预期异常走降级分支时，不能静默吞掉。"""
         import ast

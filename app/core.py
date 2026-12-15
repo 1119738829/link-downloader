@@ -2,6 +2,7 @@
 import base64
 import collections
 import copy
+import errno
 import glob
 import html
 import logging
@@ -169,7 +170,14 @@ NO_WRITE_ACCESS = '没有权限写入下载文件夹：换一个下载文件夹�
 # YouTube 把当前的网络当成了机器人。后两种是真的限制了，马上再试没有用
 YT_BLOCK = r'not a bot|rate-limited by YouTube|captcha challenge before playback'
 
+DISK_FULL = '磁盘空间不足'
+FILE_TOO_BIG = '文件太大，超出磁盘支持的大小'
+DISK_ERROR = '写入磁盘失败：请检查保存位置和磁盘连接'
+
 _ERROR_HINTS = [
+    (r'No space left|disk (?:is )?full|磁盘空间不足|\[Errno 28\]|\[WinError (?:39|112)\]', DISK_FULL),
+    (r'File too large|文件太大|\[Errno 27\]|\[WinError 223\]', FILE_TOO_BIG),
+    (r'Input/output error|\[Errno (?:5|19)\]|\[WinError (?:21|1117|1167)\]', DISK_ERROR),
     (r'Unsupported URL', '暂不支持这个网站/链接'),
     (r'Requested format is not available', FORMAT_GONE),
     (r'(?:not|isn.t) (?:currently )?live|is offline', '现在没有在直播：等开播了再解析'),
@@ -202,7 +210,6 @@ _ERROR_HINTS = [
     (r'timed out|Timeout|Connection|getaddrinfo|Network|SSL|EOF occurred|ProxyError|Unable to download',
      'NETWORK_FAIL'),
     (r'ffmpeg|ffprobe', 'ffmpeg 处理失败（请确认程序目录下的 ffmpeg 文件夹完整）'),
-    (r'No space left|磁盘', '磁盘空间不足'),
 ]
 
 
@@ -280,6 +287,19 @@ def friendly_error(exc, url=None):
     msg = re.sub(r'\x1b\[[0-9;]*m', '', str(exc)).strip()
     msg = re.sub(r'^ERROR:\s*', '', msg)
     raw = msg
+    # yt-dlp 有时只在内层保留了系统错误。先用错误码，外面包了一层网络提示也能认出来。
+    cause, seen = exc, set()
+    while isinstance(cause, BaseException) and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, OSError):
+            win = getattr(cause, 'winerror', None)
+            if cause.errno == errno.ENOSPC or win in (39, 112):
+                return DISK_FULL, raw
+            if cause.errno == errno.EFBIG or win == 223:
+                return FILE_TOO_BIG, raw
+            if cause.errno in (errno.EIO, errno.ENODEV, errno.ENXIO) or win in (21, 1117, 1167):
+                return DISK_ERROR, raw
+        cause = cause.__cause__ or (None if cause.__suppress_context__ else cause.__context__)
     # 自定义提取器抛出的中文提示直接使用（「[DouyinShare] 编号: 中文提示」）。方括号里必须是提取器名：
     # 中文 Windows 的网络报错里有「[WinError 10061] 由于目标计算机积极拒绝，无法连接。」，不能当成提示原样显示
     m = re.search(r'\[[A-Za-z][\w:.-]*\]\s*(?:[A-Za-z0-9_-]+:)?\s*([^\x00-\x7f].*)$', msg)

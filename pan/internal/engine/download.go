@@ -292,7 +292,7 @@ func (d *Download) Run(ctx context.Context) error {
 	err = d.file.Sync()
 	d.fileMu.Unlock()
 	if err != nil {
-		return Permanent(fmt.Errorf("写入磁盘失败：%w", err))
+		return WriteError(err)
 	}
 	return nil
 }
@@ -397,7 +397,7 @@ func (d *Download) prepare(size int64, ranges bool) error {
 		front = setSparse(f) != nil // U 盘、移动硬盘常用的 exFAT 不支持稀疏文件
 		if err := f.Truncate(size); err != nil {
 			f.Close()
-			return Permanent(fmt.Errorf("磁盘空间不足或无法分配：%w", err))
+			return WriteError(err)
 		}
 	}
 	d.fileMu.Lock()
@@ -872,7 +872,7 @@ func (d *Download) fetch(ctx context.Context, seg *segment, buf []byte, afterCut
 					stream.XORKeyStream(buf[:w], buf[:w])
 				}
 				if _, werr := d.file.WriteAt(buf[:w], pos); werr != nil {
-					return progressed, gen, Permanent(fmt.Errorf("写入文件失败：%w", werr))
+					return progressed, gen, WriteError(werr)
 				}
 				pos += w
 				progressed = true
