@@ -27,6 +27,7 @@ import urllib.request
 import uuid
 import zipfile
 
+from . import fsutil
 from .config import DATA, ROOT
 
 OVERRIDE_DIR = os.path.join(DATA, 'core_update')
@@ -175,11 +176,7 @@ def _file_hashes(root):
             dirs[:] = [d for d in dirs if d != '__pycache__']
             for name in files:
                 path = os.path.join(folder, name)
-                h = hashlib.sha256()
-                with open(path, 'rb') as f:
-                    while chunk := f.read(256 * 1024):
-                        h.update(chunk)
-                out[os.path.relpath(path, root).replace('\\', '/')] = h.hexdigest()
+                out[os.path.relpath(path, root).replace('\\', '/')] = fsutil.sha256(path, 256 * 1024)
     return out
 
 

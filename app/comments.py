@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import bilibili
+from . import bilibili, fsutil
 
 API = 'https://api.bilibili.com'
 PAGE = 20                                 # B站每页给 20 条（楼中楼也最多 20）
@@ -1127,10 +1127,7 @@ def remember(result, *urls):
             idx = dict(sorted(idx.items(), key=lambda kv: kv[1].get('time', 0))[-500:])
         try:
             os.makedirs(os.path.dirname(INDEX_PATH), exist_ok=True)
-            tmp = INDEX_PATH + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(idx, f, ensure_ascii=False)
-            os.replace(tmp, INDEX_PATH)
+            fsutil.write_json(INDEX_PATH, idx, ensure_ascii=False)
         except OSError:
             pass
 

@@ -11,6 +11,8 @@ import json
 import os
 import threading
 
+from . import fsutil
+
 MAGIC = b'VDS1'             # 加密的
 MAGIC_PLAIN = b'VDS0'       # 这个平台没有可用的加密（只在开发环境里出现）
 
@@ -76,11 +78,8 @@ def write(path, data):
     """加密后写入（先写临时文件再替换，写到一半断电也不会坏）。"""
     blob = protect(data)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + '.tmp'
-    with _lock:
-        with open(tmp, 'wb') as f:
-            f.write(blob)
-        os.replace(tmp, path)
+    with _lock, fsutil.atomic_writer(path, binary=True) as f:
+        f.write(blob)
 
 
 def read(path):

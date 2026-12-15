@@ -107,7 +107,7 @@ val ytDlpEjsVersion = "0.9.0"
 // 解析核心直接复用电脑版源码：构建前把需要的文件同步进来（电脑版改了，手机版重新编译就会带上）
 val syncPythonCore = tasks.register<Sync>("syncPythonCore") {
     from(rootProject.file("../app")) {
-        include("__init__.py", "core/*.py", "extractors.py", "collection.py", "bilibili.py", "danmaku.py", "config.py", "explain.py", "login_check.py",
+        include("__init__.py", "core/*.py", "extractors.py", "collection.py", "bilibili.py", "danmaku.py", "config.py", "fsutil.py", "explain.py", "login_check.py",
             "history.py", "details.py", "task_files.py", "fastdl.py", "fastfd.py", "fragfix.py", "clip.py", "bili_lists.py", "core_update.py", "app_update.py", "gdrive.py", "cloud_guide.py", "secure_store.py", "runtime_update.py",
             "page_sniff.py", "sniffer.py", "browser.py", "motion_photo.py", "comments.py", "comment_page.py", "help_guide.py",
             "fonts/VDSans-Regular.ttf", "fonts/VDSans-SemiBold.ttf", "fonts/VDSerif-Regular.ttf", "fonts/VDSerif-SemiBold.ttf",

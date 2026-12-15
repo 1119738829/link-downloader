@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from . import browser, login_check, secure_store
+from . import browser, login_check, secure_store, fsutil
 from .config import DATA
 from .login_check import main_domain
 from .login_check import match as _match
@@ -75,10 +75,7 @@ def _load_meta():
 
 def _save_meta():
     os.makedirs(COOKIE_DIR, exist_ok=True)
-    tmp = META_PATH + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(_meta, f, ensure_ascii=False)
-    os.replace(tmp, META_PATH)
+    fsutil.write_json(META_PATH, _meta, ensure_ascii=False)
 
 
 def get(key):

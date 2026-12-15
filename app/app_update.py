@@ -18,7 +18,6 @@
 
 更新窗口按「新功能 / 改进 / 修复」分组显示，各端只显示自己的和通用的条目。格式不符时退回显示普通列表。
 """
-import hashlib
 import http.client
 import json
 import os
@@ -28,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import APP_VERSION
+from . import APP_VERSION, fsutil
 
 REPO = 'MoyerZhang-Claude/link-downloader'
 RELEASES_PAGE = f'https://github.com/{REPO}/releases/latest'
@@ -155,14 +154,6 @@ class BadPackage(RuntimeError):
     """下载的安装包和 GitHub 给的校验值对不上"""
 
 
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        while chunk := f.read(1024 * 1024):
-            h.update(chunk)
-    return h.hexdigest().lower()
-
-
 def download_installer(rel, folder, progress=None, cancelled=None, timeout=60, proxy=''):
     """电脑版应用内更新：把安装包下载到 folder，核对 GitHub 给出的 sha256，返回文件路径。
     没有校验值、或者校验不通过，一律抛异常并删掉文件——来路说不清的安装包绝不运行。
@@ -174,7 +165,7 @@ def download_installer(rel, folder, progress=None, cancelled=None, timeout=60, p
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, re.sub(r'[^\w.\-]', '_', rel['name']))
     try:
-        if os.path.exists(path) and _sha256(path) == rel['digest']:
+        if os.path.exists(path) and fsutil.sha256(path) == rel['digest']:
             if progress:
                 progress(1.0)
             return path
@@ -200,7 +191,7 @@ def download_installer(rel, folder, progress=None, cancelled=None, timeout=60, p
                     if progress and total and (done - shown >= total / 1000 or done >= total):
                         shown = done
                         progress(min(1.0, done / total))
-        if _sha256(part) != rel['digest']:              # 从磁盘上读回来核对：要运行的就是这个文件
+        if fsutil.sha256(part) != rel['digest']:              # 从磁盘上读回来核对：要运行的就是这个文件
             raise RuntimeError('下载的安装包校验不通过（可能没下完整，或者被改动过），已经删除、没有运行。可以重试，或到下载页下载')
         os.replace(part, path)
     except BaseException:
@@ -243,7 +234,7 @@ def download_package(rel, folder, progress=None, cancelled=None, note=None, mirr
     path = os.path.join(folder, re.sub(r'[^\w.\-]', '_', name))
     part, state = path + '.part', path + '.part.vdstate'
     try:
-        if os.path.exists(path) and _sha256(path) == rel['digest']:
+        if os.path.exists(path) and fsutil.sha256(path) == rel['digest']:
             report(os.path.getsize(path), os.path.getsize(path), 0)
             return path
     except OSError:
@@ -288,7 +279,7 @@ def download_package(rel, folder, progress=None, cancelled=None, note=None, mirr
                 raise InterruptedError('已取消')
             time.sleep(0.1)
     say('正在核对')
-    if _sha256(part) != rel['digest']:          # 从磁盘上读回来核对：要安装的就是这个文件
+    if fsutil.sha256(part) != rel['digest']:          # 从磁盘上读回来核对：要安装的就是这个文件
         for p in (part, state):
             try:
                 os.remove(p)

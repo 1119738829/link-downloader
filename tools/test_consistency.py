@@ -439,14 +439,15 @@ class EngineTest(unittest.TestCase):
 
 # 没带上，但只在电脑上走得到的：哪个函数里 → 用到谁
 PC_ONLY = {
-    'danmaku._work_dir': 'render_files',   # 手机自己烧录弹幕
-    'danmaku.burn': 'render_files',
-    'core/errors.site_cookies_fresh': 'site_login',                    # 前面先判断了是不是 Windows
-    'core/errors.site_logged_in': 'site_login',
-    'core/manager.DownloadManager._build_opts': 'ffdl',                 # DownloadManager 是电脑版的下载队列，手机用 android_bridge.download
-    'core/manager.DownloadManager._embed_subs': 'proc_job',
-    'core/manager.DownloadManager._make_gif': 'gif',
-    'sniffer._browser_for': 'site_login',                       # 手机用系统的网页组件，不开浏览器
+    ('danmaku._work_dir', 'render_files'),   # 手机自己烧录弹幕
+    ('danmaku.burn', 'render_files'),
+    ('danmaku.burn', 'ffmpeg_runner'),
+    ('core/errors.site_cookies_fresh', 'site_login'),                    # 前面先判断了是不是 Windows
+    ('core/errors.site_logged_in', 'site_login'),
+    ('core/manager.DownloadManager._build_opts', 'ffdl'),                 # DownloadManager 是电脑版的下载队列，手机用 android_bridge.download
+    ('core/manager.DownloadManager._embed_subs', 'proc_job'),
+    ('core/manager.DownloadManager._make_gif', 'gif'),
+    ('sniffer._browser_for', 'site_login'),                       # 手机用系统的网页组件，不开浏览器
 }
 
 
@@ -464,6 +465,54 @@ def app_imports(src, depth=1):
             named = isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             yield from walk(x, f'{inside}.{x.name}'.strip('.') if named else inside)
     return list(walk(ast.parse(src), ''))
+
+
+class SharedHelpersTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sandbox()
+
+    def test_shared_file_operations(self):
+        for module in ('comments', 'gdrive', 'runtime_update', 'site_login', 'fastdl', 'app_update', 'core_update'):
+            with self.subTest(module=module):
+                self.assertIn('fsutil', {m for m, _ in app_imports(read(APP, module + '.py'))})
+
+    def test_write_failure_and_other_files(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import config, fsutil
+        with tempfile.TemporaryDirectory() as folder:
+            path, other, user = (Path(folder, n) for n in ('a.json', 'b.json.tmp', '手写.txt'))
+            for p in (path, other, user):
+                p.write_bytes(p.name.encode())
+            with patch('os.replace', side_effect=PermissionError):
+                for write in (fsutil.write_json, config.write_json):
+                    with self.assertRaises(PermissionError):
+                        write(str(path), {'名': 1})
+                    self.assertEqual(path.read_bytes(), b'a.json')
+            fsutil.write_json(str(path), {'名': 1}, ensure_ascii=False)
+            self.assertEqual(path.read_bytes(), '{"名": 1}'.encode())
+            self.assertEqual(fsutil.sha256(path, 2), hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(set(Path(folder).iterdir()), {path, other, user})
+            for p in (other, user):
+                self.assertEqual(p.read_bytes(), p.name.encode())
+
+    def test_ffmpeg_runner(self):
+        for module in ('ffdl', 'danmaku', 'proc_job'):
+            with self.subTest(module=module):
+                self.assertIn('ffmpeg_runner', {m for m, _ in app_imports(read(APP, module + '.py'))})
+        from app import ffmpeg_runner as runner
+        from unittest.mock import Mock
+        proc = Mock(returncode=0, stdout=['out_time_us=N/A\n', 'out_time_us=1500000\n', 'out_time_us=9000000\n'],
+                    stderr=[])
+        seen = []
+        runner.read_render(proc, 3, seen.append, None)
+        self.assertEqual(seen, [0.5, 1.0])
+        with self.assertRaises(InterruptedError):
+            runner.read_render(proc, 3, seen.append, lambda: True)
+        proc.kill.assert_called_once()
 
 
 class CoreLayoutTest(unittest.TestCase):
@@ -521,10 +570,10 @@ class AndroidSyncListTest(unittest.TestCase):
                 if mod not in self.modules | self.packages or mod in self.bundled:
                     continue
                 at = f'{name}.{inside}'.strip('.')
-                used.add(at)
-                self.assertEqual(PC_ONLY.get(at), mod, f'app/{name}.py 的 {inside or "开头"} 用到 app/{mod}.py，但 build.gradle.kts 的同步名单里没有。'
+                used.add((at, mod))
+                self.assertIn((at, mod), PC_ONLY, f'app/{name}.py 的 {inside or "开头"} 用到 app/{mod}.py，但 build.gradle.kts 的同步名单里没有。'
                                                        '手机走得到就加进名单，走不到就写进 PC_ONLY')
-        self.assertEqual(set(), set(PC_ONLY) - used, '这几个不用再写在 PC_ONLY 里了')
+        self.assertEqual(set(), PC_ONLY - used, '这几个不用再写在 PC_ONLY 里了')
 
     def test_bridges_use_listed_modules(self):
         for file, src in sources(BRIDGE, '.py').items():

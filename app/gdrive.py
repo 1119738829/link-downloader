@@ -29,7 +29,7 @@ import urllib.parse
 import webbrowser
 
 from .config import DATA
-from . import secure_store
+from . import secure_store, fsutil
 from .secure_store import dpapi as _dpapi      # 2.5 及以前的令牌文件格式（Windows），读旧文件用
 
 DIR = os.path.join(DATA, 'gdrive')
@@ -64,10 +64,7 @@ def _load_json(path, default):
 
 def _save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    fsutil.write_json(path, data, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------- 文件夹规则

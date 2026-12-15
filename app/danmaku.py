@@ -206,7 +206,6 @@ def canvas_size(width, height):
 import os            # noqa: E402
 import shutil        # noqa: E402
 import subprocess    # noqa: E402
-import threading     # noqa: E402
 import time          # noqa: E402
 
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -272,24 +271,10 @@ def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=N
         cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-y', '-i', os.path.abspath(video), *maps,
                '-filter:v:0', f'fps={fps},ass=dm.ass',
                *_encoder_args(os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), os.path.abspath(video), fps),
-               '-c:a', 'copy', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', tmp_out]
-        proc = subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                creationflags=_NO_WINDOW | _LOW_PRIORITY, text=True, encoding='utf-8', errors='replace')
-        err_lines = []
-        threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True).start()
-        for line in proc.stdout:
-            if should_stop and should_stop():
-                proc.kill()
-                proc.wait()
-                raise InterruptedError('cancelled')
-            if line.startswith('out_time_us=') and duration and on_progress:
-                try:
-                    on_progress(min(1.0, int(line.split('=', 1)[1]) / 1e6 / duration))
-                except ValueError:
-                    pass
-        proc.wait()
-        if proc.returncode != 0 or not os.path.exists(tmp_out):
-            raise RuntimeError(''.join(err_lines[-5:]).strip() or f'ffmpeg 退出码 {proc.returncode}')
+               '-c:a', 'copy', '-movflags', '+faststart']
+        from .ffmpeg_runner import run_ffmpeg
+        run_ffmpeg(cmd, cwd=work, should_stop=should_stop, render_path=tmp_out, duration=duration,
+                   on_progress=on_progress, flags=_LOW_PRIORITY)
         from .render_files import publish
         publish(tmp_out, out_path)
     finally:

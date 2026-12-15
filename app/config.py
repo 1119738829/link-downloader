@@ -7,7 +7,7 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass, field, fields
 
-from . import secure_store
+from . import secure_store, fsutil
 
 _PRIVATE = ('proxy', 'yt_api_key')
 
@@ -38,14 +38,7 @@ def check_writable(path):
 
 def write_json(path, data, **options):
     check_writable(path)
-    f = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=os.path.dirname(path), delete=False)
-    try:
-        with f:
-            json.dump(data, f, ensure_ascii=False, **options)
-        os.replace(f.name, path)
-    finally:
-        if os.path.exists(f.name):
-            os.remove(f.name)
+    fsutil.write_json(path, data, unique=True, ensure_ascii=False, **options)
 
 
 def preserve_broken(path):

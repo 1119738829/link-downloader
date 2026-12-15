@@ -22,6 +22,8 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from urllib.parse import urlsplit
 
+from . import fsutil
+
 KB = 1024
 MB = 1024 * KB
 RETRY_STEP = 0.5            # 一条连接断了：第几次连着断，就隔几个这么多秒再连（最多 6 个）
@@ -521,11 +523,8 @@ class FastDownloader:
             self._last_save = now
             segs = [[s.start, s.end, s.done] for s in self._segs if s.remaining() > 0]
             total = self.total
-        tmp = self.state_path + '.tmp'
         try:
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.progress_data(total, segs), f)
-            os.replace(tmp, self.state_path)
+            fsutil.write_json(self.state_path, self.progress_data(total, segs))
         except OSError:
             pass
 

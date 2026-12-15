@@ -18,10 +18,11 @@ import ctypes
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 from contextlib import contextmanager
 from ctypes import wintypes
+
+from . import ffmpeg_runner
 
 _job = None
 _local = threading.local()
@@ -141,23 +142,7 @@ def free_children():
 
 
 def run_ffmpeg(cmd, cwd=None, should_stop=None):
-    """运行一条 ffmpeg 命令直到结束。出错时抛 RuntimeError（带 ffmpeg 最后几行报错）；
-    should_stop() 变成真（用户点了取消 / 暂停）时结束它、抛 InterruptedError。"""
-    with tempfile.TemporaryFile() as err:
-        p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        while True:
-            try:
-                p.wait(0.2)
-                break
-            except subprocess.TimeoutExpired:
-                if should_stop and should_stop():
-                    p.kill()
-                    p.wait()
-                    raise InterruptedError('cancelled') from None
-        if p.returncode:
-            err.seek(0)
-            raise RuntimeError(err.read().decode('utf-8', 'replace').strip()[-300:] or f'ffmpeg 退出码 {p.returncode}')
+    return ffmpeg_runner.run_ffmpeg(cmd, cwd=cwd, should_stop=should_stop)
 
 
 def stay_awake():
