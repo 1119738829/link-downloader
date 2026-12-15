@@ -63,7 +63,37 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var cloud = false                               // 下完同时上传到谷歌云盘（加入下载时的开关）
     var burned by mutableStateOf(false)
     var diag by mutableStateOf("")                  // 弹幕版的诊断信息（源视频参数、编码器能力），任务卡片上可以查看
-    var callback: DownloadCallback? = null
+    @Volatile var callback: DownloadCallback? = null
+        private set
+
+    // 以下队列操作只在主线程做。等位置、正在下和清理文件共用一个执行者。
+    private var scheduled = false
+
+    internal fun schedule(): Boolean {
+        if (scheduled || status != "queued") return false
+        scheduled = true
+        return true
+    }
+
+    internal fun claim(blocked: Boolean, cb: DownloadCallback): Boolean {
+        if (!scheduled || status != "queued" || callback != null) return false
+        if (blocked && !exemptNet) {
+            status = "paused"
+            heldByNet = true
+            return false
+        }
+        pausing = false
+        callback = cb
+        status = "running"
+        return true
+    }
+
+    internal fun accepts(cb: DownloadCallback) = callback === cb && !cb.cancelled && status == "running"
+
+    internal fun stopped() {
+        callback = null
+        scheduled = false
+    }
     /** 图文帖：只下这几张（第几张，从 1 起）；null = 全部 */
     var pick: List<Int>? = null
     /** 存到哪了（给用户看，如「「下载/链接解析下载器」」）：存的时候记下，之后改了保存位置也不变 */
@@ -142,6 +172,7 @@ object DownloadRepo {
 
     fun cancel(task: DownloadTask) {
         task.pausing = false
+        task.heldByNet = false
         task.callback?.cancelled = true
         if (task.status == "queued") task.status = "cancelled"
         if (task.status == "paused") {
@@ -185,24 +216,15 @@ object DownloadRepo {
     private fun workDir(task: DownloadTask) = File(app.cacheDir, "dl/${task.id}")
 
     private fun start(task: DownloadTask) {
+        if (!task.schedule()) return
         DownloadService.start(app)
         scope.launch {
             slots.withPermit {
-                if (task.status != "queued") return@withPermit          // 排队时被取消 / 暂停了
-                // 在移动数据下（流量保护拦着）：先暂停着，等连上 Wi-Fi 或者用户同意用流量
-                if (NetGuard.blocked && !task.exemptNet) {
-                    withContext(Dispatchers.Main) {
-                        task.status = "paused"
-                        task.heldByNet = true
-                        NetGuard.held()
-                    }
-                    return@withPermit
-                }
-                task.pausing = false
-                setStatus(task, "running")
-                val work = workDir(task).apply { mkdirs() }
-                val cb = DownloadCallback { d, t, sp, st ->
-                    scope.launch(Dispatchers.Main) {
+                // 排到位置时再在主线程确认一次。每次执行都有独立的回调，也用它识别过期的进度消息。
+                lateinit var cb: DownloadCallback
+                cb = DownloadCallback { d, t, sp, st ->
+                    scope.launch(Dispatchers.Main) progress@{
+                        if (!task.accepts(cb)) return@progress
                         // HLS / DASH 的总大小是边下边估的，算出来的百分比会来回跳：数据没变少就不往回退（从头重下时数据会变少，照实写）
                         val p = if (t > 0) (d.toFloat() / t).coerceIn(0f, 1f) else 0f
                         task.progress = if (d >= task.done) maxOf(p, task.progress) else p
@@ -210,23 +232,30 @@ object DownloadRepo {
                         task.done = d; if (t > 0 || task.section != null) task.total = t; task.speed = sp; task.stage = st
                     }
                 }
-                task.callback = cb
+                val claimed = withContext(Dispatchers.Main) {
+                    val queued = task.status == "queued"
+                    val ok = task.claim(NetGuard.blocked, cb)
+                    if (queued && !ok && task.heldByNet) NetGuard.held()
+                    ok
+                }
+                if (!claimed) return@withPermit
+                val work = workDir(task)
                 var keep = false                // 下载失败：已经下的留着，点重试接着下
                 try {
+                    if (cb.cancelled) throw CancellationException("已取消")
+                    work.mkdirs()
                     val r = if (task.section != null) Clip.download(task, work, cb) { cb.cancelled }
                             else PyBridge.download(task.parseKey, task.option.choice, work.absolutePath, cb, wantSubs,
                                 task.pick?.joinToString(",") ?: "")
                     if (r.has("error")) {
-                        val cancelled = r.optBoolean("cancelled")
-                        when {
-                            cancelled && task.pausing -> setStatus(task, "paused")
-                            cancelled -> setStatus(task, "cancelled", r.getString("error"))
-                            else -> { keep = true; setStatus(task, "failed", r.getString("error")); Notifier.failed(app, task) }
-                        }
+                        if (cb.cancelled || r.optBoolean("cancelled")) throw CancellationException("已取消")
+                        keep = true
+                        setStatus(task, "failed", r.getString("error"))
+                        Notifier.failed(app, task)
                         return@withPermit
                     }
                     val files = r.getJSONArray("files").let { a -> List(a.length()) { File(a.getString(it)) } }
-                    val stop = { task.isCancelled }
+                    val stop = { cb.cancelled }
                     if (stop()) throw CancellationException("已取消")
                     if (r.optBoolean("gallery")) {
                         saveGallery(task, r, files, stop)
@@ -295,8 +324,7 @@ object DownloadRepo {
                             name = "$base [弹幕版].mp4"
                             withContext(Dispatchers.Main) { task.burned = true }
                         } catch (e: CancellationException) {
-                            if (task.pausing) setStatus(task, "paused") else setStatus(task, "cancelled", "已取消")
-                            return@withPermit
+                            throw e
                         } catch (e: Exception) {
                             withContext(Dispatchers.Main) {
                                 task.note = listOf(task.note, "弹幕版生成失败，已保存原视频（${e.message ?: e.javaClass.simpleName}）")
@@ -357,17 +385,28 @@ object DownloadRepo {
                     Notifier.done(app, task)
                 } catch (e: CancellationException) {
                     // 刚下完、正在合并时赶上暂停：也记成暂停，继续时文件都在，直接重新合并
-                    if (task.pausing) setStatus(task, "paused") else setStatus(task, "cancelled", "已取消")
+                    withContext(Dispatchers.Main) {
+                        // 重试或继续可能在后台清理之前发生，先定下这次的文件要不要留。
+                        keep = task.pausing
+                        task.status = if (keep) "paused" else "cancelled"
+                        task.error = if (keep) "" else "已取消"
+                        task.speed = 0
+                    }
                 } catch (e: Exception) {
                     setStatus(task, "failed", e.message ?: e.javaClass.simpleName)
                     Notifier.failed(app, task)
                 } finally {
                     // 暂停的留着，继续时接着下。合并、保存时出错的不留：万一是下坏了，重试要从头下
-                    if (task.status != "paused" && !keep) work.deleteRecursively()
+                    if (!keep) work.deleteRecursively()
                 }
             }
             // 流量保护暂停到一半时已经连回 Wi-Fi（或用户同意用流量）：停下来后马上接着下
-            withContext(Dispatchers.Main) { NetGuard.onVideoStopped(task) }
+            withContext(Dispatchers.Main) {
+                task.stopped()
+                if (task in tasks) {
+                    if (task.status == "queued") start(task) else NetGuard.onVideoStopped(task)
+                }
+            }
         }
     }
 
@@ -429,15 +468,17 @@ object DownloadRepo {
         val layout = DanmakuBurner.loadLayout(File(dm.getString("layout")))
         val out = File(work, "danmaku.mp4")
         withContext(Dispatchers.Main) { task.stage = "${layout.items.size} 条弹幕" }
+        val run = task.callback
         val want = danmakuFps
         withContext(Dispatchers.Main) { task.stage = "${layout.items.size} 条弹幕 · ${want} 帧" }
         val got = DanmakuBurner.burn(app, video, out, layout, videoStreamBytes, want, danmakuHevc, danmakuPreferFps,
             onPlan = { plan ->       // 实际用的方案（可能和想要的不一样：降了帧率 / 分辨率、换了 H.265）
-                task.stage = "${layout.items.size} 条弹幕 · ${plan.fps} 帧" +
+                if (task.callback === run && task.status == "burning" && run?.cancelled == false)
+                    task.stage = "${layout.items.size} 条弹幕 · ${plan.fps} 帧" +
                     (if (plan.outH != 0 && plan.note.contains("降为")) " · ${DanmakuGl.resLabel(minOf(plan.outW, plan.outH))}" else "") +
                     (if (plan.hevc) " · H.265" else "")
             },
-            onProgress = { p -> task.progress = p / 100f },
+            onProgress = { p -> if (task.callback === run && task.status == "burning" && run?.cancelled == false) task.progress = p / 100f },
             isCancelled = { task.callback?.cancelled == true })
         withContext(Dispatchers.Main) {
             task.diag = got.diag

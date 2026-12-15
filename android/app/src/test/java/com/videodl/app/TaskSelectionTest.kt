@@ -1,6 +1,9 @@
 package com.videodl.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TaskSelectionTest {
@@ -13,5 +16,70 @@ class TaskSelectionTest {
         card.options = listOf(card.options.first().copy(choice = "22"))
         assertEquals("first", task.parseKey)
         assertEquals("137+140", task.option.choice)
+    }
+}
+
+class QueueOrderTest {
+    private fun task(): DownloadTask {
+        val card = VideoItem(1, "demo", 0)
+        card.options = listOf(QualityOpt("HD", "HD", "video", 90, 720, 1))
+        return DownloadTask(1, card, 0, false, false)
+    }
+
+    private fun callback() = DownloadCallback { _, _, _, _ -> }
+
+    @Test fun cancelWhileWaitingForMain() {
+        val t = task()
+        assertTrue(t.schedule())
+        DownloadRepo.cancel(t)
+        assertFalse(t.claim(false, callback()))
+        assertFalse(t.claim(true, callback()))
+        assertEquals("cancelled", t.status)
+        assertFalse(t.heldByNet)
+    }
+
+    @Test fun pauseAndResumeWhileStillWaiting() {
+        val t = task()
+        assertTrue(t.schedule())
+        repeat(20) {
+            assertTrue(DownloadRepo.pause(t, byNet = true))
+            DownloadRepo.resume(t)
+            assertFalse(t.schedule())
+        }
+        val cb = callback()
+        assertTrue(t.claim(false, cb))
+        assertSame(cb, t.callback)
+        assertFalse(t.claim(false, callback()))
+        assertEquals("running", t.status)
+        DownloadRepo.cancel(t)
+        assertTrue(cb.cancelled)
+        assertFalse(t.accepts(cb))
+    }
+
+    @Test fun oldProgressCannotOverwriteRetry() {
+        val t = task()
+        val old = callback()
+        assertTrue(t.schedule())
+        assertTrue(t.claim(false, old))
+        assertTrue(t.accepts(old))
+        t.status = "failed"
+        assertFalse(t.accepts(old))
+        t.status = "queued"             // 清理还没结束就重试
+        assertFalse(t.schedule())
+        t.stopped()
+        val next = callback()
+        assertTrue(t.schedule())
+        assertTrue(t.claim(false, next))
+        assertFalse(t.accepts(old))
+        assertTrue(t.accepts(next))
+    }
+
+    @Test fun networkChangesJustAsSlotOpens() {
+        val t = task()
+        assertTrue(t.schedule())
+        assertFalse(t.claim(true, callback()))
+        assertEquals("paused", t.status)
+        assertTrue(t.heldByNet)
+        assertEquals(null, t.callback)
     }
 }
