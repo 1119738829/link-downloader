@@ -7,6 +7,24 @@ import threading
 import uuid
 
 
+from .config import FILENAME_TEMPLATES
+
+
+def output_template(task, s, now_name):
+    """输出文件名模板（完整路径，yt-dlp 格式）：下载目录 [/平台[/作者]]/文件名模板"""
+    tmpl = FILENAME_TEMPLATES[s.filename_template][1].replace('{quality}', task.tag.replace('%', '%%'))
+    if task.live:
+        # yt-dlp 会在标题后面加上现在的时间，但是只到分钟，标题太长时还会被截掉，再录一次就和上次的重名：自己加
+        tmpl = re.sub(r'%\(title\)(\.\d+s)', lambda m: f'%(vd_title){m.group(1)} {task.began or now_name()}', tmpl)
+    # 自动分文件夹：平台名是我们自己的中文名，作者交给 yt-dlp 模板（会自动去掉非法字符）
+    platform_dir = re.sub(r'[\\/:*?"<>|]+', ' ', task.video.platform or '其它').strip().replace('%', '%%')
+    if s.subfolder == 'platform':
+        tmpl = os.path.join(platform_dir, tmpl)
+    elif s.subfolder == 'platform_uploader':
+        tmpl = os.path.join(platform_dir, '%(uploader,channel,creator|未知作者).40s', tmpl)
+    return os.path.join(task.out_dir, tmpl)
+
+
 def signature(path, directory=False):
     try:
         s = os.lstat(path)
