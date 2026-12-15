@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // 2.8.1 的代码审计（2026-12-13）里引擎的那一条（G1），别的 15 条在 tools/test_audit_281.py。
@@ -127,4 +129,52 @@ func TestAuditUnknownTaskHasNoOwnership(t *testing.T) {
 	}
 	sameFile(t, name, []byte("keep"))
 	sameFile(t, name+partialExt, []byte("keep"))
+}
+
+func TestAuditReplacedPartialOnResume(t *testing.T) {
+	fs := &fileServer{data: randBytes(16 << 20), slow: 10 * time.Millisecond}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	data, dl := t.TempDir(), t.TempDir()
+	m := newManager(t, data, dl, newRecorder(), nil)
+	defer m.Close()
+	v := addURL(t, m, srv.URL+"/file.bin")
+	waitFor(t, "开始有进度", func() bool { g, _ := m.Get(v.ID); return g.Downloaded > 256<<10 })
+	if err := m.Pause(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "暂停", func() bool { return status(m, v.ID) == StatusPaused })
+	g, _ := m.Get(v.ID)
+	m.Close()
+	partial := g.FilePath + partialExt
+	original, err := os.ReadFile(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(partial, partial+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	user := randBytes(len(original))
+	if err := os.WriteFile(partial, user, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fs.setSlow(0)
+	again := newManager(t, data, dl, newRecorder(), nil)
+	defer again.Close()
+	if err := again.Resume(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "变动后停止", func() bool {
+		s := status(again, v.ID)
+		return s == StatusFailed || s == StatusCompleted
+	})
+	g, _ = again.Get(v.ID)
+	if g.Status != StatusFailed || !strings.Contains(g.Error, "已变动") {
+		t.Errorf("应停止并说明文件已变动，实际 %s %s", g.Status, g.Error)
+	}
+	if err := again.Remove(v.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	sameFile(t, partial, user)
+	sameFile(t, partial+".moved", original)
 }

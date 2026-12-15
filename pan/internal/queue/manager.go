@@ -665,6 +665,13 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 		t.Size = src.Size
 	}
 	partial := t.FilePath + partialExt
+	// 暂停期间同名文件可能已被换掉。打开写入前核对，不让失败后的收尾重新登记替换件。
+	for _, before := range t.Outputs {
+		if now, ok := identify(partial, before.Relative, false); !ok || now != before {
+			m.mu.Unlock()
+			return engine.Permanent(errors.New("下载临时文件已变动，已停止下载，请检查保存目录"))
+		}
+	}
 	j.phase = phaseDownloading
 	m.saveLocked()
 	m.events.TaskUpdated(m.viewLocked(t))
