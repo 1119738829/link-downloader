@@ -16,6 +16,14 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
         fun from(row: JSONObject) = SavedOutput(row.getString("uri"), row.getString("role"),
             row.getString("format"), row.optInt("number"), row.optString("identity"))
 
+        fun capture(ctx: Context, file: Storage.Written, role: String, format: String, number: Int = 0): SavedOutput {
+            // 有真实路径的本机文件照常记录文件身份，其余只用刚才写出的摘要。
+            if (file.digest.isNotEmpty() && (file.uri.authority != "com.android.externalstorage.documents" ||
+                    Storage.pathOf(ctx, file.uri) == null))
+                return SavedOutput(file.uri.toString(), role, format, number, file.digest)
+            return capture(ctx, file.uri, role, format, number)
+        }
+
         fun capture(ctx: Context, uri: Uri, role: String, format: String, number: Int = 0): SavedOutput {
             // 记录不全不影响「已保存」，但不能自动上传、回收。
             val identity = runCatching {

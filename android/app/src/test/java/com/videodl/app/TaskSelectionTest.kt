@@ -86,6 +86,31 @@ class QueueOrderTest {
 }
 
 class CloudCopyTest {
+    @Test fun folderBackupRespectsTheNetworkBeforeReading() {
+        val cache = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val bytes = ByteArray((1 shl 20) + 123) { 7 }
+            val out = java.io.ByteArrayOutputStream()
+            assertEquals(Storage.digest(bytes.inputStream()), Storage.writeAndHash(out) { it.write(bytes) })
+            assertTrue(bytes.contentEquals(out.toByteArray()))
+            val original = java.io.File(cache, "mine").apply { writeText("personal") }
+            val input = bytes.inputStream()
+            assertTrue(runCatching {
+                Storage.copyUpload(cache, input, "same.jpg") { error("metered") }
+            }.isFailure)
+            assertEquals(bytes.size, input.available())
+            var calls = 0
+            assertTrue(runCatching {
+                Storage.copyUpload(cache, input, "same.jpg") { if (++calls == 2) error("metered") }
+            }.isFailure)
+            assertEquals(123, input.available())
+            assertEquals(listOf(original), cache.walk().filter { it.isFile }.toList())
+            assertEquals("personal", original.readText())
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
     @Test fun sameNameCopiesStaySeparate() {
         val cache = kotlin.io.path.createTempDirectory().toFile()
         try {

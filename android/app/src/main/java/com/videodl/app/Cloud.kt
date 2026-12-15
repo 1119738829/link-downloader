@@ -32,6 +32,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,15 +59,34 @@ object CloudKeepAlive {
     val waitingSignIn get() = SystemClock.elapsedRealtime() < signInEnd
     private val py by lazy { Python.getInstance().getModule("cloud_bridge") }
     // Python 会在后台线程恢复旧队列、分段发送文件。等系统第一次确认网络后才放行。
-    @Volatile private var paused = true
+    private val paused = MutableStateFlow(true)
+    var waitingForCopy = 0
+        private set
     @Volatile var initialized = false
-    fun blocked() = paused
-    val held get() = pending > 0 && paused
-    val active get() = busy || (pending > 0 && !paused) || waitingSignIn
+    fun blocked() = paused.value
+    val held get() = (pending > 0 && blocked()) || waitingForCopy > 0
+    val active get() = busy || (pending > 0 && !blocked()) || waitingSignIn
+
+    /** 没有真实路径的自选文件夹可能要联网才能读，复制到缓存也要等用户允许。 */
+    suspend fun beforeRead() {
+        if (!blocked()) return
+        try {
+            withContext(NonCancellable + Dispatchers.Main) {
+                waitingForCopy++
+                NetGuard.cloudPending(pending)
+            }
+            paused.first { !it }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) {
+                waitingForCopy--
+                NetGuard.cloudPending(pending)
+            }
+        }
+    }
 
     fun setBlocked(stop: Boolean) {
-        if (paused == stop) return
-        paused = stop
+        if (paused.value == stop) return
+        paused.value = stop
         if (!stop && initialized) CoroutineScope(Dispatchers.IO).launch {
             runCatching { py.callAttr("wake") }
         }
@@ -222,7 +244,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     // ------------------------------------------------------------ 上传
-    private fun enqueue(group: String, title: String, manual: Boolean, owner: String, add: () -> Int) {
+    private fun enqueue(group: String, title: String, manual: Boolean, owner: String, add: suspend () -> Int) {
         if (owner.isEmpty()) {
             if (manual) vm.toast("请先在 设置 → 谷歌云盘 里连接谷歌账号")
             return
@@ -242,7 +264,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
         }
     }
 
-    private fun addOutputs(outputs: List<SavedOutput>, platform: String, ts: Double, title: String, group: String, owner: String): Int {
+    private suspend fun addOutputs(outputs: List<SavedOutput>, platform: String, ts: Double, title: String, group: String, owner: String): Int {
         val paths = JSONArray()
         for (output in outputs) {
             if (output.identity.isEmpty()) continue
@@ -277,18 +299,22 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
         val group = "rec:${h.id}"
         val owner = account
         enqueue(group, h.title, true, owner) {
-            val outputs = PyBridge.historyOutputs(h.id) ?: listOf(SavedOutput.capture(app, Uri.parse(h.uri), "main", ""))
+            val outputs = PyBridge.historyOutputs(h.id) ?: run {
+                CloudKeepAlive.beforeRead()
+                listOf(SavedOutput.capture(app, Uri.parse(h.uri), "main", ""))
+            }
             addOutputs(outputs, h.platform, h.ts, h.title, group, owner)
         }
     }
 
     /** 上传用的本地路径和「传完留不留」。自选文件夹里的文件读不到路径：复制一份到缓存再传，传完删掉缓存（原文件留着） */
-    private fun cachePath(uri: Uri, title: String): String? {
+    private suspend fun cachePath(uri: Uri, title: String): String? {
+        CloudKeepAlive.beforeRead()
         val name = runCatching {
             app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: "$title.mp4"
-        return Storage.cacheCopy(app, uri, name)
+        return Storage.cacheCopy(app, uri, name, CloudKeepAlive::beforeRead)
     }
 
     fun uploadBatch(b: PanBatch, manual: Boolean = true, owner: String = account) {

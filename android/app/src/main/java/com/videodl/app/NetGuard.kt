@@ -126,7 +126,7 @@ object NetGuard {
 
     /** 包括重新打开应用时从磁盘恢复的队列。等 Wi-Fi 时保留服务，但不占用唤醒锁。 */
     fun cloudPending(count: Int) {
-        val first = count > 0 && CloudKeepAlive.pending == 0
+        val first = (count > 0 || CloudKeepAlive.waitingForCopy == 1) && CloudKeepAlive.pending == 0
         CloudKeepAlive.pending = count
         if (first) appCtx?.let { DownloadService.start(it) }
         syncCloud()
@@ -283,5 +283,5 @@ object NetGuard {
     /** 流量保护暂停着几个任务 */
     fun heldCount(): Int = DownloadRepo.tasks.count { it.status == "paused" && it.heldByNet } +
         heldPan.count { PanEngine.tasks[it]?.status == "paused" } + (if (AppUpdate.held) 1 else 0) +
-        (if (CloudKeepAlive.held) CloudKeepAlive.pending else 0)
+        (if (CloudKeepAlive.held) CloudKeepAlive.pending + CloudKeepAlive.waitingForCopy else 0)
 }

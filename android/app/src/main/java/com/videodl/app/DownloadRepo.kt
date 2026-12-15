@@ -339,12 +339,13 @@ object DownloadRepo {
                     if (stop()) throw CancellationException("已取消")
                     setStatus(task, "saving")
                     task.mime = Storage.mimeOf(ext)
-                    val uri = Storage.saveMedia(app, output, name, task.mime, isCancelled = stop)
+                    val file = Storage.saveMedia(app, output, name, task.mime, isCancelled = stop)
+                    val uri = file.uri
                     val where = if (task.mime.startsWith("image/")) Storage.describePictures(app).let { if ('「' in it) it else "「$it」" }
                                 else "「${Storage.describe(app)}」"
                     setStatus(task, "finishing")          // 视频已经存好：剩下的收尾很快，不再响应取消
                     val savedBase = name.substringBeforeLast('.')
-                    val outputs = mutableListOf(SavedOutput.capture(app, uri, "main", ext))
+                    val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
                     // 原始弹幕存进「弹幕数据」文件夹（和电脑版一样，留给以后的播放器用）
                     danmakuXml?.let { xml ->
                         runCatching {
@@ -438,8 +439,8 @@ object DownloadRepo {
             val number = numbers.getInt(i)
             val role = if (mime.startsWith("video/")) "live" else "image"
             outputs += task.gallery.save(number, role, ext, { it.unchanged(app) }) {
-                val uri = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
-                SavedOutput.capture(app, uri, role, ext, number)
+                val file = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
+                SavedOutput.capture(app, file, role, ext, number)
             }
             if (i == 0) task.mime = mime
             total += f.length()
@@ -508,7 +509,7 @@ object DownloadRepo {
     }
 
     /** 下载封面并存到相册；失败不影响视频。 */
-    fun saveCover(key: String, safeTitle: String, work: File): Uri? = runCatching {
+    fun saveCover(key: String, safeTitle: String, work: File): Storage.Written? = runCatching {
         val r = PyBridge.cover(key, File(work, "cover").absolutePath)
         if (r.has("error")) error(r.getString("error"))
         Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]")
