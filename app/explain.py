@@ -186,8 +186,6 @@ def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.ch
     from .core.errors import matching
     raw = raw or ''
     host, path, _ = _split(url)
-    if match(host, 'tiktok.com') and re.fullmatch(r'(?:@[^/]+/)?photo/\d+', path):
-        return Why('还不支持 TikTok 图集', '请在 TikTok 里打开图集查看。', dead=True)
     key = login_check.key_of(url)
     name = login_check.name_of(key)
     foreign = bool(core._PROXY_HOST_RE.search(_split(url)[0]))
@@ -235,6 +233,8 @@ def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.ch
     ours = re.search(r'[一-鿿]', msg) and msg not in core.HINTS         # 自己的提取器说的话，已经很具体了
     rule = None if ours else next((r for r in matching(raw) if r.head), None)
     if rule:
+        if rule.key == 'missing' and match(host, 'tiktok.com') and re.fullmatch(r'(?:@[^/]+/)?photo/\d+', path):
+            return Why('没能读取这条 TikTok 图集', '请在 TikTok 里确认图集能打开，再点「重试」。')
         head, body = rule.head, rule.body
         body = body.replace('{node}', '，或者换一个代理 / VPN 节点' if foreign else '').replace(
             '{node2}', '；提示地区限制的话，换一个代理 / VPN 节点' if foreign else '')

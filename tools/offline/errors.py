@@ -559,10 +559,28 @@ class CodeTest(unittest.TestCase):
         self.assertIn('地区', w.head)
         self.assertNotIn('删除', ExplainTest.why('https://example.org/v', 'geo-restricted').head)
 
+    def test_unavailable_resource(self):
+        for raw in ('Unable to download webpage: [Errno 11] Resource temporarily unavailable', 'Network is unavailable'):
+            with self.subTest(raw=raw):
+                hint, detail = core.friendly_error(Exception(raw))
+                self.assertEqual(hint, core.NETWORK_FAIL)
+                self.assertTrue(core.worth_retry(hint, detail))
+        self.assertIn('ffmpeg', core.friendly_error(Exception('ffmpeg is not available'))[0])
+
+    def test_album_specific_error_first(self):
+        for raw in ('ProxyError', 'HTTP Error 401'):
+            for phone in (False, True):
+                with self.subTest(raw=raw, phone=phone):
+                    album = ExplainTest.why('https://www.tiktok.com/@u/photo/12', raw, phone=phone)
+                    video = ExplainTest.why('https://www.tiktok.com/@u/video/12', raw, phone=phone)
+                    self.assertEqual(album, video)
+                    self.assertFalse(album.dead)
+
     def test_album(self):
         for phone in (True, False):
             why = ExplainTest.why('https://www.tiktok.com/@u/photo/12?x=1', 'Video unavailable', phone=phone)
-            self.assertTrue(why.dead and '图集' in why.head, why)
+            self.assertFalse(why.dead, why)
+            self.assertIn('图集', why.head)
         self.assertIn('TikTok 图集', help_guide.markdown())
         for url in ('https://www.tiktok.com/@u/video/12', 'https://nottiktok.com/@u/photo/12'):
             self.assertNotIn('图集', ExplainTest.why(url, 'Video unavailable').head)
