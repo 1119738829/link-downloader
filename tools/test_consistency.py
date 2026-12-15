@@ -110,6 +110,7 @@ CALLBACKS = [
     ('android_bridge', 'core_update', 'callback', 'ProgressCallback', 'core_update'),
     ('android_bridge', 'comments_fetch', 'callback', 'CommentCallback', 'comments_fetch'),
     ('cloud_bridge', '', '_trash', 'CloudTrash', 'setup'),
+    ('cloud_bridge', '', '_network', 'CloudKeepAlive', 'setup'),
     ('cloud_bridge', 'login', 'opener', 'CloudOpener', 'login'),
 ]
 

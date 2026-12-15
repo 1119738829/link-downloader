@@ -313,10 +313,8 @@ class UploaderDedupTest(unittest.TestCase):
         with open(path, 'wb') as f:
             f.write(b'new!')
         drive = _FakeDrive([{'id': 'old-id', 'size': '4', 'md5Checksum': remote_md5}])
-        up = gdrive.Uploader.__new__(gdrive.Uploader)
-        up.drive, up._lock, up.uploaded = drive, threading.RLock(), {}
+        up = gdrive.Uploader(drive, workers=0)
         up._persist = lambda: None
-        up.on_change = lambda j: None
         recycled = []
         orig = gdrive.to_recycle_bin
         gdrive.to_recycle_bin = lambda p: recycled.append(p) or True

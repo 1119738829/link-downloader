@@ -13,6 +13,7 @@ import time
 _drive = None
 _uploader = None
 _trash = None
+_network = None
 
 
 def _gd():
@@ -20,9 +21,10 @@ def _gd():
     return gdrive
 
 
-def setup(trash_hook=None):
+def setup(trash_hook=None, network=None):
     """App 启动时调用（init 之后）。trash_hook.trash(path) -> bool：把文件移到系统回收站。"""
-    global _trash
+    global _trash, _network
+    _network = network
     if trash_hook is not None:
         _trash = trash_hook
         _gd().to_recycle_bin = _to_trash
@@ -36,13 +38,23 @@ def _to_trash(path):
         return False
 
 
+def _blocked():
+    # 刚启动时，等手机确认网络以后再恢复磁盘上的队列。
+    return _network is None or _network.blocked()
+
+
+def wake():
+    if _uploader:
+        _uploader.wake()
+
+
 def _activate():
     global _drive, _uploader
     g = _gd()
     if _uploader is not None or not g.available():
         return
     _drive = g.Drive()
-    _uploader = g.Uploader(_drive)
+    _uploader = g.Uploader(_drive, blocked=_blocked)
 
 
 def state():

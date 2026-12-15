@@ -402,6 +402,81 @@ class OwnershipTest(Case):
         self.addCleanup(up.flush)
         return up
 
+    def metered_queue(self, receive):
+        self.own_queue()
+        network = SimpleNamespace(paused=True)
+        network.blocked = lambda: network.paused
+        drive = self.drive(receive)
+        self.swap(phone_cloud, _drive=None, _uploader=None)
+        gate = mock.patch.object(phone_cloud, '_network', network, create=True)
+        gate.start()
+        self.addCleanup(gate.stop)
+        uploader = gdrive.Uploader
+        with mock.patch.object(gdrive, 'available', return_value=True), mock.patch.object(gdrive, 'Drive', return_value=drive), \
+                mock.patch.object(gdrive, 'Uploader', lambda d, **kw: uploader(d, workers=0, **kw)):
+            phone_cloud._activate()
+        self.addCleanup(phone_cloud._uploader.flush)
+        return phone_cloud._uploader, network
+
+    def test_phone_metered_restart(self):
+        sent, trash, requests = [], [], []
+        a, b = self.put('mine.mp4'), self.put('neighbor', b'other')
+        self.own_queue()
+        self.swap(gdrive, to_recycle_bin=trash.append)
+        before = gdrive.Uploader(self.drive(None), workers=0)
+        before.add(str(a), ['folder'], keep_local=False)
+        before.flush()
+        up, net = self.metered_queue(lambda p: sent.append(p) or 'ok')
+        up.drive.ensure_folder = lambda folder: requests.append(folder) or 'folder'
+        self.drain(up)
+        self.assertEqual((requests, sent, trash, up.pending()), ([], [], [], 1))
+        net.paused = False
+        self.drain(up)
+        self.assertEqual((sent, trash, up.pending()), ([str(a)], [str(a)], 0))
+        self.assertEqual((a.read_bytes(), b.read_bytes()), (b'demo', b'other'))
+
+    def test_phone_metered_in_flight(self):
+        up, net = self.metered_queue(None)
+        a, b = self.put('movie.mp4'), self.put('other-task', b'untouched')
+        sent, sessions, trash = [], [], []
+        self.swap(gdrive, to_recycle_bin=trash.append)
+
+        def send(path, session, progress, cancelled):
+            sessions.append(session)
+            if len(sessions) == 1:
+                progress(1, 4)
+                net.paused = True
+                if cancelled():
+                    raise InterruptedError
+            sent.append(path)
+            return 'ok'
+        up.drive.upload = send
+        net.paused = False
+        up.add(str(a), ['folder'], keep_local=False)
+        self.drain(up)
+        self.assertEqual((sent, trash, up.pending()), ([], [], 1))
+        net.paused = False
+        self.drain(up)
+        self.assertEqual(sessions, ['session', 'session'])
+        self.assertEqual((sent, trash), ([str(a)], [str(a)]))
+        self.assertEqual((a.read_bytes(), b.read_bytes()), (b'demo', b'untouched'))
+
+    def test_phone_metered_inside_chunk(self):
+        a = self.put('movie.mp4')
+        stream, pause = [], []
+
+        def put(url, data, **kw):
+            stream.append(data.read(1))
+            pause.append(True)
+            stream.append(data.read())
+            return SimpleNamespace(status_code=200, json=lambda: {'id': 'ok'})
+
+        drive = SimpleNamespace(session=lambda: SimpleNamespace(put=put), _uploaded_bytes=lambda *a: 0)
+        with self.assertRaises(InterruptedError):
+            gdrive.Drive.upload(drive, str(a), 'session', cancelled=lambda: bool(pause))
+        self.assertEqual(stream, [b'd'])
+        self.assertEqual(a.read_bytes(), b'demo')
+
     def test_phone_replaced_before_queue(self):
         sent, trash = [], []
         up = self.phone_queue(lambda p: sent.append(p) or 'id')

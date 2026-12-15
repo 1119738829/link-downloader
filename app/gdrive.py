@@ -360,6 +360,7 @@ class DriveError(Exception):
 
 class Drive:
     _account = ''
+    _blocked = staticmethod(lambda: False)
 
     def for_account(self, account):
         # 每个工作线程独立绑定，缓存和锁仍共用。请求拿令牌时在同一把锁内核对。
@@ -385,7 +386,11 @@ class Drive:
         """带登录的请求；访问令牌过期（401）时刷新一次重试。"""
         s = session or self.session()
         for attempt in (1, 2):
+            if self._blocked():
+                raise InterruptedError
             headers = {**kw.pop('headers', {}), 'Authorization': f'Bearer {self.auth.access_token(force=attempt == 2, account=self._account)}'}
+            if self._blocked():
+                raise InterruptedError
             r = s.request(method, url, headers=headers, timeout=kw.pop('timeout', 60), **kw)
             if self._account and self._account != account_key(self.auth):
                 raise InterruptedError
@@ -509,10 +514,12 @@ class Drive:
                 base = offset
                 if cancelled():
                     raise InterruptedError
-                body = _Body(data, (lambda n: progress(base + n, size)) if progress else None)
+                body = _Body(data, (lambda n: progress(base + n, size)) if progress else None, cancelled)
                 try:
                     r = s.put(session_uri, data=body, headers=headers, timeout=120)
                 except requests.RequestException as e:
+                    if cancelled():  # 请求库可能把读取中断包装成连接错误
+                        raise InterruptedError from e
                     fails += 1
                     if fails > 8:
                         raise DriveError(f'网络连接失败：{e}') from e
@@ -568,13 +575,17 @@ class _Body:
     """一块要上传的数据：边发送边汇报进度（不然要等一整块 16 MB 传完进度才动一下）。
     requests 看到有 read() 和 __len__ 就按文件流发送，并据此填 Content-Length。"""
 
-    def __init__(self, data, on_sent=None):
+    def __init__(self, data, on_sent=None, cancelled=lambda: False):
+        self.cancelled = cancelled
         self.data, self.pos, self.on_sent = data, 0, on_sent
 
     def __len__(self):
         return len(self.data) - self.pos
 
     def read(self, n=-1):
+        # 切到计费网络后，不再交给请求库下一段数据，不能等整块 16 MB 都传完。
+        if self.cancelled():
+            raise InterruptedError
         n = len(self.data) - self.pos if n is None or n < 0 else n
         out = self.data[self.pos:self.pos + n]
         self.pos += len(out)
@@ -645,7 +656,8 @@ class Uploader:
     on_change(job) 在后台线程里调用。
     """
 
-    def __init__(self, drive, on_change=lambda job: None, workers=2):
+    def __init__(self, drive, on_change=lambda job: None, workers=2, *, blocked=lambda: False):
+        self.blocked = blocked
         self.drive = drive
         self.on_change = on_change
         self._lock = threading.Lock()
@@ -822,7 +834,7 @@ class Uploader:
                 while True:
                     account = self._account()
                     j = next((x for x in self.jobs.values() if x['state'] == QUEUED and x.get('account') == account), None)
-                    if j and account:
+                    if j and account and not self.blocked():
                         break
                     self._cv.wait(30)
                 j['state'] = RUNNING
@@ -836,7 +848,7 @@ class Uploader:
             except Exception as e:  # noqa: BLE001 - 任何错误都显示在界面上，可以重试
                 with self._lock:
                     if j['state'] == RUNNING:
-                        if j['account'] != self._account():
+                        if self.blocked() or j['account'] != self._account():
                             j['state'] = QUEUED
                         else:
                             j.update(state=FAILED, error=str(e) or type(e).__name__)
@@ -846,13 +858,16 @@ class Uploader:
 
     def _run(self, j):
         path, account = j['path'], j['account']
-        drive = self.drive.for_account(account) if isinstance(self.drive, Drive) else self.drive
+        drive = self.drive
+        if isinstance(drive, Drive):
+            drive = drive.for_account(account)
+            drive._blocked = self.blocked
 
         identity = j.get('identity')
         changed = '本地文件已变动，请重新选择要上传的文件'
 
         def cancelled():
-            if j['state'] == CANCELED or not account or account != self._account():
+            if self.blocked() or j['state'] == CANCELED or not account or account != self._account():
                 return True
             if not identity or _stamp(path) != identity[:4]:
                 raise DriveError(changed)
@@ -877,6 +892,7 @@ class Uploader:
             if j['session'] and j['digest'] != file_md5(path, cancelled):
                 check()
                 raise DriveError(changed)
+        check()
         parent = drive.ensure_folder(j['folder'])
         check()
         name = os.path.basename(path)

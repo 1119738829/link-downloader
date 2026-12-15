@@ -29,6 +29,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewModelScope
 import com.chaquo.python.Python
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,7 +54,22 @@ object CloudKeepAlive {
     fun signingIn(name: String) { signIn = name; signInEnd = SystemClock.elapsedRealtime() + 10 * 60_000 }
     fun signedIn() { signInEnd = 0 }
     val waitingSignIn get() = SystemClock.elapsedRealtime() < signInEnd
-    val active get() = busy || pending > 0 || waitingSignIn
+    private val py by lazy { Python.getInstance().getModule("cloud_bridge") }
+    // Python 会在后台线程恢复旧队列、分段发送文件。等系统第一次确认网络后才放行。
+    @Volatile private var paused = true
+    @Volatile var initialized = false
+    fun blocked() = paused
+    val held get() = pending > 0 && paused
+    val active get() = busy || (pending > 0 && !paused) || waitingSignIn
+
+    fun setBlocked(stop: Boolean) {
+        if (paused == stop) return
+        paused = stop
+        if (!stop && initialized) CoroutineScope(Dispatchers.IO).launch {
+            runCatching { py.callAttr("wake") }
+        }
+    }
+
     // 通知栏显示的上传进度（正在传、等待传的部分）
     @Volatile var done = 0L
     @Volatile var total = 0L
@@ -124,7 +140,10 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
 
     fun start() {
         vm.viewModelScope.launch(Dispatchers.IO) {
-            runCatching { py.callAttr("setup", CloudTrash(app)) }
+            runCatching {
+                CloudKeepAlive.initialized = true
+                py.callAttr("setup", CloudTrash(app), CloudKeepAlive)
+            }
             ready.complete(Unit)
             refreshState()
         }
@@ -143,6 +162,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                 announced.clear()
                 lastAt = 0
                 account = owner
+                NetGuard.cloudPending(0)
             }
             DownloadRepo.cloudAccount = wantedAccount
             poll()
@@ -214,8 +234,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                 if (owner != account) return@withContext
                 if (n > 0) {
                     announced.remove(group)
-                    CloudKeepAlive.pending += n
-                    DownloadService.start(app)
+                    NetGuard.cloudPending(CloudKeepAlive.pending + n)
                     if (manual) vm.toast("开始上传到谷歌云盘：$title")
                 } else if (manual) vm.toast("已经在云盘里了，或者本地文件已经不在了")
                 poll()
@@ -341,7 +360,7 @@ class CloudModel(private val vm: MainViewModel, private val app: Application) {
                     CloudKeepAlive.done = doneNow
                     CloudKeepAlive.total = busy.sumOf { it.total }
                     CloudKeepAlive.titles = busy.map { it.title }
-                    CloudKeepAlive.pending = pending
+                    NetGuard.cloudPending(pending)
                     if (groups == map) return@withContext
                     groups.clear(); groups.putAll(map)
                     for ((k, g) in map) {
