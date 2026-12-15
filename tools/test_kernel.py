@@ -115,6 +115,83 @@ with core.new_ydl({'quiet': True}) as y:
             Path(folder, 'versions.json').write_text(json.dumps(['not an object']), encoding='utf-8')
             self.assertFalse(cu.verify_override())
 
+    def test_plain_downloader_never_finishes_sparse_file(self):
+        """补丁对不上时，普通下载器遇到 416 会误以为预分配的文件已经完整。"""
+        code = r"""
+import importlib, io, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from app import core
+from yt_dlp.downloader.http import HttpFD
+from yt_dlp.networking import Response
+from yt_dlp.networking.exceptions import HTTPError
+module = importlib.import_module('yt_dlp.YoutubeDL')
+original = module.get_suitable_downloader
+def changed(info_dict, params=None, default=HttpFD, protocol=None, to_stdout=False, extra=None):
+    return original(info_dict, params, default, protocol, to_stdout)
+module.get_suitable_downloader = changed
+root = Path(sys.argv[1])
+target = str(root / 'movie.mp4')
+user = root / 'movie.mp4.part'
+user.write_bytes(b'mine')
+info = dict(id='id', title='movie', ext='mp4', format_id='1', protocol='https',
+            url='https://example.invalid/movie.mp4', http_headers={})
+data = b'z' * 2048
+partial = data[:512] + bytes(1536)
+calls = []
+def reply(req):
+    calls.append(req.headers.get('Range'))
+    if calls == ['bytes=2048-']:
+        raise HTTPError(Response(io.BytesIO(), info['url'], {}, status=416))
+    return Response(io.BytesIO(data), info['url'], {'Content-Length': '2048'})
+with core.new_ydl(dict(quiet=True, cachedir=False, continuedl=True, vd_connections=8, noprogress=True)) as y:
+    from app.task_files import TaskFiles
+    old, other = TaskFiles(root), TaskFiles(root)
+    dest = old.temp(target)
+    sibling = Path(other.temp(target) + '.part')
+    sibling.write_bytes(b'other')
+    part = Path(dest + '.part')
+    part.write_bytes(partial)
+    state = Path(dest + '.part.vdstate')
+    state.write_text(json.dumps(dict(version=1, total=2048, segments=[[0,2048,512]],
+                                     etag='', digest='', resource=[None,'id','1'])))
+    old.collect()
+    restored = TaskFiles(root)
+    restored.restore(old.dump())
+    restored.watch(y, SimpleNamespace(live=False))
+    y.urlopen = reply
+    name = y.get_output_path('temp', target)
+    assert y.dl(name, info)[0]
+    got = Path(name).read_bytes()
+    assert got == data, got.count(bytes(1))
+    assert user.read_bytes() == b'mine' and sibling.read_bytes() == b'other'
+    assert any(p.read_bytes() == partial for p in part.parent.glob('movie.mp4.part*'))
+    from app import fastdl, fastfd
+    module.get_suitable_downloader = original
+    fastfd.install()
+    assert fastfd.can_resume(info, y.params)
+    module.get_suitable_downloader = changed
+    # 临时目录选好之后，用户又放进去同名文件。不能挪走它或误认它是成品。
+    single = restored.temp(str(root / 'another.mp4'))
+    changed_part = Path(single + '.part')
+    changed_part.write_bytes(partial)
+    Path(single + '.part.vdstate').write_bytes(b'{}')
+    restored.collect()
+    changed_part.rename(single + '.saved')
+    changed_part.write_bytes(b'user')
+    try:
+        y.dl(single, info)
+    except fastdl.DownloadFailed:
+        pass
+    else:
+        raise AssertionError('未拒绝替换件')
+    assert changed_part.read_bytes() == b'user'
+    assert Path(single + '.saved').read_bytes() == partial
+"""
+        with tempfile.TemporaryDirectory(dir=_BOX) as folder:
+            p = subprocess.run([sys.executable, '-c', code, folder], cwd=ROOT, timeout=40, capture_output=True)
+            self.assertEqual(p.returncode, 0, p.stderr[-600:])
+
     def test_optional_patch(self):
         code = """
 import logging

@@ -133,6 +133,18 @@ class TaskFiles:
 
         def dl(name, *args, **kwargs):
             self.stream(name)
+            part = os.path.abspath(name) + '.part'
+            state = part + '.vdstate'
+            if os.path.lexists(state) or os.path.lexists(state + '.tmp'):
+                from . import fastdl, fastfd
+                info = args[0] if args else kwargs.get('info')
+                # 多连接预分配的文件中间还有空洞。只保留本任务的旧进度，普通下载器从头开始。
+                with self._lock:
+                    for p in (part, state, state + '.tmp'):
+                        if os.path.lexists(p) and (p not in self._files or self._files[p] != signature(p)):
+                            raise fastdl.DownloadFailed('临时文件已变动，请检查保存目录')
+                    if not fastfd.can_resume(info, ydl.params):
+                        fastdl.park_partial(part, state)
             return download(name, *args, **kwargs)
 
         ydl.get_output_path, ydl.dl = path, dl

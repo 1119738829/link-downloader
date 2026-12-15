@@ -103,8 +103,8 @@ def fd_class():
                 return self._plain(filename, info_dict)
             urls = candidates(info_dict)
             if not urls or not all(hasattr(self, name) for name in _NEEDED):
-                if os.path.exists(state):           # 多连接下了一半的文件，单连接接不上：从头下
-                    _remove(tmp, state, state + '.tmp')
+                if os.path.lexists(state) or os.path.lexists(state + '.tmp'):
+                    fastdl.park_partial(tmp, state)  # 保留多连接的旧进度，单连接从头下
                 return self._plain(filename, info_dict)
 
             # 和 yt-dlp 自己的下载器一样：确定临时文件名（非法字符时会被改掉）、先建好文件夹
@@ -210,6 +210,17 @@ def fd_class():
 
     _FD = FastHttpFD
     return _FD
+
+
+def can_resume(info, params):
+    """检查实际会用的下载器。补丁未启用或直链被改用普通下载器时，不能按文件长度续传。"""
+    try:
+        select = importlib.import_module('yt_dlp.YoutubeDL').get_suitable_downloader
+        if getattr(select, '_vd_patched', False):
+            return select(info, params) is fd_class()
+    except Exception as exc:
+        logging.getLogger(__name__).warning('无法确认多连接续传支持：%s', type(exc).__name__)
+    return False
 
 
 def install():
