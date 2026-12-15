@@ -1432,6 +1432,37 @@ class StabilityTest(Case):
         self.assertTrue(any(p.read_bytes() == raw for p in self.d.glob('tasks.json.broken*')))
         self.assertEqual(neighbor.read_bytes(), b'mine')
 
+    def test_R1_subtitle_snapshot(self):
+        self.own_store()
+        task_store.save([pc_task(self.d), pc_task(self.d)])
+        path = Path(task_store.PATH)
+        rows = json.loads(path.read_bytes())
+        rows[0]['video']['title'] = 'keep'
+        rows[1]['video']['info'] = {'language': 99, 'automatic_captions': {'en': []},
+                                    'formats': [{'language': ['en'], 'language_preference': 'bad'},
+                                                {'language': 'en', 'language_preference': 2}]}
+        raw = json.dumps(rows).encode()
+        path.write_bytes(raw)
+        saved = task_store.load()
+        self.assertEqual(task_store.save([*saved, pc_task(self.d)]), 3)
+        self.assertEqual([t.video.title for t in task_store.load()], ['keep', 'Ep', 'Ep'])
+        self.assertTrue(any(p.read_bytes() == raw for p in self.d.glob('tasks.json.broken*')))
+
+    def test_R1_optional_stream_id(self):
+        self.own_store()
+        image = core.build_options({'url': 'https://example.invalid/file', 'ext': 'png',
+                                    'vcodec': 'none', 'acodec': 'none'})[0]
+        audio = core.QualityOption('MP3', 'MP3', 'best', 'audio', convert='mp3', streams=[(None, 0)])
+        numeric = core.QualityOption('HD', 'HD', '137', 'video', streams=[(137, 800)])
+        tasks = []
+        for option in (image, audio, numeric):
+            task = pc_task(self.d)
+            task.option = option
+            tasks.append(task)
+        task_store.save(tasks)
+        self.assertEqual([t.option for t in task_store.load()], [image, audio, numeric])
+        self.assertFalse(list(self.d.glob('tasks.json.broken*')))
+
     def test_R1_block_overwrite(self):
         self.own_store()
         self.swap(config, CONFIG_PATH=str(self.d / 'config.json'))

@@ -240,6 +240,14 @@ def load():
                     isinstance(x, dict) and isinstance(x.get('format_id'), (str, int, type(None)))
                     for x in info.get('formats', [])):
                 raise ValueError
+            for media in (info, *info.get('formats', [])):
+                if media.get('language') is not None and not valid(media['language'], str):
+                    broken = True
+                    media.pop('language')
+                pref = media.get('language_preference')
+                if pref is not None and (type(pref) not in (int, float) or not math.isfinite(pref)):
+                    broken = True
+                    media.pop('language_preference')
             for k in ('subtitles', 'automatic_captions'):
                 if info.get(k) is not None and not isinstance(info[k], dict):
                     broken = True
@@ -255,8 +263,9 @@ def load():
                     else:
                         broken = True
             option = core.QualityOption(**values)
-            if not all(isinstance(x, list) and len(x) == 2 and valid(x[0], str) and valid(x[1], float)
-                       for x in option.streams):
+            # 图片直链和转 MP3 的源可能没有格式编号，部分旧任务保存的是数字编号。
+            if not all(isinstance(x, list) and len(x) == 2 and valid(x[1], float)
+                       and (x[0] is None or valid(x[0], str) or valid(x[0], int)) for x in option.streams):
                 raise ValueError
             option.streams = [tuple(stream) for stream in option.streams]
             video.options = [option]
@@ -280,6 +289,8 @@ def load():
             t._expected_name = get(it, 'expected_name', '')
             t.files.restore(it.get('files'))
             t._frag.load(it.get('skipped'))
+            # 在单条任务的保护范围里试做快照，避免加载成功后阻断整批保存。
+            t._slim_info = (info, slim_info(info, option))
             t.status = core.PAUSED
             tasks.append(t)
         except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):

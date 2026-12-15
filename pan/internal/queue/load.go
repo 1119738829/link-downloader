@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // 每个文件读一次。能认出的记录照常用，坏的部分随整个原件另存；备份失败时不能让空表覆盖原件。
@@ -42,11 +43,23 @@ func readSaved(path string, load func(map[string]json.RawMessage) bool) error {
 }
 
 func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
-	ok := true
+	ok, recognized := true, len(obj) == 0
 	for _, key := range []string{"tasks", "cleanups"} {
-		data, found := obj[key]
-		if !found {
+		// 旧版解到结构体时不区分大小写。冲突时只用标准键，保留原件供恢复。
+		var matches []string
+		for name := range obj {
+			if strings.EqualFold(name, key) {
+				matches = append(matches, name)
+			}
+		}
+		if len(matches) == 0 {
 			continue
+		}
+		recognized = true
+		data := obj[matches[0]]
+		if len(matches) > 1 {
+			ok = false
+			data = obj[key]
 		}
 		var rows []json.RawMessage
 		if json.Unmarshal(data, &rows) != nil {
@@ -90,5 +103,5 @@ func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
 			m.order = append(m.order, t.ID)
 		}
 	}
-	return ok
+	return ok && recognized
 }

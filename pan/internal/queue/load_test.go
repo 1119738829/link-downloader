@@ -43,3 +43,41 @@ func TestMixedTasks(t *testing.T) {
 	}
 	t.Error("no backup")
 }
+
+func TestLegacyTaskKeys(t *testing.T) {
+	for _, test := range []struct {
+		name, raw       string
+		tasks, cleanups int
+		backup          bool
+	}{
+		{"legacy", `{"Tasks":[{"id":"a","status":"paused"}],"Cleanups":[{"provider":"fake","source":1}]}`, 1, 1, false},
+		{"unknown", `{"other":[{"id":"keep"}]}`, 0, 0, true},
+		{"duplicate", `{"tasks":[{"id":"a","status":"paused"}],"Tasks":[]}`, 1, 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := t.TempDir()
+			p := filepath.Join(d, "tasks.json")
+			if err := os.WriteFile(p, []byte(test.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			m, err := New(Options{DataDir: d, Defaults: config.Defaults(d)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, pending := m.List(), m.PendingCleanups()
+			m.Close()
+			if len(got) != test.tasks || pending != test.cleanups || (len(got) > 0 && got[0].ID != "a") {
+				t.Errorf("恢复任务 %+v，待清理 %d", got, pending)
+			}
+			backups, _ := filepath.Glob(p + ".broken*")
+			if test.backup != (len(backups) > 0) {
+				t.Fatalf("备份不符 %v", backups)
+			}
+			for _, path := range backups {
+				if b, _ := os.ReadFile(path); string(b) != test.raw {
+					t.Fatal("原件变动")
+				}
+			}
+		})
+	}
+}
