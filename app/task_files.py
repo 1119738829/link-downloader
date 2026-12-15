@@ -38,8 +38,9 @@ def signature(path, directory=False):
 def output_paths(outputs, fallback):
     """旧记录只认明确的单文件，新记录按清单核对。目录不能当成文件清单。"""
     if outputs is None:
-        return [fallback] if fallback and signature(fallback) else []
-    return [f['path'] for f in outputs if isinstance(f, dict) and f.get('stamp')
+        stamp = signature(fallback) if fallback else None
+        return [(fallback, stamp)] if stamp else []
+    return [(f['path'], f['stamp']) for f in outputs if isinstance(f, dict) and f.get('stamp')
             and isinstance(f.get('path'), str) and signature(f['path']) == f['stamp']]
 
 
@@ -60,7 +61,7 @@ def batch_paths(tasks):
                 continue
             stamp = signature(path)
             if stamp and f.get('id') == f'{stamp[0]:x}:{stamp[1]:x}' and stamp[2:] == [f.get('size'), f.get('modified')]:
-                yield path
+                yield path, stamp
 
 
 class TaskFiles:
@@ -79,9 +80,9 @@ class TaskFiles:
         except (ValueError, OSError):
             return False
 
-    def output(self, path, kind, index=0):
+    def output(self, path, kind, index=0, existing=False):
         stamp = signature(path) if path and self._inside(path) else None
-        if stamp:
+        if stamp and (not existing or self._files.get(path) == stamp):
             return dict(path=path, kind=kind, index=index, ext=os.path.splitext(path)[1][1:].lower(), stamp=stamp)
 
     def temp(self, target):

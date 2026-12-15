@@ -695,10 +695,12 @@ class Uploader:
         if not account:
             return []
         candidates = {}
-        for path, folder in items:
+        for path, folder, *expected in items:
             key = self._key(path)
             if key not in candidates:
-                candidates[key] = (path, folder, _identity(path))
+                identity = _identity(path)
+                if identity and (not expected or identity[:4] == expected[0]):
+                    candidates[key] = (path, folder, identity)
         added = []
         with self._lock:
             if account != self._account():

@@ -2205,9 +2205,9 @@ class DownloadManager:
         created, errors, pending = [], [], []
         outputs = {}
 
-        def record(job, path):
+        def record(job, path, existing=False):
             index, live = job[0], job[4]
-            outputs[index, live] = task.files.output(path, 'live' if live else 'image', index)
+            outputs[index, live] = task.files.output(path, 'live' if live else 'image', index, existing)
 
         t0 = time.monotonic()
         try:
@@ -2218,7 +2218,7 @@ class DownloadManager:
                 for job, path in zip(jobs, paths):
                     have = '' if task.overwrite else existing_variant(path, video=job[4])
                     if have:
-                        record(job, have)
+                        record(job, have, existing=True)
                         got['bytes'] += _file_size(have)
                         got['done'] += 1
                     else:

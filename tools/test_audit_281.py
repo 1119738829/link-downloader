@@ -245,7 +245,7 @@ class OwnershipTest(Case):
 
         class Win(CloudMixin):
             cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
-            cloud = SimpleNamespace(add_many=lambda items, *a: [queued.append(Path(p).name) for p, _ in items])
+            cloud = SimpleNamespace(add_many=lambda items, *a: [queued.append(Path(p).name) for p, _, _stamp in items])
             task_views, task_lines = {}, {}
 
         Win().cloud_upload_task(t)
@@ -275,7 +275,7 @@ class OwnershipTest(Case):
 
         class Win(CloudMixin):
             cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
-            cloud = SimpleNamespace(add_many=lambda items, *a: [sent.append(Path(p).name) for p, _ in items])
+            cloud = SimpleNamespace(add_many=lambda items, *a: [sent.append(Path(p).name) for p, _, _stamp in items])
             task_views, task_lines = {}, {}
             notify = _cloud_refresh_rec = lambda *a: None
 
@@ -323,6 +323,56 @@ class OwnershipTest(Case):
         self.assertEqual(other.read_bytes(), b'other task')
         self.assertEqual(doc.read_bytes(), b'personal')
         self.assertEqual((folder / 'demo_09.jpg').read_bytes(), b'demo')
+
+    @needs('PySide6')
+    def test_gallery_after_replacement(self):
+        from app.cloud_ui import CloudMixin
+        self.own_store()
+        self.own_queue()
+
+        def fetch(ydl, urls, headers, path, on_bytes, stopped):
+            Path(path).write_bytes(b'original')
+            on_bytes(8)
+            return 8, path
+
+        self.swap(core, fetch_file=fetch)
+        info = {'id': '1', 'title': 'demo', 'vd_gallery': [{'url': 'url'}] * 4}
+        opt = core.gallery_options(info)[0]
+        v = core.ParsedVideo('https://example.invalid/1', info, 'demo', 'demo', 0, 'demo', [opt])
+        t = core.DownloadTask(v, opt, str(self.d))
+        t.pick = (1, 2, 3)
+        m = manager()
+        m._download(t)
+        first, second, third = (Path(f['path']) for f in t.outputs)
+        t.status = core.PAUSED
+        third.unlink()
+        task_store.save([t])
+        first.write_bytes(b'personal')
+        again, = task_store.load()
+        m._download(again)
+        self.assertEqual(again.status, core.DONE)
+        received, recycled = [], []
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        up = gdrive.Uploader(self.drive(lambda p: received.append(p) or 'ok'), workers=0)
+        class Win(CloudMixin):
+            cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
+            task_views, task_lines = {}, {}
+
+        w = Win()
+        w.cloud = up
+        add = up.add_many
+
+        def swapped(items, *a):
+            checked = list(items)
+            second.write_bytes(b'replaced')
+            return add(checked, *a)
+        self.swap(up, add_many=swapped)
+        w.cloud_upload_task(again)
+        self.drain(up)
+        self.assertEqual(received, [str(third)])
+        self.assertEqual(recycled, [str(third)])
+        self.assertEqual(first.read_bytes(), b'personal')
+        self.assertEqual(second.read_bytes(), b'replaced')
 
     def own_queue(self):
         """上传队列、「已上传」的记录写到这条测试自己的文件夹里"""
@@ -480,7 +530,7 @@ class OwnershipTest(Case):
             save(jobs)
 
         self.swap(gdrive, _save_queue=record)
-        self.assertEqual(w._cloud_add(paths * 2, lambda p: ['demo'], 'title', 'group'), 100)
+        self.assertEqual(w._cloud_add([(p, gdrive._stamp(p)) for p in paths] * 2, lambda p: ['demo'], 'title', 'group'), 100)
         if hasattr(w.cloud, 'flush'):
             w.cloud.flush()
         self.assertEqual(saved[:2], [(100, False)])
