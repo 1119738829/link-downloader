@@ -31,7 +31,7 @@
     </queries>
 
     <application
-        android:name="com.chaquo.python.android.PyApplication"
+        android:name=".LinkApplication"
         android:label="链接解析下载器"
         android:allowBackup="false"
         android:fullBackupContent="false"

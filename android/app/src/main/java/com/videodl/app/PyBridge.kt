@@ -12,13 +12,16 @@ fun interface ParseNote {
 
 /** 调用 Python 端（android_bridge.py → 复用电脑版的解析核心）。 */
 object PyBridge {
-    private val module by lazy { Python.getInstance().getModule("android_bridge") }
-    @Volatile private var initialized = false
+    private val bridge by lazy { Python.getInstance().getModule("android_bridge") }
+    @Volatile var initialized = false
+        private set
+    private val module get() = if (initialized) bridge else error(AppInit.ERROR)
 
     fun init(ctx: Context) {
         if (initialized) return
         synchronized(this) {
             if (!initialized) {
+                val module = bridge
                 // SecureStore：登录信息（B站、网站 cookies）用 Android Keystore 里的密钥加密保存
                 module.callAttr("init", ctx.filesDir.absolutePath, ctx.cacheDir.absolutePath, SecureStore)
                 JsEngine.attach(ctx)
@@ -41,10 +44,11 @@ object PyBridge {
     fun parse(url: String, probe: Boolean, note: ParseNote): JSONObject =
         JSONObject(module.callAttr("parse", url, probe, note).toString())
 
-    fun retain(key: String) = key.isNotEmpty() && module.callAttr("retain_result", key).toBoolean()
+    fun retain(key: String) = key.isNotEmpty() &&
+        bridgeResult { module.callAttr("retain_result", key).toBoolean() }.getOrDefault(false)
 
     fun release(key: String) {
-        if (key.isNotEmpty()) module.callAttr("release_result", key)
+        if (key.isNotEmpty()) bridgeResult { module.callAttr("release_result", key) }
     }
 
     /** 归还解析调用本身持有的份额，包括界面关掉、去重后没显示的那些。 */

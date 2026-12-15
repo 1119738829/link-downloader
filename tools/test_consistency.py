@@ -69,8 +69,17 @@ def functions(src):
     return out
 
 
-MODULE = r'val (\w+) by lazy \{ Python\.getInstance\(\)\.getModule\("(\w+)"\)'
+MODULE = r'val (\w+) by lazy \{\s*(?:check\(PyBridge\.initialized\) \{ AppInit\.ERROR \}\s*)?Python\.getInstance\(\)\.getModule\("(\w+)"\)'
 CALL = r'(?<![\w.])(\w+)\.callAttr'
+
+
+def bridge_modules(kt):
+    where = dict(re.findall(MODULE, kt.text))
+    # 初始化用原模块，其余操作要等登录加密就绪，两个名字指向同一个 Python 文件。
+    for name, raw in re.findall(r'val (\w+) get\(\) = if \(initialized\) (\w+) else error\(AppInit\.ERROR\)', kt.text):
+        if raw in where:
+            where[name] = where[raw]
+    return where
 
 
 def bridge_problems(kotlin, bridges):
@@ -78,7 +87,7 @@ def bridge_problems(kotlin, bridges):
     bad, n = [], 0
     for file, src in kotlin.items():
         kt = Kt(src)
-        where = dict(re.findall(MODULE, kt.text))
+        where = bridge_modules(kt)
         calls = list(kt.calls(CALL))
         seen = {m.end() for m, _args in calls} | {m.end() for m in re.finditer(MODULE, kt.text)}
         bad += [f'{file}:{kt.line(m)} 这样叫 Python 这里认不出来，查不到名字对不对。写成 module.callAttr("名字", …)'
@@ -121,7 +130,7 @@ def handed(kotlin):
     classes = {x for kt in code.values() for x in re.findall(r'\b(?:class|object|interface)\s+(\w+)', kt.code)}
     out = set()
     for kt in code.values():
-        where = dict(re.findall(MODULE, kt.text))
+        where = bridge_modules(kt)
         for m, args in kt.calls(CALL):
             for arg in args[1:]:
                 name = re.match(r'\w*', arg).group()

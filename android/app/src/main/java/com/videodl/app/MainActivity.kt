@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppInit.ensure(this)
         if (!vm.shareTaken) {                       // 转屏时界面会重建，不再解析一遍
             vm.shareTaken = true
             // 软件在后台被系统关掉过、重新打开：还是上次那个 intent。点通知安装新版本的不再来一遍，不然一打开就弹安装界面

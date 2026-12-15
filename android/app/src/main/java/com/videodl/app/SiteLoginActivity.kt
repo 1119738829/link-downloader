@@ -123,6 +123,10 @@ class SiteLoginActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppInit.login(this) { openLogin(savedInstanceState) }
+    }
+
+    private fun openLogin(savedInstanceState: Bundle?) {
         site = LoginSite(intent.getStringExtra("key") ?: "", intent.getStringExtra("name") ?: "",
             intent.getStringExtra("url") ?: "", intent.getStringArrayExtra("domains")?.toList() ?: emptyList(),
             intent.getStringArrayExtra("names")?.toList() ?: emptyList())

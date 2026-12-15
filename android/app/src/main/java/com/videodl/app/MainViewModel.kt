@@ -346,7 +346,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) { avatar = a }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            PyBridge.init(getApplication())      // 第一次启动要解压 Python 运行环境，稍慢
+            if (!AppInit.ensure(app).await()) {
+                withContext(Dispatchers.Main) {
+                    ready = true       // 停止启动动画，等候的操作也要结束
+                    toast(AppInit.ERROR)
+                }
+                return@launch
+            }
             android.util.Log.i("VDStart", "python ready ${android.os.SystemClock.elapsedRealtime() -
                 android.os.Process.getStartElapsedRealtime()} ms after process start")
             runCatching { PyBridge.setCodecPref(codecPref) }
@@ -385,7 +391,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshCore() {
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady()) return@launch
             val o = runCatching { PyBridge.coreInfo() }.getOrNull() ?: return@launch
             withContext(Dispatchers.Main) { coreInfo = coreInfoOf(o) }
         }
@@ -402,7 +408,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         coreProgress = 0f
         if (manual) coreStatus = "正在检查新版本…"
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady { coreBusy = false; coreStatus = AppInit.ERROR }) return@launch
             val r = runCatching {
                 PyBridge.coreUpdate(coreChannel) { p ->
                     viewModelScope.launch(Dispatchers.Main) {
@@ -539,7 +545,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         appCheckBusy = true
         if (manual) appCheckStatus = "正在检查…"
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady { appCheckBusy = false; appCheckStatus = AppInit.ERROR }) return@launch
             val r = runCatching { PyBridge.appCheck(appVersion) }
                 .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "未知错误") }
             withContext(Dispatchers.Main) {
@@ -767,20 +773,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleShowHdr(on: Boolean) {
         showHdr = on
         prefs.edit().putBoolean("show_hdr", on).apply()
-        viewModelScope.launch(Dispatchers.IO) { awaitReady(); runCatching { PyBridge.setShowHdr(on) } }
+        viewModelScope.launch(Dispatchers.IO) { if (awaitReady()) runCatching { PyBridge.setShowHdr(on) } }
         toast(if (on) "之后解析的视频会列出 HDR / 杜比视界版本" else "之后解析的视频只列出普通（SDR）版本")
     }
 
     fun chooseConnections(n: Int) {
         connections = n.coerceIn(1, 32)
         prefs.edit().putInt("connections", connections).apply()
-        viewModelScope.launch(Dispatchers.IO) { awaitReady(); runCatching { PyBridge.setConnections(connections) } }
+        viewModelScope.launch(Dispatchers.IO) { if (awaitReady()) runCatching { PyBridge.setConnections(connections) } }
     }
 
     fun chooseCodecPref(pref: String) {
         codecPref = pref
         prefs.edit().putString("codec_pref", pref).apply()
-        viewModelScope.launch(Dispatchers.IO) { awaitReady(); runCatching { PyBridge.setCodecPref(pref) } }
+        viewModelScope.launch(Dispatchers.IO) { if (awaitReady()) runCatching { PyBridge.setCodecPref(pref) } }
         toast(when (pref) {
             "quality" -> "体积优先：之后解析的视频优先选 AV1 / H.265，同画质文件更小"
             "best" -> "画质优先：之后解析的视频同一清晰度选码率最高的"
@@ -866,7 +872,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshCookies() {
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady()) return@launch
             val st = runCatching { PyBridge.cookiesStatus() }.getOrNull() ?: return@launch
             withContext(Dispatchers.Main) { cookieSites = parseCookies(st) }
         }
@@ -878,7 +884,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         checkingLogins = true
         if (force) loginStates.clear()
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady { checkingLogins = false }) return@launch
             val r = runCatching { PyBridge.loginsCheck(force) }
                 .onFailure { android.util.Log.w("videodl", "检查网站登录失败", it) }.getOrNull()
             withContext(Dispatchers.Main) {
@@ -901,7 +907,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 导入用户选的 cookies 文件（文件选择器或「分享到本应用」），任意网站都行 */
     fun importCookies(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady()) return@launch
             val tmp = java.io.File(getApplication<Application>().cacheDir, "import_cookies.txt")
             val r = runCatching {
                 getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
@@ -1049,13 +1055,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.invokeOnCompletion { PyBridge.release(key) }
     }
 
-    private suspend fun awaitReady() { while (!ready) delay(100) }
+    private suspend fun awaitReady(onError: () -> Unit = {}): Boolean {
+        while (!ready) delay(100)
+        if (AppInit.ensure(getApplication()).await()) return true
+        withContext(Dispatchers.Main) { onError(); toast(AppInit.ERROR) }
+        return false
+    }
+
+    private fun bridgeJob(error: String = "历史记录操作失败，请检查手机剩余空间后重试", block: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!awaitReady()) return@launch
+            bridgeResult { block() }.onFailure { withContext(Dispatchers.Main) { toast(error) } }
+        }
+    }
 
     // ------------------------------------------------------------ B站登录
 
     fun refreshBili() {
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady()) return@launch
             val r = runCatching { PyBridge.biliStatus() }.getOrNull() ?: JSONObject()
             val acc = BiliAccount(r.optBoolean("logged_in"), r.optString("name"), r.optString("vip_label"),
                 r.optBoolean("expired"))
@@ -1094,8 +1112,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 从输入框 / 分享过来的文字里提取链接并解析：网盘分享交给网盘引擎，Telegram 频道交给 Telegram 部分（同一个引擎），
      *  其余的交给视频解析。 */
     fun submit(raw: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+        bridgeJob("识别链接失败，请重新打开软件后再试") {
             val text = PyBridge.unwrapLinks(raw)
             val urls0 = PyBridge.extractUrls(text)
             val urls = urls0.filter { !PanModel.isPanUrl(it) && !TgModel.isTgUrl(it) }
@@ -1422,7 +1439,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         loadingEpisodes = true
         toast("正在读取 B站 收藏夹…")
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady { loadingEpisodes = false }) return@launch
             val r = runCatching { PyBridge.biliFavorites() }.getOrElse { JSONObject().put("error", it.message) }
             try {
                 withContext(Dispatchers.Main) {
@@ -1563,7 +1580,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadHistory(search: String = historySearch) {
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady()) return@launch
             val downloads = historyMode == "downloads"
             val list = if (downloads) runCatching { parseRecords(PyBridge.historyList(search, historySection)) }.getOrNull() else null
             val pl = if (!downloads) runCatching { parseParses(PyBridge.parseList(search, if (historySection >= 0) "" else historyKind,
@@ -1590,7 +1607,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun search(q: String) {
         searchQuery = q
         viewModelScope.launch(Dispatchers.IO) {
-            awaitReady()
+            if (!awaitReady()) return@launch
             val pl = runCatching { parseParses(PyBridge.parseList(q.trim(), "", -1, if (q.isBlank()) 30 else 60)) }.getOrNull()
             val list = if (q.isBlank()) emptyList() else runCatching { parseRecords(PyBridge.historyList(q.trim(), -1)).take(60) }.getOrNull()
             withContext(Dispatchers.Main) {
@@ -1633,14 +1650,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteHistory(rec: HistoryRecord) {
-        viewModelScope.launch(Dispatchers.IO) { PyBridge.historyDelete(rec.id); afterChange() }
+        bridgeJob { PyBridge.historyDelete(rec.id); afterChange() }
     }
 
     /** 清空：下载记录，或者解析记录（全部 / 只清一类） */
     fun clearHistory() {
         val downloads = historyMode == "downloads"
         val kind = historyKind
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             if (downloads) PyBridge.historyClear() else PyBridge.parseClear(kind)
             afterChange()
         }
@@ -1648,7 +1665,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 重命名：只改 App 里显示的名字，不动文件；留空 = 恢复原标题 */
     fun renameRecord(rec: HistoryRecord, title: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             PyBridge.historyRename(rec.id, title.trim())
             afterChange()
             withContext(Dispatchers.Main) { toast(if (title.isBlank()) "已恢复原标题" else "✓ 已重命名") }
@@ -1657,7 +1674,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** sectionId < 0 = 移出分区 */
     fun moveRecord(rec: HistoryRecord, sectionId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             PyBridge.historyMove(rec.id, sectionId)
             afterChange()
             val name = sections.firstOrNull { it.id == sectionId }?.name
@@ -1670,7 +1687,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun reparse(url: String) = submit(url)
 
     fun renameParse(rec: ParseRecord, title: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             PyBridge.parseRename(rec.id, title.trim())
             afterChange()
             withContext(Dispatchers.Main) { toast(if (title.isBlank()) "已恢复原标题" else "✓ 已重命名") }
@@ -1678,7 +1695,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun moveParse(rec: ParseRecord, sectionId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             PyBridge.parseMove(rec.id, sectionId)
             afterChange()
             val name = sections.firstOrNull { it.id == sectionId }?.name
@@ -1687,11 +1704,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteParse(rec: ParseRecord) {
-        viewModelScope.launch(Dispatchers.IO) { PyBridge.parseDelete(rec.id); afterChange() }
+        bridgeJob { PyBridge.parseDelete(rec.id); afterChange() }
     }
 
     fun createSection(name: String, icon: String, moveIn: HistoryRecord? = null, kind: String = "video", moveParse: ParseRecord? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             val id = PyBridge.sectionCreate(name.trim(), icon, kind)
             moveIn?.let { PyBridge.historyMove(it.id, id) }
             moveParse?.let { PyBridge.parseMove(it.id, id) }
@@ -1703,12 +1720,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSection(s: Section, name: String, icon: String) {
-        viewModelScope.launch(Dispatchers.IO) { PyBridge.sectionUpdate(s.id, name.trim(), if (s.builtin) "" else icon); afterChange() }
+        bridgeJob { PyBridge.sectionUpdate(s.id, name.trim(), if (s.builtin) "" else icon); afterChange() }
     }
 
     /** 内置分区不能删，但可以从侧边栏移除（里面的记录都还在）；hidden = false 放回来 */
     fun hideSection(s: Section, hidden: Boolean = true) {
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             PyBridge.sectionHidden(s.id, hidden)
             afterChange()
             withContext(Dispatchers.Main) {
@@ -1718,7 +1735,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSection(s: Section) {
-        viewModelScope.launch(Dispatchers.IO) {
+        bridgeJob {
             PyBridge.sectionDelete(s.id)
             afterChange()
             withContext(Dispatchers.Main) { toast("已删除分区「${s.name}」，里面的记录回到所属平台的分区") }

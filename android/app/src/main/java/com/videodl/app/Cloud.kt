@@ -57,7 +57,10 @@ object CloudKeepAlive {
     fun signingIn(name: String) { signIn = name; signInEnd = SystemClock.elapsedRealtime() + 10 * 60_000 }
     fun signedIn() { signInEnd = 0 }
     val waitingSignIn get() = SystemClock.elapsedRealtime() < signInEnd
-    private val py by lazy { Python.getInstance().getModule("cloud_bridge") }
+    private val py by lazy {
+        check(PyBridge.initialized) { AppInit.ERROR }
+        Python.getInstance().getModule("cloud_bridge")
+    }
     // Python 会在后台线程恢复旧队列、分段发送文件。等系统第一次确认网络后才放行。
     private val paused = MutableStateFlow(true)
     var waitingForCopy = 0
@@ -127,7 +130,10 @@ class CloudTrash(private val ctx: Context) {
 }
 
 class CloudModel(private val vm: MainViewModel, private val app: Application) {
-    private val py by lazy { Python.getInstance().getModule("cloud_bridge") }
+    private val py by lazy {
+        check(PyBridge.initialized) { AppInit.ERROR }
+        Python.getInstance().getModule("cloud_bridge")
+    }
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     var hasKey by mutableStateOf(false)

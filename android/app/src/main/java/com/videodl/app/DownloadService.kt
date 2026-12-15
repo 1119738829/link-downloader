@@ -46,6 +46,7 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AppInit.ensure(this)
         running = true
         Notifier.ensureChannels(this)
         // 安卓 15 起，dataSync 类型的前台服务在后台一天最多跑 6 小时，到点系统会让软件闪退（挂机下大种子、等 Wi-Fi 时会碰到）。

@@ -444,6 +444,7 @@ class CommentViewerActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppInit.ensure(this)
         val uri = intent.data ?: run { finish(); return }
         val title = intent.getStringExtra("title") ?: "评论"
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
