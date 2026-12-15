@@ -123,6 +123,10 @@ def parse_release(data, platform, current=APP_VERSION):
             best, asset = v, a
     if not best or _norm(best) <= _norm(current):
         return None
+    def sha256(value):
+        if isinstance(value, str) and re.fullmatch(r'sha256:[0-9A-Fa-f]{64}', value):
+            return value[7:].lower()
+        return ''
     digest = asset.get('digest') or ''
     body = data.get('body') or ''
     zip_name = f'LinkDownloader-{best}-windows.zip'
@@ -130,9 +134,9 @@ def parse_release(data, platform, current=APP_VERSION):
     return {'version': best, 'page': data.get('html_url') or RELEASES_PAGE,
             'download': asset.get('browser_download_url') or '', 'notes': body[:4000],
             'sections': parse_notes(body, platform), 'published': data.get('published_at') or '',
-            'size': int(asset.get('size') or 0), 'digest': digest[7:].lower() if digest.startswith('sha256:') else '',
+            'size': int(asset.get('size') or 0), 'digest': sha256(digest),
             'name': asset['name'], 'mirror': MIRROR + asset['name'],
-            'zip_digest': zip_digest[7:].lower() if zip_digest.startswith('sha256:') else '',
+            'zip_digest': sha256(zip_digest),
             'mirror_zip': MIRROR + zip_name if platform == 'windows' and zip_name in digests else ''}
 
 

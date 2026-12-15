@@ -68,6 +68,12 @@ class ParseRelease(unittest.TestCase):
     def test_no_digest(self):
         self.assertEqual(app_update.parse_release(release(digest=None), 'windows', '1.0')['digest'], '')
 
+    def test_malformed_digest_is_missing(self):
+        for digest in ('sha256:BAD', 'sha256:' + 'z' * 64, 'sha256:' + '0' * 65, 123):
+            with self.subTest(digest=digest):
+                rel = app_update.parse_release(release(digest=digest), 'windows', '1.0')
+                self.assertEqual((rel['digest'], rel['zip_digest']), ('', ''))
+
     def test_mirror_uses_digest_for_its_asset(self):
         data = release()
         for item in data['assets']:
