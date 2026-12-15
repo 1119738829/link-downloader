@@ -819,6 +819,33 @@ class VersionTest(unittest.TestCase):
             self.assertEqual(want, one(rf'^val {kotlin} = "([\d.]+)"', self.gradle, kotlin), f'{pip}：requirements.txt 和 build.gradle.kts 不一样')
             self.assertEqual(numbers(want), numbers(importlib.metadata.version(pip)), f'{pip}：装着的不是 requirements.txt 里锁的版本')
 
+    def test_locked_packages(self):
+        for package in ('requests', 'segno'):
+            with self.subTest(package=package):
+                expected = one(rf'^{package}==([\d.]+)', self.needs, package)
+                self.assertIn(f'install("{package}=={expected}")', self.gradle)
+        self.assertIn('ndkVersion = ', self.gradle)
+        self.assertIn('ndk/$ndkVersion', self.gradle)
+
+    def test_constraints(self):
+        def pins(lines):
+            data = {}
+            for line in lines.splitlines():
+                if not line or line.startswith('#'):
+                    continue
+                name, version = re.fullmatch(r'([\w.-]+)(?:\[[^]]+\])?==(\S+)\s*(?:#.*)?', line).groups()
+                data[re.sub('[-_.]+', '-', name.lower())] = version
+            return data
+        locked = pins(read(ROOT, 'constraints.txt'))
+        for name, version in pins(self.needs).items():
+            self.assertEqual(locked.get(name), version, name)
+
+    def test_ffmpeg_lock(self):
+        data = json.loads(read(ROOT, 'tools', 'ffmpeg.json'))
+        self.assertTrue(data['version'])
+        for name in ('ffmpeg.exe', 'ffprobe.exe'):
+            self.assertRegex(data['sha256'][name], '^[a-f0-9]{64}$')
+
     def test_release_notes(self):
         """更新窗口照这个结构显示：第一行是署名，第二行是这一端的镜像地址（写裸网址，旧版软件不认 Markdown 链接）"""
         from app import app_update

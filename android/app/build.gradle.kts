@@ -9,6 +9,7 @@ plugins {
 android {
     namespace = "com.videodl.app"
     compileSdk = 37
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.videodl.app"
@@ -86,8 +87,9 @@ val buildPanEngine = tasks.register<Exec>("buildPanEngine") {
     val sdkDir = Properties().apply {
         rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
     }.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: "${System.getenv("LOCALAPPDATA")}/Android/Sdk"
-    val ndk = File(sdkDir, "ndk").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
-        ?: error("找不到 Android NDK（$sdkDir/ndk）")
+    val ndkVersion = android.ndkVersion
+    val ndk = File(sdkDir, "ndk/$ndkVersion")
+    inputs.property("ndkVersion", ndkVersion)
     val windows = System.getProperty("os.name").lowercase().contains("windows")
     val host = if (windows) "windows-x86_64" else if (System.getProperty("os.name").lowercase().contains("mac")) "darwin-x86_64" else "linux-x86_64"
     val clang = File(ndk, "toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android29-clang" + if (windows) ".cmd" else "")
@@ -141,8 +143,8 @@ chaquopy {
         pip {
             install("yt-dlp==$ytDlpVersion")
             install("yt-dlp-ejs==$ytDlpEjsVersion")
-            install("requests")
-            install("segno")
+            install("requests==2.34.2")
+            install("segno==1.6.6")
         }
     }
     sourceSets {

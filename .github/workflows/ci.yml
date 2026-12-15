@@ -27,7 +27,7 @@ jobs:
           cache: pip
       # 照 requirements.txt 全装上，界面测试也真的跑：少装了东西算不过，不会悄悄跳过。没有的只有 ffmpeg，用到它的测试跳过
       - name: 安装依赖
-        run: python -X utf8 -m pip install -r requirements.txt pyflakes==4.1.0
+        run: python -X utf8 -m pip install -c constraints.txt -r requirements.txt pyflakes==4.1.0
       - name: 检查
         run: python -X utf8 tools/release_check.py --no-ffmpeg 两端一致性 没用到的变量和拼错的名字 核心离线测试 软件更新测试 审计用例 内核接口 主窗口冒烟测试
 
@@ -42,7 +42,7 @@ jobs:
           python-version: '3.13'
       # 只装解析用的（requirements.txt 里锁的版本）；PySide6 这些没装，用到它们的测试会跳过
       - name: 安装依赖
-        run: python -m pip install requests $(tr -d '\r' < requirements.txt | grep -oE '^(yt-dlp|curl_cffi)[^ ]+')
+        run: python -m pip install $(tr -d '\r' < requirements.txt | grep -oE '^(yt-dlp|curl_cffi|requests)[^ ]+')
       - name: 语法检查（电脑版和手机版的 Python 代码）
         run: python -m compileall -q app android/app/src/main/python tools
       - name: 检查
@@ -91,7 +91,11 @@ jobs:
           distribution: temurin
           java-version: '25'        # 和打包用的（Android Studio 自带的）一样
           cache: gradle
-      # 安卓 SDK、NDK 用机器自带的；缺的平台 Gradle 自己会下
+      - name: 安装编译引擎指定的 NDK
+        run: |
+          ndk=$(awk -F'"' '/^    ndkVersion = "/ { print $2 }' android/app/build.gradle.kts)
+          test -n "$ndk"
+          test -d "$ANDROID_HOME/ndk/$ndk" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk"
       - name: 检查
         run: python -X utf8 tools/release_check.py 安卓编译
 
@@ -111,7 +115,7 @@ jobs:
           python-version: '3.13'
       - name: 只换本次检查用的内核和配套脚本
         run: |
-          python -m pip install requests $(tr -d '\r' < requirements.txt | grep -oE '^(yt-dlp|curl_cffi)[^ ]+')
+          python -m pip install $(tr -d '\r' < requirements.txt | grep -oE '^(yt-dlp|curl_cffi|requests)[^ ]+')
           if [ "${{ matrix.channel }}" = stable ]; then
             python -m pip install -U 'yt-dlp[default]'
           elif [ "${{ matrix.channel }}" = nightly ]; then
