@@ -302,7 +302,8 @@ class OwnershipTest(Case):
         self.assertFalse(sent)
         picked = folder / 'demo_01.jpg'
         st = picked.stat()
-        item = dict(relative=picked.name, id=f'{st.st_dev:x}:{st.st_ino:x}', size=st.st_size, modified=st.st_mtime_ns)
+        volume = st.st_dev & 0xffffffff if os.name == 'nt' else st.st_dev   # Go 的 Windows 卷序列号为 32 位
+        item = dict(relative=picked.name, id=f'{volume:x}:{st.st_ino:x}', size=st.st_size, modified=st.st_mtime_ns)
         task = dict(filePath=str(folder), outputs=[item], status='completed')
         win.pan = None
         batch = SimpleNamespace(tasks=lambda e: [task], done_paths=lambda e: [str(folder)], id=1, title='test',

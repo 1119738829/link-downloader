@@ -60,7 +60,11 @@ def batch_paths(tasks):
                         or os.path.realpath(path) != os.path.join(os.path.realpath(base), rel)):
                 continue
             stamp = signature(path)
-            if stamp and f.get('id') == f'{stamp[0]:x}:{stamp[1]:x}' and stamp[2:] == [f.get('size'), f.get('modified')]:
+            if not stamp:
+                continue
+            # GetFileInformationByHandle 返回 32 位卷序列号，Python 的 st_dev 可能是 64 位。
+            volume = stamp[0] & 0xffffffff if os.name == 'nt' else stamp[0]
+            if f.get('id') == f'{volume:x}:{stamp[1]:x}' and stamp[2:] == [f.get('size'), f.get('modified')]:
                 yield path, stamp
 
 
