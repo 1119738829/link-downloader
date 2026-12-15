@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"reflect"
+	"strconv"
 	"testing"
 
 	"pandl/internal/config"
@@ -64,7 +66,8 @@ func TestProtocol(t *testing.T) {
 		if req.Method != "shutdown" && methods[req.Method].run == nil {
 			t.Errorf("missing method %s", req.Method)
 		}
-		strict(req.Params, &params{})
+		var p params
+		strict(req.Params, &p)
 		obj := results[req.Method]
 		if (pair.Reply.Result == nil) != (obj == nil) {
 			t.Fatal(req.Method, "result")
@@ -75,6 +78,28 @@ func TestProtocol(t *testing.T) {
 				t.Fatal(err)
 			}
 			strict(raw, obj)
+			if req.Method == "detect" && !reflect.DeepEqual(*obj.(*share.DetectResult), share.Detect(p.Text)) {
+				t.Error("识别样例与实际引擎不同")
+			}
+			if req.Method == "tgThumbs" || req.Method == "tgDownload" {
+				if len(p.IDs) == 0 {
+					t.Fatal("Telegram 样例缺消息号")
+				}
+				for _, id := range p.IDs {
+					if n, err := strconv.Atoi(id); err != nil || n <= 0 {
+						t.Errorf("%s 消息号不对：%q", req.Method, id)
+					}
+					if req.Method == "tgThumbs" && (*obj.(*map[string]string))[id] == "" {
+						t.Errorf("没有消息 %s 的缩略图", id)
+					}
+				}
+				if req.Method == "tgDownload" {
+					added := obj.(*core.AddResult).Added
+					if len(added) != len(p.IDs) || added[0].Provider != telegram.ProviderID {
+						t.Error("下载样例应生成 Telegram 任务")
+					}
+				}
+			}
 			delete(results, req.Method)
 		}
 	}

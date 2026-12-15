@@ -6,8 +6,8 @@
     {"request": {"id": 4, "method": "ping", "params": {}}, "reply": {"id": 4, "result": "1.1.0"}},
     {"request": {"id": 5, "method": "debugStacks", "params": {}}, "reply": {"id": 5, "result": "example"}},
     {"request": {"id": 6, "method": "cancel", "params": {"request": 3}}, "reply": {"id": 6, "result": null}},
-    {"request": {"id": 7, "method": "detect", "params": {"text": "https://example.org/s/demo"}}, "reply": {"id": 7, "result": {"shares": [{"provider": "quark", "id": "demo", "url": "https://example.org/s/demo"}], "direct": [], "unknown": []}}},
-    {"request": {"id": 8, "method": "openShare", "params": {"link": {"provider": "quark", "id": "demo", "url": "https://example.org/s/demo"}, "pwd": ""}}, "reply": {"id": 8, "result": {"sessionId": "s1", "entries": [{"id": "file", "name": "test.mp4", "size": 25, "isDir": false}], "provider": "quark"}}},
+    {"request": {"id": 7, "method": "detect", "params": {"text": "https://pan.quark.cn/s/demo"}}, "reply": {"id": 7, "result": {"shares": [{"provider": "quark", "providerName": "夸克网盘", "pwd": "", "id": "demo", "url": "https://pan.quark.cn/s/demo"}], "direct": [], "unknown": []}}},
+    {"request": {"id": 8, "method": "openShare", "params": {"link": {"provider": "quark", "id": "demo", "url": "https://pan.quark.cn/s/demo"}, "pwd": ""}}, "reply": {"id": 8, "result": {"sessionId": "s1", "entries": [{"id": "file", "name": "test.mp4", "size": 25, "isDir": false}], "provider": "quark"}}},
     {"request": {"id": 9, "method": "listDir", "params": {"dirId": "dir", "sessionId": "s1"}}, "reply": {"id": 9, "result": [{"id": "file", "name": "test.mp4", "size": 25, "isDir": false}]}},
     {"request": {"id": 10, "method": "listTree", "params": {"ids": ["dir"], "sessionId": "s1"}}, "reply": {"id": 10, "result": {"dirs": {"dir": [{"id": "file", "name": "test.mp4", "size": 25, "isDir": false}]}}}},
     {"request": {"id": 11, "method": "addShareTasks", "params": {"entries": [{"id": "file", "name": "test.mp4", "size": 25, "isDir": false}], "saveDir": "test", "sessionId": "s1"}}, "reply": {"id": 11, "result": {"added": [{"id": "t2", "provider": "quark", "name": "test.mp4", "status": "queued"}], "errors": []}}},
@@ -49,8 +49,8 @@
     {"request": {"id": 47, "method": "tgDialogs", "params": {}}, "reply": {"id": 47, "result": [{"id": 7, "title": "demo", "url": "https://t.me/example"}]}},
     {"request": {"id": 48, "method": "tgOpen", "params": {"url": "https://t.me/example"}}, "reply": {"id": 48, "result": {"sessionId": "s1", "url": "https://t.me/example", "counts": {"video": 2}}}},
     {"request": {"id": 49, "method": "tgScan", "params": {"kind": "video", "limit": 5, "sessionId": "s1"}}, "reply": {"id": 49, "result": {"kind": "video", "items": [], "loaded": 0, "total": 0, "done": true}}},
-    {"request": {"id": 50, "method": "tgThumbs", "params": {"ids": ["t1"], "sessionId": "s1"}}, "reply": {"id": 50, "result": {"t1": "demo"}}},
-    {"request": {"id": 51, "method": "tgDownload", "params": {"ids": ["t1"], "saveDir": "test", "sessionId": "s1"}}, "reply": {"id": 51, "result": {"added": [{"id": "t2", "provider": "quark", "name": "test.mp4", "status": "queued"}], "errors": []}}},
+    {"request": {"id": 50, "method": "tgThumbs", "params": {"ids": ["42"], "sessionId": "s1"}}, "reply": {"id": 50, "result": {"42": "dGVzdA=="}}},
+    {"request": {"id": 51, "method": "tgDownload", "params": {"ids": ["42"], "saveDir": "test", "sessionId": "s1"}}, "reply": {"id": 51, "result": {"added": [{"id": "t2", "provider": "telegram", "name": "test.mp4", "status": "queued"}], "errors": []}}},
     {"request": {"id": 52, "method": "tgClose", "params": {"sessionId": "s1"}}, "reply": {"id": 52, "result": null}}
   ],
   "events": [
