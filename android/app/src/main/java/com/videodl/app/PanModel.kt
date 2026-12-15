@@ -607,6 +607,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         // BT：一个种子一个任务，标题就是种子名（下下来就是这个名字的文件夹）
         val title = if (s.provider == "torrent") s.title.ifEmpty { picked[0].name }
             else if (picked.size == 1) picked[0].name else "${s.title.ifEmpty { picked[0].name }} 等 ${picked.size} 项"
+        val owner = vm.cloud.wantedAccount
         val entries = JSONArray(picked.map { it.entry })
         s.req = PanEngine.call("addShareTasks", JSONObject().put("sessionId", s.session).put("entries", entries)
             .put("saveDir", dir.path)) { r, e ->
@@ -625,7 +626,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
             val ids = List(added.length()) { added.getJSONObject(it).optString("id") }
             for (i in 0 until added.length()) PanTask.from(added.getJSONObject(i)).let { PanEngine.tasks.putIfAbsent(it.id, it) }
             val b = PanBatch(newBatchId(), s.provider, title, s.shareUrl(), dir.path, ids, System.currentTimeMillis(), "active")
-            if (vm.cloud.wanted) vm.cloud.flagBatch(b.id)        // 开着「同时上传」：下完传到谷歌云盘
+            vm.cloud.flagBatch(b.id, owner)        // 开着「同时上传」：下完传到谷歌云盘
             batches.add(b)
             s.batchIds.add(b.id)
             saveBatches()

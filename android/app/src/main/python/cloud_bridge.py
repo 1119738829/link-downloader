@@ -49,7 +49,7 @@ def state():
     g = _gd()
     auth = _drive.auth if _drive else None
     return json.dumps({'has_key': g.available(), 'logged_in': bool(auth and auth.logged_in),
-                       'email': auth.email if auth else '', 'pending': _uploader.pending() if _uploader else 0})
+                       'account': g.account_key(auth) if auth else '', 'email': auth.email if auth else '', 'pending': _uploader.pending() if _uploader else 0})
 
 
 def import_key(path):
@@ -78,21 +78,22 @@ def login(opener):
 def logout():
     if _drive:
         _drive.auth.logout()
+        _uploader.wake()
 
 
-def add_video(paths_json, platform, ts, title, group, keep_local):
+def add_video(paths_json, platform, ts, title, group, keep_local, owner):
     """自动和手动都用同一份已保存清单，不按名字猜字幕或相册里的其他照片。"""
     if not _uploader:
         return 0
     folder = _gd().video_folder(platform, ts or time.time())
     n = 0
     for item in json.loads(paths_json):
-        if _uploader.add(item['path'], folder, title, group, bool(keep_local) and not item.get('cache')):
+        if _uploader.add(item['path'], folder, title, group, bool(keep_local) and not item.get('cache'), owner=owner):
             n += 1
     return n
 
 
-def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local):
+def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local, owner):
     """引擎给的本次成品清单；旧版只认明确的单文件，不递归上传目录。"""
     if not _uploader:
         return 0
@@ -102,7 +103,7 @@ def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local)
     for p, stamp in batch_paths(json.loads(paths_json)):
         rel = os.path.relpath(os.path.dirname(p), save_dir) if save_dir else ''
         folder = g.pan_folder(provider_name, ts or time.time(), '' if rel.startswith('..') else rel)
-        n += len(_uploader.add_many([(p, folder, stamp)], title, group, bool(keep_local)))
+        n += len(_uploader.add_many([(p, folder, stamp)], title, group, bool(keep_local), owner=owner))
     return n
 
 
@@ -110,15 +111,17 @@ def summary():
     """每个上传组的状态：{group: {state, done, total, ndone, n, error}}，以及还没传完的个数"""
     if not _uploader:
         return json.dumps({'groups': {}, 'pending': 0})
+    account = _gd().account_key(_drive.auth)
     titles = {}
     for j in list(_uploader.jobs.values()):
-        titles.setdefault(j['group'], j.get('title') or '')
+        if account and j.get('account') == account:
+            titles.setdefault(j['group'], j.get('title') or '')
     out = {}
     for gname, title in titles.items():
         st = _uploader.group_state(gname)
         if st:
             out[gname] = {**dict(zip(('state', 'done', 'total', 'ndone', 'n', 'error'), st)), 'title': title}
-    return json.dumps({'groups': out, 'pending': _uploader.pending()})
+    return json.dumps({'account': account, 'groups': out, 'pending': _uploader.pending()})
 
 
 def uploaded(path):
@@ -126,10 +129,10 @@ def uploaded(path):
     return info['id'] if info else ''
 
 
-def retry(group):
-    if _uploader:
+def retry(group, owner):
+    if _uploader and owner and owner == _gd().account_key(_drive.auth):
         for j in _uploader.group_jobs(group):
-            if j['state'] == 'failed':
+            if j.get('account') == owner and j['state'] == 'failed':
                 _uploader.retry(j['id'])
 
 

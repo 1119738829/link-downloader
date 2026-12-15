@@ -402,6 +402,40 @@ class OwnershipTest(Case):
         self.addCleanup(up.flush)
         return up
 
+    def test_phone_account_at_enqueue(self):
+        received, recycled = [], []
+        up = self.phone_queue(lambda p: received.append(Path(p).name) or 'id')
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        f, other = self.put('private.png'), self.put('other.txt', b'unrelated')
+        owner = gdrive.account_key(up.drive.auth)
+        data = json.dumps([dict(path=str(f), identity=gdrive._identity(f))])
+        def enqueue():
+            args = [str(f) if hasattr(phone_cloud, '_sidecars') else data, 'site', 1, 'A record', 'rec:11', False]
+            if 'account' in json.loads(phone_cloud.state()):
+                args.append(owner)
+            return phone_cloud.add_video(*args)
+        up.drive.auth.email = 'B'
+        enqueue()
+        self.drain(up)
+        self.assertEqual(received, [])
+        self.assertFalse(recycled)
+        self.assertEqual(list(up.jobs.values())[0]['account'], owner)
+        up.flush()
+        up.drive.auth.email = 'B'
+        up = gdrive.Uploader(up.drive, workers=0)
+        self.swap(phone_cloud, _uploader=up)
+        self.drain(up)
+        self.assertEqual(json.loads(phone_cloud.summary())['groups'], {})
+        up.drive.auth.logged_in = False
+        self.assertFalse(up.pending())
+        up.drive.auth.email, up.drive.auth.logged_in = 'A', True
+        self.drain(up)
+        self.assertEqual(received, ['private.png'])
+        self.assertEqual(recycled, [str(f)])
+        up.drive.auth.email = 'B'
+        self.assertFalse(phone_cloud.uploaded(str(f)))
+        self.assertEqual((other.read_bytes(), f.read_bytes()), (b'unrelated', b'demo'))
+
     def test_phone_gallery_outputs(self):
         sent, recycled = [], []
         up = self.phone_queue(lambda p: sent.append(Path(p).name) or 'ok')
@@ -414,7 +448,7 @@ class OwnershipTest(Case):
             rows = [{'path': str(p), 'identity': gdrive._identity(str(p))} for p in picks]
             # 旧桥只接收第一张的路径。
             arg = str(picks[0]) if hasattr(phone_cloud, '_sidecars') else json.dumps(rows)
-            phone_cloud.add_video(arg, 'demo', 1, 'test', group, False)
+            phone_cloud.add_video(arg, 'demo', 1, 'test', group, False, gdrive.account_key(up.drive.auth))
             self.drain(up)
         self.assertEqual(sent, ['01.jpg', '09.jpg', '09.mp4', '04.jpg'])
         self.assertEqual([Path(p).name for p in recycled], sent)
@@ -435,7 +469,7 @@ class OwnershipTest(Case):
         row = dict(filePath=str(root), status='completed', outputs=[item, dict(item, relative='../other.txt')])
         old = dict(filePath=str(root), status='completed')
         args = [str(root)] if hasattr(phone_cloud, '_sidecars') else [row, old]
-        phone_cloud.add_files(json.dumps(args), 'torrent', 1, str(self.d), 'batch', 'group', False)
+        phone_cloud.add_files(json.dumps(args), 'torrent', 1, str(self.d), 'batch', 'group', False, gdrive.account_key(up.drive.auth))
         self.drain(up)
         self.assertEqual(sent, ['chosen.txt'])
         self.assertEqual(recycled, [str(a)])

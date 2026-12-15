@@ -61,7 +61,8 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     /** 第一次下到字幕：在这个任务下面说明怎么显示（只出现这一次） */
     var subHint by mutableStateOf(false)
     var coverSaved by mutableStateOf(false)
-    var cloud = false                               // 下完同时上传到谷歌云盘（加入下载时的开关）
+    var cloudAccount = ""
+    val cloud get() = cloudAccount.isNotEmpty()
     var burned by mutableStateOf(false)
     var diag by mutableStateOf("")                  // 弹幕版的诊断信息（源视频参数、编码器能力），任务卡片上可以查看
     @Volatile var callback: DownloadCallback? = null
@@ -121,7 +122,7 @@ object DownloadRepo {
     /** 界面上的开关（加入下载时读取） */
     @Volatile var wantSubs = true
     @Volatile var wantCover = false
-    @Volatile var wantCloud = false          // 下载完同时上传到谷歌云盘
+    @Volatile var cloudAccount = ""          // 加入下载时决定是否上传、传到哪个账号
     @Volatile var wantDanmaku = false
     @Volatile var danmakuFps = 60            // 弹幕版里弹幕的帧率：60 / 120（画面保持原来的帧率）
     @Volatile var danmakuArea = 75           // 弹幕显示范围：画面高度的百分之几
@@ -159,7 +160,7 @@ object DownloadRepo {
     fun enqueue(item: VideoItem, index: Int, section: Pair<Double, Double>? = null) {
         val task = DownloadTask(ids.getAndIncrement(), item, index, willBurn(item, index), wantCover, section)
         if (!PyBridge.retain(task.parseKey)) return
-        task.cloud = wantCloud
+        task.cloudAccount = cloudAccount
         if (item.options.getOrNull(index)?.kind == "gallery") task.pick = item.pick?.sorted()
         tasks.add(0, task)
         start(task)

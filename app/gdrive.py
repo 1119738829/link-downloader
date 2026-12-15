@@ -682,16 +682,17 @@ class Uploader:
             return rec                    # 本地文件已经不在了：照旧显示传过
         return rec if rec.get('identity') and _identity(path) == rec['identity'] else None
 
-    def add(self, path, folder, title='', group='', keep_local=True, force=False):
+    def add(self, path, folder, title='', group='', keep_local=True, force=False, *, owner=None):
         """加入上传队列。同一个文件已经在队列里或已经传过（force=True 时不管传没传过）就不重复加，返回 None。"""
-        added = self.add_many([(path, folder)], title, group, keep_local, force)
+        added = self.add_many([(path, folder)], title, group, keep_local, force, owner=owner)
         if added:
             self.flush()    # 保留单个加入的存盘时机
             return added[0]
 
-    def add_many(self, items, title='', group='', keep_local=True, force=False):
+    def add_many(self, items, title='', group='', keep_local=True, force=False, *, owner=None):
         """同一批只扫一遍活动队列、发一次通知。读文件和写队列时不占用队列锁。"""
-        account = self._account()
+        # 手机在点下载时就选定账号。换号后仍然只排进原账号的队列，等它重新登录。
+        account = self._account() if owner is None else owner
         if not account:
             return []
         candidates = {}
@@ -703,7 +704,7 @@ class Uploader:
                     candidates[key] = (path, folder, identity)
         added = []
         with self._lock:
-            if account != self._account():
+            if owner is None and account != self._account():
                 return []
             active = {self._key(j['path']) for j in self.jobs.values()
                       if j.get('account') == account and j['state'] in (QUEUED, RUNNING)}

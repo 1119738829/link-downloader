@@ -395,6 +395,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         }
         s.adding = true
         val title = if (picked.size == 1) picked[0].title else "${s.title} · ${picked.size} 个文件"
+        val owner = vm.cloud.wantedAccount
         val ids = picked.map { it.id }
         s.req = PanEngine.call("tgDownload", JSONObject().put("sessionId", s.session).put("ids", JSONArray(ids))
             .put("saveDir", dir.path)) { r, e ->
@@ -415,7 +416,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
             val taskIds = List(added.length()) { added.getJSONObject(it).optString("id") }
             for (i in 0 until added.length()) PanTask.from(added.getJSONObject(i)).let { PanEngine.tasks.putIfAbsent(it.id, it) }
             val b = PanBatch(vm.pan.newBatchId(), TG_PROVIDER, title, s.url, dir.path, taskIds, System.currentTimeMillis(), "active")
-            if (vm.cloud.wanted) vm.cloud.flagBatch(b.id)
+            vm.cloud.flagBatch(b.id, owner)
             vm.pan.addBatch(b)
             s.batchIds.add(b.id)
             picked.forEach { it.checked = false; it.state = "queued" }
