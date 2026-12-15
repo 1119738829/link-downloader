@@ -4280,8 +4280,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
         pc = self._pan_counts()
         n_pan = pc['running'] + pc['queued']
         if (active or n_pan) and self._force_quit:
-            for t in active:
-                t._stop = 'pause'
+            self.manager.pause_for_exit()
         elif active or n_pan:
             what = '重启' if self._restart_pending else '退出'
             if not ui.confirm(self, f'还有 {len(active) + n_pan} 个任务没下完，确定{what}吗？',
@@ -4289,8 +4288,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, QMainWindow):
                               ok=what, danger=True):
                 event.ignore()
                 return
-            for t in active:
-                t._stop = 'pause'
+            self.manager.pause_for_exit()
         self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
         self._save_settings()
         self._save_tasks()

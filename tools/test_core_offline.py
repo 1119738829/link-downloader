@@ -2996,8 +2996,7 @@ class DanmakuAreaTest(unittest.TestCase):
                 with open(base + '.danmaku.xml', 'w', encoding='utf-8') as f:
                     f.write(DanmakuAreaTest.XML)
         s = config.Settings(save_danmaku=True, burn_danmaku=False, save_subs=False, danmaku_area=25)
-        dl = types.SimpleNamespace(get_settings=lambda: s, on_update=lambda t: None, log=lambda *a: None,
-                                   _stash_danmaku_xml=core.DownloadManager._stash_danmaku_xml)
+        dl = core.DownloadManager(lambda: s, lambda t: None, lambda *a: None)
         info = {'subtitles': {'danmaku': [{}]}, 'formats': [{'format_id': '80', 'width': 1920, 'height': 1080}]}
         task = types.SimpleNamespace(id=1, video=types.SimpleNamespace(info=info), filepath=base + '.mp4', section=None,
                                      save_subs=False, save_danmaku=True, danmaku_xml='', extras=[], attachments={}, stage='', status='',

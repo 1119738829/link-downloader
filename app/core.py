@@ -10,6 +10,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import types
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -1885,7 +1886,7 @@ class DownloadManager:
         self.on_update = on_update      # 回调(task)，在下载线程中调用
         self.log = log
         self.tasks = []
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._running = 0
 
     # 队列控制 ----------------------------------------------------------
@@ -1905,28 +1906,56 @@ class DownloadManager:
             self.tasks.append(task)
         self.on_update(task)
 
+    def _transition(self, task, status=None, **changes):
+        """状态、停止请求和对应数据一起改。判断旧状态的调用方也持有这把锁，通知、磁盘操作在锁外。"""
+        with self._lock:
+            for key, value in changes.items():
+                setattr(task, key, value)
+            if status is not None:
+                task.status = status
+
     def pause(self, task):
-        if task.status == QUEUED:
-            task.status = PAUSED
-            self.on_update(task)
-        elif task.status == RUNNING:
-            task._stop = 'finish' if task.live else 'pause'
-            self.on_update(task)        # 服务器一直没响应时要等一会儿才停得下来：先显示「正在停下来…」
+        with self._lock:
+            if task.status == QUEUED:
+                self._transition(task, PAUSED)
+            elif task.status == RUNNING and not task._stop:
+                self._transition(task, _stop='finish' if task.live else 'pause')
+            else:
+                return
+        self.on_update(task)
+
+    def pause_for_exit(self):
+        with self._lock:
+            for task in self.tasks:
+                if task.status == QUEUED:
+                    self._transition(task, PAUSED)
+                elif task.status in (RUNNING, MERGING) and not task._stop:
+                    self._transition(task, _stop='pause')
 
     def resume(self, task):
-        if task.status in (PAUSED, FAILED, CANCELED):
-            task.status, task._stop, task.error = QUEUED, None, ''
-            self.on_update(task)
-            self._schedule()
+        with self._lock:
+            if task.status not in (PAUSED, FAILED, CANCELED) or not task._settled.is_set():
+                return
+            self._transition(task, QUEUED, _stop=None, error='', error_raw='')
+        self.on_update(task)
+        self._schedule()
 
     def cancel(self, task):
-        if task.status in (RUNNING, MERGING):
-            task._stop = 'cancel'
-            self.on_update(task)
-        elif task.status in (QUEUED, PAUSED, FAILED):
-            task.status = CANCELED
-            self._cleanup_partial(task)
-            self.on_update(task)
+        with self._lock:
+            cleanup = task.status in (QUEUED, PAUSED, FAILED)
+            if cleanup:
+                self._transition(task, CANCELED)
+                task._settled.clear()
+            elif task.status in (RUNNING, MERGING):
+                self._transition(task, _stop='cancel')
+            else:
+                return
+        if cleanup:
+            try:
+                self._cleanup_partial(task)
+            finally:
+                task._settled.set()
+        self.on_update(task)
 
     def remove(self, task):
         with self._lock:
@@ -1944,7 +1973,7 @@ class DownloadManager:
                 task = next((t for t in self.tasks if t.status == QUEUED and (t.live or self._running < limit)), None)
                 if not task:
                     break
-                task.status = RUNNING
+                self._transition(task, RUNNING)
                 task._settled.clear()
                 task._slot = not task.live      # 录的中途可能重新解析出「已经下播」的信息：开始时怎么算，结束时就怎么还
                 self._running += task._slot
@@ -1956,12 +1985,18 @@ class DownloadManager:
     def _worker(self, task):
         try:
             self._download(task)
+        except Exception as exc:  # 初始化、重解析或收尾也可能在下载循环之外抛错
+            hint, raw = friendly_error(exc, task.video.url)
+            self._transition(task, FAILED, error=hint, error_raw=raw, speed=0, eta=None, retry='')
+            self.log('error', f'[任务{task.id}] 下载异常：{traceback.format_exc()}')
         finally:
             with self._lock:
                 self._running -= task._slot
                 task._settled.set()
-            self.on_update(task)
-            self._schedule()
+            try:
+                self.on_update(task)
+            finally:
+                self._schedule()
 
     # 实际下载 ----------------------------------------------------------
     @staticmethod
@@ -2022,12 +2057,12 @@ class DownloadManager:
             opts['final_ext'] = task.option.convert
         return opts
 
-    @staticmethod
-    def _finishing(task):
+    def _finishing(self, task):
         """录直播时点了「结束录制」没有。只回答一次「是」：之后就是正常的收尾，不算用户要停下来"""
-        if task._stop != 'finish':
-            return False
-        task._stop, task.stage, task.ended = None, '正在保存', True
+        with self._lock:
+            if task._stop != 'finish':
+                return False
+            self._transition(task, _stop=None, stage='正在保存', ended=True)
         return True
 
     # 下载地址过期（403 / 404 / expired）就用原网址重新解析、接着下。几十 GB 的 8K 视频要下好几个小时，
@@ -2153,9 +2188,8 @@ class DownloadManager:
                     # 网页里找到的地址：webpage_url 是网页本身，拿它重新解析没有用，要回到网页重新找一次
                     # （只是某几片没有的话，先跳过它们试试：下面的 can_skip）
                     if not task._frag.can_skip():
-                        task.status = FAILED
-                        task.error, task.error_raw = '下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）', text
-                        task.speed, task.eta = 0, None
+                        self._transition(task, FAILED, error='下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）',
+                                         error_raw=text, speed=0, eta=None)
                         return
                 elif idle < self.REPARSE_IDLE and reparsed < self.REPARSE_MAX:
                     idle += 1
@@ -2177,19 +2211,19 @@ class DownloadManager:
                 self.log('warning', f'[任务{task.id}] 分片 {task._frag.dead_text()} 一直下不下来，再试一次，'
                                     f'还是不行就跳过：{text[:160]}')
                 continue
-            task.status = FAILED
-            task.retry = ''
-            task.error, task.error_raw = friendly_error(error, task.video.url)
-            task.speed, task.eta = 0, None
+            msg, raw = friendly_error(error, task.video.url)
+            self._transition(task, FAILED, retry='', error=msg, error_raw=raw, speed=0, eta=None)
             return
         # 被暂停或取消
-        if task._stop == 'cancel':
-            task.status = CANCELED
+        if self._stopped(task):
             self._cleanup_partial(task)
             self._drop_old_partials(task, first_name)
-        else:
-            task.status = PAUSED
-        task.speed, task.eta = 0, None
+
+    def _stopped(self, task):
+        with self._lock:
+            canceled = task._stop == 'cancel'
+            self._transition(task, CANCELED if canceled else PAUSED, speed=0, eta=None)
+            return canceled
 
     GALLERY_WORKERS = 4
 
@@ -2201,7 +2235,7 @@ class DownloadManager:
         logger = _Logger(self.log, f'[任务{task.id}] ')
         jobs = gallery_files(info, task.option.format == 'gallery+live', task.pick, s.codec_preference)
         if not jobs:
-            task.status, task.error, task.error_raw = FAILED, '这个图文里没有找到图片', ''
+            self._transition(task, FAILED, error='这个图文里没有找到图片', error_raw='')
             return
         site_cookies_fresh(info.get('webpage_url') or task.video.url, self.log)
         lock = threading.Lock()
@@ -2279,22 +2313,18 @@ class DownloadManager:
             errors.append(e)
         task.speed, task.eta = 0, None
         if task._stop:
-            if task._stop == 'cancel':
+            if self._stopped(task):
                 task.files.cleanup()
                 if task._expected_name and task._expected_name == getattr(task, "_new_gallery_dir", None):
                     try:
                         os.rmdir(task._expected_name)
                     except OSError:
                         pass
-                task.status = CANCELED
-            else:
-                task.status = PAUSED
             return
         if errors:
             msg, raw = friendly_error(errors[0], task.video.url)
-            task.status = FAILED
-            task.error = f'{len(errors)} 个文件下载失败：{msg}（点重试会接着下没下好的）' if got['done'] else msg
-            task.error_raw = raw
+            hint = f'{len(errors)} 个文件下载失败：{msg}（点重试会接着下没下好的）' if got['done'] else msg
+            self._transition(task, FAILED, error=hint, error_raw=raw)
             self.log('warning', f'[任务{task.id}] 图文有 {len(errors)} 个文件下载失败：{raw[:200]}')
             return
         task.outputs = [outputs[k] for k in sorted(outputs) if outputs[k]]
@@ -2304,7 +2334,7 @@ class DownloadManager:
                 or task.filepath
         task.progress, task.stage = 1.0, ''
         task.downloaded = task.total = got['bytes']
-        task.status = DONE if got['new'] or not got['done'] else EXISTS
+        self._transition(task, DONE if got['new'] or not got['done'] else EXISTS)
         self.log('info', f'[任务{task.id}] 图文已保存 {len(jobs)} 个文件 → {task.filepath}')
 
     def _reparse(self, task, old, logger):
@@ -2339,8 +2369,7 @@ class DownloadManager:
             time.sleep(0.2)
         return bool(task._stop)
 
-    @staticmethod
-    def _finish(task, exists=False):
+    def _finish(self, task, exists=False):
         task.progress, task.speed, task.eta, task.stage = 1.0, 0, None, ''
         size = _file_size(task.filepath)
         if size:
@@ -2349,7 +2378,7 @@ class DownloadManager:
         primary = task.burned_path if task.burned_path and os.path.isfile(task.burned_path) else task.filepath
         task.outputs = [f for path, kind in [(primary, task.option.kind), *task.attachments.items()]
                         if (f := task.files.output(path, kind))]
-        task.status = EXISTS if exists else DONE
+        self._transition(task, EXISTS if exists else DONE)
 
     def _download_extras(self, task, logger):
         """字幕和弹幕单独下载：失败只记警告，不影响已经下好的视频。"""
@@ -2362,7 +2391,7 @@ class DownloadManager:
         want_dm = s.save_danmaku and task.save_danmaku and has_danmaku(info)
         if not (human or autos or want_dm):
             return
-        task.status, task.stage = MERGING, '下载字幕/弹幕'
+        self._transition(task, MERGING, stage='下载字幕/弹幕')
         self.on_update(task)
         base = os.path.splitext(task.filepath)[0]
         opts = base_options(s, logger)
@@ -2469,7 +2498,7 @@ class DownloadManager:
         from . import gif
         src = task.filepath
         out = os.path.splitext(src)[0] + '.gif'
-        task.status, task.stage = MERGING, '转成 GIF'
+        self._transition(task, MERGING, stage='转成 GIF')
         task.speed, task.eta = 0, None
         self.on_update(task)
         t0 = time.monotonic()
@@ -2589,7 +2618,7 @@ class DownloadManager:
         fid = (d.get('info_dict') or {}).get('format_id') or '?'
         if status == 'downloading':
             if task.status == MERGING:      # 下载前的封面转换等结束后回到「下载中」
-                task.status, task.stage = RUNNING, ''
+                self._transition(task, RUNNING, stage='')
             done = d.get('downloaded_bytes') or 0
             total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
             if done > task._stream_progress.get(fid, (0, 0))[0]:
@@ -2651,9 +2680,7 @@ class DownloadManager:
         if pp in self._PRE_DL_PPS:
             return
         if d.get('status') == 'started':
-            task.status = MERGING
-            task.stage = self._PP_NAMES.get(pp, '处理中')
-            task.speed, task.eta = 0, None
+            self._transition(task, MERGING, stage=self._PP_NAMES.get(pp, '处理中'), speed=0, eta=None)
             self.on_update(task)
         elif d.get('status') == 'finished':
             path = (d.get('info_dict') or {}).get('filepath')

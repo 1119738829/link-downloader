@@ -1192,7 +1192,51 @@ class StabilityTest(Case):
             got = repr(e)
         self.assertEqual(got, [])
 
-    @known_bug('9B-07', r"^Tuples differ: \('running', 0, False\) != \('failed', 0, True\)")
+    def test_R3_slot_and_retry(self):
+        seen, logs = [], []
+        m = core.DownloadManager(lambda: config.Settings(max_concurrent=1),
+                                 lambda t: seen.append((t, t.status)), lambda lv, msg: logs.append(msg))
+        a, b = pc_task(self.d), pc_task(self.d)
+        m.tasks = [a, b]
+        def download(task):
+            if task is a and (a, core.FAILED) not in seen:
+                raise RuntimeError('early error')
+            m._finish(task)
+        m._download = download
+        def run(**kw):
+            return SimpleNamespace(start=lambda: kw['target'](*kw['args']))
+        with mock.patch.object(threading, 'Thread', run):
+            try:
+                m._schedule()
+            except RuntimeError:
+                pass
+            self.assertEqual(seen.count((a, core.FAILED)), 1)
+            self.assertEqual(b.status, core.DONE)
+            self.assertTrue(any('Traceback' in x and 'early error' in x for x in logs))
+            m.resume(a)
+        self.assertEqual((m._running, a.status), (0, core.DONE))
+
+    def test_R3_cleanup_before_resume(self):
+        t = pc_task(self.d)
+        t.status = core.PAUSED
+        other = self.put('other.part')
+        m = manager()
+        m.tasks = [t]
+        started = []
+        # 在取消清理中途插入一次继续，不能让新下载和旧清理同时写。
+        with mock.patch.object(m, '_cleanup_partial', side_effect=lambda task: m.resume(task)), \
+                mock.patch.object(m, '_schedule', side_effect=lambda: started.append(t.status)):
+            m.cancel(t)
+        self.assertEqual((t.status, started, other.read_bytes()), (core.CANCELED, [], b'demo'))
+
+    def test_R3_cancel_wins_pause(self):
+        task = pc_task(self.d)
+        task.status = core.RUNNING
+        m = manager()
+        m.cancel(task)
+        m.pause(task)
+        self.assertEqual(task._stop, 'cancel')
+
     def test_R3_worker(self):
         """开始下载之前就出了错：任务要变成「失败」、写着为什么，不能一直「下载中」"""
         m = manager()
