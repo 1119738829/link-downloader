@@ -1,0 +1,89 @@
+package queue
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+)
+
+// 每个文件读一次。能认出的记录照常用，坏的部分随整个原件另存；备份失败时不能让空表覆盖原件。
+func readSaved(path string, load func(map[string]json.RawMessage) bool) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) == nil && obj != nil && load(obj) {
+		return nil
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".broken-*")
+	if err != nil {
+		return fmt.Errorf("无法备份损坏的文件：%w", err)
+	}
+	_, err = f.Write(raw)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	log.Printf("部分内容无法读取，原件已备份：%s", f.Name())
+	return nil
+}
+
+func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
+	ok := true
+	for _, key := range []string{"tasks", "cleanups"} {
+		data, found := obj[key]
+		if !found {
+			continue
+		}
+		var rows []json.RawMessage
+		if json.Unmarshal(data, &rows) != nil {
+			ok = false
+			continue
+		}
+		for _, row := range rows {
+			if key == "cleanups" {
+				var c Cleanup
+				if json.Unmarshal(row, &c) != nil || c.Provider == "" || len(c.Source) == 0 || string(c.Source) == "null" {
+					ok = false
+					continue
+				}
+				m.cleanups = append(m.cleanups, c)
+				continue
+			}
+			t := new(Task)
+			if json.Unmarshal(row, t) != nil || t.ID == "" || m.tasks[t.ID] != nil {
+				ok = false
+				continue
+			}
+			switch t.Status {
+			case StatusRunning:
+				t.Status = StatusQueued
+			case StatusFailed:
+				if t.RetryAt != 0 {
+					t.Status = StatusQueued
+					t.RetryAt = 0
+				}
+			case StatusPaused, StatusQueued, StatusCompleted:
+			default:
+				ok = false
+				continue
+			}
+			m.tasks[t.ID] = t
+			m.order = append(m.order, t.ID)
+		}
+	}
+	return ok
+}

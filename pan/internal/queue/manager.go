@@ -124,9 +124,21 @@ func New(opts Options) (*Manager, error) {
 	m.bgCtx, m.bgCancel = context.WithCancel(context.Background())
 
 	s := opts.Defaults
-	if err := fsutil.ReadJSON(m.settingsPath(), &s); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("设置文件损坏，使用默认设置：%v", err)
-		s = opts.Defaults
+	if err := readSaved(m.settingsPath(), func(obj map[string]json.RawMessage) bool {
+		ok := true
+		for k, v := range obj {
+			next := s
+			field, _ := json.Marshal(map[string]json.RawMessage{k: v})
+			if string(v) == "null" || json.Unmarshal(field, &next) != nil {
+				ok = false
+				continue
+			}
+			s = next
+		}
+		return ok
+	}); err != nil {
+		m.bgCancel()
+		return nil, err
 	}
 	s.Normalize(opts.Defaults)
 	m.settings = s
@@ -140,28 +152,9 @@ func New(opts Options) (*Manager, error) {
 	m.ownRate = s.SpeedLimitKB * 1024
 	m.limiter = engine.NewRateLimiter(m.ownRate)
 
-	var saved struct {
-		Tasks    []*Task   `json:"tasks"`
-		Cleanups []Cleanup `json:"cleanups"`
-	}
-	if err := fsutil.ReadJSON(m.tasksPath(), &saved); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("任务列表文件损坏，已备份并重新开始：%v", err)
-		_ = os.Rename(m.tasksPath(), m.tasksPath()+".broken")
-	}
-	m.cleanups = saved.Cleanups
-	for _, t := range saved.Tasks {
-		if t == nil || t.ID == "" {
-			continue
-		}
-		switch {
-		case t.Status == StatusRunning:
-			t.Status = StatusQueued // 上次退出时正在下载：继续下载
-		case t.Status == StatusFailed && t.RetryAt != 0:
-			t.Status = StatusQueued // 上次退出时正在等待自动重试
-			t.RetryAt = 0
-		}
-		m.tasks[t.ID] = t
-		m.order = append(m.order, t.ID)
+	if err := readSaved(m.tasksPath(), m.loadTasks); err != nil {
+		m.bgCancel()
+		return nil, err
 	}
 	return m, nil
 }

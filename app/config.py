@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field, fields
 
 from . import secure_store
@@ -23,10 +24,59 @@ def _write_settings(data, locked=()):
             data[key] = ''
         elif key not in locked:
             data['extra'].pop(slot, None)
-    tmp = os.fspath(CONFIG_PATH) + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, CONFIG_PATH)
+    write_json(CONFIG_PATH, data, indent=2)
+
+
+# 文件无法读取或原件没备份成功时，本次启动宁可不保存，也不能把唯一的原件覆盖掉。
+_blocked = set()
+
+
+def check_writable(path):
+    if os.fspath(path) in _blocked:
+        raise OSError('原文件无法读取或备份，未覆盖：' + os.fspath(path))
+
+
+def write_json(path, data, **options):
+    check_writable(path)
+    f = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=os.path.dirname(path), delete=False)
+    try:
+        with f:
+            json.dump(data, f, ensure_ascii=False, **options)
+        os.replace(f.name, path)
+    finally:
+        if os.path.exists(f.name):
+            os.remove(f.name)
+
+
+def preserve_broken(path):
+    path = os.fspath(path)
+    try:
+        with open(path, 'rb') as src, tempfile.NamedTemporaryFile(
+                dir=os.path.dirname(path), prefix=os.path.basename(path) + '.broken-', delete=False) as dst:
+            shutil.copyfileobj(src, dst)
+        logging.getLogger(__name__).warning('文件有损坏，原件已另存：%s', dst.name)
+    except OSError:
+        _blocked.add(path)
+        logging.getLogger(__name__).exception('保留原件失败，禁止覆盖：%s', path)
+
+
+def read_json(path, kind):
+    path = os.fspath(path)
+    try:
+        with open(path, encoding='utf-8') as f:
+            obj = json.load(f)
+        if isinstance(obj, kind):
+            return obj
+    except FileNotFoundError:
+        return kind()
+    except OSError:
+        _blocked.add(path)
+        logging.getLogger(__name__).exception('无法读取，禁止覆盖：%s', path)
+        return kind()
+    except (ValueError, RecursionError):
+        pass
+    preserve_broken(path)
+    return kind()
 
 
 def app_root():
@@ -231,32 +281,26 @@ class Settings:
 
     @classmethod
     def load(cls):
-        data = {}
-        try:
-            with open(CONFIG_PATH, encoding='utf-8') as f:
-                data = json.load(f)
-        except (OSError, ValueError):
-            pass
-        names = {f.name for f in fields(cls)}
-        s = cls(**{k: v for k, v in data.items() if k in names})
+        data = read_json(CONFIG_PATH, dict)
+        s = cls()
+        choices = dict(filename_template=FILENAME_TEMPLATES, codec_preference=CODEC_PREFERENCES,
+                       sub_langs=SUB_LANG_MODES, danmaku_area=DANMAKU_AREAS, subfolder=SUBFOLDER_MODES,
+                       cookie_mode=COOKIE_MODES, core_channel=('stable', 'nightly'), theme=('system', 'light', 'dark'))
+        broken = False
+        for f in fields(cls):
+            k = f.name
+            if k not in data:
+                continue
+            v = data[k]
+            if (type(v) is not f.type or (k in choices and v not in choices[k])
+                    or (type(v) is int and abs(v) > 2**31 - 1) or (isinstance(v, str) and '\0' in v)):
+                broken = True
+                continue
+            setattr(s, k, v)
+        if broken:
+            preserve_broken(CONFIG_PATH)
         if data and 'tour_shown' not in data:     # 从旧版升级的老用户：不弹新手引导
             s.tour_shown = True
-        if s.filename_template not in FILENAME_TEMPLATES:
-            s.filename_template = 'title_quality'
-        if s.codec_preference not in CODEC_PREFERENCES:
-            s.codec_preference = 'compat'
-        if s.sub_langs not in SUB_LANG_MODES:
-            s.sub_langs = 'zh_orig'
-        if s.danmaku_area not in DANMAKU_AREAS:
-            s.danmaku_area = 75
-        if s.subfolder not in SUBFOLDER_MODES:
-            s.subfolder = 'none'
-        if s.cookie_mode not in COOKIE_MODES:
-            s.cookie_mode = 'none'
-        if s.core_channel not in ('stable', 'nightly'):
-            s.core_channel = 'stable'
-        if s.theme not in ('system', 'light', 'dark'):
-            s.theme = 'system'
         s.max_concurrent = min(max(int(s.max_concurrent or 3), 1), 10)
         old_extra = dict(s.extra) if any(getattr(s, name) for name in _PRIVATE) else None
         if data.get('fragment_threads') == 4 and not s.extra.get('frag8'):

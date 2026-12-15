@@ -8,11 +8,12 @@
 """
 import json
 import os
+import math
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, fields
 
-from . import core
+from . import config, core
 from .config import DATA, SUB_LANG_MODES
 
 PATH = os.path.join(DATA, 'tasks.json')
@@ -178,39 +179,89 @@ def save_async(tasks):
 
 
 def load():
-    try:
-        with open(PATH, encoding='utf-8') as f:
-            items = json.load(f)
-    except (OSError, ValueError):
-        return []
+    items = config.read_json(PATH, list)
     tasks = []
+    broken = False
+
+    def valid(value, kind):
+        if kind is float:
+            return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        if kind is int:
+            return type(value) is int and 0 <= value < 2**63
+        return type(value) is kind and (kind is not str or '\0' not in value)
+
+    def get(obj, key, default):
+        nonlocal broken
+        v = obj.get(key, default)
+        if valid(v, type(default)):
+            return v
+        broken = True
+        return default
+
     for it in items:
         try:
-            v = it['video']
-            video = core.ParsedVideo(url=v['url'], info=v['info'], title=v['title'], platform=v['platform'],
-                                     duration=v['duration'], uploader=v['uploader'], options=[],
-                                     locked=v.get('locked', ''))
-            opt = it['option']
-            opt['streams'] = [tuple(s) for s in opt.get('streams') or []]
-            option = core.QualityOption(**opt)
+            v, opt = it['video'], it['option']
+            if not (isinstance(v, dict) and isinstance(opt, dict) and isinstance(v['info'], dict)
+                    and all(valid(v[k], str) for k in ('url', 'title', 'platform', 'uploader'))
+                    and valid(it['out_dir'], str) and it['out_dir']
+                    and all(valid(opt[k], str) for k in ('label', 'format', 'kind', 'tag'))):
+                raise ValueError
+            info = v['info']
+            if info.get('duration') is not None and not valid(info['duration'], float):
+                broken = True
+                info.pop('duration')
+            if 'is_live' in info and type(info['is_live']) is not bool:
+                broken = True
+                info.pop('is_live')
+            # 确保下次做快照时，单条坏任务不会使整批都存不下来。
+            if not isinstance(info.get('formats', []), list) or not all(
+                    isinstance(x, dict) and isinstance(x.get('format_id'), (str, int, type(None)))
+                    for x in info.get('formats', [])):
+                raise ValueError
+            for k in ('subtitles', 'automatic_captions'):
+                if info.get(k) is not None and not isinstance(info[k], dict):
+                    broken = True
+                    info.pop(k)
+            video = core.ParsedVideo(url=v['url'], info=info, title=v['title'], platform=v['platform'],
+                                     duration=get(v, 'duration', 0.0), uploader=v['uploader'], options=[],
+                                     locked=get(v, 'locked', ''))
+            values = {}
+            for f in fields(core.QualityOption):
+                if f.name in opt:
+                    if valid(opt[f.name], f.type):
+                        values[f.name] = opt[f.name]
+                    else:
+                        broken = True
+            option = core.QualityOption(**values)
+            if not all(isinstance(x, list) and len(x) == 2 and valid(x[0], str) and valid(x[1], float)
+                       for x in option.streams):
+                raise ValueError
+            option.streams = [tuple(stream) for stream in option.streams]
             video.options = [option]
-            t = core.DownloadTask(video, option, it['out_dir'], save_cover=it.get('save_cover', False))
-            t.save_subs = it.get('save_subs', True)
-            t.save_danmaku = it.get('save_danmaku', True)
-            t.overwrite = it.get('overwrite', False)
-            t.section = tuple(it['section']) if it.get('section') else None
-            t.precise = it.get('precise', False)
-            t.pick = tuple(it['pick']) if it.get('pick') else None
-            t.cloud = it.get('cloud') is True
-            t.cloud_account = it.get('cloud_account') or ''
-            t._expected_name = it.get('expected_name') or ''
+            t = core.DownloadTask(video, option, it['out_dir'], save_cover=get(it, 'save_cover', False))
+            for k in ('save_subs', 'save_danmaku', 'overwrite', 'precise', 'cloud', 'cloud_account',
+                      'progress', 'downloaded', 'total'):
+                setattr(t, k, get(it, k, getattr(t, k)))
+            # 选区或选择的图片坏了，不能改成下载、上传全部。
+            if it.get('section') is not None:
+                if not isinstance(it['section'], list):
+                    raise ValueError
+                a, b = it['section']
+                if not valid(a, float) or not valid(b, float) or b <= a:
+                    raise ValueError
+                t.section = (a, b)
+            if it.get('pick') is not None:
+                pick = it['pick']
+                if not isinstance(pick, list) or not pick or not all(type(x) is int and x > 0 for x in pick):
+                    raise ValueError
+                t.pick = tuple(pick)
+            t._expected_name = get(it, 'expected_name', '')
             t.files.restore(it.get('files'))
-            t.progress = it.get('progress', 0.0)
-            t.downloaded = it.get('downloaded', 0)
-            t.total = it.get('total', 0)
             t._frag.load(it.get('skipped'))
             t.status = core.PAUSED
             tasks.append(t)
-        except (KeyError, TypeError, ValueError):
-            continue
+        except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
+            broken = True
+    if broken:
+        config.preserve_broken(PATH)
     return tasks

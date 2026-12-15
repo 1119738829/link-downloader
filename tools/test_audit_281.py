@@ -1165,7 +1165,6 @@ class OwnershipTest(Case):
 # ---------------------------------------------------------------- 出了事兜得住
 
 class StabilityTest(Case):
-    @known_bug('9B-11', r"AttributeError.*ValueError.*TypeError")
     def test_R1_config(self):
         """设置文件写坏了一处：照样打得开，坏的那一项用默认值，别的设置都还在"""
         self.swap(config, CONFIG_PATH=self.d / 'config.json')
@@ -1181,7 +1180,6 @@ class StabilityTest(Case):
                 bad[json.dumps(data)] = repr(e)
         self.assertEqual(bad, {})
 
-    @known_bug('9B-11', r'TypeError.*NoneType.* object is not iterable')
     def test_R1_tasks(self):
         """任务文件的内容是 null：当成没有任务，不能抛错"""
         self.own_store()
@@ -1191,6 +1189,58 @@ class StabilityTest(Case):
         except Exception as e:  # noqa: BLE001
             got = repr(e)
         self.assertEqual(got, [])
+
+    def test_R1_mixed_files(self):
+        self.own_store()
+        self.swap(config, CONFIG_PATH=str(self.d / 'config.json'))
+        neighbor = self.put('tasks.json.broken', b'mine')
+        for path, load, save in ((Path(config.CONFIG_PATH), config.Settings.load, lambda s: s.save()),
+                                 (Path(task_store.PATH), task_store.load, task_store.save)):
+            for raw in (b'', b'{"x":', b'null', b'42'):
+                with self.subTest(name=path.name, raw=raw):
+                    path.write_bytes(raw)
+                    save(load())
+                    self.assertTrue(any(p.read_bytes() == raw for p in self.d.glob(path.name + '.broken*')))
+        Path(config.CONFIG_PATH).write_text('{"nickname":"old","theme":[],"save_subs":"false","font_scale":null}')
+        s = config.Settings.load()
+        self.assertEqual((s.nickname, s.theme, s.save_subs, s.font_scale, s.tour_shown), ('old', 'system', True, 100, True))
+        item, = task_store._snapshot([pc_task(self.d)])
+        raw = json.dumps([None, dict(item, option=3), dict(item, option=dict(item['option'], future=True)),
+                          dict(item, downloaded='?', overwrite='false', progress=[]), dict(item, video={})]).encode()
+        Path(task_store.PATH).write_bytes(raw)
+        tasks = task_store.load()
+        self.assertEqual([(t.video.title, t.status, t.downloaded, t.overwrite) for t in tasks],
+                         [('Ep', core.PAUSED, 0, False)] * 2)
+        task_store.save(tasks)
+        self.assertEqual(len(task_store.load()), 2)
+        self.assertTrue(any(p.read_bytes() == raw for p in self.d.glob('tasks.json.broken*')))
+        self.assertEqual(neighbor.read_bytes(), b'mine')
+
+    def test_R1_block_overwrite(self):
+        self.own_store()
+        self.swap(config, CONFIG_PATH=str(self.d / 'config.json'))
+        for path, load, save in ((Path(config.CONFIG_PATH), config.Settings.load, lambda s: s.save()),
+                                 (Path(task_store.PATH), task_store.load, task_store.save)):
+            path.write_bytes(b'{"broken"')
+            with mock.patch('tempfile.NamedTemporaryFile', side_effect=OSError(28, 'full')):
+                data = load()
+            try:
+                save(data)
+            except OSError:
+                pass
+            self.assertEqual(path.read_bytes(), b'{"broken"')
+
+    def test_R1_bad_media(self):
+        self.own_store()
+        item, = task_store._snapshot([pc_task(self.d)])
+        raw = [dict(item, section=[0, 5], option=dict(item['option'], size=100), video=dict(item['video'], duration=None, info={'duration': 'bad'})),
+               dict(item, pick='oops'), dict(item, option=dict(item['option'], streams=['ab'])), item]
+        Path(task_store.PATH).write_text(json.dumps(raw), encoding='utf-8')
+        tasks = task_store.load()
+        self.assertEqual(len(tasks), 2)
+        for task in tasks:
+            manager().restore(task)
+        self.assertEqual(task_store.save(tasks), 2)
 
     def test_R3_slot_and_retry(self):
         seen, logs = [], []
