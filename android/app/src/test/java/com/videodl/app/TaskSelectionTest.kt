@@ -107,15 +107,29 @@ class CloudCopyTest {
 }
 
 class GalleryProgressTest {
+    @Test fun retryKeepsTheVideoWhenMotionPhotoPackingChanges() {
+        val progress = GalleryProgress()
+        fun save(number: Int, role: String, format: String) = progress.save(number, role, format, { true }) {
+            SavedOutput("uri-$number-$format", role, format, number, "file")
+        }
+        save(1, "image", "jpg")
+        assertTrue(runCatching { progress.save(1, "live", "mp4", { true }) { error("no space") } }.isFailure)
+        assertEquals("MP.jpg", save(1, "image", "MP.jpg").single().format)
+        assertEquals("MP.jpg", save(1, "image", "jpg").single().format)
+        assertTrue(save(1, "live", "mp4").isEmpty())
+        val pair = save(9, "image", "jpg") + save(9, "live", "mp4")
+        assertEquals(pair, save(9, "image", "MP.jpg"))
+    }
+
     @Test fun retryOnlyReusesAnUnchangedFile() {
         val progress = GalleryProgress()
         val album = mutableMapOf("neighbor" to "other-task")
         var count = 0
-        fun save() = progress.save(1, "image", { album[it.uri] == it.identity }) {
+        fun save() = progress.save(1, "image", "jpg", { album[it.uri] == it.identity }) {
             val uri = "file-" + (++count)
             album[uri] = "photo"
             SavedOutput(uri, "image", "jpg", 1, "photo")
-        }
+        }.single()
         val first = save()
         album[first.uri] = "personal"
         val second = save()
@@ -132,12 +146,12 @@ class GalleryProgressTest {
     @Test fun partialSaveRetriesOnlyTheMissingUris() {
         val progress = GalleryProgress()
         val saved = mutableListOf<String>()
-        fun save(n: Int, role: String) = progress.save(n, role, { true }) {
+        fun save(n: Int, role: String) = progress.save(n, role, "ext", { true }) {
             saved += "$n:$role"
             SavedOutput("uri-${saved.size}", role, "ext", n, "file")
-        }
+        }.single()
         val first = save(1, "image")
-        assertTrue(runCatching { progress.save(9, "image", { true }) { error("disk full") } }.isFailure)
+        assertTrue(runCatching { progress.save(9, "image", "ext", { true }) { error("disk full") } }.isFailure)
         assertSame(first, save(1, "image"))
         save(9, "image")
         save(9, "live")

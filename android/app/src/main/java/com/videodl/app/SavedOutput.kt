@@ -31,10 +31,18 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
 internal class GalleryProgress {
     private val saved = mutableMapOf<Pair<Int, String>, SavedOutput>()
 
-    fun save(number: Int, role: String, unchanged: (SavedOutput) -> Boolean, write: () -> SavedOutput): SavedOutput {
+    fun save(number: Int, role: String, format: String, unchanged: (SavedOutput) -> Boolean,
+             write: () -> SavedOutput): List<SavedOutput> {
         val key = number to role
-        // 两次尝试之间可能删过或换过照片。只复用还在的原件，另存时照常让系统处理同名文件。
-        saved[key]?.takeIf(unchanged)?.let { return it }
-        return write().also { saved[key] = it }
+        // 同一张实况可能上次合成了，这次却要分开保存，反过来也可能。照片总是排在配对视频前面。
+        if (role == "live" && saved[number to "image"]?.format == "MP.jpg") return emptyList()
+        val previous = saved[key]?.takeIf(unchanged)
+        if (previous != null) {
+            if (format != "MP.jpg" || previous.format == "MP.jpg") return listOf(previous)
+            // 旧的静态图必须配上已保存的那段视频，才抵得上一张动态照片。
+            saved[number to "live"]?.takeIf(unchanged)?.let { return listOf(previous, it) }
+        }
+        // 原件被删或替换时另存，照常让系统处理同名文件。
+        return listOf(write().also { saved[key] = it })
     }
 }

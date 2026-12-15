@@ -437,7 +437,7 @@ object DownloadRepo {
             val ext = if (f.name.endsWith(".MP.jpg")) "MP.jpg" else f.extension        // 动态照片：相册靠这个结尾认
             val number = numbers.getInt(i)
             val role = if (mime.startsWith("video/")) "live" else "image"
-            outputs += task.gallery.save(number, role, { it.unchanged(app) }) {
+            outputs += task.gallery.save(number, role, ext, { it.unchanged(app) }) {
                 val uri = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
                 SavedOutput.capture(app, uri, role, ext, number)
             }
