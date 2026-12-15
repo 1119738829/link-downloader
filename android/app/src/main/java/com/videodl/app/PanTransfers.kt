@@ -73,19 +73,19 @@ class PanTransfers(private val app: LinkApplication) {
         var size = 0L; var dl = 0L; var speed = 0L
         for (t in ts) {
             if (t.size > 0) size += t.size
-            dl += if (t.status == "completed" && t.size > 0) t.size else maxOf(0L, t.downloaded)
-            if (t.status == "running") speed += t.speed
+            dl += if (t.status == TaskStatus.COMPLETED && t.size > 0) t.size else maxOf(0L, t.downloaded)
+            if (t.status == TaskStatus.RUNNING) speed += t.speed
         }
-        return BatchStats(ts.size, ts.count { it.status == "completed" }, ts.count { it.status == "failed" },
-            ts.count { it.status == "running" }, ts.count { it.status == "queued" }, ts.count { it.status == "paused" },
-            size, dl, speed, ts.count { it.verified.isNotEmpty() }, ts.firstOrNull { it.status == "running" && it.phase.isNotEmpty() }?.phase ?: "",
-            ts.sumOf { if (it.files > 0) it.files else 1 }, ts.count { it.status == "paused" && NetGuard.isHeld(it.id) },
-            failedReason(ts), b.provider in PAN_LOGIN_PROVIDERS && ts.any { it.status == "failed" && it.needLogin })
+        return BatchStats(ts.size, ts.count { it.status == TaskStatus.COMPLETED }, ts.count { it.status == TaskStatus.FAILED },
+            ts.count { it.status == TaskStatus.RUNNING }, ts.count { it.status == TaskStatus.QUEUED }, ts.count { it.status == TaskStatus.PAUSED },
+            size, dl, speed, ts.count { it.verified.isNotEmpty() }, ts.firstOrNull { it.status == TaskStatus.RUNNING && it.phase.isNotEmpty() }?.phase ?: "",
+            ts.sumOf { if (it.files > 0) it.files else 1 }, ts.count { it.status == TaskStatus.PAUSED && NetGuard.isHeld(it.id) },
+            failedReason(ts), b.provider in PAN_LOGIN_PROVIDERS && ts.any { it.status == TaskStatus.FAILED && it.needLogin })
     }
 
     /** 失败的原因：大家都一样的只说一遍；不一样的写上是哪个文件，最多列 3 个（和电脑版 failed_reason 一样） */
     private fun failedReason(ts: List<PanTask>): String {
-        val by = ts.filter { it.status == "failed" }.groupBy { it.error.ifEmpty { "下载失败" } }
+        val by = ts.filter { it.status == TaskStatus.FAILED }.groupBy { it.error.ifEmpty { "下载失败" } }
         if (by.size < 2) return by.keys.firstOrNull().orEmpty()
         val lines = by.map { (e, l) -> "「${l[0].name}」" + (if (l.size > 1) "等 ${l.size} 个" else "") + "：$e" }
         return (lines.take(3) + if (lines.size > 3) listOf("……") else emptyList()).joinToString("\n")
@@ -94,7 +94,7 @@ class PanTransfers(private val app: LinkApplication) {
     private fun checkBatches() {
         if (!PanEngine.alive || !PanEngine.tasksLoaded) return
         val fresh = PanEngine.tasks.values.filter {
-            it.provider == TG_PROVIDER && it.status == "completed" && it.filePath.isNotEmpty() && scanned.add(it.id)
+            it.provider == TG_PROVIDER && it.status == TaskStatus.COMPLETED && it.filePath.isNotEmpty() && scanned.add(it.id)
         }.map { it.filePath }
         scan(fresh)
         if (fresh.isNotEmpty()) PanEngine.onTasks?.invoke(fresh)
@@ -105,7 +105,7 @@ class PanTransfers(private val app: LinkApplication) {
             if (st.total == 0) { batches.remove(b); changed = true; continue }      // 任务都被删了
             if (st.active > 0 || st.paused > 0) continue
             if (st.done == st.total) {
-                b.state = "done"
+                b.state = TaskStatus.DONE
                 changed = true
                 val what = when (b.provider) { "telegram" -> "Telegram"; "torrent" -> "BT "; else -> "网盘" }
                 PanEngine.onMessage?.invoke("✓ ${what}下载完成：${b.title}")

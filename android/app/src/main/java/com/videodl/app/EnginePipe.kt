@@ -4,17 +4,42 @@ import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
+/** 只有上一个版本缺编号时才识别原文。新编号即使不认识，也不能猜。 */
+class EngineError(val message: String, code: String = "") {
+    val code = code.ifEmpty {
+        when {
+            message == "已取消" -> "cancelled"
+            "请先登录" in message -> "login_required"
+            "登录已" in message -> "login_expired"
+            "API ID" in message -> "api_required"
+            "过期" in message -> "session_expired"
+            else -> ""
+        }
+    }
+    val expired get() = code == "session_expired"
+    val login get() = taskLogin(code, false) || code == "api_required"
+    val cancelled get() = code == "cancelled"
+    fun isEmpty() = message.isEmpty()
+    fun isNotEmpty() = message.isNotEmpty()
+    override fun toString() = message
+
+    companion object {
+        fun taskLogin(code: String, old: Boolean) =
+            if (code.isEmpty()) old else code == "login_required" || code == "login_expired"
+    }
+}
+
 /** 任务的登记不能随着窗口消失。界面更新单独保存，窗口离开时立即放手。 */
-internal class EngineReply(private val save: ((Any?, String) -> Unit)?, private var ui: ((Any?, String) -> Unit)?) {
+internal class EngineReply(private val save: ((Any?, String) -> Unit)?, private var ui: ((Any?, EngineError) -> Unit)?) {
     fun detach() { ui = null }
     fun withoutScreen() = EngineReply(save, null)
 
-    fun deliver(result: Any?, error: String) {
+    fun deliver(result: Any?, error: String, code: String = "") {
         try {
             save?.invoke(result, error)
         } finally {
             // 已登记的任务启动前台服务失败，也要让还在的页面结束等待。
-            ui?.invoke(result, error)
+            ui?.invoke(result, EngineError(error, code))
         }
     }
 }

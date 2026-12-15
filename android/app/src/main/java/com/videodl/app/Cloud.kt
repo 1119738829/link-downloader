@@ -329,7 +329,7 @@ class CloudModel(private val app: Application) {
     }
 
     fun uploadBatch(b: PanBatch, manual: Boolean = true, owner: String = account) {
-        val tasks = b.tasks().filter { it.status == "completed" && it.filePath.isNotEmpty() }
+        val tasks = b.tasks().filter { it.status == TaskStatus.COMPLETED && it.filePath.isNotEmpty() }
         enqueue("batch:${b.id}", b.title, manual, owner) {
             val paths = JSONArray(tasks.map { t ->
                 JSONObject().put("status", t.status).put("filePath", t.filePath).apply {
@@ -391,7 +391,7 @@ class CloudModel(private val app: Application) {
                         g.optString("error"), g.optString("title"))
                 }
                 val pending = o.optInt("pending")
-                val busy = map.values.filter { it.state == "running" || it.state == "queued" }
+                val busy = map.values.filter { it.state == TaskStatus.RUNNING || it.state == TaskStatus.QUEUED }
                 val doneNow = busy.sumOf { it.done }
                 val now = System.currentTimeMillis()
                 withContext(Dispatchers.Main) {
@@ -406,15 +406,15 @@ class CloudModel(private val app: Application) {
                     if (groups == map) return@withContext
                     groups.clear(); groups.putAll(map)
                     for ((k, g) in map) {
-                        if (g.state != "done" && g.state != "failed" || k in announced) continue
+                        if (g.state != TaskStatus.DONE && g.state != TaskStatus.FAILED || k in announced) continue
                         announced += k
                         Notifier.cloudDone(app, g)
-                        onMessage?.invoke(if (g.state == "done") "✓ 已上传到谷歌云盘" + if (g.n > 1) "（${g.n} 个文件）" else ""
+                        onMessage?.invoke(if (g.state == TaskStatus.DONE) "✓ 已上传到谷歌云盘" + if (g.n > 1) "（${g.n} 个文件）" else ""
                                  else "上传到谷歌云盘失败：${g.error}")
                     }
                 }
                 if (pending == 0) break
-                delay(if (busy.any { it.state == "running" }) 1000L else 3000L)
+                delay(if (busy.any { it.state == TaskStatus.RUNNING }) 1000L else 3000L)
             }
         }
     }
@@ -425,9 +425,9 @@ class CloudModel(private val app: Application) {
         val g = groups[group] ?: return null
         val many = if (g.n > 1) " ${g.ndone}/${g.n}" else ""
         return when (g.state) {
-            "done" -> "已传到云盘" to P.ok
-            "failed" -> "云盘上传失败$many" to P.err
-            "queued" -> if (g.done == 0L) "等待上传云盘$many" to P.text3 else "云盘 ${pct(g)}%$many" to P.accent
+            TaskStatus.DONE -> "已传到云盘" to P.ok
+            TaskStatus.FAILED -> "云盘上传失败$many" to P.err
+            TaskStatus.QUEUED -> if (g.done == 0L) "等待上传云盘$many" to P.text3 else "云盘 ${pct(g)}%$many" to P.accent
             else -> "云盘 ${pct(g)}%$many" to P.accent
         }
     }

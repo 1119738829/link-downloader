@@ -393,6 +393,17 @@ class EngineTest(unittest.TestCase):
         report(self, bad)
         self.assertGreater(len(requests), least, '只找到这么几处：发请求的写法变了，上面的查法要跟着改')
 
+    def test_kotlin_status_and_error_codes(self):
+        files = sources(KOTLIN, '.kt')
+        for path, src in files.items():
+            if path != 'TaskStatus.kt':
+                self.assertNotRegex(src, r'\bstatus\s*(?:[!=]=|=)\s*"[a-z]+"', path)
+            if path in ('TgModel.kt', 'PanModel.kt'):
+                self.assertNotRegex(src, r'"(?:请先登录|登录已|API ID|过期)" in e|e != "已取消"', path)
+        values = re.findall(r'const val (\w+) = "(\w+)"', files['TaskStatus.kt'])
+        self.assertEqual({k: k.lower() for k in 'QUEUED RUNNING PAUSED FAILED COMPLETED DONE CANCELLED MERGING CONVERTING BURNING SAVING FINISHING'.split()},
+                         dict(values))
+
     def test_engine_side(self):
         want = {'openShare': {'link', 'pwd'}, 'tgOpen': {'url'}, 'shutdown': set(), 'cancel': {'request'}, 'removeMany': {'ids', 'deleteFile'}}
         self.assertEqual(want, {k: self.methods.get(k) for k in want})

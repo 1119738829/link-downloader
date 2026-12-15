@@ -844,7 +844,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tg.shares.filter { it.state == "list" && it.batchIds.isEmpty() && !it.adding && it.picked().isNotEmpty() }
             .forEach { tg.download(it); n++ }
         items.filter { it.state == "ok" }.forEach { item ->
-            val busy = tasks.any { it.card === item.identity && it.option.choice == item.options[item.selected].choice && it.section == null && (it.active || it.status == "done") }
+            val busy = tasks.any { it.card === item.identity && it.option.choice == item.options[item.selected].choice && it.section == null && (it.active || it.status == TaskStatus.DONE) }
             when {
                 busy -> {}
                 item.history.any { it.quality == effectiveTag(item) } -> skipped++

@@ -26,26 +26,26 @@ import coil3.compose.AsyncImage
 
 @Composable
 private fun taskStatus(task: DownloadTask): Pair<String, Color> = when (task.status) {
-    "queued" -> "等待中" to P.text3
-    "running" -> ("${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.brand
-    "merging" -> "合并音视频…" to P.info
-    "converting" -> (if (task.stage == "转成 GIF") "转成 GIF…" else "转换为 MP4…") to P.info
-    "burning" -> ("生成弹幕版 ${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.accent
-    "saving" -> "保存到下载文件夹…" to P.info
-    "finishing" -> "正在收尾…" to P.info
-    "done" -> "已完成" to P.ok
-    "cancelled" -> "已取消" to P.text3
-    "paused" -> (if (task.heldByNet) "已暂停 · 等连上 Wi-Fi" else "已暂停") to P.warn
+    TaskStatus.QUEUED -> "等待中" to P.text3
+    TaskStatus.RUNNING -> ("${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.brand
+    TaskStatus.MERGING -> "合并音视频…" to P.info
+    TaskStatus.CONVERTING -> (if (task.stage == "转成 GIF") "转成 GIF…" else "转换为 MP4…") to P.info
+    TaskStatus.BURNING -> ("生成弹幕版 ${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.accent
+    TaskStatus.SAVING -> "保存到下载文件夹…" to P.info
+    TaskStatus.FINISHING -> "正在收尾…" to P.info
+    TaskStatus.DONE -> "已完成" to P.ok
+    TaskStatus.CANCELLED -> "已取消" to P.text3
+    TaskStatus.PAUSED -> (if (task.heldByNet) "已暂停 · 等连上 Wi-Fi" else "已暂停") to P.warn
     else -> "下载失败" to P.err
 }
 
 /** 失败原因、下完以后的说明（如「服务器上缺了 2 小段视频」）：单独占一整行、完整显示，截断了用户就不知道该怎么办 */
 @Composable
 private fun TaskMessage(task: DownloadTask) {
-    val text = when (task.status) { "done" -> task.note; "failed" -> task.error; else -> "" }
-    if (text.isNotEmpty()) Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = if (task.status == "done") P.warn else P.text2,
+    val text = when (task.status) { TaskStatus.DONE -> task.note; TaskStatus.FAILED -> task.error; else -> "" }
+    if (text.isNotEmpty()) Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = if (task.status == TaskStatus.DONE) P.warn else P.text2,
         maxLines = 12, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-    if (task.subHint && task.status == "done") Column(Modifier.padding(top = 6.dp)) {
+    if (task.subHint && task.status == TaskStatus.DONE) Column(Modifier.padding(top = 6.dp)) {
         Text("字幕存在「${Storage.describeExtra(LocalContext.current, Storage.SUBS_FOLDER)}」文件夹，名字和视频一样（.srt）。用 MX Player、VLC 打开视频，在播放器的字幕菜单里选这个文件就能显示。" +
             "手机自带的播放器大多不能显示字幕。", fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
         Text("知道了，不再提示", fontSize = 13.sp, color = P.accent, modifier = Modifier.padding(top = 4.dp)
@@ -55,26 +55,26 @@ private fun TaskMessage(task: DownloadTask) {
 
 @Composable
 private fun taskBarColor(task: DownloadTask) = when (task.status) {
-    "done" -> P.ok
-    "failed" -> P.err
-    "cancelled" -> P.text4
-    "paused" -> P.warn
-    "burning" -> P.accent
-    "merging", "converting", "saving", "finishing" -> P.info
+    TaskStatus.DONE -> P.ok
+    TaskStatus.FAILED -> P.err
+    TaskStatus.CANCELLED -> P.text4
+    TaskStatus.PAUSED -> P.warn
+    TaskStatus.BURNING -> P.accent
+    TaskStatus.MERGING, TaskStatus.CONVERTING, TaskStatus.SAVING, TaskStatus.FINISHING -> P.info
     else -> P.brand
 }
 
 private fun taskDetail(task: DownloadTask) = listOfNotNull(
     task.pick?.let { "${it.size}/${task.imageCount} 张" },          // 图文只下了其中几张
-    if (task.status == "running" || task.status == "paused") when {
+    if (task.status == TaskStatus.RUNNING || task.status == TaskStatus.PAUSED) when {
         task.total > 0 -> "${fmtSize(task.done).ifEmpty { "0 MB" }} / ${fmtSize(task.total)}"
         task.done > 0 -> "已下 ${fmtSize(task.done)}"            // 还不知道一共多大（只下一段时，正在定位）
         else -> null
-    } else if (task.total > 0 && task.status == "done") fmtSize(task.total)
-    else if (task.total > 0 && task.burn && task.status in setOf("merging", "burning")) "原视频 ${fmtSize(task.total)}" else null,
-    if (task.status == "running" && task.speed > 0) "${fmtSize(task.speed)}/s" else null,
+    } else if (task.total > 0 && task.status == TaskStatus.DONE) fmtSize(task.total)
+    else if (task.total > 0 && task.burn && task.status in setOf(TaskStatus.MERGING, TaskStatus.BURNING)) "原视频 ${fmtSize(task.total)}" else null,
+    if (task.status == TaskStatus.RUNNING && task.speed > 0) "${fmtSize(task.speed)}/s" else null,
     // 有用户奇怪：下载时显示的和最后的文件不一样大
-    if (task.total > 0 && task.burn && task.status in setOf("running", "paused", "merging", "burning")) "弹幕版通常比这大" else null,
+    if (task.total > 0 && task.burn && task.status in setOf(TaskStatus.RUNNING, TaskStatus.PAUSED, TaskStatus.MERGING, TaskStatus.BURNING)) "弹幕版通常比这大" else null,
 ).joinToString(" · ")
 
 /** 嵌在视频卡片里的一行进度 */
@@ -96,17 +96,17 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
             }
             Spacer(Modifier.width(6.dp))
             when {
-                task.status == "paused" -> RoundIcon(LineIcons.Play, { vm.resumeTask(task) }, size = 32.dp, iconSize = 17.dp)
+                task.status == TaskStatus.PAUSED -> RoundIcon(LineIcons.Play, { vm.resumeTask(task) }, size = 32.dp, iconSize = 17.dp)
                 task.cancellable -> RoundIcon(LineIcons.X, { vm.cancel(task) }, size = 32.dp, iconSize = 17.dp)
                 task.active -> Spacer(Modifier.size(32.dp))
-                task.status == "done" -> RoundIcon(LineIcons.PlayCircle, { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
+                task.status == TaskStatus.DONE -> RoundIcon(LineIcons.PlayCircle, { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
                     size = 32.dp, iconSize = 19.dp, tint = P.ok)
                 else -> RoundIcon(LineIcons.Refresh, { vm.retry(task) }, size = 32.dp, iconSize = 17.dp)
             }
         }
         Spacer(Modifier.height(4.dp))
-        ProgressLine(if (task.status == "done") 1f else task.progress, taskBarColor(task),
-            indeterminate = task.status in setOf("merging", "converting", "saving", "finishing"))
+        ProgressLine(if (task.status == TaskStatus.DONE) 1f else task.progress, taskBarColor(task),
+            indeterminate = task.status in setOf(TaskStatus.MERGING, TaskStatus.CONVERTING, TaskStatus.SAVING, TaskStatus.FINISHING))
         TaskMessage(task)
     }
 }
@@ -117,7 +117,7 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
 internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         TopBar("下载", back) {
-            if (vm.tasks.any { !it.active } || vm.pan.batches.any { it.state == "done" }) TextButton(onClick = {
+            if (vm.tasks.any { !it.active } || vm.pan.batches.any { it.state == TaskStatus.DONE }) TextButton(onClick = {
                 vm.tasks.filter { !it.active }.forEach { vm.removeTask(it) }
                 vm.pan.clearFinished()
             }) {
@@ -172,8 +172,8 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
             }
         }
         Spacer(Modifier.height(10.dp))
-        ProgressLine(if (task.status == "done") 1f else task.progress, taskBarColor(task), height = 6.dp,
-            indeterminate = task.status in setOf("merging", "converting", "saving", "finishing"))
+        ProgressLine(if (task.status == TaskStatus.DONE) 1f else task.progress, taskBarColor(task), height = 6.dp,
+            indeterminate = task.status in setOf(TaskStatus.MERGING, TaskStatus.CONVERTING, TaskStatus.SAVING, TaskStatus.FINISHING))
         val (status, color) = taskStatus(task)
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -181,10 +181,10 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                 val where = task.savedWhere.ifEmpty {
                     if (task.option.kind == "gallery") "相册「${Storage.FOLDER}」" else "「下载/${Storage.FOLDER}」"
                 }
-                Text(status + if (task.status == "done") " · 已保存到$where" else "",
+                Text(status + if (task.status == TaskStatus.DONE) " · 已保存到$where" else "",
                     color = color, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 val detail = taskDetail(task)
-                if (detail.isNotEmpty() && task.status != "done") Text(detail, color = P.text3, fontSize = 12.sp)
+                if (detail.isNotEmpty() && task.status != TaskStatus.DONE) Text(detail, color = P.text3, fontSize = 12.sp)
                 val cloud = vm.cloud.status("task:${task.id}")
                     ?: if (task.cloud && task.active) "下完后上传云盘" to P.text3 else null
                 cloud?.let { (t, col) -> Text(t, color = col, fontSize = 12.sp) }
@@ -194,13 +194,13 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                     })
             }
             when {
-                task.status == "paused" -> {
+                task.status == TaskStatus.PAUSED -> {
                     TextButton(onClick = { vm.cancel(task) }) { Text("取消", color = P.text3) }
                     OutlineButton("继续", icon = LineIcons.Play) { vm.resumeTask(task) }
                 }
                 task.cancellable -> OutlineButton("取消") { vm.cancel(task) }
                 task.active -> {}
-                task.status == "done" -> {
+                task.status == TaskStatus.DONE -> {
                     TextButton(onClick = { vm.removeTask(task) }) { Text("移除", color = P.text3) }
                     PrimaryButton("打开", icon = LineIcons.PlayCircle) { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } }
                 }

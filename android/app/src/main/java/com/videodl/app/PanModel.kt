@@ -219,7 +219,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         if (!started) {
             started = true
             // 上次就已经全部下完的批次：和视频一样，重新打开 App 后不再列在「下载」页
-            batches.filter { it.state == "done" }.forEach {
+            batches.filter { it.state == TaskStatus.DONE }.forEach {
                 PanEngine.call("removeMany", JSONObject().put("ids", JSONArray(it.taskIds)).put("deleteFile", false))
                 batches.remove(it)
             }
@@ -260,7 +260,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
             s.req = 0
             val res = r as? JSONObject
             when {
-                e.isNotEmpty() || res == null -> { s.state = "error"; s.error = e.ifEmpty { "打开分享失败" } }
+                e.isNotEmpty() || res == null -> { s.state = "error"; s.error = e.message.ifEmpty { "打开分享失败" } }
                 res.optBoolean("needPassword") -> {
                     s.state = "password"
                     s.pwdLabel = res.optString("passwordLabel").ifEmpty { "提取码" }
@@ -323,7 +323,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
                 n.children.clear()
                 if (n.state == ToggleableState.Indeterminate) n.state = n.restState
                 vm.toast("读取文件夹失败：$e")
-                if ("过期" in e) open(s)
+                if (e.expired) open(s)
                 return@call
             }
             n.loaded = true
@@ -605,7 +605,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
             s.adding = false
             s.addNote = ""
             if (e.isNotEmpty()) {
-                if ("过期" in e) { vm.toast("解析结果过期了，已重新打开分享，请再点一次下载"); open(s) }
+                if (e.expired) { vm.toast("解析结果过期了，已重新打开分享，请再点一次下载"); open(s) }
                 else vm.toast("添加失败：$e")
                 return@call
             }
@@ -624,13 +624,13 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     private fun ids(b: PanBatch, vararg statuses: String) = b.tasks().filter { it.status in statuses }.map { it.id }
 
     fun pause(b: PanBatch) {
-        val list = ids(b, "running", "queued")
+        val list = ids(b, TaskStatus.RUNNING, TaskStatus.QUEUED)
         NetGuard.userPausedPan(list)           // 用户自己暂停的：连回 Wi-Fi 时不替用户继续
         PanEngine.call("pauseMany", JSONObject().put("ids", JSONArray(list)))
     }
 
     fun resume(b: PanBatch) {
-        val list = ids(b, "paused", "failed")
+        val list = ids(b, TaskStatus.PAUSED, TaskStatus.FAILED)
         NetGuard.userResumedPan(list)          // 用户自己点的继续：在移动数据下也照下
         PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(list)))
         DownloadService.start(app)
@@ -656,7 +656,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     /** 「清除已结束」：全部下完的批次从列表移除（文件保留） */
-    fun clearFinished() = batches.filter { it.state == "done" }.forEach { delete(it, false) }
+    fun clearFinished() = batches.filter { it.state == TaskStatus.DONE }.forEach { delete(it, false) }
 
     val anyActive get() = PanEngine.activeCount > 0
 
@@ -765,7 +765,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         refreshAccounts()
         recheckShares(provider)
         // 之前因为没登录、登录失效而失败的：登录好了接着下，不用一个个点重试。不是用户自己点的继续：正在用流量的话，流量保护照样先拦下来问
-        val again = PanEngine.tasks.values.filter { it.provider == provider && it.status == "failed" && it.needLogin }.map { it.id }
+        val again = PanEngine.tasks.values.filter { it.provider == provider && it.status == TaskStatus.FAILED && it.needLogin }.map { it.id }
         if (again.isNotEmpty()) {
             PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(again)))
             runCatching { DownloadService.start(app) }      // 人还在网盘 App 里扫码时，安卓 12 起可能不让从后台启动

@@ -320,7 +320,7 @@ object AppUpdate {
 
     /** 安装时手机会把软件关掉：有没做完的就返回要提醒用户的话（视频、评论、上传不保存，重开就没有了；网盘、种子的还能接着下） */
     fun interrupts(): String {
-        val videos = DownloadRepo.tasks.count { it.active || it.status == "paused" }
+        val videos = DownloadRepo.tasks.count { it.active || it.status == TaskStatus.PAUSED }
         return when {
             videos > 0 -> "还有 $videos 个视频没下完。安装时软件会关掉，它们要重新下载，建议下完再装。"
             commenting() -> "评论还没抓完。安装时软件会关掉，要重新抓，建议抓完再装。"

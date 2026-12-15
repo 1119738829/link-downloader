@@ -173,7 +173,7 @@ internal fun RecordMenu(h: HistoryRecord, vm: MainViewModel, expanded: Boolean, 
             if (fileId.isNotEmpty()) MenuItem(LineIcons.CloudUp, "在谷歌云盘中查看") {
                 onDismiss(); openWeb(ctx, "https://drive.google.com/file/d/$fileId/view")
             } else if (h.exists) MenuItem(LineIcons.CloudUp, "上传到谷歌云盘") { onDismiss(); vm.cloud.uploadRecord(h) }
-            if (vm.cloud.groups["rec:${h.id}"]?.state == "failed") MenuItem(LineIcons.Refresh, "重试上传到云盘") {
+            if (vm.cloud.groups["rec:${h.id}"]?.state == TaskStatus.FAILED) MenuItem(LineIcons.Refresh, "重试上传到云盘") {
                 onDismiss(); vm.cloud.retry("rec:${h.id}")
             }
         }

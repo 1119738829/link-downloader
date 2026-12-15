@@ -38,14 +38,16 @@ data class PanTask(val id: String, val provider: String, val name: String, val s
                    val speed: Long, val eta: Long, val verified: String, val files: Int = 0,
                    val needLogin: Boolean = false,          // 失败是因为没登录、登录失效
                    val outputs: String? = null,             // 完成时引擎给的文件清单
-                   val retryAt: Long = 0) {                 // 失败了，引擎到这个时间自己再试（0 = 不会再试）
-    val active get() = status == "running" || status == "queued"
+                   val retryAt: Long = 0, val code: String = "") {                 // 失败了，引擎到这个时间自己再试（0 = 不会再试）
+    val active get() = status == TaskStatus.RUNNING || status == TaskStatus.QUEUED
 
     companion object {
         fun from(o: JSONObject) = PanTask(o.optString("id"), o.optString("provider"), o.optString("name"),
             o.optString("saveDir"), o.optString("filePath"), o.optLong("size", -1), o.optLong("downloaded"),
             o.optString("status"), o.optString("phase"), o.optString("error"), o.optLong("speed"), o.optLong("eta", -1),
-            o.optString("verified"), o.optInt("files"), o.optBoolean("needLogin"), o.optJSONArray("outputs")?.toString(), o.optLong("retryAt"))
+            o.optString("verified"), o.optInt("files"),
+            EngineError.taskLogin(o.optString("code"), o.optBoolean("needLogin")),
+            o.optJSONArray("outputs")?.toString(), o.optLong("retryAt"), o.optString("code"))
     }
 }
 
@@ -87,7 +89,7 @@ object PanEngine {
 
     val activeCount get() = tasks.values.count { it.active }
     /** 断网、服务器忙失败了的，引擎等几秒到一分钟自己再试（一共 3 次） */
-    val retrying get() = tasks.values.any { it.status == "failed" && it.retryAt > 0 }
+    val retrying get() = tasks.values.any { it.status == TaskStatus.FAILED && it.retryAt > 0 }
 
     fun updateSettings(o: JSONObject) { settings = o }
 
@@ -187,7 +189,7 @@ object PanEngine {
     // ---------------------------------------------------------------- 请求
     /** 发请求时锁定所属进程，退出、超时、正常返回只能有一处取走回调。 */
     fun call(method: String, params: JSONObject? = null, save: ((Any?, String) -> Unit)? = null,
-             cb: ((Any?, String) -> Unit)? = null): Long {
+             cb: ((Any?, EngineError) -> Unit)? = null): Long {
         val id = ids.getAndIncrement()
         val pipe = writer
         val timeout = engineTimeout(method)
@@ -230,8 +232,8 @@ object PanEngine {
 
     private fun deliver(request: Pending, result: Any?, error: String) = deliver(request.reply, result, error)
 
-    private fun deliver(reply: EngineReply, result: Any?, error: String) {
-        runCatching { reply.deliver(result, error) }.onFailure { Log.w(TAG, "回调出错 " + it.javaClass.simpleName) }
+    private fun deliver(reply: EngineReply, result: Any?, error: String, code: String = "") {
+        runCatching { reply.deliver(result, error, code) }.onFailure { Log.w(TAG, "回调出错 " + it.javaClass.simpleName) }
     }
 
     /** 在后台线程里等结果。超时或中断时也要取掉回调。 */
@@ -292,7 +294,7 @@ object PanEngine {
 
     private fun task(o: JSONObject?): PanTask? {
         if (o == null || (o.opt("id") as? String).isNullOrBlank()) return null
-        return PanTask.from(o).takeIf { it.status in setOf("queued", "running", "paused", "completed", "failed") }
+        return PanTask.from(o).takeIf { it.status in setOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.PAUSED, TaskStatus.COMPLETED, TaskStatus.FAILED) }
     }
 
     private fun requestTasks(retries: Int = 2) {
@@ -329,7 +331,7 @@ object PanEngine {
         val id = msg.optLong("id", 0)
         if (id != 0L) {
             val reply = take(id)?.reply ?: lateAdditions.remove(id) ?: return
-            deliver(reply, if (msg.isNull("result")) null else msg.opt("result"), msg.optString("error"))
+            deliver(reply, if (msg.isNull("result")) null else msg.opt("result"), msg.optString("error"), msg.optString("code"))
             return
         }
         val data = msg.opt("data")
@@ -350,7 +352,7 @@ object PanEngine {
                     for (i in 0 until arr.length()) {
                         var t = task(arr.optJSONObject(i)) ?: continue
                         val old = tasks[t.id]
-                        if (old != null && t.status == "running" && t.speed == 0L) t = t.copy(speed = old.speed)
+                        if (old != null && t.status == TaskStatus.RUNNING && t.speed == 0L) t = t.copy(speed = old.speed)
                         tasks[t.id] = t
                     }
                 }

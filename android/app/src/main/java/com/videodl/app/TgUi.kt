@@ -210,7 +210,7 @@ private fun TgShareBody(s: TgShare, vm: MainViewModel) {
     val rows = s.visible()
     val picked = s.picked()
     if (list.isNotEmpty()) {
-        val allOn = rows.isNotEmpty() && rows.all { it.checked || it.state == "done" } && rows.any { it.checked }
+        val allOn = rows.isNotEmpty() && rows.all { it.checked || it.state == TaskStatus.DONE } && rows.any { it.checked }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
             Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { tg.setAll(s, !allOn) }.padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -280,7 +280,7 @@ private fun TgShareBody(s: TgShare, vm: MainViewModel) {
 private fun TgItemRow(s: TgShare, it: TgItem, vm: MainViewModel) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    val dim = it.state == "done" || it.state == "queued"
+    val dim = it.state == TaskStatus.DONE || it.state == TaskStatus.QUEUED
     Box {
         Row(Modifier.fillMaxWidth().combinedClickable(onClick = { it.checked = !it.checked }, onLongClick = { menu = true })
             .padding(end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -303,8 +303,8 @@ private fun TgItemRow(s: TgShare, it: TgItem, vm: MainViewModel) {
                     Text(bits.joinToString(" · "), fontSize = 12.sp, color = P.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
                     when (it.state) {
-                        "done" -> Text("  已下载", fontSize = 12.sp, color = P.ok, maxLines = 1)
-                        "queued" -> Text("  已加入下载", fontSize = 12.sp, color = P.brand, maxLines = 1)
+                        TaskStatus.DONE -> Text("  已下载", fontSize = 12.sp, color = P.ok, maxLines = 1)
+                        TaskStatus.QUEUED -> Text("  已加入下载", fontSize = 12.sp, color = P.brand, maxLines = 1)
                     }
                 }
             }

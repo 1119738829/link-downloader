@@ -125,12 +125,12 @@ object Notifier {
     private fun doneOf(done: Long, total: Long) = (if (done > 0) "${fmtSize(done)} / " else "") + fmtSize(total)
 
     fun progress(ctx: Context, active: List<DownloadTask>): Notification {
-        val running = active.filter { it.status != "queued" }
+        val running = active.filter { it.status != TaskStatus.QUEUED }
         val pan = PanEngine.tasks.values.filter { it.active }
         val total = active.sumOf { it.total } + pan.sumOf { maxOf(0L, it.size) }
         // 还不知道多大的（比如只下载一段、正在定位）：有别的任务时它不算进合计，不然「已下」会比总数还大
         val done = active.sumOf {
-            if (it.status in setOf("merging", "converting", "burning", "saving", "finishing")) it.total
+            if (it.status in setOf(TaskStatus.MERGING, TaskStatus.CONVERTING, TaskStatus.BURNING, TaskStatus.SAVING, TaskStatus.FINISHING)) it.total
             else if (it.total > 0 || total == 0L) it.done else 0L
         } + pan.sumOf { if (it.size > 0 || total == 0L) maxOf(0L, it.downloaded) else 0L }
         val speed = running.sumOf { it.speed } + PanEngine.totalSpeed
@@ -147,18 +147,18 @@ object Notifier {
         }
         val one = if (pan.isEmpty()) active.singleOrNull() else null
         val text = when {
-            one?.status == "merging" -> "合并音视频…"
-            one?.status == "converting" -> if (one.stage == "转成 GIF") "转成 GIF…" else "转换为 MP4…"
-            one?.status == "burning" -> "生成弹幕版 ${(one.progress * 100).toInt()}%"
-            one?.status == "saving" -> "保存到下载文件夹…"
-            one?.status == "finishing" -> "正在收尾…"
+            one?.status == TaskStatus.MERGING -> "合并音视频…"
+            one?.status == TaskStatus.CONVERTING -> if (one.stage == "转成 GIF") "转成 GIF…" else "转换为 MP4…"
+            one?.status == TaskStatus.BURNING -> "生成弹幕版 ${(one.progress * 100).toInt()}%"
+            one?.status == TaskStatus.SAVING -> "保存到下载文件夹…"
+            one?.status == TaskStatus.FINISHING -> "正在收尾…"
             else -> listOfNotNull(
                 if (total > 0) doneOf(done, total) else if (done > 0) "已下 ${fmtSize(done)}" else null,
                 if (speed > 0) "${fmtSize(speed)}/s" else null,
-                active.count { it.status == "burning" }.takeIf { it > 0 }?.let { "$it 个正在生成弹幕版" },
+                active.count { it.status == TaskStatus.BURNING }.takeIf { it > 0 }?.let { "$it 个正在生成弹幕版" },
             ).joinToString("  ·  ").ifEmpty { "等待中" }
         }
-        val pct = if (one?.status == "burning") (one.progress * 100).toInt()
+        val pct = if (one?.status == TaskStatus.BURNING) (one.progress * 100).toInt()
                   else if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0
         return NotificationCompat.Builder(ctx, CH_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_download)
@@ -301,7 +301,7 @@ object Notifier {
 
     /** 一项（一个视频连同字幕，或一批网盘文件）上传完 / 失败 */
     fun cloudDone(ctx: Context, g: CloudGroup) {
-        val ok = g.state == "done"
+        val ok = g.state == TaskStatus.DONE
         val view = if (ok) Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com/drive/my-drive"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else Intent(ctx, MainActivity::class.java)
         val pi = PendingIntent.getActivity(ctx, g.title.hashCode(), view, PendingIntent.FLAG_IMMUTABLE)

@@ -39,7 +39,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     // queued / running / merging / converting / burning / saving / finishing / done / failed / cancelled / paused
     // finishing：视频已经存好，只剩字幕、封面、记历史这些很快的收尾，不能再取消（免得「已取消」了文件却在）
     // paused：暂停（现在只有流量保护会暂停）。已经下的留在临时文件夹里，继续时接着下
-    var status by mutableStateOf("queued")
+    var status by mutableStateOf(TaskStatus.QUEUED)
     /** 是流量保护（NetGuard）暂停的：连回 Wi-Fi 自动继续 */
     var heldByNet by mutableStateOf(false)
     /** 用户在移动数据下自己点了「继续」：流量保护不再拦它 */
@@ -73,25 +73,25 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     private var scheduled = false
 
     internal fun schedule(): Boolean {
-        if (scheduled || status != "queued") return false
+        if (scheduled || status != TaskStatus.QUEUED) return false
         scheduled = true
         return true
     }
 
     internal fun claim(blocked: Boolean, cb: DownloadCallback): Boolean {
-        if (!scheduled || status != "queued" || callback != null) return false
+        if (!scheduled || status != TaskStatus.QUEUED || callback != null) return false
         if (blocked && !exemptNet) {
-            status = "paused"
+            status = TaskStatus.PAUSED
             heldByNet = true
             return false
         }
         pausing = false
         callback = cb
-        status = "running"
+        status = TaskStatus.RUNNING
         return true
     }
 
-    internal fun accepts(cb: DownloadCallback) = callback === cb && !cb.cancelled && status == "running"
+    internal fun accepts(cb: DownloadCallback) = callback === cb && !cb.cancelled && status == TaskStatus.RUNNING
 
     internal fun stopped() {
         callback = null
@@ -102,11 +102,11 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     /** 存到哪了（给用户看，如「「下载/链接解析下载器」」）：存的时候记下，之后改了保存位置也不变 */
     var savedWhere by mutableStateOf("")
     val active get() = status in ACTIVE
-    val cancellable get() = status in ACTIVE && status != "finishing"
+    val cancellable get() = status in ACTIVE && status != TaskStatus.FINISHING
     val isCancelled get() = callback?.cancelled == true
 
     companion object {
-        val ACTIVE = setOf("queued", "running", "merging", "converting", "burning", "saving", "finishing")
+        val ACTIVE = setOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.MERGING, TaskStatus.CONVERTING, TaskStatus.BURNING, TaskStatus.SAVING, TaskStatus.FINISHING)
         const val DANMAKU_SUFFIX = " 弹幕版"      // 历史记录里的清晰度后缀，用来区分原视频和弹幕版
     }
 }
@@ -168,8 +168,8 @@ object DownloadRepo {
     }
 
     fun retry(task: DownloadTask) {
-        if (task !in tasks || task.status !in setOf("failed", "cancelled")) return
-        task.status = "queued"; task.error = ""; task.note = ""; task.stage = ""; task.progress = 0f; task.done = 0; task.speed = 0
+        if (task !in tasks || task.status !in setOf(TaskStatus.FAILED, TaskStatus.CANCELLED)) return
+        task.status = TaskStatus.QUEUED; task.error = ""; task.note = ""; task.stage = ""; task.progress = 0f; task.done = 0; task.speed = 0
         start(task)
     }
 
@@ -177,9 +177,9 @@ object DownloadRepo {
         task.pausing = false
         task.heldByNet = false
         task.callback?.cancelled = true
-        if (task.status == "queued") task.status = "cancelled"
-        if (task.status == "paused") {
-            task.status = "cancelled"
+        if (task.status == TaskStatus.QUEUED) task.status = TaskStatus.CANCELLED
+        if (task.status == TaskStatus.PAUSED) {
+            task.status = TaskStatus.CANCELLED
             task.heldByNet = false
             workDir(task).deleteRecursively()
         }
@@ -187,8 +187,8 @@ object DownloadRepo {
 
     fun remove(task: DownloadTask) {
         if (task.active) return
-        if (task.status == "paused" || task.status == "failed") workDir(task).deleteRecursively()
-        if (tasks.remove(task) && task.status != "done") PyBridge.release(task.parseKey)
+        if (task.status == TaskStatus.PAUSED || task.status == TaskStatus.FAILED) workDir(task).deleteRecursively()
+        if (tasks.remove(task) && task.status != TaskStatus.DONE) PyBridge.release(task.parseKey)
     }
 
     /**
@@ -198,8 +198,8 @@ object DownloadRepo {
     fun pause(task: DownloadTask, byNet: Boolean = false): Boolean {
         if (byNet && task.exemptNet) return false
         when (task.status) {
-            "queued" -> { task.status = "paused"; task.heldByNet = byNet }
-            "running" -> { task.heldByNet = byNet; task.pausing = true; task.callback?.cancelled = true }
+            TaskStatus.QUEUED -> { task.status = TaskStatus.PAUSED; task.heldByNet = byNet }
+            TaskStatus.RUNNING -> { task.heldByNet = byNet; task.pausing = true; task.callback?.cancelled = true }
             else -> return false
         }
         return true
@@ -207,11 +207,11 @@ object DownloadRepo {
 
     /** 继续暂停的任务。[byUser]：用户自己点的，在移动数据下也照下（流量保护不再拦它） */
     fun resume(task: DownloadTask, byUser: Boolean = false) {
-        if (task.status != "paused") return
+        if (task.status != TaskStatus.PAUSED) return
         if (byUser && NetGuard.blocked) task.exemptNet = true
         task.heldByNet = false
         task.pausing = false
-        task.status = "queued"
+        task.status = TaskStatus.QUEUED
         task.error = ""
         start(task)
     }
@@ -236,7 +236,7 @@ object DownloadRepo {
                     }
                 }
                 val claimed = withContext(Dispatchers.Main) {
-                    val queued = task.status == "queued"
+                    val queued = task.status == TaskStatus.QUEUED
                     val ok = task.claim(NetGuard.blocked, cb)
                     if (queued && !ok && task.heldByNet) NetGuard.held()
                     ok
@@ -253,7 +253,7 @@ object DownloadRepo {
                     if (r.has("error")) {
                         if (cb.cancelled || r.optBoolean("cancelled")) throw CancellationException("已取消")
                         keep = true
-                        setStatus(task, "failed", r.getString("error"))
+                        setStatus(task, TaskStatus.FAILED, r.getString("error"))
                         Notifier.failed(app, task)
                         return@withPermit
                     }
@@ -267,7 +267,7 @@ object DownloadRepo {
                     var ext = r.optString("ext", "mp4")
                     var mergeNote = ""
                     var output = if (files.size == 2) {
-                        setStatus(task, "merging")
+                        setStatus(task, TaskStatus.MERGING)
                         val webm = ext == "webm"          // YouTube 2K/4K 的 VP9 只能合并成 WebM
                         File(work, if (webm) "merged.webm" else "merged.mp4").also {
                             mergeNote = Muxer.merge(files[0], files[1], it, webm, isCancelled = stop)
@@ -276,7 +276,7 @@ object DownloadRepo {
                     } else files[0]
                     // HLS 下载得到的往往是 MPEG-TS（哪怕名字叫 .mp4）：重新封装成标准 MP4，相册缩略图、拖动进度都正常
                     if (files.size == 1 && Muxer.isMpegTs(output)) {
-                        setStatus(task, "converting")
+                        setStatus(task, TaskStatus.CONVERTING)
                         val mp4 = File(work, "remux.mp4")
                         try {
                             Muxer.remux(output, mp4, isCancelled = stop)
@@ -291,7 +291,7 @@ object DownloadRepo {
                     }
                     // X 的动图：X 给的是 MP4，转回 GIF（选「MP4 视频」的不转，r 里没有 gif）
                     if (r.has("gif")) {
-                        setStatus(task, "converting")
+                        setStatus(task, TaskStatus.CONVERTING)
                         withContext(Dispatchers.Main) { task.stage = "转成 GIF" }
                         val gif = File(work, "out.gif")
                         try {
@@ -318,7 +318,7 @@ object DownloadRepo {
 
                     // ---- 弹幕版：把弹幕画进视频；失败就保存原视频，不让用户白等
                     if (task.burn) {
-                        setStatus(task, "burning")
+                        setStatus(task, TaskStatus.BURNING)
                         try {
                             val burned = burnDanmaku(task, work, output, files[0].length(), r.optDouble("start", 0.0), r.optDouble("end", 0.0))
                             output = burned.first
@@ -337,13 +337,13 @@ object DownloadRepo {
                     }
 
                     if (stop()) throw CancellationException("已取消")
-                    setStatus(task, "saving")
+                    setStatus(task, TaskStatus.SAVING)
                     task.mime = Storage.mimeOf(ext)
                     val file = Storage.saveMedia(app, output, name, task.mime, isCancelled = stop)
                     val uri = file.uri
                     val where = if (task.mime.startsWith("image/")) Storage.describePictures(app).let { if ('「' in it) it else "「$it」" }
                                 else "「${Storage.describe(app)}」"
-                    setStatus(task, "finishing")          // 视频已经存好：剩下的收尾很快，不再响应取消
+                    setStatus(task, TaskStatus.FINISHING)          // 视频已经存好：剩下的收尾很快，不再响应取消
                     val savedBase = name.substringBeforeLast('.')
                     val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
                     // 原始弹幕存进「弹幕数据」文件夹（和电脑版一样，留给以后的播放器用）
@@ -384,7 +384,7 @@ object DownloadRepo {
                         task.coverSaved = coverOk
                         task.progress = 1f
                         PyBridge.release(task.parseKey)
-                        task.status = "done"
+                        task.status = TaskStatus.DONE
                         val extras = listOfNotNull(
                             if (task.burned) "弹幕版" else null,
                             if (subCount > 0) "$subCount 个字幕" else null,
@@ -400,12 +400,12 @@ object DownloadRepo {
                     withContext(Dispatchers.Main) {
                         // 重试或继续可能在后台清理之前发生，先定下这次的文件要不要留。
                         keep = task.pausing
-                        task.status = if (keep) "paused" else "cancelled"
+                        task.status = if (keep) TaskStatus.PAUSED else TaskStatus.CANCELLED
                         task.error = if (keep) "" else "已取消"
                         task.speed = 0
                     }
                 } catch (e: Exception) {
-                    setStatus(task, "failed", e.message ?: e.javaClass.simpleName)
+                    setStatus(task, TaskStatus.FAILED, e.message ?: e.javaClass.simpleName)
                     Notifier.failed(app, task)
                 } finally {
                     // 暂停的留着，继续时接着下。合并、保存时出错的不留：万一是下坏了，重试要从头下
@@ -416,7 +416,7 @@ object DownloadRepo {
             withContext(Dispatchers.Main) {
                 task.stopped()
                 if (task in tasks) {
-                    if (task.status == "queued") start(task) else NetGuard.onVideoStopped(task)
+                    if (task.status == TaskStatus.QUEUED) start(task) else NetGuard.onVideoStopped(task)
                 }
             }
         }
@@ -424,7 +424,7 @@ object DownloadRepo {
 
     /** 图文帖：图片（和实况视频）存进相册的「链接解析下载器/<标题>」文件夹；只有一张图时直接放在「链接解析下载器」里 */
     private suspend fun saveGallery(task: DownloadTask, r: org.json.JSONObject, files: List<File>, stop: () -> Boolean) {
-        setStatus(task, "saving")
+        setStatus(task, TaskStatus.SAVING)
         val title = Storage.safeName(r.getString("title"), 40)
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
         val multi = files.size > 1 || r.optInt("count", files.size) > 1
@@ -445,7 +445,7 @@ object DownloadRepo {
             if (i == 0) task.mime = mime
             total += f.length()
         }
-        setStatus(task, "finishing")
+        setStatus(task, TaskStatus.FINISHING)
         val usedChoice = r.getString("choice")
         val first = Uri.parse(outputs.first().uri)
         task.outputs = outputs
@@ -463,7 +463,7 @@ object DownloadRepo {
             task.total = total
             task.progress = 1f
             PyBridge.release(task.parseKey)
-            task.status = "done"
+            task.status = TaskStatus.DONE
             onMessage?.invoke("✓ 已保存 $count 张图片到$where")
             onDone?.invoke(task)
         }
@@ -493,12 +493,12 @@ object DownloadRepo {
         withContext(Dispatchers.Main) { task.stage = "${layout.items.size} 条弹幕 · ${want} 帧" }
         val got = DanmakuBurner.burn(app, video, out, layout, videoStreamBytes, want, danmakuHevc, danmakuPreferFps,
             onPlan = { plan ->       // 实际用的方案（可能和想要的不一样：降了帧率 / 分辨率、换了 H.265）
-                if (task.callback === run && task.status == "burning" && run?.cancelled == false)
+                if (task.callback === run && task.status == TaskStatus.BURNING && run?.cancelled == false)
                     task.stage = "${layout.items.size} 条弹幕 · ${plan.fps} 帧" +
                     (if (plan.outH != 0 && plan.note.contains("降为")) " · ${DanmakuGl.resLabel(minOf(plan.outW, plan.outH))}" else "") +
                     (if (plan.hevc) " · H.265" else "")
             },
-            onProgress = { p -> if (task.callback === run && task.status == "burning" && run?.cancelled == false) task.progress = p / 100f },
+            onProgress = { p -> if (task.callback === run && task.status == TaskStatus.BURNING && run?.cancelled == false) task.progress = p / 100f },
             isCancelled = { task.callback?.cancelled == true })
         withContext(Dispatchers.Main) {
             task.diag = got.diag
@@ -516,5 +516,5 @@ object DownloadRepo {
     }.getOrNull()
 
     private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =
-        withContext(Dispatchers.Main) { task.status = status; task.error = error; if (status != "running") task.speed = 0 }
+        withContext(Dispatchers.Main) { task.status = status; task.error = error; if (status != TaskStatus.RUNNING) task.speed = 0 }
 }

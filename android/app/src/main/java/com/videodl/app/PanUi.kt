@@ -416,7 +416,7 @@ private fun BatchPrimaryButton(b: PanBatch, st: BatchStats, vm: MainViewModel, c
 }
 
 private fun openBatch(b: PanBatch, ctx: Context, vm: MainViewModel) {
-    val done = b.tasks().filter { it.status == "completed" && it.filePath.isNotEmpty() }
+    val done = b.tasks().filter { it.status == TaskStatus.COMPLETED && it.filePath.isNotEmpty() }
     // BT 种子下下来常常是一个文件夹：打开系统的「下载」
     if (done.size == 1 && File(done[0].filePath).isFile) openPanFile(ctx, done[0].filePath, vm) else openDownloads(ctx, vm)
 }
@@ -452,7 +452,7 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
                 cloud?.let { (t, col) -> Text(t, color = col, fontSize = 12.sp) }
                 // 「传到云盘」放在状态下面（和「移除」「打开」挤在一行时，状态文字会被挤成很窄的一条）
                 val cloudAction = when {
-                    vm.cloud.groups["batch:${b.id}"]?.state == "failed" -> Triple<String, Color, () -> Unit>("重传云盘", P.err, { vm.cloud.retry("batch:${b.id}") })
+                    vm.cloud.groups["batch:${b.id}"]?.state == TaskStatus.FAILED -> Triple<String, Color, () -> Unit>("重传云盘", P.err, { vm.cloud.retry("batch:${b.id}") })
                     vm.cloud.loggedIn && st.total > 0 && st.active == 0 && st.done > 0 && vm.cloud.groups["batch:${b.id}"] == null ->
                         Triple<String, Color, () -> Unit>("传到云盘", P.accent, { vm.cloud.uploadBatch(b) })
                     else -> null
@@ -477,7 +477,7 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
             LIcon(if (showFiles) LineIcons.ChevronUp else LineIcons.ChevronDown, P.text3, 15.dp)
         }
         if (showFiles) {
-            val order = mapOf("failed" to 0, "running" to 1, "queued" to 2, "paused" to 3, "completed" to 4)
+            val order = mapOf(TaskStatus.FAILED to 0, TaskStatus.RUNNING to 1, TaskStatus.QUEUED to 2, TaskStatus.PAUSED to 3, TaskStatus.COMPLETED to 4)
             val ts = b.tasks().sortedWith(compareBy({ order[it.status] ?: 5 }, { it.name }))
             ts.take(100).forEach { t -> key(t.id) { PanFileRow(t, vm, ctx) } }
             if (ts.size > 100) Text("…还有 ${ts.size - 100} 个文件", fontSize = 12.sp, color = P.text3)
@@ -511,19 +511,19 @@ private fun PanFileRow(t: PanTask, vm: MainViewModel, ctx: Context) {
             color = P.text2)
         Spacer(Modifier.width(6.dp))
         val (text, color) = when (t.status) {
-            "completed" -> "完成" to P.ok
-            "failed" -> "失败" to P.err
-            "running" -> (if (t.size > 0) "${(t.downloaded * 100 / t.size)}%" else "下载中") to P.brand
-            "paused" -> "已暂停" to P.text3
+            TaskStatus.COMPLETED -> "完成" to P.ok
+            TaskStatus.FAILED -> "失败" to P.err
+            TaskStatus.RUNNING -> (if (t.size > 0) "${(t.downloaded * 100 / t.size)}%" else "下载中") to P.brand
+            TaskStatus.PAUSED -> "已暂停" to P.text3
             else -> "等待中" to P.text3
         }
         Text(text, fontSize = 12.sp, color = color)
         when (t.status) {
-            "failed" -> RoundIcon(LineIcons.Refresh, { vm.pan.retryTask(t) }, size = 30.dp, iconSize = 15.dp)
-            "completed" -> RoundIcon(LineIcons.PlayCircle, { openPanFile(ctx, t.filePath, vm) }, size = 30.dp, iconSize = 16.dp)
+            TaskStatus.FAILED -> RoundIcon(LineIcons.Refresh, { vm.pan.retryTask(t) }, size = 30.dp, iconSize = 15.dp)
+            TaskStatus.COMPLETED -> RoundIcon(LineIcons.PlayCircle, { openPanFile(ctx, t.filePath, vm) }, size = 30.dp, iconSize = 16.dp)
         }
     }
-    if (t.status == "failed" && t.error.isNotEmpty()) Text(t.error, fontSize = 12.sp, lineHeight = 16.sp, color = P.err,
+    if (t.status == TaskStatus.FAILED && t.error.isNotEmpty()) Text(t.error, fontSize = 12.sp, lineHeight = 16.sp, color = P.err,
         modifier = Modifier.padding(start = 24.dp))
 }
 
