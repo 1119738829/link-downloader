@@ -708,6 +708,15 @@ class OwnershipTest(Case):
         self.assertEqual(neighbor.read_bytes(), b'no changes')
         self.assertEqual(path.read_bytes(), b'demo')
 
+    def test_fallback_urls(self):
+        self.own_store()
+        t = pc_task(self.d)
+        urls = ['https://example.invalid/backup']
+        t.video.info = {'formats': [dict(format_id='137', url='https://example.invalid/main', url_candidates=urls)]}
+        task_store.save([t])
+        restored, = task_store.load()
+        self.assertEqual(restored.video.info['formats'][0].get('url_candidates'), urls)
+
     def test_nested_headers(self):
         t = pc_task(self.d)
         headers = {'Proxy-Authorization': 'bad1', 'x-Api-Key': 'bad2', 'referer': 'https://example.invalid/'}

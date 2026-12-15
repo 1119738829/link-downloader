@@ -19,7 +19,7 @@ UNFINISHED = (core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED)
 
 # 续传要用的身份、命名、媒体格式、分片和附件。其他站点私有字段不落盘。
 _MEDIA = set("""
-    url ext protocol manifest_url manifest_stream_number fragment_base_url fragments path duration
+    url url_candidates ext protocol manifest_url manifest_stream_number fragment_base_url fragments path duration
     fragment_count fragment_index filesize filesize_approx http_headers format format_id format_note
     language language_preference quality preference source_preference abr vbr tbr asr fps audio_channels
     width height resolution vcodec acodec dynamic_range aspect_ratio container has_drm is_from_start
