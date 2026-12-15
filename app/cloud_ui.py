@@ -16,6 +16,7 @@ from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 
 from . import core, gdrive, icons
+from .task_files import batch_paths, output_paths
 from .theme import c
 
 log = logging.getLogger(__name__)
@@ -104,12 +105,6 @@ class CloudMixin:
             self._cloud_announced.discard(group)
         return n
 
-    @staticmethod
-    def _with_sidecars(path):
-        if path and os.path.isdir(path):        # 图文：文件夹里的图片 / 实况视频逐个上传
-            return sorted(os.path.join(path, n) for n in os.listdir(path) if not n.endswith('.part'))
-        return [path] + gdrive.sidecars(path) if path else []
-
     def _task_path(self, task):
         if task.burned_path and os.path.exists(task.burned_path):
             return task.burned_path       # 只保留弹幕版时，实际留下的是弹幕版
@@ -118,7 +113,7 @@ class CloudMixin:
     def cloud_upload_task(self, task, manual=False):
         path = self._task_path(task)
         folder = gdrive.video_folder(task.video.platform, time.time())
-        n = self._cloud_add(self._with_sidecars(path), lambda p: folder, task.video.title, f'task:{task.id}')
+        n = self._cloud_add(output_paths(task.outputs, path), lambda p: folder, task.video.title, f'task:{task.id}')
         if manual:
             self.notify(f'开始上传到谷歌云盘：{task.video.title}' if n else '这个视频已经在云盘里了')
         self._cloud_refresh_task(task.id)
@@ -126,7 +121,9 @@ class CloudMixin:
     def cloud_upload_record(self, h):
         folder = gdrive.video_folder(h['platform'], h['ts'])
         title = h.get('title') or os.path.basename(h['filepath'] or '')
-        n = self._cloud_add(self._with_sidecars(h['filepath']), lambda p: folder, title, f'rec:{h["id"]}')
+        meta = self.history.details([h['id']]).get(h['id'], {})
+        paths = output_paths(meta.get('outputs'), h['filepath'])
+        n = self._cloud_add(paths, lambda p: folder, title, f'rec:{h["id"]}')
         self.notify(f'开始上传到谷歌云盘：{title}（进度显示在这条记录上）' if n else '这个视频已经在云盘里了')
         self._cloud_refresh_rec(h['id'])
 
@@ -169,13 +166,7 @@ class CloudMixin:
             self._cloud_rec_views.pop(rec_id, None)
 
     def cloud_upload_batch(self, b, manual=False):
-        paths = []
-        for p in b.done_paths(self.pan):
-            if p and os.path.isdir(p):      # BT 种子下下来是一个文件夹：里面的文件逐个上传（保留子文件夹）
-                for root, _dirs, names in os.walk(p):
-                    paths += sorted(os.path.join(root, n) for n in names if not n.endswith('.part'))
-            else:
-                paths.append(p)
+        paths = batch_paths(b.tasks(self.pan))
 
         def folder_of(p):
             rel = os.path.relpath(os.path.dirname(p), b.save_dir) if b.save_dir else ''

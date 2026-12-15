@@ -1646,6 +1646,8 @@ class DownloadTask:
         self.began = ''            # 直播：什么时候开始录的（写进文件名）
         from .task_files import TaskFiles
         self.files = TaskFiles(out_dir)
+        self.outputs = None
+        self.attachments = {}
         self.cloud = False
         self.cloud_account = ''
 
@@ -2030,6 +2032,7 @@ class DownloadManager:
     _LOCKED_RE = re.compile(r'WinError 32|being used by another process|另一个程序正在使用此文件', re.I)
 
     def _download(self, task):
+        task.outputs, task.attachments = None, {}
         task.stage, task.error, task._stream_progress = '', '', {}
         task.speed, task.eta = 0, None
         task.recorded, task.ended, task.began = 0.0, False, _now_name()       # 中途重新解析、重试时名字不变，不会留下两份封面
@@ -2080,6 +2083,11 @@ class DownloadManager:
                 path = (result.get('requested_downloads') or [{}])[0].get('filepath') or result.get('filepath')
                 if path:
                     task.filepath = path
+                if task.save_cover:
+                    for item in [result, *(result.get('requested_downloads') or [])]:
+                        for thumb in item.get('thumbnails') or []:
+                            if thumb.get('filepath'):
+                                task.attachments[thumb['filepath']] = 'cover'
                 task.retry = ''
                 if task.live:
                     task.note = '' if task.ended else LIVE_CUT if time.monotonic() - t0 > 20 else LIVE_REFUSED
@@ -2192,6 +2200,12 @@ class DownloadManager:
         lock = threading.Lock()
         got = {'bytes': 0, 'done': 0, 'new': 0, 'last': 0.0}
         created, errors, pending = [], [], []
+        outputs = {}
+
+        def record(job, path):
+            index, live = job[0], job[4]
+            outputs[index, live] = task.files.output(path, 'live' if live else 'image', index)
+
         t0 = time.monotonic()
         try:
             with new_ydl(base_options(s, logger)) as ydl:
@@ -2201,6 +2215,7 @@ class DownloadManager:
                 for job, path in zip(jobs, paths):
                     have = '' if task.overwrite else existing_variant(path, video=job[4])
                     if have:
+                        record(job, have)
                         got['bytes'] += _file_size(have)
                         got['done'] += 1
                     else:
@@ -2238,6 +2253,7 @@ class DownloadManager:
                     with lock:
                         got['done'] += 1
                         created.append(final)
+                        record(job, final)
                         task.files.remember(final)
                     report()
 
@@ -2274,6 +2290,7 @@ class DownloadManager:
             task.error_raw = raw
             self.log('warning', f'[任务{task.id}] 图文有 {len(errors)} 个文件下载失败：{raw[:200]}')
             return
+        task.outputs = [outputs[k] for k in sorted(outputs) if outputs[k]]
         task.filepath = task._expected_name
         if len(jobs) == 1:      # 只有一个文件：扩展名可能按真实格式改过
             task.filepath = (created[0] if created else existing_variant(task.filepath, video=jobs[0][4])) \
@@ -2322,6 +2339,9 @@ class DownloadManager:
         if size:
             # 显示实际的文件大小：清晰度选项里的大小只是预估，片段任务的预估更是整个视频的
             task.downloaded = task.total = size
+        primary = task.burned_path if task.burned_path and os.path.isfile(task.burned_path) else task.filepath
+        task.outputs = [f for path, kind in [(primary, task.option.kind), *task.attachments.items()]
+                        if (f := task.files.output(path, kind))]
         task.status = EXISTS if exists else DONE
 
     def _download_extras(self, task, logger):
@@ -2348,7 +2368,11 @@ class DownloadManager:
         })
         try:
             with new_ydl(opts) as ydl:
-                ydl.process_ie_result(copy.deepcopy(fix_hls_subs(ydl, info, human, task.option)), download=True)
+                result = ydl.process_ie_result(copy.deepcopy(fix_hls_subs(ydl, info, human, task.option)), download=True) or {}
+                for item in [result, *(result.get('requested_downloads') or [])]:
+                    for lang, sub in (item.get('requested_subtitles') or {}).items():
+                        if sub.get('filepath') and lang in opts['subtitleslangs']:
+                            task.attachments[sub['filepath']] = 'subtitle'
         except Exception as e:  # noqa: BLE001
             self.log('warning', f'[任务{task.id}] 字幕/弹幕下载失败：{e}')
         got = [lang for lang in human + autos
@@ -2362,6 +2386,7 @@ class DownloadManager:
             try:
                 n = danmaku.convert_file(xml, base + '.danmaku.ass', fmt.get('width'), fmt.get('height'),
                                          section=task.section, area=s.danmaku_area)
+                task.attachments[base + '.danmaku.ass'] = 'danmaku'
                 task.danmaku_xml = self._stash_danmaku_xml(xml, base, task.section)
                 self.log('info', f'[任务{task.id}] 已保存弹幕 {n} 条 → {os.path.basename(base)}.danmaku.ass')
             except Exception as e:  # noqa: BLE001
@@ -2528,7 +2553,10 @@ class DownloadManager:
                 pass
         for sub in glob.glob(glob.escape(base) + '.*.srt') + glob.glob(glob.escape(base) + '.*.vtt'):
             try:
-                os.replace(sub, new_base + sub[len(base):])
+                renamed = new_base + sub[len(base):]
+                os.replace(sub, renamed)
+                if sub in task.attachments:
+                    task.attachments[renamed] = task.attachments.pop(sub)
             except OSError:
                 pass
         if task.danmaku_xml and os.path.exists(task.danmaku_xml):

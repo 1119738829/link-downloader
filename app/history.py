@@ -122,8 +122,11 @@ class History:
         except OSError:
             pass
         count = len(v.info.get('vd_gallery') or []) if task.option.kind == 'gallery' else 0
+        meta = details.collect(v.info, task.option)
+        if getattr(task, 'outputs', None) is not None:
+            meta['outputs'] = task.outputs
         return self.add_record(video_key(v.info), v.title, v.platform, v.uploader, v.info.get('webpage_url') or v.url,
-                               task.tag, task.filepath, size, count=count, meta=details.collect(v.info, task.option))
+                               task.tag, task.filepath, size, count=count, meta=meta)
 
     def add_record(self, vkey, title, platform, uploader, url, quality, filepath, size, kind=VIDEO, count=0, meta=None):
         """写一条下载记录，返回记录 ID（手机版的 filepath 是系统分配的 content:// 地址）。meta：详细信息（details.collect）。

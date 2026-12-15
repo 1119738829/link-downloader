@@ -2969,10 +2969,11 @@ class DanmakuAreaTest(unittest.TestCase):
                                    _stash_danmaku_xml=core.DownloadManager._stash_danmaku_xml)
         info = {'subtitles': {'danmaku': [{}]}, 'formats': [{'format_id': '80', 'width': 1920, 'height': 1080}]}
         task = types.SimpleNamespace(id=1, video=types.SimpleNamespace(info=info), filepath=base + '.mp4', section=None,
-                                     save_subs=False, save_danmaku=True, danmaku_xml='', extras=[], stage='', status='',
+                                     save_subs=False, save_danmaku=True, danmaku_xml='', extras=[], attachments={}, stage='', status='',
                                      option=types.SimpleNamespace(kind='video', format='80', streams=[('80', '')]))
         with mock.patch.object(core, 'new_ydl', lambda opts: Ydl()), mock.patch.object(core, 'fix_hls_subs', lambda y, i, *a: i):
             core.DownloadManager._download_extras(dl, task, None)
+        self.assertEqual(task.attachments, {base + '.danmaku.ass': 'danmaku'})
         with open(base + '.danmaku.ass', encoding='utf-8-sig') as f:
             self.assertLessEqual(max(b for k, _, b in self.boxes(f.read()) if k != 'bottom'), 270)
 

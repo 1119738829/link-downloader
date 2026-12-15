@@ -35,6 +35,34 @@ def signature(path, directory=False):
         return None
 
 
+def output_paths(outputs, fallback):
+    """旧记录只认明确的单文件，新记录按清单核对。目录不能当成文件清单。"""
+    if outputs is None:
+        return [fallback] if fallback and signature(fallback) else []
+    return [f['path'] for f in outputs if isinstance(f, dict) and f.get('stamp')
+            and isinstance(f.get('path'), str) and signature(f['path']) == f['stamp']]
+
+
+def batch_paths(tasks):
+    """引擎只交回选中的成品，文件编号同 queue.OutputFile。"""
+    for task in tasks:
+        base = task.get('filePath')
+        if task.get('status') != 'completed' or not base:
+            continue
+        if 'outputs' not in task:
+            yield from output_paths(None, base)
+            continue
+        for f in task.get('outputs') or []:
+            rel = f.get('relative', '')
+            path = os.path.join(base, rel) if rel else base
+            if rel and (os.path.splitdrive(rel)[0] or os.path.isabs(rel) or '..' in rel.replace('\\', '/').split('/')
+                        or os.path.realpath(path) != os.path.join(os.path.realpath(base), rel)):
+                continue
+            stamp = signature(path)
+            if stamp and f.get('id') == f'{stamp[0]:x}:{stamp[1]:x}' and stamp[2:] == [f.get('size'), f.get('modified')]:
+                yield path
+
+
 class TaskFiles:
     def __init__(self, root):
         self.root = os.path.realpath(root)
@@ -50,6 +78,11 @@ class TaskFiles:
             return os.path.commonpath([self.root, os.path.realpath(path)]) == self.root
         except (ValueError, OSError):
             return False
+
+    def output(self, path, kind, index=0):
+        stamp = signature(path) if path and self._inside(path) else None
+        if stamp:
+            return dict(path=path, kind=kind, index=index, ext=os.path.splitext(path)[1][1:].lower(), stamp=stamp)
 
     def temp(self, target):
         """yt-dlp 的 temp 和最终输出分开。同名的另一个任务不会复用这些分片。"""

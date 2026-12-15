@@ -213,7 +213,6 @@ class OwnershipTest(Case):
                     self.assertEqual([x.read_bytes() for x in self.d.glob(part.name + '.old-*')], [previous])
 
     @needs('PySide6')
-    @known_bug('9F-04', r"^Lists differ: \['demo_01\.jpg', 'demo_02\.jpg', 'demo_03\.jpg', 'personal\.txt'\] != \['demo_01\.jpg', 'demo_03\.jpg'\]")
     def test_C1_gallery(self):
         """图文帖三张里选了两张：云盘只收到这两张，同一个文件夹里没选的图、用户自己放的文件都不传。
         （只选一张的，任务记的就是那张图自己，不会多传）"""
@@ -243,6 +242,79 @@ class OwnershipTest(Case):
 
         Win().cloud_upload_task(t)
         self.assertEqual(sorted(queued), ['demo_01.jpg', 'demo_03.jpg'])
+
+    @needs('PySide6')
+    def test_gallery_history_and_batch(self):
+        from app.cloud_ui import CloudMixin
+        from app.history import History
+
+        def fetch(ydl, urls, headers, path, on_bytes, stopped):
+            if path.endswith('_03.jpg'):
+                path = path[:-3] + 'webp'
+            Path(path).write_bytes(b'demo')
+            on_bytes(4)
+            return 4, path
+
+        self.swap(core, fetch_file=fetch)
+        info = {'extractor_key': 'demo', 'id': '1', 'title': 'demo',
+                'vd_gallery': [{'url': f'https://example.invalid/{i}.jpg'} for i in range(10)]}
+        info['vd_gallery'][2]['live'] = {'url': 'https://example.invalid/live.mp4'}
+        option = core.gallery_options(info)[0]
+        v = core.ParsedVideo('https://example.invalid/1', info, 'demo', 'demo', 0, 'demo', [option])
+        history = History(str(self.d / 'history.db'))
+        self.addCleanup(history.conn.close)
+        sent = []
+
+        class Win(CloudMixin):
+            cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
+            cloud = SimpleNamespace(add=lambda p, *a: sent.append(Path(p).name) or True)
+            task_views, task_lines = {}, {}
+            notify = _cloud_refresh_rec = lambda *a: None
+
+        win = Win()
+        win.history = history
+        folder = self.d / 'demo'
+        folder.mkdir()
+        doc = self.put('demo/private.txt', b'personal')
+        for pick, names in [((1, 9), ['demo_01.jpg', 'demo_09.jpg']),
+                            ((3, 8), ['demo_03.webp', 'demo_03.mp4', 'demo_08.jpg'])]:
+            t = core.DownloadTask(v, option, str(self.d))
+            t.pick = pick
+            m = manager()
+            m.get_settings = lambda: config.Settings(filename_template='title')
+            m._download(t)
+            self.assertEqual(t.status, core.DONE, t.error)
+            self.assertEqual(Path(t.filepath), folder)
+            rec = dict(id=history.add(t), filepath=t.filepath, platform='demo', ts=time.time())
+            win.cloud_upload_record(rec)
+            self.assertCountEqual(sent, names)
+            sent.clear()
+        self.assertEqual([(f['index'], f['ext']) for f in t.outputs], [(3, 'webp'), (3, 'mp4'), (8, 'jpg')])
+        win.cloud_upload_record(dict(rec, id=99999))
+        self.assertFalse(sent)
+        picked = folder / 'demo_01.jpg'
+        st = picked.stat()
+        item = dict(relative=picked.name, id=f'{st.st_dev:x}:{st.st_ino:x}', size=st.st_size, modified=st.st_mtime_ns)
+        task = dict(filePath=str(folder), outputs=[item], status='completed')
+        win.pan = None
+        batch = SimpleNamespace(tasks=lambda e: [task], done_paths=lambda e: [str(folder)], id=1, title='test',
+                                save_dir=str(self.d), provider_name='test', ts=time.time())
+        win.cloud_upload_batch(batch)
+        self.assertEqual(sent, [picked.name])
+        picked.write_bytes(b'changed')
+        win.cloud_upload_batch(batch)
+        task.pop('outputs')
+        win.cloud_upload_batch(batch)
+        self.assertEqual(sent, [picked.name])
+        other = self.put('Ep.zh.srt', b'other task')
+        video = pc_task(self.d)
+        video.filepath = str(self.put('Ep.mp4'))
+        manager()._finish(video)
+        win.cloud_upload_task(video)
+        self.assertEqual(sent, [picked.name, 'Ep.mp4'])
+        self.assertEqual(other.read_bytes(), b'other task')
+        self.assertEqual(doc.read_bytes(), b'personal')
+        self.assertEqual((folder / 'demo_09.jpg').read_bytes(), b'demo')
 
     def own_queue(self):
         """上传队列、「已上传」的记录写到这条测试自己的文件夹里"""
