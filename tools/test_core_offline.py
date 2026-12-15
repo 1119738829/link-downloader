@@ -625,13 +625,15 @@ class FastDownloadTest(unittest.TestCase):
 
 
     @staticmethod
-    def _range_server(data, delay=lambda start: 0.0, sent=None):
+    def _range_server(data, delay=lambda start: 0.0, sent=None, strong=False):
         """支持 Range 的服务器：每 64KB 停 delay(这一段的起点) 秒（模拟慢线路），sent 记下一共发了多少字节"""
         def handle(h, n):
             rng = h.headers.get('Range', '') or f'bytes=0-{len(data) - 1}'
             a, b = rng.replace('bytes=', '').split('-')
             a, b = int(a), min(int(b), len(data) - 1)
             h.send_response(206)
+            if strong:
+                h.send_header('ETag', '"same"')
             h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
             h.send_header('Content-Length', str(b - a + 1))
             h.end_headers()
@@ -906,7 +908,7 @@ class FastFDTest(unittest.TestCase):
     def test_pause_then_resume_only_fetches_the_rest(self):
         data = os.urandom(6 * 1024 * 1024 + 3)
         sent = []
-        srv = FastDownloadTest._range_server(data, delay=lambda a: 0.03, sent=sent)
+        srv = FastDownloadTest._range_server(data, delay=lambda a: 0.03, sent=sent, strong=True)
         try:
             out = tempfile.mkdtemp(dir=_TMP)
             url = f'http://127.0.0.1:{srv.port}/v'
@@ -932,7 +934,7 @@ class FastFDTest(unittest.TestCase):
     def test_file_is_busy_when_renaming(self):
         """下完改名时文件被别的程序占着（杀毒软件）：再来一次直接改名，不从头下"""
         data, sent, real = os.urandom(5 * 1024 * 1024 + 5), [], os.replace
-        srv = FastDownloadTest._range_server(data, sent=sent)
+        srv = FastDownloadTest._range_server(data, sent=sent, strong=True)
         self.addCleanup(srv.close)
         out, url = tempfile.mkdtemp(dir=_TMP), f'http://127.0.0.1:{srv.port}/v'
 
@@ -960,8 +962,8 @@ class FastFDTest(unittest.TestCase):
                 f.write(data[:have])
             path = self._run(f'http://127.0.0.1:{srv.port}/v', out)
             self.assertEqual(self._sha(path), hashlib.sha256(data).hexdigest())
-            # 没有从头下（本地服务器会把要的整段先塞进网络缓冲区，被劈走的那半段也算进 sent，所以只能这样比）
-            self.assertLess(sum(sent), len(data) - have // 2)
+            # 没有可靠标记，要把前面已有的字节全部重读比对，再接着下。
+            self.assertGreaterEqual(sum(sent), len(data))
         finally:
             srv.close()
 

@@ -176,6 +176,7 @@ class OwnershipTest(Case):
                 ('current', before, '"one"', '"one"'), ('current', before, '', ''),
                 ('current', b'Z' * 4000, '"one"', '"two"'),
                 ('current', before[:3000] + b'Z' * 1000, '"one"', '"two"'),
+                ('current', before[:400] + b'X' * 100 + before[500:3000] + b'Z' * 1000, '', ''),
                 ('current', before[:1900] + b'Z' * 2100, '', '')]):
             with self.subTest(n=n):
                 part = self.put(str(n) + '.part', before[:2000] if old is None else before[:2000] + bytes(2000))
@@ -192,7 +193,8 @@ class OwnershipTest(Case):
 
                 def downloader(token):
                     return fastdl.FastDownloader(['https://example.invalid/video?sig=' + token], {}, str(part),
-                                                 serve, connections=1, state_path=str(state), adopt_partial=True)
+                                                 serve, connections=1, state_path=str(state), adopt_partial=True,
+                                                 resource=('site', '1', '2'))
                 if old == 'legacy':
                     state.write_text(json.dumps({'total': 4000, 'segments': [[0, 4000, 2000]]}))
                 elif old == 'current':
@@ -208,7 +210,12 @@ class OwnershipTest(Case):
                 self.assertEqual(other.read_bytes(), b'other')
                 if updated == before:
                     self.assertEqual(dl.fetched, 2000)
-                    self.assertLess(sum(b - a + 1 for a, b in calls), 4000)
+                    transferred = sum(b - a + 1 for a, b in calls)
+                    if old_tag:
+                        self.assertLess(transferred, 4000)
+                    else:
+                        self.assertGreaterEqual(transferred, 4001)  # 另有探测和网页识别
+                        self.assertIn((0, 1999), calls)
                 else:
                     self.assertEqual(dl.fetched, 4000)
                     self.assertEqual([x.read_bytes() for x in self.d.glob(part.name + '.old-*')], [previous])
@@ -535,6 +542,22 @@ class OwnershipTest(Case):
         self.assertFalse(tmp.exists())
         self.assertEqual(other.read_bytes(), b'other')
         self.assertEqual(loaded._expected_name, t._expected_name)
+
+    def test_park_and_pause_again(self):
+        t = pc_task(self.d)
+        target = str(self.d / 'v.mp4')
+        path = t.files.temp(target)
+        part = Path(path + '.part')
+        part.write_bytes(b'old')
+        fastdl.park_partial(str(part), str(part) + '.vdstate')
+        part.write_bytes(b'new')
+        t.files.collect()
+        other = pc_task(self.d)
+        other.files.restore(t.files.dump())
+        self.assertEqual(other.files.temp(target), path)
+        other.files.cleanup()
+        self.assertFalse(part.exists())
+        self.assertEqual([p.read_bytes() for p in part.parent.glob('*.old-*')], [b'old'])
 
     def test_save_while_still_writing(self):
         self.own_store()

@@ -94,7 +94,8 @@ class TaskFiles:
                 # 暂停期间被换过文件、有人放进同名文件，整组都不接管。
                 if folder in self._active or all(
                         self._files.get(p) and self._files[p] == signature(p)
-                        for p in (os.path.join(folder, x) for x in os.listdir(folder))):
+                        for p in (os.path.join(folder, x) for x in os.listdir(folder))
+                        if not re.search(r'\.old-[0-9a-f]{32}$', p)):  # 留存的旧资源，既不复用也不删
                     self._active.add(folder)
                     self.stream(os.path.join(folder, name))
                     return os.path.join(folder, name)

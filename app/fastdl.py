@@ -428,26 +428,46 @@ class FastDownloader:
                     return False
                 if start > cursor:
                     length = start - cursor
-                    size = length if length <= 384 else 128
-                    for offset in sorted({cursor, (cursor + start - size) // 2, start - size}):
-                        self._check_cancel()
-                        h = dict(self.headers, Range=f'bytes={offset}-{offset + size - 1}')
-                        resp = connect(self.urlopen, self.urls[0], h, self.is_cancelled)
-                        try:
-                            if _status(resp) != 206:
-                                if got_page(resp):
-                                    raise DownloadFailed(PAGE_TEXT)
-                                return False
-                            _check_range(resp, offset, self.total)
-                            if not _CONTENT_RANGE.search(_header(resp, 'Content-Range')):
-                                return False
-                            f.seek(offset)
-                            block = resp.read(size)
-                            if len(block) != size or block != f.read(size):
-                                return False
-                        finally:
-                            resp.close()
+                    # 电脑端传了资源标识或安装包摘要。没有可靠的共同校验标记时，已写过的全部重读。
+                    if self.resource or self.expected_digest:
+                        window = min(self.max_request or 4 * MB, 4 * MB)
+                        ranges = ((p, min(window, start - p)) for p in range(cursor, start, window))
+                    else:  # 手机入口沿用原有抽样，不增加移动数据用量
+                        size = length if length <= 384 else 128
+                        ranges = [(p, size) for p in sorted({cursor, (cursor + start - size) // 2, start - size})]
+                    for offset, size in ranges:
+                        if not self._compare(f, offset, size):
+                            return False
                 cursor = end
+        return True
+
+    def _compare(self, f, offset, size):
+        end = offset + size
+        f.seek(offset)
+        while offset < end:
+            self._check_cancel()
+            h = dict(self.headers, Range=f'bytes={offset}-{end - 1}')
+            resp = connect(self.urlopen, self.urls[0], h, self.is_cancelled)
+            try:
+                if _status(resp) != 206:
+                    if got_page(resp):
+                        raise DownloadFailed(PAGE_TEXT)
+                    return False
+                _check_range(resp, offset, self.total)
+                match = _CONTENT_RANGE.search(_header(resp, 'Content-Range'))
+                if not match or not offset <= int(match.group(2)) < end:
+                    return False
+                stop = int(match.group(2)) + 1
+                while offset < stop:
+                    self._check_cancel()
+                    block = resp.read(min(128 * KB, stop - offset))
+                    if not block:
+                        raise DownloadFailed('核对已下载部分时连接中断')
+                    if block != f.read(len(block)):
+                        return False
+                    offset += len(block)
+            finally:
+                resp.close()
         return True
 
     def _load_state(self):
