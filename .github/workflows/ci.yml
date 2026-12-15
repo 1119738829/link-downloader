@@ -8,6 +8,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 10 * * 1'
 
 permissions:
   contents: read
@@ -27,7 +29,7 @@ jobs:
       - name: 安装依赖
         run: python -X utf8 -m pip install -r requirements.txt pyflakes==4.1.0
       - name: 检查
-        run: python -X utf8 tools/release_check.py --no-ffmpeg 两端一致性 没用到的变量和拼错的名字 核心离线测试 软件更新测试 审计用例 主窗口冒烟测试
+        run: python -X utf8 tools/release_check.py --no-ffmpeg 两端一致性 没用到的变量和拼错的名字 核心离线测试 软件更新测试 审计用例 内核接口 主窗口冒烟测试
 
   linux:
     name: 解析核心（Linux，只装几样）
@@ -44,7 +46,7 @@ jobs:
       - name: 语法检查（电脑版和手机版的 Python 代码）
         run: python -m compileall -q app android/app/src/main/python tools
       - name: 检查
-        run: python -X utf8 tools/release_check.py --bare 两端一致性 核心离线测试 软件更新测试 审计用例
+        run: python -X utf8 tools/release_check.py --bare 两端一致性 核心离线测试 软件更新测试 审计用例 内核接口
 
   go:
     name: 网盘引擎（Go，${{ matrix.os }}）
@@ -92,3 +94,29 @@ jobs:
       # 安卓 SDK、NDK 用机器自带的；缺的平台 Gradle 自己会下
       - name: 检查
         run: python -X utf8 tools/release_check.py 安卓编译
+
+  kernel:
+    name: 每周内核检查（${{ matrix.channel }}）
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [bundled, stable, nightly]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: 只换本次检查用的内核和配套脚本
+        run: |
+          python -m pip install requests $(tr -d '\r' < requirements.txt | grep -oE '^(yt-dlp|curl_cffi)[^ ]+')
+          if [ "${{ matrix.channel }}" = stable ]; then
+            python -m pip install -U 'yt-dlp[default]'
+          elif [ "${{ matrix.channel }}" = nightly ]; then
+            python -m pip install -U --pre 'yt-dlp[default]'
+          fi
+          python -m yt_dlp --version
+      - name: 同一组补丁、直链、分片、片段、直播停止和离线测试
+        run: python -X utf8 tools/release_check.py --bare 内核接口 核心离线测试

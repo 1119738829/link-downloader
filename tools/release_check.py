@@ -61,6 +61,7 @@ def checks(race=False, net=False, bare=False, no_ffmpeg=False):
         '核心离线测试（像 GitHub 那样少装东西）': test('core_offline', VD_BARE='1'),
         '软件更新测试': test('app_update'),
         '审计用例': test('audit_281'),
+        '内核接口和自动退回': test('kernel'),
         '主窗口冒烟测试': test('gui_smoke'),
         'Go 格式': py('tools/check_gofmt.py'),
         'Go vet': go('vet'),

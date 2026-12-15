@@ -1,4 +1,5 @@
 """内核更新和补丁。不联网，单独进程验证第一次导入和自动退回。"""
+import inspect
 import json
 import os
 import shutil
@@ -13,6 +14,32 @@ from testkit import ROOT, sandbox
 
 _BOX = sandbox()
 from app import core_update as cu
+
+
+class ContractTest(unittest.TestCase):
+    """独立启动，在第一次打补丁前核对上游的接口和实际输出。"""
+    def test_targets(self):
+        from app import extractors
+        for key in extractors.PATCHES:
+            with self.subTest(key=key):
+                extractors.check_patch(key)
+
+    def test_messages(self):
+        from app import core
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.bilibili import BilibiliBaseIE
+        from yt_dlp.utils import RetryManager
+        log = core._Logger()
+        retries = []
+        log.on_retry = lambda msg, n, total: retries.append((n, total))
+        with YoutubeDL({'logger': log, 'quiet': True}, auto_init=False) as y:
+            y.report_file_already_downloaded('a.mp4')
+        self.assertTrue(log.already_downloaded)
+        RetryManager.report_retry('timeout', 1, 4, info=log.debug, warn=log.warning, sleep_func=None, suffix='fragment 3')
+        self.assertEqual(retries, [(1, 4)])
+        src = inspect.getsource(BilibiliBaseIE)
+        self.assertIn('Format(s) {missing_formats} are missing; you have to ', src)
+        self.assertIn('become a premium member', src)
 
 
 class UpdateTest(unittest.TestCase):
