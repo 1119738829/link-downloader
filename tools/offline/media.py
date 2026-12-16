@@ -883,6 +883,96 @@ class SameNameTest(unittest.TestCase):
             self.assertEqual(snapshot(), before)
         self.assertFalse(list(self.dest.glob('.vd-*')))
 
+    def test_replaced_before_publish(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        task = self.task(1)
+        changed = []
+
+        def replace(t, _):
+            p = Path(t.filepath)
+            p.write_bytes(b'user replacement')
+            t.files.collect()  # 退出保存进度时，也不能把替换品重新认领
+            changed.append(p)
+
+        with patch.object(self.manager, '_download_extras', replace):
+            self.manager._download(task)
+        self.assertEqual(task.status, core.FAILED)
+        self.assertFalse(task.outputs)
+        task.files.cleanup()
+        self.assertEqual(changed[0].read_bytes(), b'user replacement')
+
+    def test_cancel_danmaku(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import danmaku
+        from .render import DanmakuAreaTest
+        for stop in ('cancel', 'pause', 'replace'):
+            task = self.task(1, title=stop)
+            url = task.video.url.rsplit('/', 1)[0]
+            task.video.info.update(subtitles={'danmaku': [{'url': url + '/dm.xml', 'ext': 'xml'}]})
+            self.data['/dm.xml'] = DanmakuAreaTest.XML.encode()
+            self.settings.save_danmaku = self.settings.burn_danmaku = True
+
+            def interrupt(*args, **kwargs):
+                if stop == 'replace':
+                    Path(task.danmaku_xml).write_bytes(b'user')
+                task._stop = 'pause' if stop == 'pause' else 'cancel'
+                raise InterruptedError()
+
+            with patch.object(danmaku, 'burn', interrupt):
+                self.manager._download(task)
+            self.assertEqual(task.status, core.PAUSED if stop == 'pause' else core.CANCELED, task.error)
+            if stop == 'replace':
+                self.assertEqual(Path(task.danmaku_xml).read_bytes(), b'user')
+                continue
+            if stop == 'cancel':
+                self.assertFalse(list(self.dest.glob('.vd-*')))
+            task._stop = None
+            self.settings.save_danmaku = False
+            self.manager._download(task)
+            self.assertEqual(task.status, core.DONE, task.error)
+            self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
+            self.assertFalse(task.danmaku_xml)
+            self.assertFalse(list(self.dest.glob('.vd-*')))
+
+    def test_interrupted_cover(self):
+        """封面先下好，视频中途取消或暂停。只清理这次确实写入且没变的封面。"""
+        from pathlib import Path
+        self.settings.embed_cover = False
+        self.data['/1.jpg'] = subprocess.check_output([PROGRAMS['ffmpeg'], '-v', 'error', '-i', self.root / '1.mp4',
+                                                       '-frames:v', '1', '-f', 'mjpeg', '-'])
+        for stop in ('cancel', 'pause', 'replace'):
+            task = self.task(1, title=stop)
+            task.save_cover = True
+            task.video.info.update(thumbnail=task.video.url.rsplit('/', 1)[0] + '/1.jpg')
+            changed = []
+
+            def interrupt(t):
+                if not t.downloaded or t._stop:
+                    return
+                t._stop = 'pause' if stop == 'pause' else 'cancel'
+                if stop == 'replace':
+                    cover, = self.dest.glob('.vd-*/replace*.jpg')
+                    cover.write_bytes(b'user replacement')
+                    changed.append(cover)
+
+            self.manager.on_update = interrupt
+            self.manager._download(task)
+            if stop == 'pause':
+                self.assertEqual(task.status, core.PAUSED)
+                task._stop = None
+                self.manager.on_update = lambda t: None
+                self.manager._download(task)
+                self.assertEqual(task.status, core.DONE, task.error)
+                self.assertEqual(Path(task.filepath).with_suffix('.jpg').read_bytes(), self.data['/1.jpg'])
+            else:
+                self.assertEqual(task.status, core.CANCELED)
+            if stop == 'replace':
+                self.assertEqual(changed[0].read_bytes(), b'user replacement')
+            else:
+                self.assertFalse(list(self.dest.glob('.vd-*')), stop)
+
     @needs('PySide6')
     def test_sidecars_and_backup(self):
         from pathlib import Path

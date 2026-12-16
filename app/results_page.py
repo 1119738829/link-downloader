@@ -1180,7 +1180,7 @@ class ResultsPage:
 
     def _ask_again(self, row, option, tag, recs):
         """要下的这个清晰度 / 这一段下载过了（recs：还在的那几个文件），问要不要再下。
-        返回 True = 重新下载（覆盖），False = 不用问、直接下，None = 不下了"""
+        返回 True = 重新下载（普通视频另存），False = 不用问、直接下，None = 不下了"""
         if not will_burn(self.settings, row.video.info, option):
             # 以前下的是弹幕版，现在关掉了弹幕、要原视频：不算下载过，直接下
             recs = [h for h in recs if not os.path.splitext(h['filepath'])[0].endswith(core.BURNED_MARK)]

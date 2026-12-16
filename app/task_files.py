@@ -85,6 +85,8 @@ class TaskFiles:
         self._lock = threading.RLock()
         self._dirs = {}
         self._files = {}
+        self._subdirs = {}
+        self._sealed = set()
         self._streams = set()
         self._live = set()
         self._active = set()
@@ -129,6 +131,7 @@ class TaskFiles:
 
     def watch(self, ydl, task):
         self._active.clear()
+        self._sealed.clear()
         if task.live:
             name = task._expected_name
             if name:
@@ -137,6 +140,7 @@ class TaskFiles:
         if not hasattr(ydl, 'get_output_path'):
             return
         output, download = ydl.get_output_path, ydl.dl
+        covers = set()
 
         def path(dir_type='', filename=None):
             dest = output(dir_type, filename)
@@ -145,11 +149,21 @@ class TaskFiles:
 
         def dl(name, *args, **kwargs):
             self.stream(name)
+            info = args[0] if args else kwargs.get('info')
+            # 封面早于视频写完。中途取消时没有最终结果，只认下载器此刻交回的文件和签名。
+            if ydl.params.get('writethumbnail') and info:
+                for thumb in info.get('thumbnails') or ():
+                    cover = thumb.get('filepath')
+                    if not cover or cover in covers:
+                        continue
+                    folder = os.path.dirname(cover)
+                    if folder in self._active and signature(folder, True) == self._dirs[folder][1]:
+                        self.finished(cover, changed=True)
+                        covers.add(cover)  # 双流只记一次。暂停恢复后会重新校验目录并重新下载封面。
             part = os.path.abspath(name) + '.part'
             state = part + '.vdstate'
             if os.path.lexists(state) or os.path.lexists(state + '.tmp'):
                 from . import fastdl, fastfd
-                info = args[0] if args else kwargs.get('info')
                 # 多连接预分配的文件中间还有空洞。只保留本任务的旧进度，普通下载器从头开始。
                 with self._lock:
                     for p in (part, state, state + '.tmp'):
@@ -161,6 +175,35 @@ class TaskFiles:
 
         ydl.get_output_path, ydl.dl = path, dl
         return True
+
+    def check(self, path):
+        """外部程序交还的文件如果又被替换，不能移动、覆盖、删除或上传。"""
+        if self._active and (not self._files.get(path) or self._files[path] != signature(path) or not self._inside(path)):
+            raise OSError('下载文件已变化，请重新下载')
+
+    def finished(self, path, *, changed=False):
+        """只在下载器刚交还文件，或本程序确实生成了新文件时登记。"""
+        if not self._active:
+            return
+        with self._lock:
+            folder = os.path.dirname(path)
+            identity = self._dirs[folder][1] if folder in self._active else self._subdirs.get(folder)
+            stamp = signature(path)
+            if not stamp or not identity or signature(folder, True) != identity or not self._inside(path):
+                raise OSError('下载文件位置已变化，请重新下载')
+            if not changed and path in self._files and self._files[path] != stamp:
+                raise OSError('下载文件已变化，请重新下载')
+            self._files[path] = stamp
+            self._sealed.add(path)
+
+    def make_data_dir(self, folder):
+        if not self._active:
+            return
+        with self._lock:
+            if os.path.dirname(folder) not in self._active or not self._inside(folder):
+                raise OSError('弹幕临时目录已变化，请重新下载')
+            os.mkdir(folder)
+            self._subdirs[folder] = signature(folder, True)
 
     def publish(self, task, original):
         """在同盘一次移出成品。同组视频、字幕、弹幕和封面共用一个空闲名字。"""
@@ -181,7 +224,8 @@ class TaskFiles:
                 raise OSError('保存目录已变化，请重新下载')
             if dest != root:
                 os.makedirs(dest, exist_ok=True)
-            parts[p] = (os.path.join(dest, stem), leaf[len(stem):], signature(p))
+            self.check(p)
+            parts[p] = (os.path.join(dest, stem), leaf[len(stem):], self._files[p])
         if task.filepath not in parts:
             raise OSError('没有找到本次下载的成品')
         with _publish_lock:
@@ -211,9 +255,6 @@ class TaskFiles:
         task.burned_path = targets.get(task.burned_path, '')
         task.danmaku_xml = targets.get(task.danmaku_xml, '')
         task.attachments = {targets[p]: k for p, k in task.attachments.items() if p in targets}
-        if task.danmaku_xml:
-            with contextlib.suppress(OSError):
-                os.rmdir(os.path.join(folder, '弹幕数据'))
         self.cleanup()
 
     def remember(self, path):
@@ -239,7 +280,9 @@ class TaskFiles:
                 with contextlib.suppress(OSError):
                     for name in os.listdir(folder):
                         if name in exact or re.sub(r'-Frag\d+(?:\.part)?$', '', name) in exact:
-                            self.remember(os.path.join(folder, name))
+                            path = os.path.join(folder, name)
+                            if path not in self._sealed:
+                                self.remember(path)
 
     def cleanup(self, old=None):
         with self._lock:
@@ -256,6 +299,13 @@ class TaskFiles:
                     continue
                 del self._files[path]
                 removed += 1
+            for folder, identity in list(self._subdirs.items()):
+                if old and self._dirs.get(os.path.dirname(folder), [None])[0] != old:
+                    continue
+                if identity and self._inside(folder) and signature(folder, True) == identity:
+                    with contextlib.suppress(OSError):
+                        os.rmdir(folder)  # 只收回本任务建立的空目录
+                        del self._subdirs[folder]
             for folder, (original, identity) in list(self._dirs.items()):
                 if identity and (not old or old == original) and self._inside(folder) and signature(folder, True) == identity:
                     with contextlib.suppress(OSError):
@@ -265,12 +315,12 @@ class TaskFiles:
 
     def dump(self):
         with self._lock:
-            return {'dirs': self._dirs.copy(), 'files': self._files.copy()}
+            return {'dirs': self._dirs.copy(), 'files': self._files.copy(), 'subdirs': self._subdirs.copy()}
 
     def restore(self, data):
         if not isinstance(data, dict):
             return
-        for key in ('dirs', 'files'):
+        for key in ('dirs', 'files', 'subdirs'):
             entries = data.get(key)
             if not isinstance(entries, dict):
                 continue
@@ -282,5 +332,9 @@ class TaskFiles:
                             and re.fullmatch(r'\.vd-[a-f0-9]{16}', os.path.basename(path))
                             and signature(path, True) == value[1]):
                         self._dirs[path] = value
+                elif key == 'subdirs':
+                    if (os.path.dirname(path) in self._dirs and os.path.basename(path) == '弹幕数据'
+                            and signature(path, True) == value):
+                        self._subdirs[path] = value
                 elif len(value) == 4 and signature(path) == value:
                     self._files[path] = value

@@ -287,6 +287,8 @@ class DownloadManager:
         while True:
             t0 = time.monotonic()
             staged = False
+            task.filepath = task.burned_path = task.danmaku_xml = ''
+            task.extras, task.attachments, task.subs_embedded = [], {}, False
             task._frag.next_round()      # 上一轮一直下不下来的分片，这一轮再不行就跳过（见 fragfix.py）
             try:
                 with core.new_ydl(self._build_opts(task, logger)) as ydl:
@@ -317,10 +319,14 @@ class DownloadManager:
                             task.files.cleanup()
                 elif path:
                     task.filepath = path
+                    if staged:
+                        task.files.finished(path)
                 if task.save_cover:
                     for item in [result, *(result.get('requested_downloads') or [])]:
                         for thumb in item.get('thumbnails') or []:
                             if thumb.get('filepath'):
+                                if staged and os.path.isfile(thumb['filepath']):
+                                    task.files.finished(thumb['filepath'])
                                 task.attachments[thumb['filepath']] = 'cover'
                 task.retry = ''
                 if task.live:
@@ -333,7 +339,9 @@ class DownloadManager:
                 self._drop_old_partials(task, first_name)
                 if info.get('extractor_key') == 'Twitter' and task.filepath.lower().endswith('.mp4'):
                     from .. import extractors
+                    task.files.check(task.filepath)
                     if extractors.fix_mp4_ctts(task.filepath):
+                        task.files.finished(task.filepath, changed=True)
                         self.log('info', f'[任务{task.id}] 已修正 X 视频文件里的一处格式错误（不改的话安卓手机的相册放不了）')
                 original = task.filepath
                 if task.option.convert == 'gif':
@@ -615,6 +623,7 @@ class DownloadManager:
                 for item in [result, *(result.get('requested_downloads') or [])]:
                     for lang, sub in (item.get('requested_subtitles') or {}).items():
                         if sub.get('filepath') and lang in opts['subtitleslangs']:
+                            task.files.finished(sub['filepath'], changed=True)
                             task.attachments[sub['filepath']] = 'subtitle'
         except Exception as e:  # noqa: BLE001
             self.log('warning', f'[任务{task.id}] 字幕/弹幕下载失败：{e}')
@@ -629,8 +638,11 @@ class DownloadManager:
             try:
                 n = danmaku.convert_file(xml, base + '.danmaku.ass', fmt.get('width'), fmt.get('height'),
                                          section=task.section, area=s.danmaku_area)
+                task.files.finished(base + '.danmaku.ass', changed=True)
                 task.attachments[base + '.danmaku.ass'] = 'danmaku'
+                task.files.make_data_dir(os.path.join(os.path.dirname(base), self.DANMAKU_DIR))
                 task.danmaku_xml = self._stash_danmaku_xml(xml, base, task.section)
+                task.files.finished(task.danmaku_xml, changed=True)
                 self.log('info', f'[任务{task.id}] 已保存弹幕 {n} 条 → {os.path.basename(base)}.danmaku.ass')
             except Exception as e:  # noqa: BLE001
                 self.log('warning', f'[任务{task.id}] 弹幕转换失败（保留原始 XML）：{e}')
@@ -666,10 +678,12 @@ class DownloadManager:
         self.on_update(task)
         try:
             for path in videos:
+                task.files.check(path)
                 stem, ext = os.path.splitext(path)
                 tmp = f'{stem}.temp{ext}'
                 cmd = [ff, '-hide_banner', '-v', 'error', '-y', '-i', path]
                 for _, f in files:
+                    task.files.check(f)
                     cmd += ['-i', f]
                 cmd += ['-map', '0:v', '-map', '0:a?']      # 视频（连同嵌在里面的封面）和声音；以前放过的字幕不要，免得重复
                 for i in range(len(files)):
@@ -683,7 +697,9 @@ class DownloadManager:
                             f'-metadata:s:s:{i}', f'handler_name={name}', f'-disposition:s:{i}', '0' if i else 'default']
                 try:
                     run_ffmpeg([*cmd, '-strict', 'unofficial', '-movflags', '+faststart', tmp], should_stop=lambda: bool(task._stop))
+                    task.files.check(path)
                     os.replace(tmp, path)
+                    task.files.finished(path, changed=True)
                 finally:
                     if os.path.exists(tmp):
                         os.remove(tmp)
@@ -694,6 +710,7 @@ class DownloadManager:
             return
         for _, f in files:
             try:
+                task.files.check(f)
                 os.remove(f)
             except OSError:
                 pass
@@ -747,15 +764,19 @@ class DownloadManager:
         self.on_update(task)
         t0 = time.monotonic()
         try:
+            task.files.check(src)
             w, h, size, task.note = gif.make(os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe'), src, out, task.option.limit,
                                              should_stop=lambda: bool(task._stop))
         except InterruptedError:
             if task._stop == 'cancel':
+                task.files.check(src)
                 os.remove(src)
             raise core.yt().DownloadCancelled() from None
         self.log('info', f'[任务{task.id}] 已转成 GIF：{w}×{h}，{core.fmt_size(size)}，用时 {time.monotonic() - t0:.1f} 秒')
         task.filepath = out
+        task.files.finished(out, changed=True)
         try:
+            task.files.check(src)
             os.remove(src)
         except OSError as e:
             self.log('warning', f'[任务{task.id}] 没删掉转换前的 MP4：{e}')
@@ -793,10 +814,13 @@ class DownloadManager:
         t0 = time.monotonic()
         try:
             dur = (task.section[1] - task.section[0]) if task.section else task.video.info.get('duration')
+            task.files.check(task.filepath)
+            task.files.check(base + '.danmaku.ass')
             danmaku.burn(ff, task.filepath, base + '.danmaku.ass', out, fps=fps,
                          duration=dur, on_progress=progress,
                          should_stop=lambda: bool(task._stop))
             task.burned_path = out
+            task.files.finished(out, changed=True)
             task.extras.append('burned')
             self.log('info', f'[任务{task.id}] 已生成弹幕版（{fps}帧，用时 {time.monotonic() - t0:.0f} 秒）→ '
                              f'{os.path.basename(out)}')
@@ -828,13 +852,16 @@ class DownloadManager:
         new_base = os.path.splitext(out)[0]
         for path in (task.filepath, base + '.danmaku.ass'):
             try:
+                task.files.check(path)
                 os.remove(path)
             except OSError:
                 pass
         for sub in glob.glob(glob.escape(base) + '.*.srt') + glob.glob(glob.escape(base) + '.*.vtt'):
             try:
+                task.files.check(sub)
                 renamed = new_base + sub[len(base):]
-                os.replace(sub, renamed)
+                os.rename(sub, renamed)
+                task.files.finished(renamed, changed=True)
                 if sub in task.attachments:
                     task.attachments[renamed] = task.attachments.pop(sub)
             except OSError:
@@ -843,7 +870,9 @@ class DownloadManager:
             # 弹幕数据跟着改名，和弹幕版视频同名
             new_xml = os.path.join(os.path.dirname(task.danmaku_xml), os.path.basename(new_base) + '.xml')
             try:
-                os.replace(task.danmaku_xml, new_xml)
+                task.files.check(task.danmaku_xml)
+                os.rename(task.danmaku_xml, new_xml)
+                task.files.finished(new_xml, changed=True)
                 task.danmaku_xml = new_xml
             except OSError:
                 pass
