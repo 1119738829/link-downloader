@@ -967,6 +967,20 @@ class CardTest(kit.Smoke):
             kit.step(how, loose=True)
             kit.clean(how.__name__)
 
+    def test_keep_audio_choice(self):
+        row, = kit.parse('video')
+        row.video.title = '很长的标题' * 50
+        for target in ('m4a', 'mp3'):
+            combo = row.combo
+            index = next(i for i in range(combo.count()) if combo.itemData(i).convert == target)
+            combo.setCurrentIndex(index)
+            combo.activated.emit(index)
+            WIN._render_result(row)
+            kit.spin()
+            self.assertEqual(row.combo.currentData().convert, target)
+            self.assertTrue(WIN._download_row(token_of(row)))
+        self.assertCountEqual([t.option.convert for t in WIN.manager.tasks], ['m4a', 'mp3'])
+
     def test_download_from_card(self):
         """从卡片上点「下载」：下载页有了任务，卡片下面有了进度条；再点不重复加；下好了再点先问一声"""
         row, gal = kit.parse('video', 'gallery')

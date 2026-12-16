@@ -30,7 +30,7 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
     TaskStatus.QUEUED -> "等待中" to P.text3
     TaskStatus.RUNNING -> ("${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.brand
     TaskStatus.MERGING -> "合并音视频…" to P.info
-    TaskStatus.CONVERTING -> (if (task.stage == "转成 GIF") "转成 GIF…" else "转换为 MP4…") to P.info
+    TaskStatus.CONVERTING -> (if (task.stage in listOf("转成 GIF", "提取音轨")) task.stage + "…" else "转换为 MP4…") to P.info
     TaskStatus.BURNING -> ("生成弹幕版 ${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.accent
     TaskStatus.SAVING -> "保存到下载文件夹…" to P.info
     TaskStatus.FINISHING -> "正在收尾…" to P.info

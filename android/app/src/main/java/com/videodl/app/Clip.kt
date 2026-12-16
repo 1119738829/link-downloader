@@ -87,7 +87,7 @@ object Clip {
         val r = PyBridge.download(task.parseKey, task.option.choice, work.absolutePath, cb, false)
         if (r.has("error")) return r
         val files = r.getJSONArray("files").let { a -> List(a.length()) { File(a.getString(it)) } }
-        val ext = r.optString("ext", "mp4").let { if (it in listOf("webm", "mp3", "m4a")) it else "mp4" }
+        val ext = if (r.optBoolean("extractAudio")) "m4a" else r.optString("ext", "mp4").let { if (it in listOf("webm", "mp3", "m4a")) it else "mp4" }
         val kinds = if (files.size == 2) listOf("video", "audio")
                     else listOf(if (task.option.kind == "audio") "audio" else "both")
         val out = File(work, "clip.$ext")
@@ -106,6 +106,7 @@ object Clip {
         // 抖音这类视频关键帧隔得很远（八九秒一个）：早得多的时候说一声，免得以为剪错了
         val early = if (from - got.start < 2) "" else
             "从 ${clock(got.start)} 开始，比填的早 ${Math.round(from - got.start)} 秒：画面只能从关键帧开始剪"
+        r.remove("extractAudio")  // 按音频轨剪过的片段已经只有声音。
         return r.put("files", org.json.JSONArray(listOf(out.path))).put("ext", out.extension)
             .put("start", got.start).put("end", got.end)
             .put("note", listOf(note, got.note, early).filter { it.isNotEmpty() }.joinToString("；"))

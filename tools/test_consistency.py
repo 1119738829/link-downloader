@@ -470,6 +470,7 @@ PC_ONLY = {
     ('core/manager.DownloadManager._build_opts', 'ffdl'),                 # DownloadManager 是电脑版的下载队列，手机用 android_bridge.download
     ('core/manager.DownloadManager._embed_subs', 'proc_job'),
     ('core/manager.DownloadManager._make_gif', 'gif'),
+    ('core/manager.DownloadManager._extract_audio', 'ffmpeg_runner'),  # 手机由 Muxer 取音轨
     ('sniffer._browser_for', 'site_login'),                       # 手机用系统的网页组件，不开浏览器
 }
 

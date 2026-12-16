@@ -116,7 +116,7 @@ class TaskFiles:
         with self._lock:
             self._streams.add(os.path.abspath(path))
 
-    def watch(self, ydl, task):
+    def watch(self, ydl, task, *, temp_source=False):
         self._active.clear()
         if task.live:
             name = task._expected_name
@@ -129,7 +129,9 @@ class TaskFiles:
 
         def path(dir_type='', filename=None):
             dest = output(dir_type, filename)
-            return self.temp(dest) if dir_type == 'temp' and filename else dest
+            # 从视频提取音轨时，yt-dlp 交还的整段视频也属于临时文件。不能读取或替换用户的同名视频。
+            video_source = temp_source and dir_type in ('', 'default')
+            return self.temp(dest) if filename and (dir_type == 'temp' or video_source) else dest
 
         def dl(name, *args, **kwargs):
             self.stream(name)

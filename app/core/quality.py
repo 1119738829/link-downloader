@@ -11,8 +11,13 @@ class QualityOption:
     res: int = 0           # 短边像素，用于排序和「全部设为」
     size: int = 0          # 预估字节数
     streams: list = field(default_factory=list)   # [(format_id, 预估大小)]
-    convert: str = ''      # 下载后转换成：mp3 / flac（音频）、gif（X 的动图）
+    convert: str = ''      # 下载后转换成：mp3 / flac / m4a（音频）、gif（X 的动图）
     limit: int = 0         # 存成 GIF 时压到多少字节以内，0 = 不压
+
+    @property
+    def selection(self):
+        # 同一个下载源可以保存成视频、原音轨和 MP3，重画卡片时也要区分。
+        return (self.format, self.kind, self.convert, self.limit) if self.convert else self.format
 
 
 _STD_RES = (144, 240, 360, 480, 540, 576, 720, 1080, 1440, 2160, 4320)
@@ -284,6 +289,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     tiered = (info.get('extractor_key') or '').startswith('BiliBili') and any(
         isinstance(f.get('quality'), int) and f.get('format') and _is_video(f) for f in formats)
 
+    combined = []
     groups = {}
     for f in formats:
         if not _is_video(f):
@@ -295,6 +301,8 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         dr = (f.get('dynamic_range') or 'SDR').upper()
         if not hdr and dr != 'SDR':
             continue
+        if _has_audio(f) and not f.get('has_drm'):
+            combined.append(f)
         # 抖音的「原画」是作者上传的原始文件，常常比同分辨率的网页版大十倍：单独列一行，两种都能选
         note = '原画' if f.get('format_note') == '原画' else ''
         level = fps_tag
@@ -383,8 +391,27 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         tag = '音频' if a is best_audio else f'{_audio_name(a, info)}{abr:.0f}k' if abr else _audio_name(a, info)
         options.append(QualityOption(label=audio_label(a, sz), tag=tag, format=a['format_id'], kind='audio', size=sz,
                                      streams=[(a['format_id'], sz)]))
+    def transfer(f):
+        return (not f.get('acodec'), _size(f, duration) or float('inf'))
+
+    if combined and not audios and not info.get('is_live'):
+        # 直链经常不标声音编码，下载后按实际轨道检查。优先选明确带 AAC 的、下载量小的版本。
+        candidates = [f for f in combined if not f.get('acodec') or
+                      f['acodec'].lower().startswith(('aac', 'mp4a.40')) or f['acodec'].lower() == 'mp4a']
+        if candidates:
+            f = min(candidates, key=transfer)
+            sz = _size(f, duration)
+            size = ('约 ' if not f.get('filesize') else '') + fmt_size(sz) if sz else '大小未知'
+            check = '，下载后确认音轨' if not f.get('acodec') else ''
+            options.append(QualityOption(label=f'仅音频 · 提取 M4A · 需下载视频 {size}{check}', tag='音频',
+                                         format=f.get('format_id') or 'best', kind='audio', size=sz,
+                                         streams=[(f.get('format_id'), sz)], convert='m4a'))
+        else:
+            for option in options:
+                if option.kind == 'video' and '无音轨' not in option.label:
+                    option.label += ' · 暂不支持提取此音轨'
     if formats:
-        src = best_audio or (min(groups.values(), key=lambda f: _size(f, duration)) if groups else None)
+        src = best_audio or min(combined, key=transfer, default=None)
         if src is not None:
             sz = _size(src, duration)
             options.append(QualityOption(label='仅音频 · 转为 MP3', tag='MP3', format=src.get('format_id') or 'best',

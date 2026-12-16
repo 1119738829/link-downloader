@@ -281,7 +281,14 @@ object DownloadRepo {
                         }
                     } else files[0]
                     // HLS 下载得到的往往是 MPEG-TS（哪怕名字叫 .mp4）：重新封装成标准 MP4，相册缩略图、拖动进度都正常
-                    if (files.size == 1 && Muxer.isMpegTs(output)) {
+                    if (r.optBoolean("extractAudio")) {
+                        setStatus(task, TaskStatus.CONVERTING)
+                        withContext(Dispatchers.Main) { task.stage = "提取音轨" }
+                        val audio = File(work, "track.m4a")
+                        Muxer.remux(output, audio, audioOnly = true, isCancelled = stop)
+                        output = audio
+                        ext = "m4a"
+                    } else if (files.size == 1 && Muxer.isMpegTs(output)) {
                         setStatus(task, TaskStatus.CONVERTING)
                         val mp4 = File(work, "remux.mp4")
                         try {

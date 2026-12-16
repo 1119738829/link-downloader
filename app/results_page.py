@@ -793,7 +793,11 @@ class ResultsPage:
         combo = Combo()
         shown = v.options
         if self.settings.preset in AUDIO_PRESETS:      # 「全部仅音频」：列表里只放音频
-            shown = [o for o in v.options if o.kind == 'audio' or o.format == row.picked] or v.options
+            shown = [o for o in v.options if o.kind == 'audio' or o.selection == row.picked]
+            if not shown and any(o.kind == 'video' for o in v.options):
+                combo.addItem('没有可用的音轨，请切换清晰度预设')
+            elif not shown:
+                shown = v.options
         for opt in shown:
             combo.addItem(core.picked_label(opt.label, v.info, row.pick) if opt.kind == 'gallery' else opt.label, opt)
         if v.locked:
@@ -808,13 +812,13 @@ class ResultsPage:
         self._apply_preset(row)
         if row.picked:          # 改了编码偏好 / HDR / 字幕语言后卡片重画：手动选好的清晰度还在列表里就选回去
             keep = next((i for i in range(combo.count())
-                         if combo.itemData(i) is not None and combo.itemData(i).format == row.picked), -1)
+                         if combo.itemData(i) is not None and combo.itemData(i).selection == row.picked), -1)
             if keep >= 0:
                 combo.setCurrentIndex(keep)
             else:
                 row.picked = None
         combo.activated.connect(lambda i, r=row, cb=combo: setattr(
-            r, 'picked', cb.itemData(i).format if cb.itemData(i) is not None else None))
+            r, 'picked', cb.itemData(i).selection if cb.itemData(i) is not None else None))
         act.addWidget(combo, 1)
         act.addStretch()            # 下拉框先占，到最宽了剩下的才空着
         for icon, tip, slot in (('scissors', '只下载其中一段（输入起止时间）', lambda: self._download_section(token)),
@@ -1137,7 +1141,7 @@ class ResultsPage:
         key = video_key(row.video.info)
         pick = row.pick if option.kind == 'gallery' else None      # 图文：只下勾选的几张
         for t in self.manager.tasks:
-            if video_key(t.video.info) == key and t.option.format == option.format and not t.section and \
+            if video_key(t.video.info) == key and t.option.selection == option.selection and not t.section and \
                     t.pick == pick and t.status in (core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED):
                 if not quiet:
                     self.notify('这场直播已经在录了' if t.live else '这个视频的该清晰度已经在下载列表里了')

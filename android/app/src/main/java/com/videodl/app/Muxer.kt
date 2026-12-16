@@ -114,7 +114,7 @@ object Muxer {
     /** 把一个文件里的视频轨和音频轨原样装进 MP4。audioOnly：文件里只有声音 */
     fun remux(input: File, out: File, audioOnly: Boolean = false, isCancelled: () -> Boolean = { false }) =
         mux(if (audioOnly) listOf(input to "audio/") else listOf(input to "video/", input to "audio/"), out,
-            audioOptional = true, isCancelled = isCancelled)
+            audioOptional = !audioOnly, isCancelled = isCancelled)
 
     /** 文件实际是不是 MPEG-TS（HLS 下载的常见结果，常常名字叫 .mp4）：每 188 字节一个 0x47 同步字节 */
     fun isMpegTs(file: File): Boolean = runCatching {
@@ -164,17 +164,28 @@ object Muxer {
         try {
             for ((file, prefix) in inputs) {
                 val ex = MediaExtractor()
-                ex.setDataSource(file.path)
+                try {
+                    ex.setDataSource(file.path)
+                } catch (e: Exception) {
+                    ex.release()
+                    if (inputs.size == 1) error("视频损坏或格式不支持，无法提取声音")
+                    throw e
+                }
                 val idx = (0 until ex.trackCount).firstOrNull {
                     ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true
                 }
                 if (idx == null) {
                     ex.release()
+                    if (inputs.size == 1) error("没有找到可提取的音轨")
                     if (prefix == "audio/" && audioOptional) continue      // 没有声音的视频（如 GIF 转的）
                     error("${file.name} 里没有找到 $prefix 轨道")
                 }
                 ex.selectTrack(idx)
                 val format = ex.getTrackFormat(idx)
+                if (inputs.size == 1 && format.getString(MediaFormat.KEY_MIME) != MediaFormat.MIMETYPE_AUDIO_AAC) {
+                    ex.release()
+                    error("暂不支持提取这种声音，只能提取 AAC 音轨")
+                }
                 if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                     maxSize = maxOf(maxSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
                 }
@@ -191,6 +202,8 @@ object Muxer {
                 if (!s.timeless) s.base = base                          // 不写时间的声音：和画面一起从 0 开始
                 s.load()
             }
+            if (inputs.size == 1 && sources.single().done) error("音轨没有内容")
+            if (isCancelled()) throw CancellationException("已取消")
             muxer.start()
             val buffer = ByteBuffer.allocateDirect(maxOf(maxSize, 8 * 1024 * 1024))
             val info = MediaCodec.BufferInfo()

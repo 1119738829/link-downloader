@@ -120,7 +120,7 @@ _GALLERY_SAVE = {'gallery+live': '图片 + 视频', 'gallery+motion': '动态照
 def _usable(info, opt):
     """手机端能处理的选项：不需要 ffmpeg 转换（转 GIF 由 Kotlin 的 GifMaker 做），且两条流都能被系统合并。"""
     if opt.convert:
-        return opt.convert == 'gif'
+        return opt.convert in ('gif', 'm4a')
     if len(opt.streams) == 1:
         return True
     fmts = {f.get('format_id'): f for f in info.get('formats') or []}

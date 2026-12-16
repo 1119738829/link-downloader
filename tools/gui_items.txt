@@ -89,7 +89,7 @@ MainWindow	输入	搜索标题、作者或平台
 Dialog	按钮	取消 ¦ 重新下载 ¦ 打开已有文件
 Dialog	文字	N-N N:N 下载的：N.mpN
 Dialog	文字	「Np」已经下载过了
-MainWindow	下拉	Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 转为 MPN
+MainWindow	下拉	Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
 MainWindow	下拉	全部 N 张图片 · JPG · 最大 N×N
 MainWindow	按钮	HDR
 MainWindow	按钮	保存封面到下载目录
@@ -326,7 +326,7 @@ QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 抓取
 QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 重新解析 ¦ 复制链接 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	下载 ¦ 重新解析 ¦ 复制链接 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	录制 ¦ 保存封面 ¦ 预览封面 ¦ 抓取评论… ¦ 重新解析 ¦ 复制链接 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
-SectionDialog	下拉	Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 转为 MPN
+SectionDialog	下拉	Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
 SectionDialog	按钮	精确剪切（重新编码切点附近，起止时间精确到帧；稍慢） ¦ 取消 ¦ 下载这一段
 SectionDialog	文字	将下载 N:N ～ N:N:N，共 N:N:N
 SectionDialog	文字	开始时间

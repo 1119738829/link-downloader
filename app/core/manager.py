@@ -215,6 +215,9 @@ class DownloadManager:
         if task.live:
             opts.update(external_downloader={'http': 'ffmpeg'}, nopart=True, merge_output_format='ts',
                         vd_finish=lambda: self._finishing(task))
+        if task.option.convert == 'm4a':
+            # 下载器只负责临时视频，取音轨后才有能保存、分享或备份的文件。
+            return opts
         embed = s.embed_cover and bool(task.video.info.get('thumbnail')) and task.option.kind != 'image' \
             and _final_ext(task) in _EMBED_EXTS
         pps = []
@@ -286,9 +289,10 @@ class DownloadManager:
             task._frag.next_round()      # 上一轮一直下不下来的分片，这一轮再不行就跳过（见 fragfix.py）
             try:
                 with core.new_ydl(self._build_opts(task, logger)) as ydl:
-                    task._expected_name = ydl.prepare_filename(info)
+                    extract = task.option.convert == 'm4a'
+                    task._expected_name = ydl.prepare_filename({**info, 'ext': 'm4a'} if extract else info)
                     first_name = first_name or task._expected_name
-                    task.files.watch(ydl, task)
+                    task.files.watch(ydl, task, temp_source=extract)
                     if task.live:
                         remux = os.path.splitext(task._expected_name)[0] + '.mp4'
                         if os.path.lexists(remux):
@@ -301,7 +305,16 @@ class DownloadManager:
                     finally:
                         task.files.collect()
                 path = (result.get('requested_downloads') or [{}])[0].get('filepath') or result.get('filepath')
-                if path:
+                if extract:
+                    task.filepath = ''
+                    try:
+                        task.filepath = self._extract_audio(task, path)
+                    except InterruptedError:
+                        raise y.DownloadCancelled() from None
+                    finally:
+                        if task._stop != 'pause':
+                            task.files.cleanup()
+                elif path:
                     task.filepath = path
                 if task.save_cover:
                     for item in [result, *(result.get('requested_downloads') or [])]:
@@ -325,8 +338,9 @@ class DownloadManager:
                         self.log('info', f'[任务{task.id}] 已修正 X 视频文件里的一处格式错误（不改的话安卓手机的相册放不了）')
                 if task.option.convert == 'gif':
                     self._make_gif(task)
-                self._download_extras(task, logger)
-                self._finish(task, logger.already_downloaded and not (resumed or locked or reparsed))
+                if not extract:
+                    self._download_extras(task, logger)
+                self._finish(task, not extract and logger.already_downloaded and not (resumed or locked or reparsed))
                 return
             except y.DownloadCancelled:
                 break
@@ -681,6 +695,43 @@ class DownloadManager:
                 pass
         task.subs_embedded = True
         self.log('info', f'[任务{task.id}] 字幕已放进视频文件：{"、".join(core.sub_name(x, x in autos) for x, _ in files)}')
+
+    @staticmethod
+    def _publish_audio(source, target):
+        # 同名重试也只创建新文件。Windows 的 rename 不会覆盖，其他系统用硬链接原子占名。
+        base = os.path.splitext(target)[0]
+        for i in range(1, 10001):
+            path = target if i == 1 else f'{base} ({i}).m4a'
+            try:
+                (os.rename if os.name == 'nt' else os.link)(source, path)
+                return path
+            except FileExistsError:
+                continue
+        raise OSError('同名音频太多，请更换下载目录')
+
+    def _extract_audio(self, task, source):
+        from ..ffmpeg_runner import run_ffmpeg
+        if not task.files.output(source, 'video', existing=True):
+            raise RuntimeError('临时视频已变化，请重新下载')
+        self._transition(task, core.MERGING, stage='提取音轨', speed=0, eta=None)
+        self.on_update(task)
+        if task._stop:
+            raise InterruptedError()
+        temp = task.files.temp(task._expected_name)
+        try:
+            # 不允许自动转码。过滤器同时拒绝实际为 MP3 等非 AAC 的音轨。
+            run_ffmpeg([os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe'), '-v', 'error', '-n', '-xerror',
+                        '-abort_on', 'empty_output', '-i', source, '-map', '0:a:0', '-vn', '-c:a', 'copy',
+                        '-bsf:a', 'aac_adtstoasc', temp], should_stop=lambda: bool(task._stop))
+        except RuntimeError as e:
+            if 'matches no streams' in str(e):
+                raise RuntimeError('这个视频没有音轨') from None
+            raise RuntimeError('提取失败，请检查视频是否完整、音轨是否为 AAC 和可用空间') from None
+        finally:
+            task.files.remember(temp)
+        if task._stop:
+            raise InterruptedError()
+        return self._publish_audio(temp, task._expected_name)
 
     def _make_gif(self, task):
         """X 的动图：把下载下来的 MP4 转成 GIF，转好后删掉 MP4（想要 MP4 的可以选「MP4 视频」）"""

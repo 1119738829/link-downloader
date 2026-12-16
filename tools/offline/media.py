@@ -624,3 +624,126 @@ class SectionTwiceTest(unittest.TestCase):
         self.pick['precise'] = True
         self.assertFalse(self.go().pop().overwrite)            # 只有快速剪的：精确的没下载过，不问
         self.assertEqual(len(self.asked), 2)
+
+
+class OriginalAudioTest(unittest.TestCase):
+    def variants(self, *tracks):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        from unittest.mock import patch
+        info = dict(formats=[dict(format_id=str(i), ext='mp4', width=640, height=160 + i * 80,
+                                  vcodec='none' if x == 'solo' else 'avc1', acodec='aac' if x == 'solo' else x,
+                                  filesize=1024 * (i + 1)) for i, x in enumerate(tracks)])
+        with patch.object(b, '_core', core):
+            return core.build_options(info), b._phone_options(info)[1]
+
+    def test_prefer_voice_and_show_transfer(self):
+        for opts in self.variants('none', 'mp4a.40.2', 'aac'):
+            audio = next(o for o in opts if o.convert == 'm4a')
+            self.assertEqual((audio.size, audio.kind, audio.format), (2048, 'audio', '1'))
+            self.assertIn('下载视频', audio.label)
+            self.assertIn(core.fmt_size(2048), audio.label)
+            self.assertTrue(all(o.format != '0' for o in opts if o.kind == 'audio'))
+        for opts in self.variants('aac', 'solo'):
+            self.assertFalse(any(o.convert == 'm4a' for o in opts))
+            self.assertTrue(any(o.kind == 'audio' and o.format == '1' for o in opts))
+
+    def test_unavailable(self):
+        for opts in self.variants('none'):
+            self.assertEqual([o.kind for o in opts], ['video'])
+            self.assertIn('无音轨', opts[0].label)
+        for opts in self.variants('opus'):
+            self.assertFalse(any(o.convert == 'm4a' for o in opts))
+            self.assertIn('不支持', opts[0].label)
+        for opts in self.variants(None):
+            self.assertIn('确认', next(o for o in opts if o.convert == 'm4a').label)
+
+    @needs('yt_dlp')
+    @needs_program('ffmpeg')
+    def test_save(self):
+        from pathlib import Path
+        from unittest import mock
+        from .support import _Server
+        folder = Path(tempfile.mkdtemp(dir=_TMP))
+        dest = folder / 'saved'
+        dest.mkdir()
+        neighbor = dest / '样本 [音频].mp4'
+        neighbor.write_bytes(b'picture')
+        other = dest / '.vd-neighbor'
+        other.mkdir()
+        (other / 'source.mp4').write_bytes(b'keep')
+
+        def ff(*args):
+            return subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-xerror', *args], cwd=folder,
+                                  capture_output=True, check=True).stdout
+        ff('-f', 'lavfi', '-i', 'color=size=160x120:rate=10:duration=2', '-c:v', 'libx264', 'silent.mp4')
+        for codec, name in [('aac', 'good.mp4'), ('libmp3lame', 'other.mp4')]:
+            ff('-i', 'silent.mp4', '-f', 'lavfi', '-i', 'sine=duration=2', '-c:v', 'copy', '-c:a', codec, name)
+        (folder / 'bad.mp4').write_bytes(b'damaged' * 128)
+
+        def serve(h, n):
+            body = (folder / sample).read_bytes()
+            h.send_response(200)
+            h.send_header('Content-Type', 'video/mp4')
+            h.send_header('Content-Length', str(len(body)))
+            h.end_headers()
+            h.wfile.write(body)
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        url = f'http://127.0.0.1:{srv.port}/file.mp4'
+
+        def run(cancel=False):
+            info = dict(id='s', title='样本', webpage_url=url, extractor='generic', extractor_key='Generic',
+                        formats=[dict(format_id='v', url=url, ext='mp4', vcodec='avc1')])
+            opt = next(o for o in core.build_options(info) if o.convert == 'm4a')
+            v = core.ParsedVideo(url, info, '样本', '网页', 2, '', [opt])
+            task = core.DownloadTask(v, opt, str(dest))
+
+            def changed(t):
+                if cancel and t.stage == '提取音轨':
+                    t._stop = 'cancel'
+            core.DownloadManager(core_settings, changed, lambda *_: None)._download(task)
+            self.assertEqual(neighbor.read_bytes(), b'picture')
+            self.assertEqual((other / 'source.mp4').read_bytes(), b'keep')
+            self.assertFalse([p for p in dest.iterdir() if p not in (other, neighbor) and p.suffix != '.m4a'])
+            return task
+        for sample in ('silent.mp4', 'bad.mp4', 'other.mp4'):
+            task = run()
+            self.assertEqual(task.status, core.FAILED, task.error)
+            self.assertFalse(task.outputs)
+        sample = 'good.mp4'
+        self.assertEqual(run(True).status, core.CANCELED)
+        with mock.patch.object(core.DownloadManager, '_publish_audio', side_effect=OSError('写入失败')):
+            self.assertEqual(run().status, core.FAILED)
+        self.assertFalse(list(dest.glob('*.m4a')))
+        from app.history import History
+        from app.task_files import output_paths
+        history = History(':memory:')
+        self.addCleanup(history.conn.close)
+        user = dest / '样本 [音频].m4a'
+        user.write_bytes(b'mine')
+        saved = []
+        for _ in range(2):
+            task = run()
+            self.assertEqual(task.status, core.DONE, task.error)
+            out = Path(task.filepath)
+            self.assertEqual(out.suffix, '.m4a')
+            self.assertEqual([(o['kind'], o['path']) for o in task.outputs], [('audio', str(out))])
+            history.add(task)
+            self.assertEqual(history.lookup(task.video.info)[0]['filepath'], str(out))
+            self.assertEqual([p for p, _ in output_paths(task.outputs, str(neighbor))], [str(out)])
+            self.assertNotIn(out, saved)
+            saved.append(out)
+            raw = subprocess.check_output([os.path.join(os.path.dirname(PROGRAMS['ffmpeg']), 'ffprobe.exe'),
+                                           '-v', 'error', '-show_streams', '-of', 'json', out])
+            streams = json.loads(raw)['streams']
+            self.assertEqual([s['codec_name'] for s in streams], ['aac'])
+            self.assertAlmostEqual(float(streams[0]['duration']), 2, delta=.08)
+            ff('-i', out, '-f', 'null', '-')
+            def packets(path):
+                return ff('-i', path, '-map', '0:a:0', '-c', 'copy', '-f', 'hash', '-')
+            self.assertEqual(packets(out), packets(sample))
+            self.assertEqual(user.read_bytes(), b'mine')
+        self.assertEqual(saved[0].read_bytes(), saved[1].read_bytes())
+        saved[1].write_bytes(b'new file belonging to someone else')
+        self.assertEqual(output_paths(task.outputs, str(neighbor)), [])
