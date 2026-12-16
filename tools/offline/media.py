@@ -767,7 +767,10 @@ class SameNameTest(unittest.TestCase):
                            cwd=self.root, check=True)
             self.data['/' + name] = (self.root / name).read_bytes()
 
+        self.ranges = []
+
         def serve(h, n):
+            self.ranges.append(h.headers.get('Range'))
             body = self.data[h.path]
             span = re.fullmatch(r'bytes=(\d+)-(\d*)', h.headers.get('Range', ''))
             h.send_response(206 if span else 200)
@@ -839,6 +842,36 @@ class SameNameTest(unittest.TestCase):
             self.assertEqual(history.record(history.add(task))['title'], entry['title'])
             tasks.append(task)
         self.verify(tasks)
+
+    def restart(self, *tasks):
+        from app import task_store
+        from unittest.mock import patch
+        with patch.object(task_store, 'PATH', str(self.root / 'restore.json')):
+            self.assertEqual(task_store.save(tasks), len(tasks))
+            return task_store.load()
+
+    def test_failed_partial(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                task = self.task(1)
+                self.settings.connections = 1
+                import yt_dlp
+                def fail(_ydl, name, *args, **kwargs):
+                    Path(name + '.part').write_bytes(self.data['/1.mp4'][:1024])
+                    raise OSError('模拟半途失败')
+                with patch.object(yt_dlp.YoutubeDL, 'dl', fail):
+                    self.manager._download(task)
+                self.assertEqual(task.status, core.FAILED, task.error)
+                self.assertIn('半途', task.error_raw)
+                self.assertTrue(list(self.dest.glob('.vd-*/*.part')))
+                if restart:
+                    task, = self.restart(task)
+                    self.assertEqual(task.status, core.FAILED)
+                self.manager._download(task)
+                self.verify([task])
+                self.assertIn('bytes=1024-' + str(len(self.data['/1.mp4']) - 1), self.ranges)
 
     def test_competing_and_restart(self):
         import hashlib

@@ -744,7 +744,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.manager.restore(t)
         if tasks:
             self._save_tasks(wait=False)       # 旧版本留下的 tasks.json 里可能有明文 Cookie：马上按新格式重写
-            self.notify(f'已恢复上次未完成的 {len(tasks)} 个任务（已暂停），在「下载」页点「全部继续」')
+            failed = sum(t.status == core.FAILED for t in tasks)
+            self.notify(f'已恢复 {len(tasks)} 个任务，其中 {failed} 个失败。到「下载」页单独重试失败的任务'
+                        if failed else f'已恢复上次未完成的 {len(tasks)} 个任务（已暂停），在「下载」页点「全部继续」')
 
     def _cookies_imported(self, names):
         """cookies.txt 读进来、加密存好了：说清楚里面有哪些网站的登录信息。很多人是没登录就导出的，导入了也没有用"""
@@ -773,6 +775,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             if row.dm_tag is not None and shiboken6.isValid(row.dm_tag):
                 row.dm_tag.setText(text)
                 row.dm_tag.setToolTip(tip)
+
+    def _discard_failed(self, task):
+        if ui.confirm(self, '清理这个失败任务？', '将删除本任务保留的文件，包括已下完但未处理好的原文件。只想移除记录，请取消后选「从列表移除」。',
+                      ok='清理并移除', danger=True) and task.status == core.FAILED and task._settled.is_set():
+            self.manager.cancel(task)
+            self._remove_task(task)
 
     def _remove_task(self, task):
         if self.manager.remove(task):
@@ -958,6 +966,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
                     lambda: reveal_in_explorer(task.filepath or task._expected_name or task.out_dir))
+        if task.status == core.FAILED and task.files.dump()['files']:
+            m.addAction(ic('trash'), '清理临时文件并移除', lambda: self._discard_failed(task))
         if task.status in (core.FAILED, core.CANCELED, core.PAUSED):
             m.addAction(ic('refresh'), '重新录' if task.live else '重试 / 继续', lambda: self.manager.resume(task))
         m.addAction(ic('copy'), '复制原链接', lambda: QGuiApplication.clipboard().setText(task.video.url))

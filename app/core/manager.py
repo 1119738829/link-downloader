@@ -267,6 +267,14 @@ class DownloadManager:
         info = task.video.info
         y = core.yt()
         core.site_cookies_fresh(info.get('webpage_url') or task.video.url, self.log)
+        if task.refresh_source:
+            try:
+                info = self._reparse(task, info, logger)
+            except Exception as exc:
+                hint, raw = core.friendly_error(exc, task.video.url)
+                self._fail_task(task, error=hint, error_raw=raw)
+                return
+            task.refresh_source = False
         reparsed = idle = locked = 0
         mark = -1
         first_name = remux = ''

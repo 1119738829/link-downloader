@@ -1,4 +1,4 @@
-"""未完成任务的保存与恢复：排队 / 下载中 / 暂停的任务写进 tasks.json，下次启动恢复为「已暂停」。
+"""未完成任务的保存与恢复：排队 / 下载中 / 暂停和失败的任务写进 tasks.json，下次启动恢复为「已暂停」。
 
 文件里只留断点续传要用的内容：
 - 不写登录 Cookie（yt-dlp 会把和视频地址同域名的 Cookie 放进每个格式的 cookies 字段和请求头里）。
@@ -13,11 +13,11 @@ import threading
 import time
 from dataclasses import asdict, fields
 
-from . import config, core
+from . import config, core, logsafe
 from .config import DATA, SUB_LANG_MODES
 
 PATH = os.path.join(DATA, 'tasks.json')
-UNFINISHED = (core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED)
+UNFINISHED = (core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED, core.FAILED)
 
 # 续传要用的身份、命名、媒体格式、分片和附件。其他站点私有字段不落盘。
 _MEDIA = set("""
@@ -86,8 +86,20 @@ def _snapshot(tasks):
             slim = t._slim_info = (v.info, slim_info(v.info, t.option))
         if t.status in (core.RUNNING, core.MERGING):
             t.files.collect()  # 退出时后台下载可能还没停
+        failed = t.status == core.FAILED
+        info = slim[1]
+        refresh = t.refresh_source
+        if failed and t.option.kind != 'gallery' and info.get('webpage_url') and not core._sniffed(info):
+            # 网站的临时地址可能过期。重试才请求原页，直链仍可按原地址续传。
+            if info['webpage_url'] != info.get('url') and not any(
+                    f.get('url') == info['webpage_url'] for f in info.get('formats', ())):
+                info = {k: info[k] for k in (*core._IDENTITY_KEYS, 'vd_source_id', 'ext', 'duration') if k in info}
+                refresh = True
         items.append({
-            'video': {'url': v.url, 'info': slim[1], 'title': v.title, 'platform': v.platform,
+            'failed': failed, 'refresh_source': refresh,
+            'error': logsafe.redact(t.error)[:1000] if failed else '',
+            'detail': logsafe.redact(t.error_raw)[:2000] if failed else '',
+            'video': {'url': v.url, 'info': info, 'title': v.title, 'platform': v.platform,
                       'duration': v.duration, 'uploader': v.uploader, 'locked': v.locked},
             'option': asdict(t.option),
             'out_dir': t.out_dir, 'save_cover': t.save_cover, 'save_subs': t.save_subs,
@@ -291,7 +303,13 @@ def load():
             t._frag.load(it.get('skipped'))
             # 在单条任务的保护范围里试做快照，避免加载成功后阻断整批保存。
             t._slim_info = (info, slim_info(info, option))
+            t.refresh_source = get(it, 'refresh_source', False)
+            t.save_cover = get(it, 'save_cover', False)
             t.status = core.PAUSED
+            if get(it, 'failed', False):
+                t.status = core.FAILED
+                t.error = logsafe.redact(get(it, 'error', '')) or '上次未完成，请重试'
+                t.error_raw = logsafe.redact(get(it, 'detail', ''))
             tasks.append(t)
         except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
             broken = True
