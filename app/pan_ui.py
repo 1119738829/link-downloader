@@ -1265,6 +1265,7 @@ class _FileRow(QWidget):
         self.win = win
         self.task_id = None
         self._shown = None
+        self._pressed = None
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 3, 0, 3)
         h.setSpacing(8)
@@ -1274,6 +1275,7 @@ class _FileRow(QWidget):
         self.state.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.state.setMaximumWidth(240)
         self.action = IconButton('refresh', '重试', size=24, icon_size=14)
+        self.action.pressed.connect(self._press)
         self.action.clicked.connect(self._act)
         h.addWidget(self.icon)
         h.addWidget(self.name, 1)
@@ -1281,9 +1283,19 @@ class _FileRow(QWidget):
         h.addWidget(self.action)
         self.setMinimumHeight(30)
 
+    def _press(self):
+        self._pressed = self._shown[:4]
+
+    def hideEvent(self, event):
+        self._pressed = None
+        super().hideEvent(event)
+
     def _act(self):
+        pressed, self._pressed = self._pressed, None
+        if not pressed or pressed != self._shown[:4]:
+            return
         t = self.win.pan.tasks.get(self.task_id)
-        if not t or t.get('status') != self._shown[1]:
+        if not t or (t.get('id'), t.get('status'), t.get('name'), t.get('filePath')) != pressed:
             return
         if t.get('status') == FAILED:
             self.win.pan.call('resume', {'id': t['id']})
@@ -1296,6 +1308,8 @@ class _FileRow(QWidget):
         if shown == self._shown:
             return
         old, self._shown = self._shown, shown
+        if old and old[:4] != shown[:4]:
+            self._pressed = None
         self.task_id = t['id']
         name = t.get('name', '')
         if not old or old[2] != name:

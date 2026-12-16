@@ -349,6 +349,26 @@ class SettingsPanelTest(unittest.TestCase):
         next(cb for _, p, cb in asked if p['provider'] == 'baidu')(None, '还没有登录')
         self.assertTrue(rows['baidu'][0].text().startswith('未登录'))
 
+    def test_rebound_file_action(self):
+        import shiboken6
+        from app import pan, pan_ui
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        sent = []
+        tasks = {k: dict(id=k, status=pan.FAILED, name=k) for k in ('a', 'b')}
+        eng = types.SimpleNamespace(tasks=tasks, call=lambda *a: sent.append(a))
+        row = pan_ui._FileRow(types.SimpleNamespace(pan=eng))
+        self.addCleanup(shiboken6.delete, row)
+        row.bind(tasks['a'])
+        row.show()
+        self.app.processEvents()
+        QTest.mousePress(row.action, Qt.LeftButton)
+        row.bind(tasks['b'])
+        QTest.mouseRelease(row.action, Qt.LeftButton)
+        self.assertEqual(sent, [])
+        row.action.click()
+        self.assertEqual(sent, [('resume', {'id': 'b'})])
+
     def test_batch_pages(self):
         from . import _TMP
         import shiboken6
