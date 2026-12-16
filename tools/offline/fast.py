@@ -17,6 +17,49 @@ from . import _TMP
 
 @slow_suite
 class FastDownloadTest(unittest.TestCase):
+    def test_cancel_stalled_last_bytes_releases_slot(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+        data = b'a' * (4 * 256 * 1024) + b'last'
+        stop, reached, release = (threading.Event() for _ in range(3))
+
+        def serve(h, n):
+            h.send_response(200)          # 不支持 Range，末尾不返回
+            h.send_header('Content-Type', 'video/mp4')
+            h.send_header('Content-Length', str(len(data)))
+            h.end_headers()
+            if h.path == '/a' and 'Range' not in h.headers:
+                h.wfile.write(data[:-4])
+                reached.set()
+                release.wait(8)
+                h.wfile.write(data[-4:])
+            else:
+                h.wfile.write(data)
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        root = Path(tempfile.mkdtemp(dir=_TMP))
+        neighbors = [root / x for x in ('a.mp4', 'a.mp4.b.part', 'mine.txt')]
+        for f in neighbors:
+            f.write_bytes(b'keep')
+
+        def run(n):
+            return fastdl.download([f'http://127.0.0.1:{srv.port}/{n}'], {}, str(root / (n + '.part')),
+                                   _urlopen, is_cancelled=stop.is_set if n == 'a' else None)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                first, second = pool.submit(run, 'a'), pool.submit(run, 'b')
+                self.assertTrue(reached.wait(4))
+                time.sleep(0.2)
+                stop.set()
+                with self.assertRaises(fastdl.Cancelled):
+                    first.result(timeout=2)
+                self.assertTrue(Path(second.result(timeout=3)).read_bytes() == data)
+                (root / 'a.part').write_bytes(b'new task')
+            finally:
+                release.set()
+        self.assertEqual((root / 'a.part').read_bytes(), b'new task')
+        self.assertTrue(all(f.read_bytes() == b'keep' for f in neighbors))
+
     def test_cancel_while_connecting(self):
         """连着网但是没有回应（每个地址要等 20 秒）：点了取消马上停"""
         hold = threading.Event()

@@ -25,7 +25,8 @@ import coil3.compose.AsyncImage
 // ================================================================ 下载进度
 
 @Composable
-private fun taskStatus(task: DownloadTask): Pair<String, Color> = when (task.status) {
+private fun taskStatus(task: DownloadTask): Pair<String, Color> =
+    if (task.cancelling && task.active) "正在取消…" to P.text3 else when (task.status) {
     TaskStatus.QUEUED -> "等待中" to P.text3
     TaskStatus.RUNNING -> ("${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.brand
     TaskStatus.MERGING -> "合并音视频…" to P.info

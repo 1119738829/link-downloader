@@ -12,7 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -94,6 +95,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     internal fun accepts(cb: DownloadCallback) = callback === cb && !cb.cancelled && status == TaskStatus.RUNNING
 
     internal fun stopped() {
+        cancelling = false
         callback = null
         scheduled = false
     }
@@ -102,7 +104,9 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     /** 存到哪了（给用户看，如「「下载/链接解析下载器」」）：存的时候记下，之后改了保存位置也不变 */
     var savedWhere by mutableStateOf("")
     val active get() = status in ACTIVE
-    val cancellable get() = status in ACTIVE && status != TaskStatus.FINISHING
+    var cancelling by mutableStateOf(false)
+        internal set
+    val cancellable get() = status in ACTIVE && status != TaskStatus.FINISHING && !cancelling
     val isCancelled get() = callback?.cancelled == true
 
     companion object {
@@ -133,7 +137,7 @@ object DownloadRepo {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val slots = Semaphore(2)
     // 弹幕版一次只生成一个：硬件编码器同时开两路 4K 高帧率很容易超出手机的能力（第二路直接失败，退回原帧率）
-    private val burnLock = kotlinx.coroutines.sync.Mutex()
+    private val burnLock = Mutex()
     private val ids = AtomicLong(1)
     private lateinit var app: Application
 
@@ -176,6 +180,8 @@ object DownloadRepo {
     fun cancel(task: DownloadTask) {
         task.pausing = false
         task.heldByNet = false
+        if (task.active && task.status != TaskStatus.QUEUED && task.status != TaskStatus.FINISHING)
+            task.cancelling = true
         task.callback?.cancelled = true
         if (task.status == TaskStatus.QUEUED) task.status = TaskStatus.CANCELLED
         if (task.status == TaskStatus.PAUSED) {
@@ -474,8 +480,7 @@ object DownloadRepo {
     private suspend fun burnDanmaku(task: DownloadTask, work: File, video: File, videoStreamBytes: Long,
                                     start: Double, end: Double): Pair<File, File> {
         if (burnLock.isLocked) withContext(Dispatchers.Main) { task.stage = "等前一个弹幕版生成完"; task.progress = 0f }
-        return burnLock.withLock {
-            if (task.callback?.cancelled == true) throw CancellationException("已取消")
+        return burnLock.withBurnSlot({ task.isCancelled }) {
             burnDanmakuNow(task, work, video, videoStreamBytes, start, end)
         }
     }
@@ -517,4 +522,18 @@ object DownloadRepo {
 
     private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =
         withContext(Dispatchers.Main) { task.status = status; task.error = error; if (status != TaskStatus.RUNNING) task.speed = 0 }
+}
+
+/** 等上一条弹幕版释放编码器时也能取消，只释放本次拿到的锁。 */
+internal suspend fun <T> Mutex.withBurnSlot(stopped: () -> Boolean, run: suspend () -> T): T {
+    while (!tryLock()) {
+        if (stopped()) throw CancellationException("已取消")
+        delay(100)
+    }
+    try {
+        if (stopped()) throw CancellationException("已取消")
+        return run()
+    } finally {
+        unlock()
+    }
 }

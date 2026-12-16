@@ -6,6 +6,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 
 class TaskSelectionTest {
     @Test fun reparseDoesNotChangeQueuedClip() {
@@ -28,6 +30,34 @@ class QueueOrderTest {
     }
 
     private fun callback() = DownloadCallback { _, _, _, _ -> }
+
+    @Test fun cancelWhileWaitingForEncoder() = runBlocking {
+        val lock = Mutex(locked = true)
+        var asked = 0
+        val failed = runCatching {
+            lock.withBurnSlot({ ++asked == 2 }) { error("不该开始") }
+        }
+        assertTrue(failed.exceptionOrNull() is java.util.concurrent.CancellationException)
+        assertTrue(lock.isLocked)
+        lock.unlock()
+        assertEquals("next", lock.withBurnSlot({ false }) { "next" })
+        assertFalse(lock.isLocked)
+    }
+
+    @Test fun showCancellationUntilWorkStops() {
+        for (stage in listOf(TaskStatus.RUNNING, TaskStatus.MERGING, TaskStatus.SAVING, TaskStatus.BURNING)) {
+            val t = task()
+            val cb = callback()
+            assertTrue(t.schedule())
+            assertTrue(t.claim(false, cb))
+            t.status = stage
+            DownloadRepo.cancel(t)
+            assertTrue(t.active)
+            assertTrue(cb.cancelled)
+            assertFalse(t.cancellable)
+            assertFalse(t.accepts(cb))
+        }
+    }
 
     @Test fun cancelWhileWaitingForMain() {
         val t = task()

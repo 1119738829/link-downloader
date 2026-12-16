@@ -16,6 +16,8 @@ import json
 import os
 import re
 import sys
+import queue
+import weakref
 import threading
 import time
 import uuid
@@ -107,6 +109,61 @@ def cancellable(work, is_cancelled, drop=None):
         raise r
     finally:
         del r
+
+
+class InterruptibleResponse:
+    """只让后台线程接触网络，文件、进度和清理仍由下载线程负责。
+    一个响应复用一个读线程。取消时不跨线程 close（它也可能等待读锁）。
+    """
+
+    def __init__(self, response, stopped):
+        self._response = response
+        self._stopped = stopped
+        self._requests = queue.SimpleQueue()
+        self._finish = weakref.finalize(self, self._requests.put, None)
+        threading.Thread(target=self._reader, args=(response, self._requests),
+                         name='download-read', daemon=True).start()
+
+    @staticmethod
+    def _reader(response, requests):
+        try:
+            while (job := requests.get()) is not None:
+                size, result = job
+                try:
+                    result.put(response.read(size))
+                except BaseException as e:
+                    result.put(e)
+                    return
+        finally:
+            response.close()
+
+    def read(self, size=None):
+        if not self._finish.alive:
+            raise ValueError('响应已关闭')
+        result = queue.SimpleQueue()
+        self._requests.put((size, result))
+        while not self._stopped():
+            try:
+                data = result.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if isinstance(data, BaseException):
+                raise data
+            return data
+        self.close()
+        raise Cancelled()
+
+    def close(self):
+        self._finish()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def __getattr__(self, name):
+        return getattr(self._response, name)
 
 
 def connect(urlopen, url, headers, is_cancelled):
@@ -450,7 +507,7 @@ class FastDownloader:
         while offset < end:
             self._check_cancel()
             h = dict(self.headers, Range=f'bytes={offset}-{end - 1}')
-            resp = connect(self.urlopen, self.urls[0], h, self.is_cancelled)
+            resp = InterruptibleResponse(connect(self.urlopen, self.urls[0], h, self.is_cancelled), self.is_cancelled)
             try:
                 if _status(resp) != 206:
                     if got_page(resp):
@@ -542,7 +599,7 @@ class FastDownloader:
         for url in self.urls:
             self.done = 0
             try:
-                resp = connect(self.urlopen, url, dict(self.headers), self.is_cancelled)
+                resp = InterruptibleResponse(connect(self.urlopen, url, dict(self.headers), self.is_cancelled), self.is_cancelled)
                 try:
                     # 服务器给的 Content-Length 才是准数；total_hint 只是估算（如 filesize_approx），
                     # 不能拿来判断下没下完：实际 17 字节、估算 19 时，下完了也会报「下载不完整」
