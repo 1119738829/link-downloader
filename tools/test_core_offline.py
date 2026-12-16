@@ -21,4 +21,5 @@ for module in (comments, tasks, fast, login, errors, media, render, sites, ui, p
     _register(module)
 
 if __name__ == '__main__':
-    unittest.main()
+    from testkit import CheckedRunner
+    unittest.main(testRunner=CheckedRunner)

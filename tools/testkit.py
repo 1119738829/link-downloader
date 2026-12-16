@@ -50,9 +50,13 @@ def needs(*mods):
 
 def needs_program(name):
     """要用到 ffmpeg、node 的测试（在哪见 PROGRAMS），没有就跳过。发布前检查（VD_FULL）里少了就算没过，除非说好了没有（VD_WITHOUT）"""
-    have = os.path.isfile(PROGRAMS[name])
+    paths = [PROGRAMS[name]]
+    if name == 'ffmpeg':
+        paths.append(os.path.join(ROOT, 'ffmpeg', 'ffprobe.exe'))
+    missing = [p for p in paths if not os.path.isfile(p)]
+    have = not missing
     if not have and os.environ.get('VD_FULL') and os.environ.get('VD_WITHOUT') != name:
-        raise FileNotFoundError(f'没有 {PROGRAMS[name]}')
+        raise FileNotFoundError('没有 ' + '、'.join(missing))
     return unittest.skipUnless(have, f'没有 {name}')
 
 
@@ -80,3 +84,15 @@ def known_bug(item, looks):
             print(f'\n[{item}] {self.id()} {why}', file=sys.stderr)
         return unittest.expectedFailure(run)
     return mark
+
+
+class CheckedResult(unittest.TextTestResult):
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        case = '.'.join(test.id().split('.')[-2:])
+        if case in os.environ.get('VD_REQUIRED', '').split():
+            self.stream.writeln(f'VD-OK {case}')
+
+
+class CheckedRunner(unittest.TextTestRunner):
+    resultclass = CheckedResult

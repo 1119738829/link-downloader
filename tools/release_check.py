@@ -5,7 +5,7 @@
   --race       Go 的测试加上竞争检查（PATH 里要有 gcc，慢几倍）
   --net        README 和使用文档里外面的网址也真的打开看
   --bare       装作没装 PySide6 这些，用到它们的测试跳过（GitHub 上的 Linux 用这个）
-  --no-ffmpeg  没有 ffmpeg 文件夹，用到它的测试跳过（GitHub 上的 Windows 用这个）
+  --no-ffmpeg  没有 ffmpeg 文件夹，用到它的测试跳过（仅供本机缺工具时的部分检查）
 
 每一项的完整输出在 %TEMP%\\vd_check\\ 里，一次一个文件夹，留最近 10 次的。
 缺了要用的东西（ffmpeg、Go、Java、安卓 SDK、pyflakes……）算不过，不会悄悄跳过；测试没跑到最后就退出了也算不过。
@@ -31,6 +31,25 @@ EARLY = re.compile(r'e: |.+ > .+ FAILED$|\s+(java\.lang\.AssertionError|org\.jun
 #                  不过的时候，真正的错写在很前面：Kotlin 编译错误、Gradle 的单元测试、Go 的测试、Python 的测试
 
 
+# 必跑名单独立于 unittest 的收集结果。只认 addSuccess 报告的成功，改名或漏收也会报错。
+REQUIRED = {
+    'consistency': ['VersionTest.test_version_code_grows'],
+    'core_offline': [
+        *('SameNameTest.test_' + name for name in (
+            'sequential', 'paused_first_finishes_last', 'playlet_outputs', 'failed_steps', 'failed_partial',
+            'failed_retry_queue', 'failed_neighbors', 'competing_and_restart', 'replaced_before_publish',
+            'cancel_danmaku', 'interrupted_cover', 'sidecars_and_backup')),
+        'OriginalAudioTest.test_save', 'OriginalAudioTest.test_reject_unowned_video',
+        'OriginalAudioTest.test_prefer_voice_and_show_transfer', 'OriginalAudioTest.test_unavailable',
+    ],
+}
+
+
+def missing_tests(group, text):
+    success = set(re.findall(r'^VD-OK ([\w.]+)$', text, re.M))
+    return [case for case in REQUIRED[group] if case not in success]
+
+
 def checks(race=False, net=False, bare=False, no_ffmpeg=False):
     """名字 → (命令, 在哪个文件夹里跑, 多加的环境变量)"""
     # VD_FULL：少装了东西的测试不许跳过；VD_WITHOUT：说好了没有的
@@ -42,7 +61,10 @@ def checks(race=False, net=False, bare=False, no_ffmpeg=False):
     def test(name, **env):
         # -v：日志里写着每个测试的名字，卡住了看得出是哪一个，跳过的写着为什么。
         # PYTHONUTF8=0：和装好的软件一样用系统的编码，读写文字忘了写编码才会露馅（英文的 Windows 写不进中文，GitHub 上的就是）
-        return [sys.executable, f'tools/test_{name}.py', '-v'], '.', {'PYTHONUTF8': '0', **(env or have)}
+        options = {'PYTHONUTF8': '0', **(env or have)}
+        if name == 'consistency' or (name == 'core_offline' and options.get('VD_FULL') and not no_ffmpeg):
+            options['VD_REQUIRED'] = ' '.join(REQUIRED[name])
+        return [sys.executable, f'tools/test_{name}.py', '-v'], '.', options
 
     def go(*a, **env):
         return ['go', a[0], *TAGS, *a[1:], './...'], 'pan', env
@@ -160,6 +182,11 @@ def run(name, cmd, folder, env):
         text = f.read()
     if code == 0 and cmd[1].startswith('tools/test_') and not finished(text):
         code, why = 1, '没有跑到最后就退出了（退出码是 0，可是没有说 OK）'
+    if code == 0 and env.get('VD_REQUIRED'):
+        group = os.path.basename(cmd[1]).removeprefix('test_').removesuffix('.py')
+        missing = missing_tests(group, text)
+        if missing:
+            code, why = 1, '必跑测试未通过或未收集 ' + '、'.join(missing)
     return code == 0, why or summary(text), log
 
 

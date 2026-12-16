@@ -791,6 +791,19 @@ def numbers(v):
     return tuple(int(x) for x in v.split('.'))
 
 
+def check_growth(version, current, base, versions):
+    previous = base.get('version') if isinstance(base, dict) else None
+    if not isinstance(previous, str) or not re.fullmatch(r'\d+(\.\d+)+', previous) or numbers(previous) >= numbers(version):
+        raise AssertionError('上一正式版基线缺失或版本不正确')
+    before = base.get('versionCode')
+    if type(before) is not int or before < 1:
+        raise AssertionError('上一正式版基线缺少有效的 versionCode')
+    if any(numbers(previous) < numbers(v) < numbers(version) for v in versions):
+        raise AssertionError('存在更新的正式版，请复核 tools/android_baseline.json')
+    if current <= before:
+        raise AssertionError(f'versionCode {current} 必须大于 v{previous} 的 {before}')
+
+
 class VersionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -801,17 +814,54 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(self.version, one(r'^\s*versionName = "([\d.]+)"', self.gradle, 'versionName'), '电脑版和手机版的版本号不一样')
 
     def test_version_code_grows(self):
-        """每一版的 versionCode 都要比上一版大，不然手机不认是新版本。和最近一次发布的（git 标签）比；没有标签就跳过"""
-        def git(*a):
-            r = subprocess.run(['git', '-C', ROOT, *a], capture_output=True)
-            return r.stdout.decode('utf-8') if r.returncode == 0 else ''
-        old = [t[1:] for t in git('tag', '--list', 'v*').split() if re.fullmatch(r'v\d+(\.\d+)+', t) and numbers(t[1:]) < numbers(self.version)]
-        if not old:
-            self.skipTest('没有以前版本的 git 标签')
-        last = max(old, key=numbers)
-        code = r'^\s*versionCode = (\d+)'
-        before = one(code, git('show', f'v{last}:android/app/build.gradle.kts'), f'{last} 的 versionCode')
-        self.assertGreater(int(one(code, self.gradle, 'versionCode')), int(before), f'versionCode 要比 {last} 的大')
+        """上一正式版来自已核对的记录。即使只有当前提交，也必须比较。"""
+        base = json.loads(read(ROOT, 'tools', 'android_baseline.json'))
+        code = r'^\s*versionCode = (\d+)\s*$'
+        current = int(one(code, self.gradle, 'versionCode'))
+        tags = subprocess.check_output(['git', '-C', ROOT, 'tag', '--list', 'v*']).decode('utf-8')
+        versions = [t[1:] for t in tags.split() if re.fullmatch(r'v\d+(\.\d+)+', t)]
+        check_growth(self.version, current, base, versions)
+        previous = base['version']
+        notes = [n[:-3] for n in os.listdir(os.path.join(ROOT, '发布说明')) if re.fullmatch(r'\d+(\.\d+)+\.md', n)]
+        self.assertEqual(previous, max((v for v in notes if numbers(v) < numbers(self.version)), key=numbers),
+                         '请按上一正式版复核基线')
+        if previous in versions:
+            tagged = subprocess.check_output(['git', '-C', ROOT, 'show', f'v{previous}:android/app/build.gradle.kts'])
+            self.assertEqual(base['versionCode'], int(one(code, tagged.decode('utf-8'), '标签的 versionCode')))
+        print(f"versionCode v{previous} = {base['versionCode']} -> {self.version} = {current}，已核对增长", flush=True)
+
+    def test_growth_baseline(self):
+        base = {'version': '2.8.1', 'versionCode': 21}
+        for versions in ([], ['2.7.1'], ['2.7.1', '2.8.1']):
+            with self.subTest(versions=versions):
+                check_growth('2.9.0', 22, base, versions)
+                for bad in (21, 20):
+                    with self.assertRaisesRegex(AssertionError, 'versionCode'):
+                        check_growth('2.9.0', bad, base, versions)
+        for bad in ({}, {'versionCode': 21}, {'version': '2.8.1'}, dict(base, versionCode=0),
+                    dict(base, versionCode=True), dict(base, version='2.9.0')):
+            with self.assertRaises(AssertionError):
+                check_growth('2.9.0', 22, bad, [])
+        with self.assertRaises(AssertionError):
+            check_growth('2.9.0', 22, base, ['2.8.2'])
+
+    def test_required_cases(self):
+        import release_check as checks
+        for group, case in [('core_offline', 'SameNameTest.test_sequential'),
+                            ('core_offline', 'OriginalAudioTest.test_save'),
+                            ('consistency', 'VersionTest.test_version_code_grows')]:
+            required = checks.REQUIRED[group]
+            self.assertIn(case, required)
+            records = ''.join(f'VD-OK {item}\n' for item in required)
+            self.assertFalse(checks.missing_tests(group, records))
+            for reason in ('', f"{case} ... skipped '没有工具'\n", f'{case} ... ok\n'):
+                self.assertEqual(checks.missing_tests(group, records.replace(f'VD-OK {case}\n', reason)), [case])
+        windows = read(ROOT, '.github', 'workflows', 'ci.yml').split('  windows:', 1)[1].split('  linux:', 1)[0]
+        self.assertIn('ci_ffmpeg.py', windows)
+        self.assertNotIn('--no-ffmpeg', windows)
+        self.assertNotIn('--bare', windows)
+        for group in ('两端一致性', '核心离线测试'):
+            self.assertIn(group, windows)
 
     def test_parser_core(self):
         """解析内核（yt-dlp 和配套的 yt-dlp-ejs）：两端锁的是同一个版本，装着的也是它"""
@@ -888,4 +938,5 @@ class VersionTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    from testkit import CheckedRunner
+    unittest.main(testRunner=CheckedRunner)
