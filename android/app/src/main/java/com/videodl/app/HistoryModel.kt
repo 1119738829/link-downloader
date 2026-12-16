@@ -43,24 +43,60 @@ internal class HistoryModel(private val vm: MainViewModel) {
     var movingParse by mutableStateOf<ParseRecord?>(null)
     var sectionEditor by mutableStateOf<SectionEdit?>(null)
 
+    private data class Scope(val mode: String, val section: Long, val kind: String, val query: String)
+    private fun currentScope() = Scope(historyMode, historySection, historyKind, historySearch)
+    private var shown: Scope? = null
+    private val version = java.util.concurrent.atomic.AtomicLong()
+    var selection by mutableStateOf<Set<Long>?>(null)
+
+    fun toggle(id: Long) {
+        val ids = selection ?: return
+        selection = if (id in ids) ids - id else ids + id
+    }
+
+    fun submitSelection() {
+        val ids = selection ?: return
+        if (shown != currentScope() || historyMode != "parses") return
+        val urls = historyInputs(parses, ids)
+        if (urls.isEmpty()) return
+        selection = null
+        vm.submitHistory(urls)
+    }
+
     fun loadHistory(search: String = historySearch, afterParse: Boolean = false) {
+        val scope = currentScope()
+        val generation = version.incrementAndGet()
+        if (scope != shown) {
+            selection = null
+            parses.clear()
+        }
         vm.viewModelScope.launch(Dispatchers.IO) {
             if (!vm.awaitReady()) return@launch
-            val downloads = historyMode == "downloads"
+            val downloads = scope.mode == "downloads"
             // 解析只写解析记录。即使上次看的是下载页，也只需要首页最近的 40 条。
-            val list = if (downloads && !afterParse) runCatching { parseRecords(PyBridge.historyList(search, historySection), ::uriExists) }.getOrNull() else null
-            val pl = if (!downloads) runCatching { parseParses(PyBridge.parseList(search, if (historySection >= 0) "" else historyKind,
-                historySection)) }.getOrNull() else null
+            val list = if (downloads && !afterParse) runCatching { parseRecords(PyBridge.historyList(search, scope.section), ::uriExists) }.getOrNull() else null
+            val pl = if (!downloads) runCatching { parseParses(PyBridge.parseList(search, if (scope.section >= 0) "" else scope.kind,
+                scope.section)) }.getOrNull() else null
             val recentList = runCatching { parseRecords(PyBridge.historyList("", -1, 40), ::uriExists) }.getOrNull()
             val secs = runCatching { PyBridge.sections() }.getOrNull()?.let(::historySections)
             val c = runCatching { PyBridge.parseCounts() }.getOrNull()
             withContext(Dispatchers.Main) {
+                if (scope != currentScope()) return@withContext
                 list?.let { history.clear(); history.addAll(it) }
-                pl?.let { parses.clear(); parses.addAll(it) }
+                if (generation != version.get()) return@withContext
+                pl?.let { rows ->
+                    parses.clear()
+                    parses.addAll(rows)
+                    selection = selection?.intersect(rows.map { it.id }.toSet())?.takeIf { rows.isNotEmpty() }
+                }
+                shown = scope
                 recentList?.let { recent.clear(); recent.addAll(it) }
                 secs?.let { sections = it }
                 c?.let { counts = it }
-                if (historySection >= 0 && sections.none { it.id == historySection }) historySection = -1
+                if (historySection >= 0 && sections.none { it.id == historySection }) {
+                    historySection = -1
+                    loadHistory()
+                }
             }
         }
     }
@@ -212,3 +248,6 @@ internal class HistoryModel(private val vm: MainViewModel) {
         }.getOrDefault(false)
     }
 }
+
+internal fun historyInputs(rows: List<ParseRecord>, selected: Set<Long>) =
+    rows.filter { it.id in selected }.map { it.url.trim() }

@@ -154,6 +154,7 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
     VdTheme(vm.themeMode, vm.darkOled, vm.fontScale / 100f) { CompositionLocalProvider(LocalShowTips provides vm.showTips) {
         var page by rememberSaveable { mutableStateOf("home") }
         val drawer = rememberDrawerState(DrawerValue.Closed)
+        LaunchedEffect(page) { if (page != "history") vm.historyModel.selection = null }
         LaunchedEffect(vm.homeRequest) {
             if (vm.homeRequest) { page = "home"; drawer.snapTo(DrawerValue.Closed); vm.homeRequest = false }
         }

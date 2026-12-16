@@ -239,6 +239,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.bili_account = None
         self._prev_status = {}           # task.id -> 上一次的状态（判断「刚完成」）
         self._batch_done = 0             # 本轮完成数，全部完成时提示
+        self.hist_picking = False
+        self.hist_submitting = False
+        self.hist_rows = []
+        self.hist_scope = None
+        self.hist_pick = self.hist_send = None
         self._hist_limit = 150
         self._hist_gen = 0               # 历史页 / 侧边栏的数据在后台查：只用最后一次查询的结果
         self._side_gen = 0
@@ -407,6 +412,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
     def _go(self, page, _nav=False):
         if self.settings_panel is not None and self.settings_panel.isVisible():
             self.settings_panel.close_panel()
+        if page != 'history' and self.hist_picking:
+            self._pick_history(False)
         self.page = page
         self.stack.setCurrentWidget(self.pages[page])
         for key, n in self.navs.items():

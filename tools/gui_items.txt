@@ -913,6 +913,7 @@ MainWindow	按钮	Mega N
 MainWindow	按钮	N云盘 N
 MainWindow	按钮	PikPak N
 MainWindow	按钮	Telegram N
+MainWindow	按钮	多选解析
 MainWindow	按钮	夸克网盘 N
 MainWindow	按钮	查看全部下载好的视频
 MainWindow	按钮	清空历史

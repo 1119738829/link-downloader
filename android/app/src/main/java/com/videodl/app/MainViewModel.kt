@@ -31,7 +31,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val items = mutableStateListOf<VideoItem>()
     val tasks get() = DownloadRepo.tasks
 
-    private val historyModel = HistoryModel(this)
+    internal val historyModel = HistoryModel(this)
     val history get() = historyModel.history
     var historySearch by historyModel::historySearch
     var historyMode by historyModel::historyMode
@@ -497,7 +497,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 从输入框 / 分享过来的文字里提取链接并解析：网盘分享交给网盘引擎，Telegram 频道交给 Telegram 部分（同一个引擎），
      *  其余的交给视频解析。 */
-    fun submit(raw: String) {
+    fun submit(raw: String) = submitInput(raw)
+
+    internal fun submitHistory(urls: List<String>) {
+        val unique = urls.distinct()
+        submitInput(unique.joinToString("\n"), urls.size, unique.size)
+    }
+
+    private fun submitInput(raw: String, selected: Int = 0, unique: Int = 0) {
         bridgeJob("识别链接失败，请重新打开软件后再试") {
             val text = PyBridge.unwrapLinks(raw)
             val urls0 = PyBridge.extractUrls(text)
@@ -516,10 +523,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val noLink = if (urls.isEmpty() && shares.isEmpty()) PyBridge.noLinkReason(text).ifEmpty { "没有识别到链接" } else ""
             withContext(Dispatchers.Main) {
                 if (urls.isEmpty() && shares.isEmpty() && tgLinks.isEmpty()) {
-                    toast(if (hasPan || hasTg) PanEngine.error.ifEmpty { "解析组件还没启动好，请稍后再试" } else noLink)
+                    toast(if (selected > 0) "选中 $selected 条，未能识别或解析，请检查链接和解析组件"
+                          else if (hasPan || hasTg) PanEngine.error.ifEmpty { "解析组件还没启动好，请稍后再试" } else noLink)
                     return@withContext
                 }
                 homeRequest = true
+                if (selected > 0) fresh = false     // 历史批量重解析追加到已有结果
                 if (fresh) {        // 新的一批：清掉之前的解析结果（下载不受影响）
                     clearVideos()
                     pan.clear()
@@ -537,7 +546,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         is TgShare -> tgLinks.any { TgModel.linkKey(it) == c.key }
                     }
                 }
-                toast(if (nv + np == 0) "这些链接已经在列表里了"
+                toast(if (selected > 0) "选中 $selected 条，开始解析 ${nv + np} 条，重复或已有 ${selected - unique + total - nv - np} 条，未识别 ${(unique - total).coerceAtLeast(0)} 条"
+                      else if (nv + np == 0) "这些链接已经在列表里了"
                       else "开始解析 ${nv + np} 个链接" + if (total > nv + np) "（${total - nv - np} 个已在列表中）" else "")
             }
         }

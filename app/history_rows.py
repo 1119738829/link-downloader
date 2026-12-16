@@ -2,7 +2,7 @@
 import os
 from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QGuiApplication, QPainter
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout, QWidget
 from . import core
 from .history import PAN
 from .theme import c
@@ -105,7 +105,11 @@ class ParseRow(QWidget):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(62)
         pan_rec = rec['kind'] == PAN
+        self.pick = QCheckBox()
+        self.pick.setAccessibleName('选择解析记录 ' + (rec['title'] or rec['url']))
+        self.pick.hide()
         lay = QHBoxLayout(self)
+        lay.addWidget(self.pick)
         lay.setContentsMargins(12, 8, 10, 8)
         lay.setSpacing(12)
         tag_box = clear_widget()
@@ -141,12 +145,12 @@ class ParseRow(QWidget):
                 b.clicked.connect(lambda _=False, bb=b: win._parse_menu(rec, bb.mapToGlobal(QPoint(0, bb.height() + 4))))
             oh.addWidget(b)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(lambda pos: win._parse_menu(rec, self.mapToGlobal(pos)))
+        self.customContextMenuRequested.connect(lambda pos: self.pick.isHidden() and win._parse_menu(rec, self.mapToGlobal(pos)))
         self.ops.setVisible(False)
         lay.addWidget(self.ops)
 
     def enterEvent(self, e):
-        self.ops.setVisible(True)
+        self.ops.setVisible(self.pick.isHidden())
         super().enterEvent(e)
 
     def leaveEvent(self, e):
@@ -155,7 +159,10 @@ class ParseRow(QWidget):
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
-            self.win._reparse_record(self.rec)
+            if not self.pick.isHidden():
+                self.pick.click()
+            else:
+                self.win._reparse_record(self.rec)
 
     def paintEvent(self, e):
         if self.underMouse():

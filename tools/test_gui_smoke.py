@@ -557,6 +557,69 @@ class PageTest(kit.Smoke):
             with self.subTest(what):
                 kit.click_all(make)
 
+    def test_history_batch(self):
+        kit.seed()
+        WIN._go('history')
+        WIN._filter_kind(None)
+        kit.settle()
+        rows = WIN.pages['history'].findChildren(gui.ParseRow)
+        self.assertEqual(len(rows), 2)
+        with mock.patch.object(WIN, '_submit_text') as old:
+            for r in rows:
+                QTest.mouseClick(r, Qt.LeftButton)
+            self.assertEqual(old.call_count, 2)
+        WIN.hist_pick.click()
+        self.assertFalse(WIN.hist_send.isEnabled())
+        for r in reversed(rows):
+            QTest.mouseClick(r, Qt.LeftButton)
+        self.assertTrue(WIN.hist_send.isEnabled())
+        self.assertTrue(WIN.hist_clear_btn.isHidden())
+        with mock.patch.object(WIN, '_submit_text') as send:
+            WIN.hist_send.click()
+            WIN.hist_send.click()
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[0].splitlines(), [r.rec['url'] for r in rows])
+            send.call_args.args[1]((0, 2))
+        WIN._go('history')
+        kit.settle()
+        WIN.hist_pick.click()
+        WIN.pages['history'].findChildren(gui.ParseRow)[0].pick.click()
+        WIN._filter_kind('video')
+        kit.settle()
+        self.assertFalse(WIN.hist_send.isEnabled())
+        self.assertFalse(WIN.hist_picking)
+        WIN._show_downloads_here()
+        kit.settle()
+        self.assertTrue(WIN.hist_pick.isHidden())
+
+    def test_history_mixed_append(self):
+        kit.seed()
+        previous, = kit.parse('video')
+        WIN._new_parse()
+        for i, url in enumerate(('bad', 'https://example.com/page', 'https://example.com/page')):
+            WIN.history.add_parse('video', f'same{i}', '同名', '测试', '', url)
+        WIN._go('history')
+        WIN._filter_kind(None)
+        kit.settle()
+        WIN.hist_pick.click()
+        for row in WIN.hist_rows:
+            if row.rec['kind'] == 'pan' or row.rec['title'] == '同名':
+                row.pick.click()
+        pending = WIN._new_row('https://example.com/pending')
+        WIN.rows[pending].state = 'parsing'
+        with mock.patch.object(WIN, '_go', wraps=WIN._go) as nav, mock.patch.object(WIN, 'notify') as messages:
+            WIN.hist_send.click()
+            WIN.hist_send.click()
+            kit.spin(lambda: not WIN.hist_submitting)
+            kit.settle()
+            self.assertIn(previous.token, WIN.rows)
+            self.assertIn(pending, WIN.rows)
+            self.assertEqual(len(WIN.pan_cards), 1)
+            self.assertEqual(sum(r.url == 'https://example.com/page' for r in WIN.rows.values()), 1)
+            self.assertEqual([c.args for c in nav.call_args_list], [('parse',)])
+            self.assertTrue(any('未识别 1' in c.args[0] and '重复或已有 1' in c.args[0] for c in messages.call_args_list))
+            self.assertFalse(WIN.task_views)
+
     def test_history_views(self):
         old = kit.seed(more=80)
         WIN._go('history')

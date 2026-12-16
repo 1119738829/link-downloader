@@ -59,9 +59,16 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
     val downloads = vm.historyMode == "downloads"
     val kind = if (downloads) "" else section?.kind ?: vm.historyKind
     val c = vm.counts
+    val model = vm.historyModel
+    val selection = model.selection
+    val picking = selection != null && !downloads
+    val leave = { if (picking) model.selection = null else back() }
+    androidx.activity.compose.BackHandler(enabled = picking, onBack = leave)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-        TopBar(section?.name ?: if (downloads) "已下载的视频" else "历史记录", back) {
-            if (section != null) RoundIcon(LineIcons.Edit, { vm.sectionEditor = SectionEdit(section, null, section.kind) }, size = 44.dp, iconSize = 21.dp)
+        TopBar(if (picking) "已选 ${selection!!.size} 条" else section?.name ?: if (downloads) "已下载的视频" else "历史记录", leave) {
+            if (picking) {
+                TextButton(onClick = { model.selection = null }) { Text("取消") }
+            } else if (section != null) RoundIcon(LineIcons.Edit, { vm.sectionEditor = SectionEdit(section, null, section.kind) }, size = 44.dp, iconSize = 21.dp)
             else if (if (downloads) vm.history.isNotEmpty() else vm.parses.isNotEmpty())
                 RoundIcon(LineIcons.Trash, { confirmClear = true }, size = 44.dp, iconSize = 21.dp)
         }
@@ -95,9 +102,19 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
                 item { FilterChipRow(LineIcons.FolderPlus, "新建分区", false) { vm.sectionEditor = SectionEdit(null, null, group) } }
             }
         }
+        if (!downloads && vm.parses.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+                if (picking) {
+                    TextButton(enabled = !selection.isNullOrEmpty(), onClick = model::submitSelection) { Text("重新解析（${selection!!.size}）") }
+                } else {
+                    TextButton(onClick = { model.selection = emptySet() }) { Text("多选解析", color = P.accent) }
+                }
+            }
+        }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
                 Text(when {
+                    picking -> "勾选要重新解析的记录。切换分类、分区或搜索会清空选择。"
                     section?.kind == "video" -> "这个分区有 ${section.count} 个下载好的视频" + if (section.builtin) "（${section.name} 的视频下载后自动放进来）" else ""
                     section != null -> "这个分区有 ${section.count} 个网盘分享，点一下重新解析" + if (section.builtin) "（解析过的${section.name}分享自动放进来）" else ""
                     downloads -> "共 ${vm.history.size} 个下载好的视频"
@@ -131,8 +148,12 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
 @Composable
 private fun ParseRow(r: ParseRecord, vm: MainViewModel, goHome: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().combinedClickable(onClick = { vm.reparse(r.url); goHome() }, onLongClick = { menu = true })
+    val selection = vm.historyModel.selection
+    Row(Modifier.fillMaxWidth().combinedClickable(
+        onClick = { if (selection != null) vm.historyModel.toggle(r.id) else { vm.reparse(r.url); goHome() } },
+        onLongClick = { if (selection == null) menu = true else vm.historyModel.toggle(r.id) })
         .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (selection != null) Checkbox(r.id in selection, onCheckedChange = null, modifier = Modifier.padding(end = 12.dp))
         Column(Modifier.weight(1f)) {
             Text(r.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp, color = P.text)
             Spacer(Modifier.height(5.dp))
@@ -142,7 +163,7 @@ private fun ParseRow(r: ParseRecord, vm: MainViewModel, goHome: () -> Unit) {
                     fontSize = 12.sp, color = P.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Box {
+        if (selection == null) Box {
             RoundIcon(LineIcons.More, { menu = true }, size = 40.dp, iconSize = 20.dp)
             ParseMenu(r, vm, menu, { menu = false }, goHome)
         }

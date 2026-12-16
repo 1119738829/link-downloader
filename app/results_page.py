@@ -310,7 +310,7 @@ class ResultsPage:
         m.exec(self.composer.plus.mapToGlobal(QPoint(0, self.composer.plus.height() + 4)))
 
     # ------------------------------------------------------------ 解析
-    def _submit_text(self, text, done=None):
+    def _submit_text(self, text, done=None, *, preserve=False):
         """网盘和 Telegram 分别识别，收齐后一次提交。没这两种链接时直接处理。"""
         text = core.unwrap_links(text)
         parts = {}
@@ -320,7 +320,7 @@ class ResultsPage:
             if len(parts) < 2:
                 return
             shares, err = parts['pan']
-            result = self._submit_detected(text, shares, parts['tg'][0], err)
+            result = self._submit_detected(text, shares, parts['tg'][0], err, preserve=preserve)
             if done:
                 done(result)
 
@@ -330,7 +330,7 @@ class ResultsPage:
             got('pan', [])
         self.tg_detect(text, lambda links: got('tg', links))
 
-    def _submit_detected(self, text, shares, tg_links, error):
+    def _submit_detected(self, text, shares, tg_links, error, *, preserve=False):
         """返回 (新增数, 识别数)，没有链接返回 None。"""
         self._pan_last_hit = None
         urls = [u for u in core.extract_urls(pan.without_magnets(text)) if not pan.is_pan_url(u) and not is_tg_url(u)]
@@ -341,12 +341,14 @@ class ResultsPage:
             return None
         if self.fresh:
             # 点过「解析新链接」：这是新的一批，清掉之前的解析结果（正在进行的下载不受影响）
-            self._clear_results()
+            if not preserve:
+                self._clear_results()
             self.fresh = False
+            self._update_parse_mode()
         added = self._submit_urls(urls) if urls else 0
         n_pan = self._pan_submit_links(shares) if shares else 0
         n_pan += self._tg_submit_links(tg_links) if tg_links else 0
-        if n_pan:
+        if n_pan and not added:
             self._go('parse')
             QTimer.singleShot(0, lambda: self.res_scroll.verticalScrollBar().setValue(0))
         return added + n_pan, len(urls) + len(shares) + len(tg_links)

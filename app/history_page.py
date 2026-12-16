@@ -242,7 +242,11 @@ class HistoryPage:
                                       'grid' if self.settings.library_view == 'grid' else 'list')
         self.hist_view.changed.connect(self._set_library_view)
         self.hist_view.hide()               # 只有「已下载的视频」能切换（解析记录没有封面）
-        head = self._page_header('历史记录', [self.hist_view, self.hist_clear_btn], self.hist_count)
+        self.hist_pick = button('多选解析', lambda: self._pick_history(not self.hist_picking))
+        self.hist_send = button('重新解析（0）', self._send_history, 'primary')
+        self.hist_pick.hide()
+        self.hist_send.hide()
+        head = self._page_header('历史记录', [self.hist_view, self.hist_pick, self.hist_send, self.hist_clear_btn], self.hist_count)
         hv = head.layout()
         self.hist_search = QLineEdit()
         self.hist_search.setObjectName('search')
@@ -250,7 +254,7 @@ class HistoryPage:
         self.hist_search.setClearButtonEnabled(True)
         self._search_action = self.hist_search.addAction(icons.icon('search', c('text3'), 18),
                                                          QLineEdit.LeadingPosition)
-        self.hist_search.textChanged.connect(lambda _: self._hist_timer.start())
+        self.hist_search.textChanged.connect(self._search_changed)
         self._hist_timer = QTimer(self)
         self._hist_timer.setSingleShot(True)
         self._hist_timer.setInterval(200)
@@ -314,11 +318,63 @@ class HistoryPage:
             f'{datetime.datetime.fromtimestamp(h["ts"]).strftime("%Y-%m-%d %H:%M")}  {h["filepath"]}' for h in recs))
         badge.show()
 
+    def _history_scope(self):
+        return self.hist_mode, self.hist_kind, self.hist_section, self.hist_search.text().strip()
+
+    def _search_changed(self):
+        self._hist_gen += 1
+        self._pick_history(False)
+        self._hist_timer.start()
+
+    def _pick_history(self, active):
+        ready = self.hist_scope == self._history_scope() and self.hist_mode == 'parses'
+        self.hist_picking = active and ready and bool(self.hist_rows)
+        self.hist_pick.setVisible(ready and bool(self.hist_rows))
+        self.hist_pick.setEnabled(not self.hist_submitting)
+        self.hist_pick.setText('取消多选' if self.hist_picking else '多选解析')
+        self.hist_clear_btn.setVisible(not self.hist_picking)
+        for row in self.hist_rows:
+            row.pick.setVisible(self.hist_picking)
+            if self.hist_picking:
+                row.ops.hide()
+            else:
+                row.pick.setChecked(False)
+        self.hist_send.setVisible(self.hist_picking)
+        self._pick_count()
+
+    def _pick_count(self):
+        count = sum(row.pick.isChecked() for row in self.hist_rows)
+        self.hist_send.setText(f'重新解析（{count}）')
+        self.hist_send.setEnabled(bool(count) and self.hist_picking and not self.hist_submitting)
+
+    def _send_history(self):
+        if self.hist_submitting or not self.hist_picking or self.hist_scope != self._history_scope():
+            return
+        picked = [row.rec['url'].strip() for row in self.hist_rows if row.pick.isChecked()]
+        if not picked:
+            return
+        urls = list(dict.fromkeys(picked))
+        self.hist_submitting = True
+        self._pick_history(False)
+
+        def finished(res):
+            self.hist_submitting = False
+            self.hist_pick.setEnabled(True)
+            added, total = res or (0, 0)
+            if total and not added:
+                self._back_to_results()
+            self.notify(f'选中 {len(picked)} 条，开始解析 {added} 条，重复或已有 {len(picked) - len(urls) + total - added} 条，'
+                        f'未识别 {max(0, len(urls) - total)} 条', 'info' if total else 'error')
+
+        self._submit_text('\n'.join(urls), finished, preserve=True)
+
     def _refresh_history(self, reset=False):
         """历史记录页：解析记录（全部 / 视频 / 网盘 / 某个网盘分区），或者下载好的视频（全部 / 某个视频分区）。
         数据库和「文件还在不在」在后台线程里查，查完再画出来。"""
         if self.page == 'history':
             self._nav_push()             # 在历史记录页里换了分区 / 类别：也能后退回去
+        if self.hist_scope != self._history_scope():
+            self._pick_history(False)
         if reset:
             self._hist_limit = 150
         if not self.history:
@@ -356,6 +412,8 @@ class HistoryPage:
         self._bg(work, done, '读取历史记录')
 
     def _apply_history(self, m):
+        selected = {row.rec['id'] for row in self.hist_rows if row.pick.isChecked()}
+        self.hist_rows = []
         lay = self.hist_list
         while lay.count() > 1:
             w = lay.takeAt(0).widget()
@@ -393,8 +451,17 @@ class HistoryPage:
             if i:
                 lay.insertWidget(i, HLine(margin=12))
                 i += 1
-            lay.insertWidget(i, HistoryRow(self, h) if downloads else ParseRow(self, h))
+            row = HistoryRow(self, h) if downloads else ParseRow(self, h)
+            if not downloads:
+                self.hist_rows.append(row)
+                row.pick.setChecked(h['id'] in selected)
+                row.pick.clicked.connect(self._pick_count)
+            lay.insertWidget(i, row)
             i += 1
+        scope = self._history_scope()
+        keep = self.hist_picking and self.hist_scope == scope
+        self.hist_scope = scope
+        self._pick_history(keep)
         if more:
             b = button('显示更多', self._more_history, 'ghost')
             lay.insertWidget(i, b, 0, Qt.AlignHCenter)
