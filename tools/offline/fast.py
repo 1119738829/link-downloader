@@ -17,6 +17,22 @@ from . import _TMP
 
 @slow_suite
 class FastDownloadTest(unittest.TestCase):
+    def test_read_failure_closes_response(self):
+        response = mock.Mock()
+        response.read.side_effect = OSError('断流')
+        stop = threading.Event()
+        reader = fastdl.InterruptibleResponse(response, stop.is_set)
+        with self.assertRaises(OSError):
+            reader.read(1)
+        timer = threading.Timer(0.6, stop.set)
+        timer.start()
+        try:
+            with self.assertRaises(ValueError):
+                reader.read(1)
+        finally:
+            timer.cancel()
+        response.read.assert_called_once()
+
     def test_last_write_wakes_idle_connections(self):
         """第二段等第一条连接闲下来才返回，合并不该再等它睡完固定的 250 毫秒。"""
         from pathlib import Path

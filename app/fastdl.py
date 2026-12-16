@@ -148,6 +148,7 @@ class InterruptibleResponse:
             except queue.Empty:
                 continue
             if isinstance(data, BaseException):
+                self.close()  # 读线程已经退出，再次读取应立即报错
                 raise data
             return data
         self.close()
