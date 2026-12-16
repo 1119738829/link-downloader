@@ -9,13 +9,15 @@
 import logging
 import ctypes
 import math
+import os
 import sys
+import tempfile
 import time
 import weakref
 
 import shiboken6
 from PySide6.QtCore import (
-    Property, QAbstractAnimation, QEasingCurve, QEvent, QEventLoop, QObject, QPointF, QPropertyAnimation, QRect, QRectF,
+    Property, QAbstractAnimation, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF,
     QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
@@ -27,7 +29,7 @@ from PySide6.QtWidgets import (
     QStyleOptionComboBox, QStyleOptionSlider, QStylePainter, QToolTip, QVBoxLayout, QWidget,
 )
 
-from . import icons, theme
+from . import config, icons, theme
 from .theme import PLATFORM_COLORS, P, c
 from .titlebar import TITLE_H
 
@@ -1954,3 +1956,80 @@ def popup_menu(parent=None):
     m = QMenu(parent)
     m.setFont(px_font(13))
     return m
+
+
+def _save_folders(win, paths, default=None):
+    s = win.settings
+    previous = s.download_dir, s.recent_dirs
+    if default is not None:
+        s.download_dir = default
+    s.recent_dirs = paths
+    try:
+        s.save()
+        return True
+    except OSError as e:
+        s.download_dir, s.recent_dirs = previous
+        alert(win, '保存设置失败', str(e))
+        return False
+
+
+def use_folder(win, path, *, default=False):
+    """只有用户选中时才检查目录。卡片的选择不改全局设置里的下载目录。"""
+    try:
+        if not os.path.isabs(path) or not os.path.isdir(path):
+            raise OSError('文件夹不存在或设备已断开，请检查后重试。')
+        # Windows 上只看读写标志不能判断当前用户能否创建文件。
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    except OSError as e:
+        alert(win, '无法使用这个文件夹', f'{path}\n{e}\n仍使用原来的保存位置。')
+        return False
+    paths = config.recent_folders([path, *win.settings.recent_dirs])
+    return _save_folders(win, paths, path if default else None)
+
+
+def folder_menu(win, button, current, open_dir, choose_dir, switch):
+    """视频、网盘和 Telegram 共用最近记录，切换交给各自的入口。"""
+    m = popup_menu(win)
+    m.setStyleSheet('QMenu { menu-scrollable: 1; }')
+    m.setToolTipsVisible(True)
+    available = min(win.width(), button.screen().availableGeometry().width())
+    width = min(520, max(100, available - 108 - m.fontMetrics().horizontalAdvance('10　')))
+
+    def label(path):
+        return m.fontMetrics().elidedText(path, Qt.ElideMiddle, width).replace('&', '&&')
+
+    def remove(path):
+        _save_folders(win, [p for p in win.settings.recent_dirs if p != path])
+
+    def clear():
+        if confirm(win, '清空最近位置记录？', '只清空记录，当前保存位置、文件夹和文件都不变。', ok='清空记录'):
+            _save_folders(win, [])
+
+    head = m.addAction(label(current))
+    head.setEnabled(False)
+    head.setToolTip(current)
+    m.addSeparator()
+    m.addAction(icons.icon('folder', c('text2')), '打开文件夹', open_dir)
+    m.addAction(icons.icon('settings', c('text2')), '更改保存位置…', choose_dir)
+    paths = win.settings.recent_dirs
+    if paths:
+        m.addSeparator()
+        m.addAction('最近位置').setEnabled(False)
+        forget = QMenu('移除单条记录', m)
+        forget.setFont(m.font())
+        forget.setToolTipsVisible(True)
+        for n, path in enumerate(paths, 1):
+            name = f'{n}　{label(path)}'
+            action = m.addAction(name, lambda _=False, p=path: switch(p))
+            action.setCheckable(True)
+            action.setChecked(os.path.normcase(os.path.normpath(current)) == os.path.normcase(path))
+            action.setData(path)
+            action.setToolTip(path)
+            item = forget.addAction(name, lambda _=False, p=path: remove(p))
+            item.setToolTip(f'只移除记录，不删除文件夹\n{path}')
+        m.addSeparator()
+        m.addMenu(forget)
+        m.addAction('清空最近位置记录', clear)
+    m.exec(button.mapToGlobal(QPoint(0, button.height() + 4)))
+    m.deleteLater()

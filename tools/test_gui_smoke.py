@@ -760,10 +760,15 @@ class MenuTest(kit.Smoke):
             WIN.history.set_section_hidden(s['id'], False)
 
     def test_composer_menus(self):
+        def folder_menu():
+            # 每次点完移除或清空，下一轮仍要能点同一份菜单。
+            WIN.settings.recent_dirs = [kit.SAVE]
+            WIN._folder_menu()
+
         def plus():
             QGuiApplication.clipboard().setText('https://example.com/page')
             WIN._plus_menu()
-        for what, show in (('清晰度', WIN._preset_menu), ('保存位置', WIN._folder_menu), ('加号', plus)):
+        for what, show in (('清晰度', WIN._preset_menu), ('保存位置', folder_menu), ('加号', plus)):
             with self.subTest(what):
                 kit.FILES[:] = [kit.SAVE] if what == '保存位置' else []
                 kit.menu(show)
@@ -803,6 +808,7 @@ class MenuTest(kit.Smoke):
         def folder_menu():
             kit.reset()
             kit.FILES[:] = [kit.SAVE]
+            WIN.settings.recent_dirs = [kit.SAVE]
             kit.pan_card()._folder_menu()
         for show in (card_menu, folder_menu):
             with self.subTest(show.__name__):
@@ -822,6 +828,7 @@ class MenuTest(kit.Smoke):
         def folder_menu():
             kit.reset()
             kit.FILES[:] = [kit.SAVE]
+            WIN.settings.recent_dirs = [kit.SAVE]
             kit.tg_card()._folder_menu()
 
         def row_menu():

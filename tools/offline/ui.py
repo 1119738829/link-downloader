@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 from testkit import needs
 from app import core, help_guide
 from .sites import core_pan_url
@@ -74,6 +75,154 @@ class DetailsTest(unittest.TestCase):
         c = h.add_record('k:3', 't3', 'X', 'u', 'url', '720p', 'p3', 1, meta={'dur': 5})
         self.assertEqual((h.details([a, c]), h.count()), ({a: {}, c: {'dur': 5}}, 3))
         h.conn.close()
+
+
+@needs('PySide6')
+class RecentDirsTest(unittest.TestCase):
+    """只用隔离配置和自建目录，经过真实的选择、菜单和任务创建入口。"""
+
+    def setUp(self):
+        import shiboken6
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+        from app import config
+        from app.gui import MainWindow
+        self.app = QApplication.instance() or QApplication([])
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(config, 'CONFIG_PATH', os.path.join(self.root, 'config.json')))
+        self.a, self.b = [os.path.join(self.root, x) for x in ('保存 A', 'B & C')]
+        for d in (self.a, self.b):
+            os.mkdir(d)
+        config.write_json(config.CONFIG_PATH, {'download_dir': self.root})
+        win = self.win = QWidget()
+        self.addCleanup(shiboken6.delete, win)
+        win.folder_btn = QPushButton(win)
+        win.notify = lambda *_: None
+        for name in ('_choose_dir', '_set_dir', '_open_dir', '_update_folder_btn', '_folder_menu'):
+            setattr(win, name, types.MethodType(getattr(MainWindow, name), win))
+        win.settings = config.Settings.load()
+
+    def menu(self, card=None):
+        from PySide6.QtWidgets import QMenu
+        from app import ui
+        m = QMenu(self.win)
+        m.exec = lambda *_: None
+        with patch.object(ui, 'popup_menu', return_value=m):
+            (card or self.win)._folder_menu()
+        return m
+
+    def test_switch(self):
+        from PySide6.QtWidgets import QFileDialog
+        from app import config, ui
+        from app.results_page import ResultsPage
+        from app.settings_dialog import SettingsPanel
+        win, a, b = self.win, self.a, self.b
+        self.assertEqual(win.settings.recent_dirs, [])
+        with patch.object(QFileDialog, 'getExistingDirectory', side_effect=[a, b, '']):
+            win._choose_dir()
+            SettingsPanel._change_dir(types.SimpleNamespace(win=win, s=win.settings, dir_desc=win.folder_btn))
+            win._choose_dir()
+        win.settings = config.Settings.load()
+        self.assertEqual(win.settings.download_dir, b)
+        acts = [x for x in self.menu().actions() if x.isCheckable()]
+        self.assertEqual([x.data() for x in acts], [b, a])
+        self.assertTrue(acts[0].isChecked())
+
+        tasks = []
+        win.manager = types.SimpleNamespace(tasks=tasks, add=tasks.append)
+        win.cloud_wanted = lambda: False
+        win.task_row, win.rows = {}, {}
+        opt = types.SimpleNamespace(kind='video', size=1, selection='A')
+        for i in range(3):
+            if i == 2:
+                acts[1].trigger()
+            video = types.SimpleNamespace(info={'id': str(i), 'extractor': 'demo'})
+            win.rows[i] = types.SimpleNamespace(video=video, state='ok', hist=[],
+                                                combo=types.SimpleNamespace(currentData=lambda: opt))
+            self.assertTrue(ResultsPage._download_row(win, i, quiet=True))
+            if i == 0:
+                tasks[0].status = core.RUNNING
+        self.assertEqual(config.Settings.load().download_dir, a)
+        self.assertEqual(config.Settings.load().recent_dirs, [a, b])
+        files = [os.path.join(a, '我的文件'), os.path.join(b, '其他任务.part')]
+        for path in files:
+            with open(path, 'wb') as f:
+                f.write(b'unchanged')
+        before = [os.stat(path).st_mtime_ns for path in files]
+        next(x.menu() for x in self.menu().actions() if x.menu()).actions()[0].trigger()
+        self.assertEqual(config.Settings.load().recent_dirs, [b])
+        clear = self.menu().actions()[-1]
+        with patch.object(ui, 'confirm', side_effect=[False, True]):
+            clear.trigger()
+            self.assertEqual(win.settings.recent_dirs, [b])
+            clear.trigger()
+        self.assertEqual(config.Settings.load().recent_dirs, [])
+        self.assertEqual(config.Settings.load().download_dir, a)
+        self.assertEqual([t.out_dir for t in tasks], [b, b, a])
+        self.assertEqual([os.stat(path).st_mtime_ns for path in files], before)
+        for path in files:
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), b'unchanged')
+
+    def test_limit_and_unavailable(self):
+        from app import config, ui
+        win = self.win
+        paths = [os.path.join(self.root, '目录' + str(i)) for i in range(11)]
+        for d in paths:
+            os.mkdir(d)
+            self.assertTrue(win._set_dir(d))
+        self.assertEqual(config.Settings.load().recent_dirs, paths[:0:-1])
+        self.assertTrue(win._set_dir(paths[1] + os.sep + '.' + os.sep))
+        saved = [paths[1], *paths[:1:-1]]
+        self.assertEqual(config.Settings.load().recent_dirs, saved)
+        if os.name == 'nt':
+            self.assertEqual(config.recent_folders([self.a, self.a.upper() + '/']), [self.a])
+        self.assertEqual(config.recent_folders([None, [], 'a', 'a\0b', self.a]), [self.a])
+        os.rmdir(paths[2])
+        with patch.object(ui, 'alert') as alert:
+            next(x for x in self.menu().actions() if x.data() == paths[2]).trigger()
+            self.assertFalse(os.path.exists(paths[2]))
+            with patch.object(os.path, 'isdir', return_value=False):
+                self.assertFalse(win._set_dir(paths[3]))
+            with patch.object(tempfile, 'TemporaryFile', side_effect=PermissionError()):
+                self.assertFalse(win._set_dir(paths[4]))
+            with patch.object(win.settings, 'save', side_effect=OSError()):
+                self.assertFalse(win._set_dir(paths[5]))
+            self.assertEqual(alert.call_count, 4)
+        self.assertEqual(win.settings.recent_dirs, saved)
+        self.assertEqual(win.settings.download_dir, paths[1])
+        self.assertEqual(config.Settings.load().recent_dirs, saved)
+
+    def test_card_scopes(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QFileDialog, QPushButton, QWidget
+        from app.pan_ui import PanCard, PanMixin
+        from app.tg_ui import TgCard, TgMixin
+        win = self.win
+        win.settings.subfolder = 'platform'
+        self.assertTrue(win._set_dir(self.a))
+        pan = PanMixin.pan_save_dir(win, 'quark')
+        tg = TgMixin.tg_save_dir(win, '频道')
+        self.assertEqual(os.path.dirname(pan), self.a)
+        self.assertEqual(tg, os.path.join(self.a, 'Telegram', '频道'))
+        cards = []
+        for cls, original in ((PanCard, pan), (TgCard, tg)):
+            card = QWidget(win)
+            card.win, card.save_dir, card.list, card.folder_btn = win, original, Mock(), QPushButton(card)
+            for name in ('_choose_dir', '_set_dir', '_update_folder_btn', '_folder_menu'):
+                setattr(card, name, types.MethodType(getattr(cls, name), card))
+            card._open_dir = Mock()
+            cards.append(card)
+        self.assertEqual(win.settings.recent_dirs, [self.a])
+        with patch.object(QFileDialog, 'getExistingDirectory', return_value=self.b):
+            cards[0]._choose_dir()
+        self.assertEqual(cards[1].save_dir, tg)
+        next(x for x in self.menu(cards[1]).actions() if x.data() == self.b).trigger()
+        cards[1].list.refresh_marks.assert_called_once()
+        next(x for x in self.menu(cards[0]).actions() if x.data() == self.a).trigger()
+        self.assertEqual([c.save_dir for c in cards], [self.a, self.b])
+        self.assertEqual(win.settings.download_dir, self.a)
+        self.assertEqual(win.settings.recent_dirs, [self.a, self.b])
 
 
 @needs('PySide6')

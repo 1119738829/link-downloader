@@ -209,6 +209,19 @@ DANMAKU_AREAS = {          # 弹幕显示范围：画面高度的百分之几（
 BROWSERS = ['firefox', 'edge', 'chrome', 'brave', 'opera', 'vivaldi', 'chromium']
 
 
+def recent_folders(paths):
+    """只整理记录，不在启动和打开菜单时访问可能已断开的设备。"""
+    unique = {}
+    for path in paths:
+        if not isinstance(path, str) or '\0' in path or not os.path.isabs(path):
+            continue
+        path = os.path.normpath(path)
+        unique.setdefault(os.path.normcase(path), path)
+        if len(unique) == 10:
+            break
+    return list(unique.values())
+
+
 @dataclass
 class Settings:
     download_dir: str = DEFAULT_DOWNLOAD_DIR
@@ -268,6 +281,7 @@ class Settings:
     preset: str = 'pick'          # 输入框下方的清晰度预设
     window_geometry: str = ''
     extra: dict = field(default_factory=dict)
+    recent_dirs: list = field(default_factory=list)
 
     def __post_init__(self):
         self._locked = set()
@@ -292,6 +306,7 @@ class Settings:
             setattr(s, k, v)
         if broken:
             preserve_broken(CONFIG_PATH)
+        s.recent_dirs = recent_folders(s.recent_dirs)
         if data and 'tour_shown' not in data:     # 从旧版升级的老用户：不弹新手引导
             s.tour_shown = True
         s.max_concurrent = min(max(int(s.max_concurrent or 3), 1), 10)

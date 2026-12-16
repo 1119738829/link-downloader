@@ -979,13 +979,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self._set_dir(os.path.normpath(d))
 
     def _set_dir(self, d):
-        try:
-            os.makedirs(d, exist_ok=True)
-        except OSError as e:
-            ui.alert(self, '无法使用这个文件夹', str(e))
+        d = os.path.normpath(d)
+        if not ui.use_folder(self, d, default=True):
             return False
-        self.settings.download_dir = d
-        self._save_settings()
         self._update_folder_btn()
         self.notify('新任务将保存到这个目录')
         return True

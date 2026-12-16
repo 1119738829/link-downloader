@@ -293,13 +293,7 @@ class ResultsPage:
             self._apply_preset_all()
 
     def _folder_menu(self):
-        m = ui.popup_menu(self)
-        head = m.addAction(self.settings.download_dir)
-        head.setEnabled(False)
-        m.addSeparator()
-        m.addAction(icons.icon('folder', c('text2')), '打开文件夹', self._open_dir)
-        m.addAction(icons.icon('settings', c('text2')), '更改保存位置…', self._choose_dir)
-        m.exec(self.folder_btn.mapToGlobal(QPoint(0, self.folder_btn.height() + 4)))
+        ui.folder_menu(self, self.folder_btn, self.settings.download_dir, self._open_dir, self._choose_dir, self._set_dir)
 
     def _plus_menu(self):
         m = ui.popup_menu(self)

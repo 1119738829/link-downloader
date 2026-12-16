@@ -874,18 +874,17 @@ class PanCard(Card):
         self.folder_btn.setToolTip(f'保存到：{d}\n（会按分享里的文件夹结构保存）')
 
     def _folder_menu(self):
-        m = ui.popup_menu(self.win)
-        head = m.addAction(self.save_dir)
-        head.setEnabled(False)
-        m.addSeparator()
-        m.addAction(icons.icon('folder', c('text2')), '打开文件夹', lambda: reveal(self.save_dir))
-        m.addAction(icons.icon('settings', c('text2')), '更改保存位置…', self._choose_dir)
-        m.exec(self.folder_btn.mapToGlobal(QPoint(0, self.folder_btn.height() + 4)))
+        ui.folder_menu(self.win, self.folder_btn, self.save_dir, lambda: reveal(self.save_dir),
+                       self._choose_dir, self._set_dir)
 
     def _choose_dir(self):
         d = QFileDialog.getExistingDirectory(self.win, '选择保存位置', self.save_dir)
         if d:
-            self.save_dir = os.path.normpath(d)
+            self._set_dir(os.path.normpath(d))
+
+    def _set_dir(self, d):
+        if ui.use_folder(self.win, d):
+            self.save_dir = d
             self._update_folder_btn()
 
     def _menu(self, pos):
