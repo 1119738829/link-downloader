@@ -27,7 +27,7 @@ data class CollectionInfo(val kind: String, val title: String, val current: Int,
 /** invalid：B站 收藏夹里已经失效（被删 / 下架）的视频，灰着显示、不能勾 */
 /** group：B站 合集里有分P的那一集的标题（这一行是其中一个分P），no：第几集，p：第几P（见 app/collection.py） */
 data class Episode(val index: Int, val url: String, val title: String, val duration: Double, val invalid: Boolean = false,
-                   val group: String = "", val no: Int = 0, val p: Int = 0)
+                   val group: String = "", val no: Int = 0, val p: Int = 0, val playlet: String = "")
 /** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换 */
 data class EpisodeSource(val key: String, val label: String, val count: Int)
 data class HistoryRecord(val id: Long, val title: String, val platform: String, val quality: String, val uri: String,
@@ -92,6 +92,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var videoKey = ""               // 同一个视频，重新解析也不变
     var generation = 0
     var fromCollection = false
+    var playlet = ""
     /** 列表卡片（state = "list"：B站 主页 / 收藏夹 / 播放列表）：选集面板的内容，点「选择视频」再打开 */
     var sheet: JSONObject? = null
     var listLabel by mutableStateOf("")     // 列表的类型：UP 主主页 / 收藏夹 / 合集…

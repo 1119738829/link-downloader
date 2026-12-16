@@ -470,7 +470,7 @@ class ResultsPage:
 
         self._submit_text(text, submitted)
 
-    def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False):
+    def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False, playlets=None):
         if self.fresh and urls:
             # 点过「解析新链接」：这是新的一批，清掉之前的解析结果（正在进行的下载不受影响）
             self._clear_results()
@@ -485,6 +485,7 @@ class ResultsPage:
             token = self._new_row(url, at=added)
             row = self.rows[token]
             row.auto_download, row.from_collection = auto_download, from_collection
+            row.playlet = playlets.get(url) if playlets else None
             self._start_parse(token)
             added += 1
         if added:
@@ -561,6 +562,12 @@ class ResultsPage:
             # 同一链接解析出多个视频（如带多个视频的推文）：追加新行
             token = self._new_row(row.url, after_token=token)
             row = self.rows[token]
+        if row.playlet:
+            if not collection.apply_playlet(video.info, row.playlet):
+                msg = '作品编号和所选短剧不符，请重新打开短剧选集'
+                self._on_parse_failed(token, explain.Why(msg), msg)
+                return
+            video.title = video.info['title']
         row.state, row.video = 'ok', video
         self._render_result(row)
         self._update_res_label()
@@ -638,7 +645,8 @@ class ResultsPage:
         dlg = EpisodeDialog(col, {r.url for r in self.rows.values()}, self, loader=loader, post_loader=post_loader)
         if not dlg.exec() or not dlg.selected:
             return
-        n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True)
+        n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True,
+                              playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')})
         tip = '，解析完自动下载' if dlg.auto_download else ''
         self.notify(f'已加入 {n} 个视频{tip}' if n else '选中的视频都已经在列表里了', 'ok' if n else 'info')
 

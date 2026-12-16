@@ -151,7 +151,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                         if (e.group.isNotEmpty()) Spacer(Modifier.width(14.dp))           // 分P：缩进一点，看得出属于上面那一集
                         Checkbox(checked = on, onCheckedChange = { set(e, it) }, enabled = ok(e))
                         Column(Modifier.weight(1f)) {
-                            Text(if (e.group.isNotEmpty()) e.title else "${if (e.no > 0) e.no else e.index + 1}. ${e.title}",
+                            Text(if (e.group.isNotEmpty() || sheet.kind == "短剧") e.title else "${if (e.no > 0) e.no else e.index + 1}. ${e.title}",
                                 fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 color = if (have || e.invalid) P.text3 else P.text)
                             val meta = listOfNotNull(fmtDuration(e.duration).ifEmpty { null },

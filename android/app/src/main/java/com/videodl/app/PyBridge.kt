@@ -41,8 +41,8 @@ object PyBridge {
     fun needsQueue(url: String): Boolean = module.callAttr("needs_queue", url).toBoolean()
 
     /** probe=false：从选集加入的视频，不用再查一遍所属合集。 */
-    fun parse(url: String, probe: Boolean, note: ParseNote): JSONObject =
-        JSONObject(module.callAttr("parse", url, probe, note).toString())
+    fun parse(url: String, probe: Boolean, playlet: String, note: ParseNote): JSONObject =
+        JSONObject(module.callAttr("parse", url, probe, note, playlet).toString())
 
     fun directMedia(key: String, choice: String): String = module.callAttr("direct_media_url", key, choice).toString()
 

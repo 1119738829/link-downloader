@@ -188,6 +188,8 @@ class EpisodeDialog(QDialog):
             mark = '　·　当前' if i == cur else ''
             bad = e.get('invalid')
             num = '　　' if group else f'{e.get("no") or i + 1:0{width}d}　'
+            if self.col['kind'] == '短剧':
+                num = ''  # 有可靠集号时标题已包含，缺集号时不能拿列表位置代替
             text = f'{num}{e["title"]}' + (f'　·　{_dur(e.get("duration"))}' if e.get('duration') else '') \
                 + ('　·　已失效' if bad else '') + mark
             item = QListWidgetItem(text)

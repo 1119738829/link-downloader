@@ -580,6 +580,88 @@ class DouyinMixTest(unittest.TestCase):
         self.assertEqual(info['entries'][0]['episode_number'], 1)
         self.assertEqual(len([u for u, q in calls if 'item/list' in u]), 1)
 
+    def drama(self):
+        from app import collection
+        items = [dict(aweme_id=str(700 + n), desc='同一文案', playlet_info={'statis': {'current_episode': n}})
+                 for n in (85, 1, 84)]
+        ie, _ = self._ie({0: {'aweme_list': items}})
+        pl = ie._real_extract('https://www.iesdouyin.com/share/playlet/detail/99/')
+        pl['playlist_count'] = 85
+        return collection.from_playlist(pl)
+
+    def test_playlet_titles(self):
+        from app import collection
+        col = self.drama()
+        self.assertEqual([e['title'] for e in col['entries']], ['第85集 同一文案', '第01集 同一文案', '第84集 同一文案'])
+        self.assertEqual(col['episodes'], 85)
+        self.assertEqual(collection.playlet_title('某剧 第84集 特别篇', 84, 85), '第84集 某剧 特别篇')
+        self.assertEqual(collection.playlet_title('第2集 大结局', 2, 105), '第002集 大结局')
+        self.assertLess(collection.playlet_title('剧', 2, 85), collection.playlet_title('剧', 10, 85))
+        for kind, no in [('合集', 7), ('短剧', 0), ('短剧', None), ('播放列表', 99)]:
+            entry = dict(id='701', title='原文', url='https://www.douyin.com/video/701', episode_number=no)
+            e, = collection.from_playlist(dict(vd_kind=kind, entries=[entry]))['entries']
+            self.assertNotIn('playlet', e)
+            self.assertEqual(e['title'], '原文')
+
+    def test_single_playlet(self):
+        from app.extractors import DouyinShareIE
+        import yt_dlp
+        ie = DouyinShareIE(yt_dlp.YoutubeDL({'quiet': True}))
+        ie._extract_formats = lambda *a: []
+        for aid, no, expected in [('701', 1, '第01集 原文'), ('789', 1, '原文'), ('701', None, '原文')]:
+            ie._fetch_item = lambda *_: dict(aweme_id=aid, desc='原文', playlet_info={
+                'statis': {'current_episode': no}, 'total_episode': 85})
+            self.assertEqual(ie._real_extract('https://www.douyin.com/video/701')['title'], expected)
+
+    @needs('PySide6')
+    def test_choose_playlet(self):
+        from app import results_page as page
+        col = self.drama()
+        for auto, indices in [(True, (2, 0)), (False, (1,))]:
+            host = mock.Mock(rows={}, fresh=False)
+            host._submit_urls = types.MethodType(page.ResultsPage._submit_urls, host)
+            def new(url, at):
+                host.rows[at] = page.ResultRow(at, url)
+                return at
+            host._new_row = new
+            with mock.patch.object(page, 'EpisodeDialog') as dlg, mock.patch.object(page, 'QTimer'):
+                dlg.return_value.selected = [col['entries'][i] for i in indices]
+                dlg.return_value.auto_download = auto
+                page.ResultsPage._choose_episodes(host, col)
+            self.assertEqual(len(host.rows), len(indices))
+            for token, row in host.rows.items():
+                aid = row.url.split('/')[-1]
+                info = dict(id=aid, title='同一文案', webpage_url=row.url, extractor_key='DouyinShare')
+                video = core.ParsedVideo(row.url, info, info['title'], '抖音', 1, '', [])
+                page.ResultsPage._on_parsed(host, token, video)
+                expected = f'第{int(aid) - 700:02}集 同一文案'
+                self.assertEqual((video.title, video.info['title']), (expected, expected))
+                self.assertEqual(host._record_parse.call_args.args[2], expected)
+            self.assertEqual(host._download_row.call_count, len(indices) if auto else 0)
+
+    def test_phone_playlet(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        import parse_results
+        from app.history import History
+        h = History(':memory:')
+        self.addCleanup(h.conn.close)
+        e = self.drama()['entries'][2]
+        info = dict(id=e['id'], title='同一文案', webpage_url=e['url'], extractor_key='DouyinShare',
+                    formats=[dict(format_id='v', url='http://127.0.0.1:9/v', ext='mp4', vcodec='avc1', height=720)])
+        with mock.patch.object(b, '_core', core), mock.patch.object(b, '_history', h), \
+                mock.patch.object(b, '_settings', core_settings), mock.patch.object(core, 'extract', return_value=info):
+            hint = json.dumps(e.get('playlet') or {})
+            r = json.loads(b.parse(e['url'], False, None, hint))
+            self.addCleanup(parse_results.release_result, r['key'])
+            self.assertEqual(r['title'], '第84集 同一文案')
+            self.assertEqual(parse_results.video(r['key'])[0]['title'], r['title'])
+            self.assertEqual(h.parses()[0]['title'], r['title'])
+            b.history_add(r['key'], r['options'][0]['choice'], 'content://test/84', 100)
+            self.assertEqual(h.recent()[0]['title'], r['title'])
+            info['id'] = '785'
+            self.assertIn('error', json.loads(b.parse(e['url'], False, None, hint)))
+
     def test_empty_mix(self):
         from yt_dlp.utils import ExtractorError
         ie, _ = self._ie({0: {'aweme_list': [], 'has_more': 0}})

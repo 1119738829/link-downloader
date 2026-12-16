@@ -820,6 +820,26 @@ class SameNameTest(unittest.TestCase):
                 self.verify(tasks)
 
 
+    def test_playlet_outputs(self):
+        from pathlib import Path
+        from app import collection
+        from app.history import History
+        tasks = []
+        history = History(':memory:')
+        self.addCleanup(history.conn.close)
+        for n, episode, label in [(1, 84, '剧' * 90), (2, 85, '剧' * 90), (1, 84, '另一部剧')]:
+            item = dict(id=str(n), url=f'https://www.douyin.com/video/{n}', title=label, episode_number=episode)
+            entry, = collection.from_playlist(dict(vd_kind='短剧', entries=[item], playlist_count=85))['entries']
+            task = self.task(n)
+            self.assertTrue(collection.apply_playlet(task.video.info, entry['playlet']))
+            task.video.title = task.video.info['title']
+            self.manager._download(task)
+            self.assertEqual(task.status, core.DONE, task.error)
+            self.assertTrue(Path(task.filepath).name.startswith(f'第{episode}集 '))
+            self.assertEqual(history.record(history.add(task))['title'], entry['title'])
+            tasks.append(task)
+        self.verify(tasks)
+
     def test_competing_and_restart(self):
         import hashlib
         from concurrent.futures import ThreadPoolExecutor

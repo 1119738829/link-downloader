@@ -166,6 +166,22 @@ def summary(col):
     return f'{n} 个视频' if n else ''
 
 
+def playlet_title(title, no, total):
+    """只格式化作品自己带的集号。放在标题前，文件名截短后仍能辨认。"""
+    width = max(2, len(str(total or 0)))
+    label = f'第{no:0{width}d}集'
+    text = re.sub(rf'第\s*0*{no}\s*集', ' ', title, count=1)
+    return (label + ' ' + ' '.join(text.split())).strip()
+
+
+def apply_playlet(info, selected):
+    """单条重新解析后先核对作品，再沿用选集标题。"""
+    if str(info.get('id')) != selected['id']:
+        return False
+    info['title'] = selected['title']
+    return True
+
+
 def from_playlist(pl, kind=None):
     """把 yt-dlp 平铺的播放列表 info 转成选集格式。类型默认用提取器给的 vd_kind（抖音的「合集」「短剧」），没有就是「播放列表」；
     每一项带 episode_number 时记成 'no'（选集窗口里显示真正的集数）"""
@@ -188,6 +204,14 @@ def from_playlist(pl, kind=None):
     if len(entries) < 1:
         return None
     col = {'kind': kind, 'title': (pl or {}).get('title') or '', 'current': -1, 'entries': entries}
+    if kind == '短剧':
+        total = pl.get('playlist_count') or len(entries)
+        col['episodes'] = total
+        for e in entries:
+            no = e.get('no')
+            if type(no) is int and no > 0 and e['url'] == f'https://www.douyin.com/video/{e["id"]}':
+                e['title'] = playlet_title(e['title'], no, total)
+                e['playlet'] = {'id': str(e['id']), 'title': e['title']}
     if (pl or {}).get('uploader'):
         col['uploader'] = pl['uploader']
     return col

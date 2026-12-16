@@ -21,7 +21,7 @@ def needs_queue(url):
 
 
 @results.publishing
-def parse(url, probe=True, note=None):
+def parse(url, probe=True, note=None, playlet=''):
     """解析链接，返回 JSON 字符串。note：Kotlin 的 ParseNote，要多等一会儿时在卡片上说一声；它返回 False 表示卡片已经移除了。
 
     单个视频：{key, title, platform, uploader, duration, thumbnail, options, subs, history, collection?}
@@ -71,7 +71,12 @@ def parse(url, probe=True, note=None):
         # 注意：sanitize_info(…, True) 会删掉 entries，所以播放列表要在清理前处理
         res = _playlist_result(raw_info, url, s, logger)
     else:
-        res = bridge._video_result(core.yt().YoutubeDL.sanitize_info(raw_info, True), url, s, logger, probe)
+        info = core.yt().YoutubeDL.sanitize_info(raw_info, True)
+        if playlet:
+            from app import collection
+            if not collection.apply_playlet(info, json.loads(playlet)):
+                return json.dumps({'error': '作品编号和所选短剧不符，请重新打开短剧选集'}, ensure_ascii=False)
+        res = bridge._video_result(info, url, s, logger, probe)
     if 'error' in res:
         res = _failed(explain.explain(url, res['error'], '', s, bridge._login_saved, bridge._print), '', logger)
     return json.dumps(res, ensure_ascii=False)

@@ -252,10 +252,12 @@ def _keep_douyin_item(a):
 
     # 一个作品原样是 20～50 KB：只留 DouyinShareIE 用得到的
     video, mix = a.get('video') or {}, a.get('mix_info') or {}
+    drama = a.get('playlet_info') or {}
     item = {**only(a, 'aweme_id', 'desc', 'create_time'),
             'author': only(a.get('author'), 'nickname', 'unique_id', 'short_id'),
             'statistics': only(a.get('statistics'), 'digg_count', 'comment_count'),
             'mix_info': {**only(mix, 'mix_id', 'mix_name'), 'statis': only(mix.get('statis'), 'current_episode', 'updated_to_episode')},
+            'playlet_info': {**only(drama, 'total_episode'), 'statis': only(drama.get('statis'), 'current_episode')},
             'music': only(a.get('music'), 'title', 'duration', 'play_url'),
             'images': [{**only(i, 'uri', 'url_list', 'width', 'height'),
                         'video': {'play_addr': only((i.get('video') or {}).get('play_addr'), 'url_list')}}
@@ -320,6 +322,10 @@ class DouyinShareIE(InfoExtractor):
 
         item = self._fetch_item(aweme_id, page)
         title = ' '.join((item.get('desc') or '').split()) or f'抖音_{aweme_id}'     # 文案里的换行合成空格
+        no = int_or_none(traverse_obj(item, ('playlet_info', 'statis', 'current_episode')))
+        if no and no > 0 and str(item.get('aweme_id')) == aweme_id:
+            from .collection import playlet_title
+            title = playlet_title(title, no, int_or_none(item['playlet_info'].get('total_episode')))
         info = {
             'id': aweme_id,
             'title': title,

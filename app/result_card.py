@@ -53,6 +53,7 @@ class ResultRow:
         self.pick = None             # 图文帖：只下其中几张（第几张的元组）；None = 全部
         self.auto_download = False   # 从选集加入：解析完自动下载
         self.from_collection = False
+        self.playlet = None          # 短剧选集时取得的作品编号和分集标题
         self.collection = None       # 列表卡片（state='list'：B站 主页 / 收藏夹 / 播放列表）：选集窗口的内容
 
     @property

@@ -569,7 +569,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 返回开始解析的个数：新加的，加上以前没解析成功、这次又粘贴的 */
     fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
-                   batch: Int = ++batchNo): Int {
+                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap()): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
             clearVideos()
             pan.clear()
@@ -581,11 +581,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 上次没解析成功的又粘贴一次（登录好了、开了代理再分享过来）：重新解析，不是只说一句「已经在列表里了」
         val asked = urls.toSet()
         val again = items.filter { it.url in asked && it.state == "error" }
-        again.forEach { it.autoRes = autoRes; parse(it) }
+        again.forEach {
+            it.autoRes = autoRes
+            playlets[it.url]?.let { hint -> it.playlet = hint }
+            parse(it)
+        }
         // 新解析的放在最上面；一次加入多个时保持原来的先后顺序
         fresh.forEachIndexed { i, url ->
             VideoItem(ids.getAndIncrement(), url, batch).also {
                 it.fromCollection = fromCollection
+                it.playlet = playlets[url].orEmpty()
                 it.autoRes = autoRes
                 items.add(i, it)
                 parse(it)
@@ -617,7 +622,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r: JSONObject = (if (slow) slowSlots else parseSlots).withPermit {
                 if (item !in items) return@launch           // 排队时卡片已经被移除了
                 item.waiting = false
-                runCatching { PyBridge.parse(item.url, !item.fromCollection) {
+                runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet) {
                     if (item !in items || generation != item.generation) false else {
                         item.note = it
                         true
@@ -892,7 +897,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addEpisodes(selected: List<Episode>, autoDownload: Boolean, res: Int) {
         episodeSheet = null
-        submitUrls(selected.map { it.url }, fromCollection = true, autoRes = if (autoDownload) res else null)
+        submitUrls(selected.map { it.url }, fromCollection = true, autoRes = if (autoDownload) res else null,
+            playlets = selected.filter { it.playlet.isNotEmpty() }.associate { it.url to it.playlet })
     }
 
     // ------------------------------------------------------------ 下载
