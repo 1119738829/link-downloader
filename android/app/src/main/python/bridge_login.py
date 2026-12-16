@@ -3,6 +3,9 @@ import json
 import os
 import re
 import time
+import shutil
+import threading
+from pathlib import Path
 
 from app import login_check as _sites
 
@@ -135,38 +138,46 @@ def login_test(site):
     return json.dumps({'state': r.state, 'text': r.text, 'offline': r.offline, 'detail': r.detail}, ensure_ascii=False)
 
 
-def _save_site(site, cookies):
-    """旧版按最后两段域名存放。先确认新文件写好，再只移除旧文件里同一站的记录。"""
-    from app import secure_store
-    secure_store.save_cookies(_cookie_path(site), cookies)
+_store_lock = threading.RLock()
+_store_revision = 0
+
+
+def _legacy_sites(site):
     old_names = {alias for alias, target in _sites.ALIASES.items() if target == site}
     if site.count('.') > 1:
         old_names.add('.'.join(site.split('.')[-2:]))
-    for name in old_names - {site}:
-        if not re.fullmatch(r'[\w.-]+', name):
-            continue
+    if site == 'youtube.com':
+        old_names.add('youtube')
+    return {name for name in old_names - {site} if re.fullmatch(r'[\w.-]+', name)}
+
+
+def _save_site(site, cookies):
+    """旧版按最后两段域名存放。先确认新文件写好，再只移除旧文件里同一站的记录。"""
+    from app import secure_store
+    global _store_revision
+    _store_revision += 1
+    secure_store.save_cookies(_cookie_path(site), cookies)
+    for name in _legacy_sites(site):
         path = _cookie_path(name)
         old = secure_store.load_cookies(path)
-        keep = [c for c in old if _site_of(c.domain) != site]
+        keep = [c for c in old if _site_of(c.domain) != site and not
+                (site == 'youtube.com' and _site_of(c.domain) in _AUX_DOMAINS)]
         if len(keep) != len(old):
             secure_store.save_cookies(path, keep)
 
 
-def cookies_import(src_path):
-    """导入用户选的 cookies 文件（任意网站）。返回 cookies_status()（含 imported：这次导入的网站）或 {error}"""
-    import collections
+def _parse_import(text):
     from app import secure_store
-    try:
-        with open(src_path, 'rb') as fp:
-            cookies = secure_store.parse_cookies(fp.read().decode('utf-8-sig', 'replace'))
-    except Exception:  # noqa: BLE001
-        return json.dumps({'error': '这不是有效的 cookies 文件：请用浏览器扩展「Get cookies.txt LOCALLY」导出'},
-                          ensure_ascii=False)
-    if not cookies:
-        return json.dumps({'error': '文件里没有 cookies：请在要下载的网站页面上点扩展导出'}, ensure_ascii=False)
+    import collections
+    cookies = secure_store.parse_cookies(text)
     by_site = collections.defaultdict(list)
     for c in cookies:
-        by_site[_site_of(c.domain)].append(c)
+        site = _site_of(c.domain)
+        if not re.fullmatch(r'[\w-]+(?:\.[\w-]+)+', site) or len(site.encode()) > 240:
+            raise ValueError
+        by_site[site].append(c)
+    if not by_site:
+        raise ValueError
     # 附属域名（google.com）归到 YouTube；文件里只有附属域名时也按 YouTube 处理
     aux = [c for site in list(by_site) if site in _AUX_DOMAINS for c in by_site.pop(site)]
     if aux:
@@ -180,16 +191,112 @@ def cookies_import(src_path):
         by_site.pop(site)
     if not by_site:
         name = '、'.join(dict.fromkeys(login_check.name_of(key_of[s]) for s in empty))
-        return json.dumps({'error': f'没有导入：文件里没有 {name} 的登录信息，多半是没登录就导出了。先在电脑浏览器里登录 {name}，再导出一次'},
-                          ensure_ascii=False)
-    for site, items in by_site.items():
-        _save_site(site, items)
-    if 'youtube.com' in by_site:                                   # 旧版本只存 YouTube 的文件名
-        secure_store.remove(_cookie_path('youtube'))
-        secure_store.forget(_cookie_path('youtube'))
-    res = json.loads(cookies_status())
-    res['imported'] = [_site_label(s) for s in sorted(by_site, key=lambda x: -len(by_site[x]))]
-    return json.dumps(res, ensure_ascii=False)
+        raise ValueError(name)
+    return by_site
+
+
+def _choices(sites):
+    from app import secure_store
+    rows = []
+    for site in sites:
+        found = os.path.isfile(_cookie_path(site))
+        for alias in _legacy_sites(site):
+            old = secure_store.load_cookies(_cookie_path(alias))
+            found |= any(_site_of(c.domain) == site or site == 'youtube.com' and
+                         _site_of(c.domain) in _AUX_DOMAINS for c in old)
+        rows.append(dict(site=site, name=_site_label(site), replace=found, revision=_store_revision))
+    return rows
+
+
+def cookies_preview(text):
+    """只读预览。不要走会顺便迁移旧文件的 cookies_status。"""
+    try:
+        with _store_lock:
+            return json.dumps({'choices': _choices(_parse_import(text))}, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        return json.dumps({'error': '没有可导入的登录信息，请检查导出文件'})
+
+
+def _journal():
+    return Path(bridge._core.COOKIE_DIR) / '.pending-import'
+
+
+def recover_import():
+    """密码库里只备份原有密文。写完全部站点再撤销标记，意外退出后下次启动先恢复。"""
+    from app import secure_store
+    root = _journal()
+    if not (root / '.owned').is_file() or root.is_symlink():
+        return
+    marker = root / 'pending'
+    if marker.is_file():
+        for name, existed in json.loads(marker.read_text(encoding='utf8')):
+            if not re.fullmatch(r'[\w.-]+', name):
+                raise ValueError
+            path = Path(_cookie_path(name))
+            saved = root / path.name
+            if not existed:
+                path.unlink(missing_ok=True)
+            elif saved.exists():
+                os.replace(saved, path)
+            secure_store.forget(str(path))
+        marker.unlink()
+    if root.exists():
+        shutil.rmtree(root)
+
+
+def _commit_import(by_site):
+    from app import fsutil
+    recover_import()
+    root = _journal()
+    root.mkdir()
+    (root / '.owned').touch()
+    marker = root / 'pending'
+    try:
+        files = []
+        for name in set(by_site).union(*map(_legacy_sites, by_site)):
+            path = Path(_cookie_path(name))
+            files.append((name, path.exists()))
+            if path.exists():
+                shutil.copy2(path, root / path.name)
+        with fsutil.atomic_writer(marker, unique=True) as fp:
+            json.dump(files, fp)
+        for site, items in by_site.items():
+            _save_site(site, items)
+        res = json.loads(cookies_status())
+        res['imported'] = [_site_label(s) for s in sorted(by_site, key=lambda x: -len(by_site[x]))]
+        result = json.dumps(res, ensure_ascii=False)
+        marker.unlink()
+    except BaseException:
+        recover_import()
+        raise
+    shutil.rmtree(root, ignore_errors=True)
+    return result
+
+
+def cookies_accept(text, selected):
+    """使用预览时的同一份内容。提交时再查一次站点和是否覆盖。"""
+    try:
+        with _store_lock:
+            by_site = _parse_import(text)
+            rows = json.loads(selected)
+            chosen = {r['site']: by_site[r['site']] for r in rows if r['site'] in by_site}
+            if not chosen or rows != _choices(chosen):
+                return json.dumps({'error': '站点已变，请重新选择文件'})
+            return _commit_import(chosen)
+    except Exception:  # noqa: BLE001
+        return json.dumps({'error': '登录信息导入失败，请检查文件和可用空间'})
+
+
+def cookies_import(src_path):
+    """应用内主动选择文件。"""
+    try:
+        by_site = _parse_import(Path(src_path).read_text(encoding='utf-8-sig', errors='replace'))
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, ValueError) and exc.args:
+            return json.dumps({'error': f'没有导入，文件里没有 {exc.args[0]} 的登录信息，请先登录再导出'}, ensure_ascii=False)
+        return json.dumps({'error': '文件里没有可用的登录信息，请检查导出文件'}, ensure_ascii=False)
+    with _store_lock:
+        return _commit_import(by_site)
 
 
 def site_cookies_save(site, cookies_json):
@@ -210,8 +317,9 @@ def site_cookies_save(site, cookies_json):
     if not cookies:
         return json.dumps({'error': '没有拿到登录信息，请确认已经登录成功'}, ensure_ascii=False)
     site = re.sub(r'[^\w.-]+', '_', site)[:80] or 'site'
-    _save_site(site, cookies)
-    return cookies_status()
+    with _store_lock:
+        _save_site(site, cookies)
+        return cookies_status()
 
 
 def _login_expires(site, jar):
@@ -246,6 +354,13 @@ def cookies_status():
 
 
 def cookies_clear(site=''):
+    global _store_revision
+    with _store_lock:
+        _store_revision += 1
+        return _clear(site)
+
+
+def _clear(site):
     """清除某个网站的登录信息（site 为空：全部清除）"""
     from app import secure_store
     for name in _cookie_files():

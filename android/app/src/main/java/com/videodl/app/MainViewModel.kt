@@ -77,7 +77,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf("")
     var ready by mutableStateOf(false)
 
-    private val loginModel = LoginModel(this)
+    internal val loginModel = LoginModel(this)
     var bili by loginModel::bili
     var cookieSites by loginModel::cookieSites
         private set
@@ -375,32 +375,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 已经弹完了：清掉，不然转屏（界面重建）后又弹一次 */
     fun toastShown(seq: Int) { if (seq == toastSeq) message = "" }
 
-    /** 别的 App 分享过来一个文本文件：是 cookies 就导入，否则当作文字提取链接。 */
+    /** 外部文件只读一次。确认框使用同一份内容，不把文件或网址存入可恢复状态。 */
     fun handleSharedFile(uri: Uri) {
+        val event = loginModel.newShare()
         viewModelScope.launch(Dispatchers.IO) {
-            val head = runCatching {
-                getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
-                    val buf = ByteArray(256 * 1024)
-                    val n = input.read(buf).coerceAtLeast(0)
-                    String(buf, 0, n)
-                }
-            }.getOrElse {
-                android.util.Log.w("videodl", "读取分享的文件失败：$uri", it)
-                ""
-            }
+            val text = runCatching {
+                require(uri.scheme == "content")
+                getApplication<Application>().contentResolver.openInputStream(uri)!!.use(::readSharedText)
+            }.getOrNull()
+            val login = text != null && looksLikeLoginFile(text)
+            val preview = if (login && awaitReady()) runCatching { PyBridge.cookiesPreview(text!!) }.getOrNull() else null
             withContext(Dispatchers.Main) {
-                // Netscape cookies 格式：每行 7 列，用 Tab 分隔，第一列是域名
-                val isCookies = "Netscape HTTP Cookie" in head || head.lineSequence().count {
-                    val cols = it.removePrefix("#HttpOnly_").split('\t')
-                    cols.size == 7 && '.' in cols[0]
-                } >= 2
-                // 种子文件（bencode：d…4:infod…）：交给网盘引擎的 BT
-                val isTorrent = head.startsWith("d") && "4:infod" in head
+                if (!loginModel.currentShare(event)) return@withContext
                 when {
-                    isCookies -> importCookies(uri)
-                    isTorrent -> openTorrentFile(uri)
-                    head.isNotBlank() -> submit(head)
-                    else -> toast("无法读取分享的文件")
+                    text.isNullOrBlank() -> toast("无法读取文件，请选用 4 MB 以内的文本")
+                    login -> loginModel.showPreview(text, preview)
+                    text.startsWith("d") && "4:infod" in text -> openTorrentFile(uri)
+                    else -> submit(text)
                 }
             }
         }

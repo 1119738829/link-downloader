@@ -153,6 +153,8 @@ object PyBridge {
     fun historyRename(id: Long, title: String) { module.callAttr("history_rename", id, title) }
 
     // ---------------------------------------------------------- 网站登录信息（导入的 cookies）
+    fun cookiesPreview(text: String) = JSONObject(module.callAttr("cookies_preview", text).toString())
+    fun cookiesAccept(text: String, chosen: String) = JSONObject(module.callAttr("cookies_accept", text, chosen).toString())
     fun cookiesImport(path: String): JSONObject = JSONObject(module.callAttr("cookies_import", path).toString())
     fun cookiesStatus(): JSONObject = JSONObject(module.callAttr("cookies_status").toString())
     fun cookiesClear(site: String = ""): JSONObject = JSONObject(module.callAttr("cookies_clear", site).toString())

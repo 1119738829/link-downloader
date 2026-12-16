@@ -82,7 +82,11 @@ class MainActivity : ComponentActivity() {
         }
         if (intent?.action == Intent.ACTION_VIEW) {
             val data = intent.data ?: return
-            if (data.scheme?.lowercase() in setOf("magnet", "thunder")) vm.submit(data.toString()) else vm.openTorrentFile(data)
+            when {
+                data.scheme?.lowercase() in setOf("magnet", "thunder") -> vm.submit(data.toString())
+                intent.type?.startsWith("text/") == true -> vm.handleSharedFile(data)
+                else -> vm.openTorrentFile(data)
+            }
             return
         }
         if (intent?.action == Intent.ACTION_SEND) {
@@ -94,7 +98,7 @@ class MainActivity : ComponentActivity() {
                 stream != null && isImage && intent.component?.className?.endsWith(".QrShare") == true -> vm.scanQrImage(stream)
                 // 其它直接发给本应用的图片：打开头像编辑
                 stream != null && isImage -> vm.openAvatarImage(stream)
-                stream != null -> vm.handleSharedFile(stream)      // 分享的是文件：cookies 就导入，否则提取里面的链接
+                stream != null -> vm.handleSharedFile(stream)      // 分享的是文件：登录文件先确认，否则提取里面的链接
                 text != null -> vm.submit(text)
             }
         }
@@ -208,6 +212,7 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         if (vm.showCookieHelp) CookieHelpDialog(vm)
         if (vm.showCookieManager) CookieManagerDialog(vm)
         if (vm.showTour) TourDialog(vm)
+        vm.loginModel.pending?.let { ConfirmSharedLogin(vm.loginModel, it) }
         if (vm.helpTitle.isNotEmpty()) HelpEntryDialog(vm.helpTitle, vm) { page = "help" }
         vm.galleryItem?.let { GalleryPicker(it, vm) }
         if (vm.showQrScanner) QrScanner(vm)

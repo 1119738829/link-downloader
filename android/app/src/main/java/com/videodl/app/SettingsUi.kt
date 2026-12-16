@@ -511,7 +511,7 @@ internal fun CookieHelpDialog(vm: MainViewModel) {
                     "在浏览器里登录这个网站（YouTube 建议用小号、在无痕窗口里登录），打开网站首页",
                     "点扩展图标 → Export，得到类似 www.tiktok.com_cookies.txt 的文件",
                     "YouTube：导出后关掉无痕窗口（继续用它浏览会让导出的登录信息失效）",
-                    "把文件传到手机（微信 / QQ 文件传输都行），点下面的「导入」选中它；也可以在文件管理器里把它「分享」给本应用",
+                    "把文件传到手机（微信 / QQ 文件传输都行），点下面的「导入」选中它；从文件管理器分享或打开时，先看哪些网站会被替换，勾选并确认才写入",
                 ).forEachIndexed { i, t ->
                     Text("${i + 1}. $t", fontSize = 14.sp, color = P.text2, lineHeight = 21.sp, modifier = Modifier.padding(vertical = 2.dp))
                 }
@@ -650,5 +650,36 @@ internal fun DuplicateDialog(item: VideoItem, hit: HistoryHit, vm: MainViewModel
                 TextButton(onClick = { vm.duplicate = null; openSaved(ctx, hit.uri, vm) }) { Text("打开已有文件", color = P.text) }
             }
         },
+    )
+}
+
+@Composable
+internal fun ConfirmSharedLogin(model: LoginModel, request: SharedLogin) {
+    var chosen by remember(request) { mutableStateOf(emptySet<String>()) }
+    val cancel = { model.finishShare(request, emptySet()) }
+    AlertDialog(
+        onDismissRequest = cancel, containerColor = P.surface,
+        title = { Text("导入外部登录信息？", color = P.text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("只勾选自己导出的可信网站。替换后会改用文件里的账号。", color = P.text2)
+                request.rows.forEach { row ->
+                    val key = row.getString("site")
+                    val checked = key in chosen
+                    Row(Modifier.fillMaxWidth().clickable { chosen = if (checked) chosen - key else chosen + key }
+                        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked, onCheckedChange = null)
+                        Text(row.getString("name") + if (row.getBoolean("replace")) "（替换已有）" else "（新增）",
+                            modifier = Modifier.padding(start = 8.dp), color = P.text)
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
+        confirmButton = {
+            TextButton(enabled = chosen.isNotEmpty(), onClick = { model.finishShare(request, chosen) }) {
+                Text("确认导入（${chosen.size}）")
+            }
+        }
     )
 }

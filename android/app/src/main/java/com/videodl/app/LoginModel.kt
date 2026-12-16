@@ -57,25 +57,55 @@ internal class LoginModel(private val vm: MainViewModel) {
         }
     }
 
-    /** 导入用户选的 cookies 文件（文件选择器或「分享到本应用」），任意网站都行 */
-    fun importCookies(uri: Uri) {
+    private var shareEvent = 0L
+    var pending by mutableStateOf<SharedLogin?>(null)
+        private set
+
+    fun newShare(): Long {
+        pending = null
+        return ++shareEvent
+    }
+
+    fun currentShare(event: Long) = shareEvent == event
+
+    fun showPreview(text: String, preview: JSONObject?) {
+        val rows = preview?.optJSONArray("choices")
+        if (rows == null || rows.length() == 0) {
+            vm.toast("没有可导入的登录信息，请检查导出文件")
+            return
+        }
+        pending = SharedLogin(text, List(rows.length()) { rows.getJSONObject(it) })
+    }
+
+    fun finishShare(request: SharedLogin, sites: Set<String>) {
+        if (pending !== request) return
+        pending = null
+        val rows = request.rows.filter { it.getString("site") in sites }
+        if (rows.isEmpty()) return
+        importResult { PyBridge.cookiesAccept(request.text, org.json.JSONArray(rows).toString()) }
+    }
+
+    /** 应用内主动选文件。临时副本彼此隔离，失败也清理。 */
+    fun importCookies(uri: Uri) = importResult {
+        val app = vm.getApplication<Application>()
+        val tmp = java.io.File.createTempFile("import-", ".data", app.cacheDir)
+        try {
+            app.contentResolver.openInputStream(uri)!!.use { input ->
+                tmp.outputStream().use { input.copyTo(it) }
+            }
+            PyBridge.cookiesImport(tmp.absolutePath)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun importResult(read: () -> JSONObject) {
         vm.viewModelScope.launch(Dispatchers.IO) {
             if (!vm.awaitReady()) return@launch
-            val tmp = java.io.File(vm.getApplication<Application>().cacheDir, "import_cookies.txt")
-            val r = runCatching {
-                vm.getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
-                    tmp.outputStream().use { input.copyTo(it) }
-                }
-                PyBridge.cookiesImport(tmp.absolutePath)
-            }.getOrElse {
-                android.util.Log.w("videodl", "导入 cookies 读取失败", it)
-                JSONObject().put("error", "读取文件失败：${it.message}")
-            }
-            tmp.delete()          // 临时副本立刻删除
+            val r = runCatching(read).getOrElse { JSONObject().put("error", "登录信息导入失败，请检查文件和可用空间") }
             withContext(Dispatchers.Main) {
                 showCookieManager = true        // 结果、每个网站的登录有没有效都写在这里
                 if (r.has("error")) {
-                    android.util.Log.w("videodl", "导入 cookies 失败：${r.getString("error")}")
                     loginNote = r.getString("error")
                     return@withContext
                 }
@@ -155,3 +185,23 @@ internal class LoginModel(private val vm: MainViewModel) {
         }
     }
 }
+
+internal class SharedLogin(val text: String, val rows: List<JSONObject>)
+
+internal fun readSharedText(input: java.io.InputStream): String {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16384)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        require(n > 0 && out.size() + n <= 4 * 1024 * 1024)
+        out.write(buf, 0, n)
+    }
+    return out.toString("UTF-8")
+}
+
+internal fun looksLikeLoginFile(text: String): Boolean =
+    "Netscape HTTP Cookie" in text || text.lineSequence().any {
+        val cols = it.removePrefix("#HttpOnly_").split('\t', limit = 8)
+        cols.size in 6..7 && '.' in cols[0]
+    }

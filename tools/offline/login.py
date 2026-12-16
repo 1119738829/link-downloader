@@ -529,6 +529,76 @@ class LoginCheckTest(unittest.TestCase):
                 self.assertEqual(p.read_bytes(), p.name.encode())
             self.assertEqual(src.read_text(encoding='utf-8'), row('a', 'new'))
 
+    def test_external_preview_and_atomic_import(self):
+        from pathlib import Path
+        from app import secure_store
+        sys.path.insert(0, BRIDGE)
+        self.addCleanup(sys.path.pop, 0)
+        import android_bridge as bridge
+        login = bridge._part_login
+
+        def row(site, value):
+            return f'.{site}.example\tTRUE\t/\tFALSE\t0\tmarker\t{value}\n'
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, 'COOKIE_DIR', tmp),
+              mock.patch.object(bridge, '_core', core), mock.patch.object(secure_store, '_backend', (bytes, bytes)),
+              mock.patch.object(secure_store, '_cookie_cache', {})):
+            base = Path(tmp)
+            for key in ('one', 'keep'):
+                secure_store.save_cookies(str(base / (key + '.example.bin')), secure_store.parse_cookies(row(key, 'old')))
+            source = base / 'sent.data'
+            raw = row('one', 'fake-new') + row('two', 'fake-new')
+            source.write_text(raw, encoding='utf8')
+            (base / 'user.mp4').write_bytes(b'keep')
+            def snapshot():
+                return {p.name: p.read_bytes() for p in base.iterdir() if p.is_file()}
+            before = snapshot()
+            save = secure_store.save_cookies
+            def fail_second(path, jar):
+                if path.endswith('two.example.bin'):
+                    raise OSError('test')
+                save(path, jar)
+            with mock.patch.object(secure_store, 'save_cookies', side_effect=fail_second), self.assertRaises(OSError):
+                bridge.cookies_import(str(source))
+            self.assertEqual(snapshot(), before)
+            preview = bridge.cookies_preview(raw)
+            self.assertNotIn('fake-new', preview)
+            rows = json.loads(preview)['choices']
+            self.assertEqual([(r['site'], r['replace']) for r in rows], [('one.example', True), ('two.example', False)])
+            self.assertIn('error', bridge.cookies_preview('not a file'))
+            for choices in ([], [{'site': 'other.example'}]):
+                self.assertIn('error', bridge.cookies_accept(raw, json.dumps(choices)))
+            self.assertEqual(snapshot(), before)
+            with mock.patch.object(secure_store, 'save_cookies', side_effect=fail_second):
+                self.assertIn('error', bridge.cookies_accept(raw, json.dumps(rows)))
+            self.assertEqual(snapshot(), before)
+            rows = json.loads(bridge.cookies_preview(raw))['choices']
+            result = bridge.cookies_accept(raw, json.dumps(rows[:1]))
+            self.assertEqual(json.loads(result)['imported'], ['one.example'])
+            after = snapshot()
+            self.assertIn(b'fake-new', after['one.example.bin'])
+            self.assertEqual(after | {'one.example.bin': before['one.example.bin']}, before)
+            self.assertIn('error', bridge.cookies_accept(raw, json.dumps(rows)))
+            self.assertEqual(snapshot(), after)
+            rows = json.loads(bridge.cookies_preview(raw))['choices']
+            with mock.patch.object(login, 'cookies_status', side_effect=OSError('test')):
+                self.assertIn('error', bridge.cookies_accept(raw, json.dumps(rows[1:])))
+            self.assertEqual(snapshot(), after)
+            pending = base / '.pending-import'
+            pending.mkdir()
+            (pending / 'other.task').write_bytes(b'keep')
+            login.recover_import()
+            self.assertEqual((pending / 'other.task').read_bytes(), b'keep')
+            pending.rename(base / 'previous')
+            pending.mkdir()
+            (pending / '.owned').touch()
+            (pending / 'pending').write_text(json.dumps([('one.example', True), ('two.example', False)]), encoding='utf8')
+            (pending / 'one.example.bin').write_bytes(after['one.example.bin'])
+            for key in ['one', 'two']:
+                (base / (key + '.example.bin')).write_bytes(b'interrupted')
+            login.recover_import()
+            login.recover_import()
+            self.assertEqual(snapshot(), after)
+
     def test_sibling_sites_keep_their_files(self):
         sys.path.insert(0, BRIDGE)
         import android_bridge as b

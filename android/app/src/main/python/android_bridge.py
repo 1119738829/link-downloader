@@ -77,6 +77,7 @@ def init(files_dir, cache_dir, crypto=None):
     # 导入的登录信息（如 YouTube cookies）放在 App 私有目录，解析核心自动读取（和电脑版的 cookies 文件夹同一机制）
     core.COOKIE_DIR = os.path.join(files_dir, 'cookies')
     os.makedirs(core.COOKIE_DIR, exist_ok=True)
+    _part_login.recover_import()
     _use_android_error_hints()
     _history = History(os.path.join(files_dir, 'history.db'))
     _ready = True
@@ -311,6 +312,8 @@ _print = _part_login._print
 logins_check = _part_login.logins_check
 login_test = _part_login.login_test
 cookies_import = _part_login.cookies_import
+cookies_preview = _part_login.cookies_preview
+cookies_accept = _part_login.cookies_accept
 site_cookies_save = _part_login.site_cookies_save
 _login_expires = _part_login._login_expires
 cookies_status = _part_login.cookies_status
