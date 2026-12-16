@@ -54,10 +54,17 @@ def parse(url, probe=True, note=None):
         why, raw_info = explain.explain(url, core.parse_message(msg, raw), raw, s, bridge._login_saved, bridge._print), None
         if why.act == explain.SNIFF:
             # 没有专门解析器的网站、不让软件直接读的网站：从网页里找视频地址（网页嗅探），找到了就当成这个链接的解析结果
-            raw_info, drm, title = _sniff_page(url, opts) if url.startswith(('http://', 'https://')) else (None, False, '')
-            if raw_info is None:
-                why = (explain.nothing_found(url, s, bridge._login_saved, bridge._print, drm=drm, title=title) if msg.startswith('暂不支持') or title else
-                       explain.explain(url, core.parse_message(msg, raw), raw, s, bridge._login_saved, bridge._print, looked=True))
+            from app import page_sniff
+            try:
+                raw_info, drm, title = _sniff_page(url, opts, note) if url.startswith(('http://', 'https://')) else (None, False, '')
+            except page_sniff.AudioOnly:
+                why = explain.Why(page_sniff.AUDIO_NOTE)
+            except InterruptedError:
+                return json.dumps({'error': '已停止'}, ensure_ascii=False)
+            else:
+                if raw_info is None:
+                    why = (explain.nothing_found(url, s, bridge._login_saved, bridge._print, drm=drm, title=title) if msg.startswith('暂不支持') or title else
+                           explain.explain(url, core.parse_message(msg, raw), raw, s, bridge._login_saved, bridge._print, looked=True))
         if raw_info is None:
             return json.dumps(_failed(why, raw, logger), ensure_ascii=False)
     if raw_info.get('_type') == 'playlist':
@@ -261,23 +268,42 @@ def _video_result(info, url, s, logger, probe=True):
     }
 
 
-def _sniff_page(url, opts):
+def _sniff_page(url, opts, note=None):
     """网页嗅探：先读网页源码，几秒就好；没有的话在后台打开网页播放一下，看播放器去请求哪些地址（见 page_sniff）。
     找到视频地址后带着这个网页的 Referer 再解析一次。
     返回 (解析结果, 是不是加了密的, 网页的标题)；找不到时解析结果是 None，网页打不开时标题是空的。"""
     from app import page_sniff
-    title, locked = '', False
-    for look in (lambda: (*page_sniff.sniff_static(url, log=bridge._print), False),
-                 lambda: page_sniff.from_browser(bridge._page_watch(url), url, bridge._print) if bridge._page_watch else ('', [], False)):
+    title, locked, audio = '', False, False
+
+    def stopped():
+        return note is not None and not note.show('正在从网页里找视频…')
+
+    def dynamic():
+        if not bridge._page_watch:
+            return '', [], False
+        if note is None:
+            return page_sniff.from_browser(bridge._page_watch(url), url, bridge._print)
+        data = bridge._page_watch(url, note)
+        return page_sniff.from_browser(data, url, bridge._print, stopped=stopped)
+
+    for look in (lambda: (*page_sniff.sniff_static(url, log=bridge._print, stopped=stopped), False), dynamic):
+        if stopped():
+            raise InterruptedError
         try:
             name, found, drm = look()
         except Exception as e:  # noqa: BLE001 - 网页打不开、不让读
-            print(f'网页嗅探：{str(e)[:200]}')
+            print(f'网页嗅探：{type(e).__name__}')
             continue
+        if stopped():
+            raise InterruptedError
         info = bridge._first_video(found, name or title, opts)
         if info is not None:
             return info, False, name
-        title, locked = name or title, drm or bool(found) and all(r.protected for r in found)
+        title = name or title
+        locked = locked or drm or any(r.protected for r in found)
+        audio = audio or page_sniff.audio_only(found)
+    if audio and not locked:
+        raise page_sniff.AudioOnly(page_sniff.AUDIO_NOTE)
     return None, locked, title
 
 
@@ -287,7 +313,11 @@ def _first_video(found, title, opts):
     cands = [r for r in page_sniff.ordered(found) if not r.protected and not r.small]
     cands.sort(key=lambda r: r.codec == 'H.265')
     core = bridge._core
+    # 同一路径仅画质不同的单文件可组成一张卡片。仍最多解析三个候选，不混入另一段视频。
+    first = source = None
     for res in cands[:3]:
+        if first and (res.kind != 'file' or not res.heights or res.url.partition('?')[0] != source):
+            continue
         o = dict(opts, http_headers=dict(res.headers))
         o.pop('extract_flat', None)
         try:
@@ -300,8 +330,20 @@ def _first_video(found, title, opts):
         info = dict(info, title=title or res.host, id=res.stable_id(), webpage_url=res.page_url,
                     extractor_key='Generic')
         core._apply_sniff_hint(info, {'codec': res.codec, 'height': res.heights[0] if len(res.heights) == 1 else 0})
-        return info
-    return None
+        formats = info.get('formats') or []
+        if formats and all(f.get('vcodec') == 'none' for f in formats):
+            res.mime = 'audio/unknown'
+            continue
+        if res.kind != 'file' or not res.heights or len(formats) != 1 or formats[0].get('fragments'):
+            if not first:
+                return info
+            continue
+        height = res.heights[0]
+        if not first:
+            first, source = info, res.url.partition('?')[0]
+        elif not any(f.get('height') == height for f in first['formats']):
+            first['formats'].append(dict(formats[0], format_id=f'sniff-{height}'))
+    return first
 
 
 def collection_entries(key):

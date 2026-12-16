@@ -617,7 +617,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r: JSONObject = (if (slow) slowSlots else parseSlots).withPermit {
                 if (item !in items) return@launch           // 排队时卡片已经被移除了
                 item.waiting = false
-                runCatching { PyBridge.parse(item.url, !item.fromCollection) { item.note = it; item in items } }
+                runCatching { PyBridge.parse(item.url, !item.fromCollection) {
+                    if (item !in items || generation != item.generation) false else {
+                        item.note = it
+                        true
+                    }
+                } }
                     .getOrElse { JSONObject().put("error", it.message ?: "解析出错") }
             }
             try {

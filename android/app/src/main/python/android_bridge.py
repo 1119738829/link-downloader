@@ -172,7 +172,7 @@ def set_page_fetcher(f):
     global _page_watch
     from app import sniffer
     _core.page_fetch = lambda url, marks: f.fetch(url, '\n'.join(marks)) or None
-    _page_watch = lambda url: json.loads(f.watch(url, sniffer.AUTOPLAY_JS))
+    _page_watch = lambda url, note=None: json.loads(f.watch(url, sniffer.AUTOPLAY_JS, 25000, note))
 
 
 def set_show_hdr(on):

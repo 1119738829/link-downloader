@@ -15,14 +15,16 @@ import logging
 import html
 import json
 import re
+import time
 from urllib.parse import urljoin, urlparse
 
 from .login_check import main_domain
-from .sniffer import SMALL, Resource, _ext, parse_m3u8, parse_mpd
+from .sniffer import AD, SMALL, Resource, _PREVIEW, _addr, _ext, parse_m3u8, parse_mpd
 
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
       'Chrome/131.0.0.0 Safari/537.36')
-_MEDIA_EXT = {'.m3u8': ('hls', 'HLS'), '.mpd': ('dash', 'DASH'), '.mp4': ('file', 'MP4'), '.m4v': ('file', 'MP4'),
+_MEDIA_EXT = {'.mp3': ('file', '音频'), '.m4a': ('file', '音频'), '.ogg': ('file', '音频'), '.wav': ('file', '音频'),
+              '.m3u8': ('hls', 'HLS'), '.mpd': ('dash', 'DASH'), '.mp4': ('file', 'MP4'), '.m4v': ('file', 'MP4'),
               '.webm': ('file', 'WebM'), '.flv': ('file', 'FLV'), '.mov': ('file', 'MOV'), '.mkv': ('file', 'MKV')}
 _TYPE_KIND = {'hls': ('hls', 'HLS'), 'm3u8': ('hls', 'HLS'), 'application/x-mpegurl': ('hls', 'HLS'),
               'application/vnd.apple.mpegurl': ('hls', 'HLS'), 'dash': ('dash', 'DASH'),
@@ -32,18 +34,21 @@ _TYPE_KIND = {'hls': ('hls', 'HLS'), 'm3u8': ('hls', 'HLS'), 'application/x-mpeg
 # 网页里的绝对地址（后缀是媒体格式的）
 _ABS = re.compile(r'''https?://[^\s"'<>()\\]+?\.(?:m3u8|mpd|mp4|m4v|webm|flv|mov|mkv)(?:\?[^\s"'<>\\]*)?(?=["'\s<>\\)]|$)''', re.I)
 # <video src> / <source src> 的相对地址
-_TAG_SRC = re.compile(r'''<(?:video|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']''', re.I)
+_TAG_SRC = re.compile(r'''<(?:video|audio|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']''', re.I)
 # 播放器配置里的 {"url": "…", "type": "hls"}（地址可能没有后缀）
 _URL_TYPE = re.compile(r'''"(?:url|src|file)"\s*:\s*"([^"]+)"\s*,\s*"type"\s*:\s*"([^"]+)"''', re.I)
 _TYPE_URL = re.compile(r'''"type"\s*:\s*"([^"]+)"\s*,\s*"(?:url|src|file)"\s*:\s*"([^"]+)"''', re.I)
 _IFRAME = re.compile(r'''<iframe\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']''', re.I)
 _TITLE = re.compile(r'''<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)''', re.I)
 _TITLE2 = re.compile(r'<title[^>]*>([^<]+)</title>', re.I)
-# 明显不是正片的：广告、片头预告
-_AD = re.compile(r'(?:^|[/._-])(?:ads?|advert|promo|preroll|pre-roll|trailer)(?:[/._-]|$)', re.I)
+AUDIO_NOTE = '只找到了音频，没有找到视频画面'
 
 
 class SniffError(Exception):
+    pass
+
+
+class AudioOnly(SniffError):
     pass
 
 
@@ -89,8 +94,7 @@ def find_in_html(text, base):
         u = urljoin(base, u)
         if not u.startswith(('http://', 'https://')):
             return
-        p = urlparse(u)
-        key = (p.hostname, p.path)
+        key = _addr(u)
         if key in seen:
             return
         seen.add(key)
@@ -111,6 +115,8 @@ def find_in_html(text, base):
                 add(m.group(0), *k)
         for m in _TAG_SRC.finditer(t):
             k = _MEDIA_EXT.get(_ext(m.group(1))) or ('file', '视频')
+            if m.group(0).lower().startswith('<audio') and k[0] == 'file':
+                k = ('file', '音频')
             add(m.group(1), *k)
     return found
 
@@ -265,6 +271,7 @@ def _probe(session, res, timeout=12):
                 res.size = int(n)
                 res.small = 0 < res.size < SMALL
             ctype = (r.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+            res.mime = ctype
             if ctype.startswith(('text/', 'image/')):
                 return False
             return True
@@ -315,7 +322,7 @@ def _probe(session, res, timeout=12):
     return True
 
 
-def sniff_static(url, cookies=None, log=None, timeout=20):
+def sniff_static(url, cookies=None, log=None, timeout=20, stopped=None):
     """读网页源码找视频地址。返回 (标题, [Resource])；网页打不开抛 SniffError。"""
     session, _impersonate = _session()
     try:
@@ -333,11 +340,13 @@ def sniff_static(url, cookies=None, log=None, timeout=20):
     text = _text(r, 6_000_000)
     title = page_title(text)
     found = find_in_html(text, page)
-    if not found:
+    if not found and not (stopped and stopped()):
         # 视频放在同一网站的播放页 iframe 里：跟进去看一层（最多 3 个）
         frames = [urljoin(page, html.unescape(f)) for f in _IFRAME.findall(text)]
         frames = [f for f in frames if f.startswith('http') and _same_site(f, page)][:3]
         for f in frames:
+            if stopped and stopped():
+                break
             try:
                 fr = _fetch(session, f, referer=page, cookies=cookies, timeout=timeout)
                 if fr.status_code < 400:
@@ -347,47 +356,61 @@ def sniff_static(url, cookies=None, log=None, timeout=20):
             except Exception as fallback:  # noqa: BLE001
                 logging.getLogger(__name__).info('探测资源失败：%s', type(fallback).__name__)
                 continue
-    out = _resources(session, found, page, title)
+    out = _resources(session, found, page, title, stopped=stopped)
     if log:
-        log('info', f'网页嗅探（读网页源码）：{page} → 找到 {len(out)} 个视频地址')
+        log('info', f'网页嗅探（读网页源码）：找到 {len(out)} 个媒体地址')
     return title, out
 
 
-def _resources(session, found, page, title, ua=UA, referer=None):
+def _resources(session, found, page, title, ua=UA, referer=None, stopped=None):
     """[(地址, 种类, 标签, 字段名)] → [Resource]：去掉广告，读一下播放列表 / 文件大小。referer：{地址: 网页请求它时的 Referer}"""
-    out = []
-    for u, kind, label, hint in found[:20]:
-        if _AD.search(urlparse(u).path):
+    out, seen = [], set()
+    deadline = time.monotonic() + 15
+    for u, kind, label, hint in found:
+        left = deadline - time.monotonic()
+        if len(seen) >= 20 or left <= 0 or stopped and stopped():
+            break
+        key = _addr(u)
+        if AD.search(urlparse(u).path) or key in seen:
             continue
+        seen.add(key)
         ref = (referer or {}).get(u) or page
-        res = Resource(f'{kind}:{urlparse(u).hostname}{urlparse(u).path}', kind, u, label, page_url=page, page_title=title,
+        res = Resource(f'{kind}:{key}', kind, u, label, page_url=page, page_title=title,
                        headers={'Referer': ref, 'Origin': f'{urlparse(ref).scheme}://{urlparse(ref).netloc}', 'User-Agent': ua},
                        codec=_codec_of_hint(hint))
-        if _probe(session, res):
+        if _probe(session, res, timeout=min(left, 12)):
+            res.small = res.small or bool(_PREVIEW.search(urlparse(u).path))
             out.append(res)
     return out
 
 
-def from_browser(data, url, log=None):
+def from_browser(data, url, log=None, stopped=None):
     """手机版：系统的网页组件在后台打开网页看到的（PageFetcher.watch）→ (标题, [Resource], 是不是加了密)。
     先是播放器真的去请求过的地址，再是网页最后的样子里写着的。"""
     page, title = data.get('url') or url, re.sub(r'\s+', ' ', data.get('title') or '').strip()[:200]
     hits = [h for h in data.get('hits') or [] if h.get('url')]
     found = [(h['url'], *(_MEDIA_EXT.get(_ext(h['url'])) or ('file', '视频')), '') for h in hits]
-    seen = {urlparse(h['url'])[1:3] for h in hits}
-    found += [f for f in find_in_html(data.get('html') or '', page) if urlparse(f[0])[1:3] not in seen]
-    out = _resources(_session()[0], found, page, title, data.get('ua') or UA, {h['url']: h.get('referer') for h in hits})
+    found += find_in_html(data.get('html') or '', page)
+    out = _resources(_session()[0], found, page, title, data.get('ua') or UA, {h['url']: h.get('referer') for h in hits}, stopped)
     drm = bool(data.get('drm'))
     for r in out:
         r.protected = r.protected or drm and r.kind != 'file'
     if log:
-        log('info', f'网页嗅探（后台打开网页）：{page} → 播放器请求了 {len(hits)} 个，一共找到 {len(out)} 个视频地址')
+        log('info', f'网页嗅探（后台打开网页）：播放器请求了 {len(hits)} 个，一共找到 {len(out)} 个媒体地址')
     return title, out, drm
+
+
+def audio_only(resources):
+    return bool(resources) and all(r.audio for r in resources)
+
+
+def has_main(resources):
+    return any(not r.small and not r.audio for r in resources)
 
 
 def ordered(resources):
     """排序：能下载的在前；正片（不是小文件）在前；有清晰度信息的、时长长的在前。"""
-    return sorted(resources, key=lambda r: (r.protected, r.small, -(max(r.heights) if r.heights else 0),
+    return sorted((r for r in resources if not r.audio), key=lambda r: (r.protected, r.small, -(max(r.heights) if r.heights else 0),
                                             -(r.duration or 0)))
 
 
@@ -422,10 +445,14 @@ def sniff_dynamic(url, on_change=None, stopped=lambda: False, max_wait=30, quiet
     """后台无界面地打开网页、自动静音播放，监听网络请求找视频地址（电脑版，要有 Edge / Chrome）。
     找到资源后再等 quiet 秒没有新的就结束，最多 max_wait 秒；stopped() 返回 True 时提前结束。
     返回 (Sniffer, {资源 key: 下载这个资源要带的 Cookie（CDP 格式）})。打不开浏览器抛 BrowserError。"""
-    import time
     from . import browser, sniffer
-    with browser._lock:             # 软件自己的浏览器配置同一时间只能开一个浏览器
-        sn = sniffer.Sniffer(url, on_change=on_change, headless=True)
+    sn = sniffer.Sniffer(url, on_change=on_change, headless=True)
+    while not browser._lock.acquire(timeout=0.2):
+        if stopped():
+            return sn, {}
+    try:
+        if stopped():
+            return sn, {}
         if _attach:
             _attach(sn)
         cookies = {}
@@ -433,17 +460,25 @@ def sniff_dynamic(url, on_change=None, stopped=lambda: False, max_wait=30, quiet
             sn.start()
             t0 = last_t = time.monotonic()
             last_n = 0
+            play_at = t0 + 3
             while not stopped() and sn.running and time.monotonic() - t0 < max_wait:
-                time.sleep(1.5)
+                time.sleep(0.2)
+                if stopped():
+                    break
                 now = time.monotonic()
-                if now - t0 > 2:
+                if now >= play_at:
                     sn.autoplay()
+                    play_at = now + 1.5
                 n = len(sn.resources)
                 if n != last_n:
                     last_n, last_t = n, now
-                if n and now - last_t > quiet and now - t0 > 8:
+                if n and now - last_t > quiet and now - t0 > 8 and has_main(sn.resources):
                     break
             for r in list(sn.resources):
+                if stopped():
+                    break
+                if r.audio or r.protected:
+                    continue
                 try:
                     cookies[r.key] = sn.cookies_for(r.url)
                 except Exception as fallback:  # noqa: BLE001
@@ -451,6 +486,8 @@ def sniff_dynamic(url, on_change=None, stopped=lambda: False, max_wait=30, quiet
                     cookies[r.key] = []
         finally:
             sn.stop()
+    finally:
+        browser._lock.release()
     if log:
-        log('info', f'网页嗅探（后台浏览器）：{url} → 找到 {len(sn.resources)} 个视频地址')
+        log('info', f'网页嗅探（后台浏览器）：找到 {len(sn.resources)} 个媒体地址')
     return sn, cookies
