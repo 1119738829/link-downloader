@@ -2,7 +2,7 @@
 import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
-from . import core, icons, theme
+from . import core, icons, theme, logsafe, ui
 from .cloud_ui import task_cloud_text
 from .theme import c
 from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine
@@ -196,8 +196,9 @@ class TaskView(Card):
         detail = '  ·  '.join(parts)
         # 有用户奇怪：下载时显示的和最后的文件不一样大。放不下就不显示：先保证看得到速度和剩余时间
         more = '  ·  弹幕版通常比这大' if detail and s in (core.RUNNING, core.PAUSED, core.MERGING) and self._will_burn() else ''
-        if changed('detail', (detail, more, task.error_raw)):
-            self.detail.set_full_text(detail, task.error_raw or None, more)
+        raw = logsafe.redact(task.error_raw)
+        if changed('detail', (detail, more, raw)):
+            self.detail.set_full_text(detail, raw or None, more)
 
         status = core.STATUS_TEXT.get(s, s)
         if clip_wait:
@@ -210,7 +211,7 @@ class TaskView(Card):
         elif s == core.MERGING and task.stage:
             status = f'{task.stage}…'
         if s == core.FAILED and task.error:
-            status = f'失败：{task.error}'
+            status = f'失败：{logsafe.redact(task.error)}'
             if task.recovery and task.filepath:
                 status += '（右键打开所在文件夹查看原文件，重试只继续处理）'
             elif task.downloaded and task.files.dump()['files']:
@@ -221,7 +222,7 @@ class TaskView(Card):
         if s == core.FAILED and task.error and task.error_raw and task.error not in task.error_raw:
             tip = f'{task.error}\n\n{task.error_raw}'
         if changed('tip', tip):
-            self.status.setToolTip(tip)
+            self.status.setToolTip(ui.plain_tip(logsafe.redact(tip)))
         if changed('role', theme.STATUS_ROLE.get(s, 'text2')):
             restyle(self.status, 'st_' + seen['role'])
         # 失败时原因占满整行、放不下就换行（以前切在 460 像素，长一点的提示看不到后半句）；文件大小这时没有用，不显示

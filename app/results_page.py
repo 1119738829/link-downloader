@@ -1,12 +1,13 @@
 """解析输入、排队、选集、结果卡片、封面、清晰度与下载操作。"""
 import datetime
+from dataclasses import replace
 import os
 import threading
 import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
-from . import collection, comments, explain, bilibili, core, greetings, icons, pan, ui
+from . import collection, comments, logsafe, explain, bilibili, core, greetings, icons, pan, ui
 from .core import direct_media
 from .episode_dialog import EpisodeDialog
 from .history import VIDEO, video_key
@@ -586,6 +587,8 @@ class ResultsPage:
             self._remove_result(token)
             self.sniff_start(row.url, at=max(0, at))
             return
+        why = replace(why, head=logsafe.redact(why.head), body=logsafe.redact(why.body))
+        raw = logsafe.redact(raw)
         row.state, row.why, row.error, row.error_raw = 'error', why, why.text, raw
         row.outdated = core.looks_outdated(raw) and not why.dead
         self._render_result(row)
@@ -909,7 +912,7 @@ class ResultsPage:
             for lab in (err, label(why.body, 'whyBody', wrap=True) if why.body else None):
                 if lab is not None:
                     lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                    lab.setToolTip(row.error_raw)
+                    lab.setToolTip(ui.plain_tip(logsafe.redact(row.error_raw)))
                     if lab is not err:
                         col.addWidget(lab)
             col.addStretch(1)
@@ -1344,7 +1347,7 @@ class ResultsPage:
         if row.extra is None and row.state != 'list':
             m.addAction(ic('globe'), '从网页里找视频', lambda: self.sniff_start(row.url))
         if row.state == 'error':
-            m.addAction(ic('copy'), '复制错误信息', lambda: QGuiApplication.clipboard().setText(row.error_raw or row.error))
+            m.addAction(ic('copy'), '复制错误信息', lambda: QGuiApplication.clipboard().setText(logsafe.redact(row.error_raw or row.error)))
         m.addSeparator()
         m.addAction(ic('x'), '移除', lambda: self._remove_result(token))
         m.exec(pos)

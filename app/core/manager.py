@@ -9,6 +9,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from .. import danmaku, fastdl, fragfix, core
 from ..config import ffmpeg_dir
+from .redaction import redact
 
 
 LIVE_CUT = '直播断开了（对方下播，或者网络断了），录到的已经存好'
@@ -155,6 +156,7 @@ class DownloadManager:
             threading.Thread(target=self._worker, args=(task,), daemon=True, name=f'dl-{task.id}').start()
 
     def _fail_task(self, task, *, error, error_raw, trace='', **changes):
+        error, error_raw, trace = redact(error), redact(error_raw), redact(trace)
         self._transition(task, core.FAILED, error=error, error_raw=error_raw, **changes)
         # 用 app.log 的打码格式写一条，不多弹提示，也不重复发送到界面日志。
         detail = trace or (error_raw if error_raw != error else '')

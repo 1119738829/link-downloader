@@ -543,7 +543,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(3000)
         head = self._page_header('日志', [
-            button('复制全部', lambda: (QGuiApplication.clipboard().setText(self.log_view.toPlainText()),
+            button('复制全部', lambda: (QGuiApplication.clipboard().setText(logsafe.redact(self.log_view.toPlainText())),
                                         self.notify('日志已复制', 'ok')), icon='copy'),
             button('清空', self.log_view.clear, icon='trash')],
             ui.mark_tip(label('解析、下载的详细过程和报错。反馈问题时可以把这里的内容发过去'
@@ -972,7 +972,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             m.addAction(ic('refresh'), '重新录' if task.live else '重试 / 继续', lambda: self.manager.resume(task))
         m.addAction(ic('copy'), '复制原链接', lambda: QGuiApplication.clipboard().setText(task.video.url))
         if task.error_raw:
-            m.addAction(ic('copy'), '复制错误信息', lambda: QGuiApplication.clipboard().setText(task.error_raw))
+            m.addAction(ic('copy'), '复制错误信息', lambda: QGuiApplication.clipboard().setText(logsafe.redact(task.error_raw)))
         if task.status in (core.DONE, core.EXISTS):
             self.cloud_menu(m, [self._task_path(task)], lambda: self.cloud_upload_task(task, manual=True))
             if self.cloud and (self.cloud.group_state(f'task:{task.id}') or ('',))[0] == 'failed':

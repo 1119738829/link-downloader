@@ -557,11 +557,11 @@ class PlainTitleTest(unittest.TestCase):
         from app.widgets import ElidedLabel
         from app.ui_kit import label
         app = QApplication.instance() or QApplication([])
-        for value in ('<b>A & B</b>', '<img src="sample.invalid"> 日本語 & >', '<i>长标题</i>\\n' + '标题A' * 300):
+        for value in ('<b>A & B</b>', '<img src="sample.invalid"> 日本語 & >', '<i>长标题</i>\n' + '标题A' * 300):
             for item in (ElidedLabel(value), label(value)):
                 with self.subTest(value=value[:18], kind=type(item).__name__):
                     self.assertEqual(item.textFormat(), Qt.PlainText)
-                    self.assertEqual(item.text().replace('\\n', ' '), value.replace('\\n', ' '))
+                    self.assertEqual(item.text().replace('\n', ' '), value.replace('\n', ' '))
                     if isinstance(item, ElidedLabel):
                         self.assertEqual(item.accessibleName(), value)
                         self.assertNotIn('<img', item.toolTip())
@@ -574,6 +574,43 @@ class PlainTitleTest(unittest.TestCase):
 
 
 class LogSafeTest(unittest.TestCase):
+    def test_quoted_fields(self):
+        from app import logsafe
+        for secret in ['"Access_Token" : "Xsample one"', "'sessionid' = 'Xsample two'",
+                       'TOKEN="Xsample three"', 'token: "Xsample\nfour"', 'token : Xsample',
+                       '{"nested":{"auth_token":"Xsample\\" stillXsample"}}',
+                       r'{\"auth_token\":\"Xsample six\"}', "'Cookie': 'Xsample\nXsample'",
+                       'Cookie: Xsample=x', 'Authorization: Bearer Xsample', "'passwd': 'Xsample five'"]:
+            text = logsafe.redact('磁盘不足 ' + secret + '\n请检查目录')
+            self.assertNotIn('Xsample', text)
+            self.assertIn('磁盘不足', text)
+            self.assertIn('请检查目录', text)
+            self.assertEqual(logsafe.redact(text), text)
+
+    def test_failure_saved_and_legacy(self):
+        import tempfile
+        from pathlib import Path
+        from app import task_store
+        from . import _TMP
+        opt = core.QualityOption('label', 'tag', 'v', 'video')
+        video = core.ParsedVideo('url', {}, 'title', '', 0, '', [opt])
+        with tempfile.TemporaryDirectory(dir=_TMP) as d, patch.object(task_store, 'PATH', str(Path(d) / 'tasks.json')):
+            task = core.DownloadTask(video, opt, d)
+            manager = core.DownloadManager(lambda: None, lambda t: None, lambda *_: None)
+            raw = '网络失败 "token": "Xsample"'
+            with self.assertLogs(core._task_log, level='ERROR') as logs:
+                manager._fail_task(task, error=raw, error_raw=raw, trace=raw)
+            self.assertNotIn('Xsample', str(logs.output) + task.error + task.error_raw)
+            task.error_raw = raw
+            task_store.save([task])
+            p = Path(task_store.PATH)
+            text = p.read_text('utf8')
+            self.assertNotIn('Xsample', text)
+            p.write_text(text.replace('***', 'Xsample'), 'utf8')
+            old, = task_store.load()
+            self.assertNotIn('Xsample', old.error_raw + old.error)
+            self.assertIn('网络失败', old.error)
+
     def test_redact(self):
         """日志是让用户复制给别人看的：登录信息、签名参数、用户名都要打码，别的照样看得清"""
         from app import logsafe
