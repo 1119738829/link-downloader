@@ -249,7 +249,8 @@ class DouyinEmptyPageTest(unittest.TestCase):
             ie = ex.DouyinShareIE(ydl)
             ie._extract_formats = lambda aid, _: [{'format_id': aid}]
             ie._download_webpage = mock.Mock(return_value=body)
-            for url in [video, author + '?tab=post&modal_id=123', author + '?aweme_id=123']:
+            for url in [video, author + '?tab=post&modal_id=123', author + '?aweme_id=123',
+                        'https://m.douyin.com/user/example?modal_id=123']:
                 with self.subTest(url=url):
                     self.assertEqual(explain.page_kind(url), '')
                     self.assertTrue(ie.suitable(url))

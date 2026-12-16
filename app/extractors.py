@@ -302,7 +302,7 @@ class DouyinShareIE(InfoExtractor):
         v\.douyin\.com/[\w-]+|
         (?:www\.|m\.)?(?:ies)?douyin\.com/(?:share/)?(?:video|note|slides)/(?P<path_id>\d+)(?=[/?#]|$)|
         (?:www\.)?douyin\.com/[^?#]*\?(?:[^#]*&)?modal_id=(?P<modal>\d+)(?=[&#]|$)|
-        (?:www\.|m\.)?(?:ies)?douyin\.com/(?:share/)?user/[^/?#]+/?\?(?:[^#]*&)?aweme_id=(?P<work>\d+)(?=[&#]|$)
+        (?:www\.|m\.)?(?:ies)?douyin\.com/(?:share/)?user/[^/?#]+/?\?(?:[^#]*&)?(?:aweme|modal)_id=(?P<work>\d+)(?=[&#]|$)
     )'''
     _HEADERS = {'User-Agent': MOBILE_UA, 'Referer': 'https://www.douyin.com/'}
     # 由低到高探测；ratio=default 多数时候是作者上传的原始文件
