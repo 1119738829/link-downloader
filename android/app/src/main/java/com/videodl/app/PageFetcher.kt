@@ -169,7 +169,7 @@ class PageFetcher(private val ctx: Context) {
             // 没有后缀的视频地址：<video> 请求时总是带着 Range
             if (ext in VIDEOS || ext in AUDIO || !r.isForMainFrame && header("Range").startsWith("bytes=") && ext !in setOf("js", "css", "json")) {
                 val path = r.url.path.orEmpty()
-                val quality = r.url.queryParameterNames.filter { it.lowercase() in QUALITY }.sorted()
+                val quality = r.url.queryParameterNames.filter { it.lowercase() in MEDIA_FIELDS }.sorted()
                     .map { it.lowercase() to r.url.getQueryParameter(it) }
                 val key = "${r.url.host}$path$quality"
                 synchronized(hits) {
@@ -220,7 +220,8 @@ class PageFetcher(private val ctx: Context) {
         var watching by mutableStateOf("")
             private set
         private val AUDIO = setOf("mp3", "m4a", "ogg", "wav", "opus")
-        private val QUALITY = setOf("quality", "resolution", "height", "width", "bitrate", "br", "definition", "qn", "res", "codec")
+        private val MEDIA_FIELDS = setOf("quality", "resolution", "height", "width", "bitrate", "br", "definition", "qn", "res", "codec",
+            "id", "v", "vid", "video_id", "videoid", "file_id", "media_id", "episode", "asset")
         private val PREVIEW = Regex("(?:^|[/._-])(?:ads?|advert|promo|preroll|pre-roll|trailer|preview|teaser|sample|thumb)(?:[/._-]|$)", RegexOption.IGNORE_CASE)
         private val hunting = java.util.concurrent.locks.ReentrantLock()         // 一次只找一个网页；和上面的 fetch 不共用，抖音不用等它
         private val SKIP = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic", ".mp4", ".mp3", ".m4a", ".woff", ".woff2", ".ttf")

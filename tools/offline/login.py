@@ -87,7 +87,8 @@ class PageWatchTest(unittest.TestCase):
                                         'hits': [{'url': self.b + u, 'referer': r} for u, r in hits]}, 'https://site.com/short')
 
     def test_regular_pages(self):
-        pages = {'/video': '<video src="/direct.mp4"></video>', '/voice': '<audio src="/voice.m4a"></audio>',
+        pages = {'/frame': '<audio src="/voice.m4a"></audio><iframe src="/video"></iframe>',
+                 '/video': '<video src="/direct.mp4"></video>', '/voice': '<audio src="/voice.m4a"></audio>',
                  '/none': '<title>无媒体</title>', '/preview': '<video src="/preview.mp4"></video>'}
 
         def serve(h, n):
@@ -105,6 +106,7 @@ class PageWatchTest(unittest.TestCase):
             return page_sniff.sniff_static(f'http://127.0.0.1:{server.port}' + path)[1]
 
         self.assertTrue(page_sniff.has_main(load('/video')))
+        self.assertTrue(page_sniff.has_main(load('/frame')))
         self.assertFalse(page_sniff.has_main(load('/preview')))
         self.assertTrue(page_sniff.audio_only(load('/voice')))
         self.assertEqual(load('/none'), [])
@@ -122,6 +124,12 @@ class PageWatchTest(unittest.TestCase):
         self.assertEqual(len(self.asked), 4)  # 去重后才请求，广告不请求，预览仅在小文件里
         self.assertFalse(page_sniff.has_main([next(r for r in found if 'preview' in r.url)]))
 
+    def test_main_after_previews(self):
+        hits = [(f'/stream/preview-{n}.mp4', '') for n in range(22)]
+        _, found, _ = self.look(hits + [('/stream/main.mp4', '')])
+        self.assertTrue(page_sniff.has_main(found))
+        self.assertLessEqual(len(self.asked), 20)
+
     def test_phone_retains_same_video_qualities(self):
         sys.path.insert(0, BRIDGE)
         import android_bridge as b
@@ -133,6 +141,13 @@ class PageWatchTest(unittest.TestCase):
         with mock.patch.object(b, '_core', core), mock.patch.object(core, 'new_ydl', lambda o: contextlib.nullcontext(ydl)), \
                 mock.patch.object(core, 'name_hls_audio', lambda y, x: x), mock.patch.object(core, 'tidy_live', lambda x, y: x):
             info = b._first_video(found, '样本', {})
+            _, mixed, _ = self.look([('/stream/main.mp4?id=a&quality=1080', ''),
+                                     ('/stream/main.mp4?id=b&quality=720', '')])
+            separate = b._first_video(mixed, '样本', {})
+            self.assertEqual(len(separate['formats']), 1)
+            _, equal, _ = self.look([('/stream/main.mp4?id=a&quality=720', ''),
+                                     ('/stream/main.mp4?id=b&quality=720', '')])
+            self.assertEqual(len({r.stable_id() for r in equal}), 2)
         self.assertEqual([o.res for o in core.build_options(info) if o.kind == 'video'], [1080, 720, 360])
         self.assertEqual(len({f['format_id'] for f in info['formats']}), 3)
 
@@ -153,6 +168,9 @@ class PageWatchTest(unittest.TestCase):
         self.assertFalse(page_sniff.has_main(found))
         self.assertTrue(page_sniff.audio_only(found))
         self.assertFalse(page_sniff.audio_only([]))
+        for kind in ('hls', 'dash'):
+            res = sniffer.Resource('test', kind, self.b, kind, mime='audio/unknown')
+            self.assertTrue(page_sniff.audio_only([res]))
         sn = sniffer.Sniffer(self.b)
         sn._on_response({'response': {'url': self.b + '/stream', 'status': 200, 'mimeType': 'audio/mpeg'}}, 'page')
         self.assertTrue(page_sniff.audio_only(sn.resources))

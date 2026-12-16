@@ -322,6 +322,12 @@ def _probe(session, res, timeout=12):
     return True
 
 
+def _secondary(item):
+    url, _, label, _ = item
+    path = urlparse(url).path
+    return label == '音频' or bool(AD.search(path) or _PREVIEW.search(path))
+
+
 def sniff_static(url, cookies=None, log=None, timeout=20, stopped=None):
     """读网页源码找视频地址。返回 (标题, [Resource])；网页打不开抛 SniffError。"""
     session, _impersonate = _session()
@@ -340,7 +346,7 @@ def sniff_static(url, cookies=None, log=None, timeout=20, stopped=None):
     text = _text(r, 6_000_000)
     title = page_title(text)
     found = find_in_html(text, page)
-    if not found and not (stopped and stopped()):
+    if all(map(_secondary, found)) and not (stopped and stopped()):
         # 视频放在同一网站的播放页 iframe 里：跟进去看一层（最多 3 个）
         frames = [urljoin(page, html.unescape(f)) for f in _IFRAME.findall(text)]
         frames = [f for f in frames if f.startswith('http') and _same_site(f, page)][:3]
@@ -366,7 +372,7 @@ def _resources(session, found, page, title, ua=UA, referer=None, stopped=None):
     """[(地址, 种类, 标签, 字段名)] → [Resource]：去掉广告，读一下播放列表 / 文件大小。referer：{地址: 网页请求它时的 Referer}"""
     out, seen = [], set()
     deadline = time.monotonic() + 15
-    for u, kind, label, hint in found:
+    for u, kind, label, hint in sorted(found, key=_secondary):
         left = deadline - time.monotonic()
         if len(seen) >= 20 or left <= 0 or stopped and stopped():
             break

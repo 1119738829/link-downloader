@@ -42,6 +42,7 @@ def _browser_for(url):
 AD = re.compile(r'(?:^|[/._-])(?:ads?|advert|promo|preroll|pre-roll|trailer)(?:[/._-]|$)', re.I)
 _PREVIEW = re.compile(r'(?:^|[/._-])(?:preview|teaser|sample|thumb)(?:[/._-]|$)', re.I)
 _QUALITY = {'quality', 'resolution', 'height', 'width', 'bitrate', 'br', 'definition', 'qn', 'res', 'codec'}
+_IDENTITY = {'id', 'v', 'vid', 'video_id', 'videoid', 'file_id', 'media_id', 'episode', 'asset'}
 _HEIGHT = re.compile(r'(?:^|[/._-])(144|240|360|480|540|576|720|1080|1440|2160|4320)p(?:[/._-]|$)', re.I)
 SMALL = 1_500_000           # 小于 1.5 MB 的单个文件：多半是广告、预览，折叠起来
 
@@ -73,8 +74,10 @@ class Resource:
 
     @property
     def audio(self):
-        return self.kind == 'file' and (self.mime.startswith('audio/') or
-                                        _ext(self.url) in ('.mp3', '.m4a', '.ogg', '.wav', '.opus') or self.label == '音频')
+        if self.mime == 'audio/unknown':  # 解析后确认播放列表也只有声音
+            return True
+        return self.kind == 'file' and (self.mime.startswith('audio/') or self.label == '音频' or
+                                        _ext(self.url) in ('.mp3', '.m4a', '.ogg', '.wav', '.opus'))
 
     @property
     def host(self):
@@ -113,11 +116,20 @@ def quality_height(url):
     return int(m[1]) if m else 0
 
 
+def media_group(url):
+    # 合成一组画质时保留资源编号等其他参数。不同视频可能共用同一个播放路径。
+    u = urlparse(url)
+    params = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True)
+              if k.lower() not in _QUALITY and k.lower() not in ('t', 'ts', 'timestamp')]
+    return u.scheme, u.netloc, u.path, u.params, sorted(params)
+
+
 def _addr(url):
     """忽略临时签名和时间戳，保留明确区分清晰度的字段。"""
     u = urlparse(url)
-    quality = urlencode(sorted(_quality(u)))
-    return f'{u.hostname}{u.path}' + ('?' + quality if quality else '')
+    ids = [(k.lower(), v) for k, v in parse_qsl(u.query) if k.lower() in _IDENTITY]
+    variant = urlencode(sorted(_quality(u) + ids))
+    return f'{u.hostname}{u.path}' + ('?' + variant if variant else '')
 
 
 def parse_m3u8(text, base):

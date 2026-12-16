@@ -309,14 +309,14 @@ def _sniff_page(url, opts, note=None):
 
 def _first_video(found, title, opts):
     """网页里找到的几个地址，第一个真的能解析的。同一个视频有好几个版本时，优先 H.264（手机合并、播放都更稳），其次有清晰度信息的"""
-    from app import page_sniff
+    from app import page_sniff, sniffer
     cands = [r for r in page_sniff.ordered(found) if not r.protected and not r.small]
     cands.sort(key=lambda r: r.codec == 'H.265')
     core = bridge._core
     # 同一路径仅画质不同的单文件可组成一张卡片。仍最多解析三个候选，不混入另一段视频。
     first = source = None
     for res in cands[:3]:
-        if first and (res.kind != 'file' or not res.heights or res.url.partition('?')[0] != source):
+        if first and (res.kind != 'file' or not res.heights or sniffer.media_group(res.url) != source):
             continue
         o = dict(opts, http_headers=dict(res.headers))
         o.pop('extract_flat', None)
@@ -340,7 +340,7 @@ def _first_video(found, title, opts):
             continue
         height = res.heights[0]
         if not first:
-            first, source = info, res.url.partition('?')[0]
+            first, source = info, sniffer.media_group(res.url)
         elif not any(f.get('height') == height for f in first['formats']):
             first['formats'].append(dict(formats[0], format_id=f'sniff-{height}'))
     return first
