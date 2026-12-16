@@ -206,8 +206,8 @@ def needs_queue(url):
     """要去请求抖音分享页的链接：单独排队慢慢解析（见 _Pace），别的网站不用陪着等。合集里已经有数据的不用排。"""
     if not DouyinShareIE.suitable(url):
         return False
-    m = re.search(r'(?:/(?:video|note|slides)/|modal_id=)(\d+)', url)
-    return not (m and _known_douyin_item(m[1]))
+    aid = DouyinShareIE.work_id(url)
+    return not (aid and _known_douyin_item(aid))
 
 
 class _Pace:
@@ -300,23 +300,29 @@ class DouyinShareIE(InfoExtractor):
     IE_DESC = '抖音（分享页解析，免 cookies）'
     _VALID_URL = r'''(?x)https?://(?:
         v\.douyin\.com/[\w-]+|
-        (?:www\.|m\.)?(?:ies)?douyin\.com/(?:share/)?(?:video|note|slides)/\d+|
-        (?:www\.)?douyin\.com/[^?#]*\?(?:[^#]*&)?modal_id=\d+
+        (?:www\.|m\.)?(?:ies)?douyin\.com/(?:share/)?(?:video|note|slides)/(?P<path_id>\d+)(?=[/?#]|$)|
+        (?:www\.)?douyin\.com/[^?#]*\?(?:[^#]*&)?modal_id=(?P<modal>\d+)(?=[&#]|$)|
+        (?:www\.|m\.)?(?:ies)?douyin\.com/(?:share/)?user/[^/?#]+/?\?(?:[^#]*&)?aweme_id=(?P<work>\d+)(?=[&#]|$)
     )'''
     _HEADERS = {'User-Agent': MOBILE_UA, 'Referer': 'https://www.douyin.com/'}
     # 由低到高探测；ratio=default 多数时候是作者上传的原始文件
     _RATIOS = ('540p', '720p', '1080p', 'default')
 
+    @classmethod
+    def work_id(cls, url):
+        # 只认作品路径或明确指向作品的参数，不能从短链附带的分享文案或跳转参数里找编号。
+        m = re.match(cls._VALID_URL, url)
+        return m and (m['path_id'] or m['modal'] or m['work'])
+
     def _real_extract(self, url):
-        patterns, page = (r'/(?:video|note|slides)/(\d+)', r'[?&]modal_id=(\d+)'), None
-        aweme_id = self._search_regex(patterns, url, 'id', default=None)
+        aweme_id, page = self.work_id(url), None
         if not aweme_id:            # 短链接会转到分享页：那一页就是要的数据，不用再请求一次
             self._be_visitor()
             _douyin_pace.wait()
             page, urlh = self._download_webpage_handle(url, None, '打开短链接', headers=self._HEADERS)
             if DouyinMixIE.suitable(urlh.url):      # 分享的是合集 / 短剧：列出里面的视频
                 return self.url_result(urlh.url, DouyinMixIE)
-            aweme_id = self._search_regex(patterns, urlh.url, 'id', default=None)
+            aweme_id = self.work_id(urlh.url)
             if not aweme_id:
                 raise ExtractorError('这个抖音链接不是作品（可能是主页、直播间或音乐）：请粘贴单个视频、图文或者合集的链接', expected=True)
 
@@ -464,9 +470,12 @@ class DouyinShareIE(InfoExtractor):
                 break
         if not res:
             raise ExtractorError('抖音这次没有给出作品数据，过一会儿再试', expected=True)
-        item = traverse_obj(res, ('item_list', 0, {dict}))
-        if item:
-            return item
+        items = res.get('item_list') or []
+        for item in items:
+            if isinstance(item, dict) and str(item.get('aweme_id')) == aweme_id:
+                return item
+        if items:
+            raise ExtractorError('抖音返回的作品编号与链接不符，请打开目标作品重新分享', expected=True)
         reason = traverse_obj(res, ('filter_list', 0, ('detail_msg', 'filter_reason')), get_all=False)
         raise ExtractorError(f'抖音未返回作品数据{"：" + reason if reason else "（可能已删除或设为私密）"}',
                              expected=True)

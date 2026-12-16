@@ -227,6 +227,51 @@ class DouyinEmptyPageTest(unittest.TestCase):
                 ie._real_extract('https://v.douyin.com/c')
             self.assertEqual(ie._real_extract('https://v.douyin.com/d')['ie_key'], 'DouyinMix')
 
+    def test_selected_work(self):
+        from app import explain
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        ex = core.yt().extractors
+        author = 'https://www.douyin.com/user/example'
+        video = 'https://www.douyin.com/video/123'
+        link = 'https://v.douyin.com/demo/'
+        wrong = dict(aweme_id='111', desc='其他作品')
+        target = dict(aweme_id='123', desc='目标作品')
+        body = self.DATA % json.dumps(dict(item_list=[wrong, target]))
+        self.assertEqual(explain.page_kind(author), 'user')
+        self.assertFalse(ex.DouyinShareIE.suitable(author))
+        self.assertFalse(ex.DouyinShareIE.suitable(author + '?aweme_id=123wrong'))
+        self.assertIsNone(ex.DouyinShareIE.work_id(link + '?from=/video/111'))
+        self.assertEqual(ex.DouyinShareIE.work_id(author + '?from=/video/111&modal_id=123'), '123')
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ex, '_douyin_items', {}), mock.patch.object(ex, '_douyin_visitor', {}), \
+                mock.patch.object(ex, '_douyin_pace', ex._Pace(20, 4)), mock.patch.object(b, '_core', core):
+            ie = ex.DouyinShareIE(ydl)
+            ie._extract_formats = lambda aid, _: [{'format_id': aid}]
+            ie._download_webpage = mock.Mock(return_value=body)
+            for url in [video, author + '?tab=post&modal_id=123', author + '?aweme_id=123']:
+                with self.subTest(url=url):
+                    self.assertEqual(explain.page_kind(url), '')
+                    self.assertTrue(ie.suitable(url))
+                    text = f'复制打开抖音，看看这条作品 {url} 。'
+                    self.assertEqual(core.extract_urls(text), [url])
+                    self.assertEqual(json.loads(b.extract_urls(text)), [url])
+                    ie._download_webpage_handle = mock.Mock(return_value=(body, types.SimpleNamespace(url=url)))
+                    for entry in (url, link):
+                        info = ie._real_extract(entry)
+                        self.assertEqual((info['id'], info['title'], info['webpage_url']), ('123', '目标作品', video))
+            with self.subTest('返回了其他视频'):
+                only_other = self.DATA % json.dumps(dict(item_list=[wrong]))
+                with self.assertRaisesRegex(ex.ExtractorError, '作品编号'):
+                    ie._fetch_item('123', only_other)
+            for landing in (author, 'https://www.iesdouyin.com/share/playlet/detail/99/'):
+                ie._download_webpage_handle = mock.Mock(return_value=(body, types.SimpleNamespace(url=landing)))
+                if landing == author:
+                    with self.assertRaisesRegex(ex.ExtractorError, '不是作品'):
+                        ie._real_extract(link)
+                else:
+                    self.assertEqual(ie._real_extract(link)['ie_key'], 'DouyinMix')
+
     def test_pace(self):
         """请求分享页：先放行一批，之后隔几秒一个；碰到验证页以后一阵子里不再请求"""
         ex = core.yt().extractors
