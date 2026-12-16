@@ -188,6 +188,8 @@ internal class LoginModel(private val vm: MainViewModel) {
 
 internal class SharedLogin(val text: String, val rows: List<JSONObject>)
 
+internal fun looksLikeTorrent(text: String) = text.startsWith("d") && "4:infod" in text
+
 internal fun readSharedText(input: java.io.InputStream): String {
     val out = java.io.ByteArrayOutputStream()
     val buf = ByteArray(16384)
@@ -195,7 +197,13 @@ internal fun readSharedText(input: java.io.InputStream): String {
         val n = input.read(buf)
         if (n < 0) break
         require(n > 0 && out.size() + n <= 4 * 1024 * 1024)
+        val before = out.size()
         out.write(buf, 0, n)
+        // 部分分享方把种子标成普通文本。按原来的 256 KiB 文件头识别，正文走种子入口。
+        if (before < 256 * 1024 && out.size() >= 256 * 1024) {
+            val head = out.toString("UTF-8")
+            if (looksLikeTorrent(head) && !looksLikeLoginFile(head)) return head
+        }
     }
     return out.toString("UTF-8")
 }

@@ -1,10 +1,12 @@
 """网站登录与状态。"""
+import contextlib
 import json
 import os
 import re
-import time
 import shutil
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from app import login_check as _sites
@@ -217,49 +219,58 @@ def cookies_preview(text):
         return json.dumps({'error': '没有可导入的登录信息，请检查导出文件'})
 
 
-def _journal():
-    return Path(bridge._core.COOKIE_DIR) / '.pending-import'
+def _clear_journal(root, files):
+    # 不递归删目录，异常退出后也只回收本批列过的备份。
+    for name, existed in files:
+        if existed and re.fullmatch(r'[\w.-]+', name):
+            (root / (name + '.bin')).unlink(missing_ok=True)
+    (root / '.owned').unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        root.rmdir()
 
 
 def recover_import():
-    """密码库里只备份原有密文。写完全部站点再撤销标记，意外退出后下次启动先恢复。"""
+    """新旧事务分开恢复。未写入归属标记的目录不认领，也不阻塞下一次导入。"""
     from app import secure_store
-    root = _journal()
-    if not (root / '.owned').is_file() or root.is_symlink():
-        return
-    marker = root / 'pending'
-    if marker.is_file():
-        for name, existed in json.loads(marker.read_text(encoding='utf8')):
-            if not re.fullmatch(r'[\w.-]+', name):
-                raise ValueError
-            path = Path(_cookie_path(name))
-            saved = root / path.name
-            if not existed:
-                path.unlink(missing_ok=True)
-            elif saved.exists():
-                os.replace(saved, path)
-            secure_store.forget(str(path))
-        marker.unlink()
-    if root.exists():
-        shutil.rmtree(root)
+    parent = Path(bridge._core.COOKIE_DIR)
+    for root in parent.glob('.pending-import*'):
+        owned = root / '.owned'
+        if root.is_symlink() or not owned.is_file() or owned.is_symlink():
+            continue
+        if not re.fullmatch(r'\.pending-import(?:-[a-zA-Z0-9_-]+)?', root.name):
+            continue
+        marker = root / 'pending'
+        files = json.loads(owned.read_text(encoding='utf8') or '[]')
+        if marker.is_file():
+            files = json.loads(marker.read_text(encoding='utf8'))
+            for name, existed in files:
+                if not re.fullmatch(r'[\w.-]+', name):
+                    raise ValueError
+                path = Path(_cookie_path(name))
+                saved = root / path.name
+                if not existed:
+                    path.unlink(missing_ok=True)
+                elif saved.exists():
+                    os.replace(saved, path)
+                secure_store.forget(str(path))
+            marker.unlink()
+        _clear_journal(root, files)
 
 
 def _commit_import(by_site):
     from app import fsutil
     recover_import()
-    root = _journal()
-    root.mkdir()
-    (root / '.owned').touch()
+    root = Path(tempfile.mkdtemp(prefix='.pending-import-', dir=bridge._core.COOKIE_DIR))
     marker = root / 'pending'
     try:
-        files = []
-        for name in set(by_site).union(*map(_legacy_sites, by_site)):
-            path = Path(_cookie_path(name))
-            files.append((name, path.exists()))
-            if path.exists():
+        files = [(name, os.path.isfile(_cookie_path(name))) for name in set(by_site).union(*map(_legacy_sites, by_site))]
+        (root / '.owned').touch(exist_ok=False)
+        fsutil.write_json(root / '.owned', files, unique=True)
+        for name, existed in files:
+            if existed:
+                path = Path(_cookie_path(name))
                 shutil.copy2(path, root / path.name)
-        with fsutil.atomic_writer(marker, unique=True) as fp:
-            json.dump(files, fp)
+        fsutil.write_json(marker, files, unique=True)
         for site, items in by_site.items():
             _save_site(site, items)
         res = json.loads(cookies_status())
@@ -268,8 +279,11 @@ def _commit_import(by_site):
         marker.unlink()
     except BaseException:
         recover_import()
+        with contextlib.suppress(OSError):
+            root.rmdir()
         raise
-    shutil.rmtree(root, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        _clear_journal(root, files)
     return result
 
 

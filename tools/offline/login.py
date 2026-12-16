@@ -636,20 +636,34 @@ class LoginCheckTest(unittest.TestCase):
             with mock.patch.object(login, 'cookies_status', side_effect=OSError('test')):
                 self.assertIn('error', bridge.cookies_accept(raw, json.dumps(rows[1:])))
             self.assertEqual(snapshot(), after)
+            rows = json.loads(bridge.cookies_preview(raw))['choices']
+            with mock.patch.object(Path, 'touch', side_effect=OSError('full')) as touch:
+                self.assertIn('error', bridge.cookies_accept(raw, json.dumps(rows[1:])))
+                touch.assert_called_once()
+            self.assertEqual(snapshot(), after)
+            rows = json.loads(bridge.cookies_preview(raw))['choices']
+            self.assertIn('imported', json.loads(bridge.cookies_accept(raw, json.dumps(rows[:1]))))
+            after = snapshot()
             pending = base / '.pending-import'
             pending.mkdir()
             (pending / 'other.task').write_bytes(b'keep')
             login.recover_import()
             self.assertEqual((pending / 'other.task').read_bytes(), b'keep')
+            rows = json.loads(bridge.cookies_preview(raw))['choices']
+            self.assertIn('imported', json.loads(bridge.cookies_accept(raw, json.dumps(rows[:1]))))
+            self.assertEqual((pending / 'other.task').read_bytes(), b'keep')
+            after = snapshot()
             pending.rename(base / 'previous')
             pending.mkdir()
             (pending / '.owned').touch()
             (pending / 'pending').write_text(json.dumps([('one.example', True), ('two.example', False)]), encoding='utf8')
             (pending / 'one.example.bin').write_bytes(after['one.example.bin'])
+            (pending / 'neighbor').write_bytes(b'keep')
             for key in ['one', 'two']:
                 (base / (key + '.example.bin')).write_bytes(b'interrupted')
             login.recover_import()
             login.recover_import()
+            self.assertEqual((pending / 'neighbor').read_bytes(), b'keep')
             self.assertEqual(snapshot(), after)
 
     def test_sibling_sites_keep_their_files(self):

@@ -12,6 +12,15 @@ class SharedInputTest {
         assertFalse(looksLikeLoginFile("普通文字"))
     }
 
+    @Test fun largeTorrentDoesNotUseTextLimit() {
+        val prefix = "d4:infod4:name1:aee"
+        val data = ByteArray(4 * 1024 * 1024 + 1)
+        prefix.toByteArray().copyInto(data)
+        val input = data.inputStream()
+        assertTrue(looksLikeTorrent(readSharedText(input)))
+        assertTrue(input.available() > 0)
+    }
+
     @Test fun shortReadsAndOversize() {
         val raw = "第一行\n.one.example\tTRUE\t/\tFALSE\t0\tmarker\tfake"
         val input = object : java.io.ByteArrayInputStream(raw.toByteArray()) {

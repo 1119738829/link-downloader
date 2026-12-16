@@ -375,13 +375,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 已经弹完了：清掉，不然转屏（界面重建）后又弹一次 */
     fun toastShown(seq: Int) { if (seq == toastSeq) message = "" }
 
-    /** 外部文件只读一次。确认框使用同一份内容，不把文件或网址存入可恢复状态。 */
-    fun handleSharedFile(uri: Uri) {
+    /** 登录文本只读一次。确认框使用同一份内容，不把文件或网址存入可恢复状态。 */
+    fun handleSharedFile(uri: Uri, mime: String? = null) {
         val event = loginModel.newShare()
         viewModelScope.launch(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            val type = mime ?: runCatching { resolver.getType(uri) }.getOrNull()
+            if (uri.scheme == "content" && type.equals("application/x-bittorrent", ignoreCase = true)) {
+                withContext(Dispatchers.Main) {
+                    if (loginModel.currentShare(event)) openTorrentFile(uri)
+                }
+                return@launch
+            }
             val text = runCatching {
                 require(uri.scheme == "content")
-                getApplication<Application>().contentResolver.openInputStream(uri)!!.use(::readSharedText)
+                resolver.openInputStream(uri)!!.use(::readSharedText)
             }.getOrNull()
             val login = text != null && looksLikeLoginFile(text)
             val preview = if (login && awaitReady()) runCatching { PyBridge.cookiesPreview(text!!) }.getOrNull() else null
@@ -390,7 +398,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 when {
                     text.isNullOrBlank() -> toast("无法读取文件，请选用 4 MB 以内的文本")
                     login -> loginModel.showPreview(text, preview)
-                    text.startsWith("d") && "4:infod" in text -> openTorrentFile(uri)
+                    looksLikeTorrent(text) -> openTorrentFile(uri)
                     else -> submit(text)
                 }
             }
