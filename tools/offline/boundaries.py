@@ -68,6 +68,114 @@ class SavedFileTest(unittest.TestCase):
 
 
 class BiliPageTest(unittest.TestCase):
+    def posts(self, total, answer):
+        source = {'kind': '投稿视频', 'key': 'up:1', 'mid': 1, 'count': 9999}
+        with patch.object(bili_lists, '_get', side_effect=answer) as fetch:
+            col = bili_lists._with_entries({'sources': [source]}, source, object())
+            self.assertLessEqual(len(col['entries']), 50)
+            self.assertEqual(fetch.call_count, 1)
+            rows, state = col['entries'], col['posts']
+            while state['next']:
+                self.assertLess(fetch.call_count, 100)
+                more, state = bili_lists.post_page(source, state, {e['url'] for e in rows}, s=object())
+                rows += more
+        self.assertEqual([e['id'] for e in rows], [str(i) for i in range(1, total + 1)])
+        return state
+
+    def test_posts_pages(self):
+        for n in (0, 1000, 1001, 4053):
+            def answer(s, path, params, **kw):
+                first = 50 * (params['pn'] - 1) + 1
+                return {'page': {'count': n}, 'list': {'vlist': [{'bvid': str(i)} for i in range(first, min(first + 50, n + 1))]}}
+            with self.subTest(n=n):
+                state = self.posts(n, answer)
+                self.assertEqual(state['total'], n)
+                self.assertFalse(state['note'])
+
+    def test_posts_partial_duplicate_and_unknown(self):
+        def page(start, end, count=None):
+            return {'list': {'vlist': [{'bvid': str(i)} for i in range(start, end)]}, 'page': {'count': count}}
+        self.posts(102, [page(1, 51), page(50, 100), page(100, 103)])
+        self.posts(101, [page(1, 51, 100), page(51, 101, 101), page(101, 102, 101)])
+        self.assertTrue(self.posts(50, [page(1, 51, 200), page(1, 51, 200)])['note'])
+        self.assertTrue(self.posts(50, [page(1, 51, 200), page(51, 51, 200)])['note'])
+        self.assertEqual(self.posts(50, [page(1, 51), page(51, 51)])['total'], 0)
+        self.posts(51, [page(1, 51, 200), page(51, 52, 51)])
+
+    def test_posts_retry_same_page(self):
+        first = {'next': 21, 'total': 1001, 'alt': False}
+        answer = {'list': {'vlist': [{'bvid': 'last'}]}, 'page': {'count': 1001}}
+        seen = {str(i) for i in range(1000)}
+        with patch.object(bili_lists, '_get', side_effect=[bili_lists.ListError('later'), answer]) as fetch:
+            with self.assertRaises(bili_lists.ListError):
+                bili_lists.post_page({'mid': 1}, first, seen, s=object())
+            rows, state = bili_lists.post_page({'mid': 1}, first, seen, s=object())
+        self.assertEqual([c.args[2]['pn'] for c in fetch.call_args_list], [21, 21])
+        self.assertEqual((rows[0]['id'], state['next'], len(seen)), ('last', 0, 1000))
+
+    @needs('PySide6')
+    def test_post_dialog_preserves_selection_and_ignores_late_page(self):
+        import os
+        import time
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from app.episode_dialog import EpisodeDialog
+        app = QApplication.instance() or QApplication([])
+
+        def wait(ready):
+            limit = time.monotonic() + 6
+            while not ready() and time.monotonic() < limit:
+                app.processEvents()
+                time.sleep(.01)
+            self.assertTrue(ready())
+
+        def batch(start, end):
+            return [bili_lists._video_entry(str(i), '投稿' + str(i)) for i in range(start, end)]
+
+        rows = batch(1, 1001)
+        state = {'next': 21, 'total': 4053, 'note': ''}
+        col = dict(kind='UP 主', title='长标题' * 45, source='up:1', entries=rows, posts=state,
+                   sources=[dict(key='up:1', label='投稿视频'), dict(key='other', label='合集')])
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+
+        def read(src, cursor, seen):
+            hold.wait(4)
+            return batch(1001, 4054), dict(state, next=0)
+        dlg = EpisodeDialog(col, loader=lambda c, k: batch(5001, 5002) if k == 'other' else rows, post_loader=read)
+        self.addCleanup(dlg.close)
+        font = dlg.font()
+        font.setPixelSize(20)
+        dlg.setFont(font)
+        dlg.resize(600, 480)
+        dlg.show()
+        self.assertLessEqual(dlg.width(), 600)
+        dlg._toggle(dlg.list.item(1))
+        dlg.all_posts.click()
+        previous = dlg._reading
+        self.assertTrue(previous)
+        dlg.stop.click()
+        dlg._on_page(previous, read_result := (batch(4000, 4001), state, True), '')
+        self.assertEqual(len(dlg.entries), 1000)
+        dlg.more.click()
+        previous = dlg._reading
+        dlg.sources.setCurrentIndex(1)
+        wait(lambda: dlg._loading is None)
+        dlg._on_page(previous, read_result, '')
+        self.assertEqual(dlg.entries[0]['id'], '5001')
+        dlg.sources.setCurrentIndex(0)
+        wait(lambda: dlg._loading is None)
+        hold.set()
+        dlg.all_posts.click()
+        wait(lambda: dlg._reading is None)
+        self.assertEqual(dlg.list.item(1).checkState(), Qt.Checked)
+        dlg.list.scrollToBottom()
+        dlg._toggle(dlg.list.item(4052))
+        dlg._toggle(dlg.list.item(1000))
+        dlg._accept()
+        self.assertEqual([e['id'] for e in dlg.selected], ['2', '1001', '4053'])
+
     def test_first_page_blocked_uses_other_api_and_limits(self):
         page = {'archives': [{'bvid': 'a'}, {'title': 'no id'}, {'bvid': 'b'}], 'page': {'total': 6}}
         with patch.object(bili_lists, '_get', side_effect=[bili_lists.ListError('blocked'), page]) as get:

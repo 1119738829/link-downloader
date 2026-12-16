@@ -63,6 +63,9 @@ object PyBridge {
     fun collectionEntries(key: String): JSONObject = JSONObject(module.callAttr("collection_entries", key).toString())
 
     /** B站 列表（UP 主主页 / 收藏夹…）的选集面板换来源：{entries, source} 或 {error} */
+    fun collectionMore(key: String, source: String, cursor: String, urls: String): JSONObject =
+        JSONObject(module.callAttr("collection_more", key, source, cursor, urls).toString())
+
     fun collectionSwitch(key: String, source: String): JSONObject =
         JSONObject(module.callAttr("collection_switch", key, source).toString())
 

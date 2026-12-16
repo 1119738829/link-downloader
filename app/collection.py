@@ -154,6 +154,9 @@ def summary(col):
     """列表卡片 / 解析记录里的一行说明：「投稿视频 305 个 · 共 19 个列表」「51 个视频」"""
     entries = col.get('entries') or []
     srcs = col.get('sources') or []
+    if col.get('posts') and col.get('source', '').startswith('up:'):
+        total = col['posts']['total']
+        return f'投稿已读 {len(entries)}' + (f' / {total}' if total else '') + ' 个'
     if len(srcs) > 1:
         cur = next((x for x in srcs if x.get('key') == col.get('source')), srcs[0])
         n = cur.get('count') or len(entries)

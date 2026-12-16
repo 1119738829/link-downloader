@@ -101,7 +101,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         get() = shownSheet
         set(value) {
             value?.let { PyBridge.retain(it.key) }
-            shownSheet?.let { PyBridge.release(it.key) }
+            shownSheet?.let { it.stopReading(); PyBridge.release(it.key) }
             shownSheet = value
         }
     var loadingEpisodes by mutableStateOf(false)
@@ -774,16 +774,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 选集面板里换来源（B站 主页的投稿 / 合集 / 收藏夹，我的收藏夹里的各个收藏夹） */
     fun switchSource(sheet: EpisodeSheet, key: String) {
         if (sheet.switching || key == sheet.source || sheet.key.isEmpty()) return
+        sheet.stopReading()
+        sheet.postMessage = ""
+        if (key.startsWith("up:") && sheet.posts != null) {
+            sheet.episodes = sheet.postRows
+            sheet.source = key
+            return
+        }
         sheet.switching = true
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { PyBridge.collectionSwitch(sheet.key, key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
+                if (episodeSheet !== sheet) return@withContext
                 sheet.switching = false
                 if (r.has("error")) { toast("读取列表失败：${r.optString("error")}"); return@withContext }
                 sheet.episodes = episodesOf(r.optJSONArray("entries") ?: org.json.JSONArray())
                 sheet.source = key
             }
         }
+    }
+
+    /** 一次只读一页。离开选集、换来源或停止后，正在返回的这一页不再写入。 */
+    fun readPosts(sheet: EpisodeSheet, all: Boolean) {
+        if (episodeSheet !== sheet || sheet.reader != null || sheet.switching || !sheet.source.startsWith("up:")) return
+        val source = sheet.source
+        sheet.postMessage = ""
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                do {
+                    val cursor = sheet.posts ?: break
+                    if (cursor.optInt("next") <= 0) break
+                    val rows = sheet.episodes
+                    val (result, more) = withContext(Dispatchers.IO) {
+                        val r = PyBridge.collectionMore(sheet.key, source, cursor.toString(), rows.joinToString("\n") { it.url })
+                        r to (r.optJSONArray("entries")?.let { episodesOf(it, rows.size) } ?: emptyList())
+                    }
+                    if (episodeSheet !== sheet || sheet.source != source) break
+                    if (result.has("error")) {
+                        sheet.postMessage = result.optString("error")
+                        break
+                    }
+                    val state = result.getJSONObject("posts")
+                    sheet.episodes = rows + more
+                    sheet.postRows = sheet.episodes
+                    sheet.posts = state
+                    // 从卡片再次打开选集时也用已读页。只更新同一次解析的卡片。
+                    items.firstOrNull { it.key == sheet.key }?.let { card ->
+                        val added = result.getJSONArray("entries")
+                        card.sheet?.let { page ->
+                            val entries = page.getJSONArray("entries")
+                            for (i in 0 until added.length()) entries.put(added.getJSONObject(i))
+                            page.put("posts", state)
+                        }
+                        val total = state.optInt("total")
+                        card.listInfo = "投稿已读 ${sheet.episodes.size}" + (if (total > 0) " / $total" else "") + " 个"
+                    }
+                    if (!all || state.optInt("next") == 0) break
+                    delay(500)
+                } while (true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                sheet.postMessage = "读取失败，请重试"
+            } finally {
+                if (sheet.reader === coroutineContext[kotlinx.coroutines.Job]) sheet.reader = null
+            }
+        }
+        sheet.reader = job
+        job.start()
     }
 
     /** 我的 B站 收藏夹：自己的全部收藏夹（含私密）、收藏的合集、稍后再看 */

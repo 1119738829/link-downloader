@@ -623,11 +623,18 @@ class ResultsPage:
             self._render_result(row)
 
     def _choose_episodes(self, col):
-        loader = None
         if col.get('sources'):          # B站 主页 / 我的收藏夹：选集窗口里可以换列表
             from . import bili_lists
-            loader = lambda c, key: bili_lists.switch(c, key, self.settings.proxy)   # noqa: E731
-        dlg = EpisodeDialog(col, {r.url for r in self.rows.values()}, self, loader=loader)
+            proxy = self.settings.proxy
+
+            def loader(c, key):
+                return bili_lists.switch(c, key, proxy)
+
+            def post_loader(source, cursor, seen):
+                return bili_lists.post_page(source, cursor, seen, proxy=proxy)
+        else:
+            loader = post_loader = None
+        dlg = EpisodeDialog(col, {r.url for r in self.rows.values()}, self, loader=loader, post_loader=post_loader)
         if not dlg.exec() or not dlg.selected:
             return
         n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True)

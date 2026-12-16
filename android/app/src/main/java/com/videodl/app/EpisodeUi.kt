@@ -1,6 +1,8 @@
 package com.videodl.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -38,7 +40,9 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
     val known = remember(sheet) { vm.items.map { it.url }.toSet() }
     val episodes = sheet.episodes
     // 搜索：标题或所在那一集的标题（合集里的分P）对上就显示
-    val visible = episodes.filter { search.isBlank() || search.trim() in it.title || search.trim() in it.group }
+    val visible = remember(episodes, search) {
+        if (search.isBlank()) episodes else episodes.filter { search.trim() in it.title || search.trim() in it.group }
+    }
     val groupSize = remember(episodes) { episodes.filter { it.group.isNotEmpty() }.groupingBy { it.no }.eachCount() }
     val count = picked.size
     val listState = remember(sheet, sheet.source) {
@@ -63,7 +67,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
             TopBar("选集", { vm.episodeSheet = null })
             val grouped = sheet.episodeCount > 0 && episodes.any { it.group.isNotEmpty() }
             Text("${sheet.kind}：${sheet.title.ifEmpty { "未命名" }}" + when {
-                    sheet.sources.size > 1 -> ""
+                    sheet.sources.size > 1 || sheet.posts != null && sheet.source.startsWith("up:") -> ""
                     grouped -> "（${sheet.episodeCount} 集，展开分P后共 ${episodes.size} 个）"
                     else -> "（共 ${episodes.size} 个）"
                 },
@@ -88,6 +92,21 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                             onClick = { sourceMenu = false; vm.switchSource(sheet, s.key) })
                     }
                 }
+            }
+            sheet.posts?.takeIf { sheet.source.startsWith("up:") && !sheet.switching }?.let { page ->
+                val total = page.optInt("total")
+                val message = sheet.postMessage.ifEmpty { page.optString("note") }
+                Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("已读 ${episodes.size}" + (if (total > 0) " / $total" else ""), fontSize = 13.sp, color = P.text2)
+                    if (sheet.reader != null) {
+                        SmallChip("停止读取") { sheet.stopReading(); sheet.postMessage = "已停止" }
+                    } else if (page.optInt("next") > 0) {
+                        SmallChip("继续读") { vm.readPosts(sheet, false) }
+                        SmallChip("读取剩余全部") { vm.readPosts(sheet, true) }
+                    }
+                }
+                if (message.isNotEmpty()) Text(message, fontSize = 12.sp, color = P.text3)
             }
             Row(Modifier.padding(vertical = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.surface)
                 .border(1.dp, P.border, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 11.dp),

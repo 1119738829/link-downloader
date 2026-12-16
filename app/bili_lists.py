@@ -253,6 +253,50 @@ def my_sources(s=None):
     return name, sources
 
 
+def post_page(source, cursor, seen, s=None, proxy=None):
+    """读取一页投稿，不修改调用方的进度。两端只在本次请求仍然有效时接收结果。"""
+    if s is None:
+        with _session(proxy) as client:
+            return post_page(source, cursor, seen, s=client)
+    pn = cursor.get('next', 1)
+    if not pn:
+        return [], cursor
+    mid, alt = source['mid'], cursor.get('alt', False)
+    if not alt:
+        try:
+            d = _get(s, '/x/space/wbi/arc/search', {'mid': mid, 'ps': 50, 'pn': pn, 'order': 'pubdate',
+                                                    'platform': 'web', **_DM}, sign=True, tries=1)
+        except ListError as e:
+            # 只在第一页沿用原有的兼容来源。遇到站点限制停下，不反复请求。
+            if pn != 1 or str(e) in _ERRORS.values():
+                raise
+            alt = True
+    if alt:
+        d = _get(s, '/x/series/recArchivesByKeywords', {'mid': mid, 'keywords': '', 'ps': 100, 'pn': pn}, tries=1)
+    raw = (d.get('archives') if alt else (d.get('list') or {}).get('vlist'))
+    if not isinstance(raw, list):
+        raise ListError('B站没有返回投稿列表，请稍后再试')
+    count = (d.get('page') or {}).get('total' if alt else 'count')
+    total = count if type(count) is int and count >= 0 else 0
+    added, rows = set(), []
+    for v in raw:
+        if not v.get('bvid'):
+            continue
+        row = _video_entry(v['bvid'], v.get('title'), v.get('duration') if alt else _dur(v.get('length')))
+        if row['url'] not in seen and row['url'] not in added:
+            added.add(row['url'])
+            rows.append(row)
+    have = len(seen) + len(rows)
+    note = ''
+    if not rows:
+        if raw:
+            note = '这一页没有新投稿，已停止读取'
+        elif total > have:
+            note = '网站没有返回更多投稿，已保留读到的内容'
+    more = bool(rows) and (have < total if total else len(raw) >= (100 if alt else 50))
+    return rows, {'next': pn + 1 if more else 0, 'total': total, 'alt': alt, 'note': note}
+
+
 def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
     """读出一个来源里的视频。返回 [{'url', 'id', 'title', 'duration', 'invalid'?}]"""
     s = s or _session()
@@ -263,32 +307,14 @@ def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
         return bool(should_stop and should_stop())
 
     if kind == '投稿视频':
-        mid = source['mid']
-        pn = 1
-        try:
-            while len(out) < limit and not stop():
-                d = _get(s, '/x/space/wbi/arc/search', {'mid': mid, 'ps': 50, 'pn': pn, 'order': 'pubdate',
-                                                        'platform': 'web', **_DM}, sign=True)
-                vlist = (d.get('list') or {}).get('vlist') or []
-                out += [_video_entry(v['bvid'], v.get('title'), _dur(v.get('length'))) for v in vlist if v.get('bvid')]
-                total = (d.get('page') or {}).get('count') or 0
-                if total:
-                    source['count'] = total     # 主页「投稿」里的个数（名片接口给的总数还算上了直播回放等）
-                if not vlist or len(out) >= total:
-                    break
-                pn += 1
-        except ListError:
-            if out:
-                raise
-            # 投稿接口被风控：换一个不要签名的接口（列出全部稿件，包括直播回放）
-            pn = 1
-            while len(out) < limit and not stop():
-                d = _get(s, '/x/series/recArchivesByKeywords', {'mid': mid, 'keywords': '', 'ps': 100, 'pn': pn})
-                arcs = d.get('archives') or []
-                out += [_video_entry(a['bvid'], a.get('title'), a.get('duration')) for a in arcs if a.get('bvid')]
-                if not arcs or len(out) >= ((d.get('page') or {}).get('total') or 0):
-                    break
-                pn += 1
+        posts, seen = {}, set()
+        while len(out) < limit and not stop():
+            rows, posts = post_page(source, posts, seen, s=s)
+            seen.update(e['url'] for e in rows)
+            out.extend(rows)
+            source['count'] = posts['total']
+            if not posts['next']:
+                break
     elif kind == '合集':
         pn = 1
         while len(out) < limit and not stop():
@@ -399,7 +425,12 @@ def my_collection(proxy=None, should_stop=None):
 
 def _with_entries(col, source, s, should_stop=None):
     col['source'] = source['key']
-    col['entries'] = load(source, s, should_stop)
+    if source.get('kind') == '投稿视频':
+        col['entries'], col['posts'] = post_page(source, {}, set(), s=s)
+        col['post_entries'] = col['entries']
+        source['count'] = col['posts']['total']
+    else:
+        col['entries'] = load(source, s, should_stop)
     source['loaded'] = len(col['entries'])
     return col
 
@@ -409,7 +440,10 @@ def switch(col, key, proxy=None, should_stop=None):
     src = next((x for x in col.get('sources') or [] if x['key'] == key), None)
     if src is None:
         raise ListError('没有这个列表')
-    entries = load(src, _session(proxy), should_stop)
+    if src.get('kind') == '投稿视频' and 'posts' in col:
+        entries = col['post_entries']
+    else:
+        entries = load(src, _session(proxy), should_stop)
     col['source'], col['entries'] = key, entries
     src['loaded'] = len(entries)
     return entries

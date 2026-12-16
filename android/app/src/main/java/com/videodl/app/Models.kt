@@ -120,6 +120,14 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
     var episodes by mutableStateOf(episodes)
     var source by mutableStateOf(source)
     var switching by mutableStateOf(false)
+    internal var posts by mutableStateOf<org.json.JSONObject?>(null)
+    internal var postRows = episodes
+    internal var postMessage by mutableStateOf("")
+    internal var reader by mutableStateOf<kotlinx.coroutines.Job?>(null)
+    internal fun stopReading() {
+        reader?.cancel()
+        reader = null
+    }
 }
 
 /** 导入的某个网站的登录信息：ageDays 导入了几天；expires 登录什么时候过期（秒，0 看不出来） */
