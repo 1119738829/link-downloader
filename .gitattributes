@@ -5,3 +5,5 @@
 *.bat   text eol=crlf
 # Linux、mac 上直接运行的脚本，CRLF 会报找不到解释器
 gradlew text eol=lf
+# 离线许可两端共用，正文按空行分段
+notices/*.txt text eol=lf

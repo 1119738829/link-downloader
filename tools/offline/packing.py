@@ -1,6 +1,8 @@
 """只用临时目录和假产物，不借用真实的签名、旧包、个人数据。"""
 import hashlib
+import io
 import json
+import lzma
 import subprocess
 import tempfile
 import unittest
@@ -132,13 +134,27 @@ class BuildReleaseTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 mpz.output_root([])
 
+    def test_installer_notice_payload(self):
+        path = self.root / 'installer.exe'
+        copies = [(pack.notices.ROOT / 'notices' / (k + '.txt')).read_bytes() for k in ('windows', 'common')]
+        for texts in (copies, copies[:1], [copies[0], copies[1][:-1]]):
+            raw = lzma.compress(b'\n'.join(texts), format=lzma.FORMAT_RAW,
+                                filters=[dict(id=lzma.FILTER_LZMA2, dict_size=8 << 20)])
+            path.write_bytes(b'MZzlb\x1a\x16' + raw)
+            if texts == copies:
+                pack.notices.check_installer(path)
+            else:
+                with self.assertRaises(ValueError):
+                    pack.notices.check_installer(path)
+
     def test_new_output_and_fresh_stamps(self):
         a, b = pack.new_output('a' * 40), pack.new_output('a' * 40)
         self.assertNotEqual(a, b)
         setup, portable, apk = pack.outputs(a, '1.2.3')
+        lock = pack.notices.check_sources()
         for name in (setup, portable, apk):
-            with self.subTest(name=name):
-                def fake(stamp, complete=False):
+            with self.subTest(name=name), patch.object(pack.notices, 'check_engine') as engine:
+                def fake(stamp, complete=False, with_texts=True):
                     if name == setup:
                         setup.write_bytes(b'MZ' + pack.setup_stamp(stamp).encode('utf-16le')
                                           + (b'Inno Setup Setup Data' if complete else b''))
@@ -146,7 +162,16 @@ class BuildReleaseTest(unittest.TestCase):
                         with zipfile.ZipFile(name, 'w') as z:
                             member = 'assets' if name == apk else '链接解析下载器/_internal'
                             z.writestr(member + '/build-info.txt', stamp)
+                            if complete and with_texts:
+                                for key in ('common', 'android' if name == apk else 'windows'):
+                                    file = pack.notices.ROOT / 'notices' / (key + '.txt')
+                                    z.writestr(member + '/notices/' + file.name, file.read_bytes())
                             if complete and name == apk:
+                                data = io.BytesIO()
+                                with zipfile.ZipFile(data, 'w') as python:
+                                    for module in lock['android']['python']:
+                                        python.writestr(module.replace('==', '-') + '.dist-info/METADATA', b'data')
+                                z.writestr('assets/chaquopy/requirements-common.imy', data.getvalue())
                                 for item in ['classes.dex', 'AndroidManifest.xml', 'META-INF/CERT.RSA',
                                              'lib/arm64-v8a/libpanengine.so']:
                                     z.writestr(item, b'data')
@@ -159,8 +184,14 @@ class BuildReleaseTest(unittest.TestCase):
                 fake(current)
                 with self.assertRaises(ValueError):
                     pack.verify(name, current)
+                if name != setup:
+                    fake(current, complete=True, with_texts=False)
+                    with self.assertRaisesRegex(ValueError, 'notices/common.txt'):
+                        pack.verify(name, current)
                 fake(current, complete=True)
                 pack.verify(name, current)
+                if name != setup:
+                    engine.assert_called_once()
                 fake(current[:-1] + '9', complete=True)
                 with self.assertRaises(ValueError):
                     pack.verify(name, current)

@@ -1,0 +1,164 @@
+"""核对随包的离线许可。清单是人工复核过的快照，依赖变化后不能自动接受新清单。"""
+import hashlib
+import importlib.metadata
+import io
+import json
+import lzma
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def compare(name, expected, actual):
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    if missing or extra:
+        raise ValueError(f'{name} 已变化，请复查随包许可。减少 {missing}，新增 {extra}')
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def normalized(data):
+    return data.decode('utf-8').replace('\r\n', '\n').encode('utf-8')
+
+
+def inputs(root):
+    for name in ('LICENSE', 'app/fonts/OFL.txt', 'android/app/src/main/assets/licenses/fonts-OFL.txt',
+                 'pan/go.mod', 'tools/ffmpeg.json', 'requirements.txt', 'constraints.txt'):
+        yield name, digest(normalized((root / name).read_bytes()))
+    lines = []
+    for name in ('android/build.gradle.kts', 'android/app/build.gradle.kts'):
+        for raw in (root / name).read_text(encoding='utf-8').splitlines():
+            line = raw.strip()
+            if line.startswith(('implementation(', 'install(', 'val media3 ', 'val composeBom ',
+                                'val ytDlp', 'id("com.chaquo.python")', 'version = "', 'abiFilters ')):
+                lines.append(line)
+    yield 'android', digest('\n'.join(sorted(lines)).encode('utf-8'))
+
+
+def check_texts(folder):
+    data = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+    for key in ('common', 'windows', 'android'):
+        path = folder / (key + '.txt')
+        if not path.is_file() or digest(normalized(path.read_bytes())) != data['sha256'][key]:
+            raise ValueError(f'随包许可缺失或内容已变化，需重新核对 {path.name}')
+    return data
+
+
+def check_sources(root=ROOT):
+    data = check_texts(root / 'notices')
+    compare('构建依赖', data['inputs'].items(), dict(inputs(root)).items())
+    for platform in ('windows', 'android'):
+        text = '\n'.join((root / 'notices' / (name + '.txt')).read_text(encoding='utf-8')
+                         for name in ('common', platform))
+        for key in ('go', 'python', 'runtime'):
+            for name in data[platform][key]:
+                if name not in text:
+                    raise ValueError(f'{platform} 清单里找不到 {name}')
+        for name in ('LICENSE', 'app/fonts/OFL.txt'):
+            if (root / name).read_text(encoding='utf-8').strip() not in text:
+                raise ValueError(f'缺原文 {name}')
+    return data
+
+
+def check_engine(path, target, lock):
+    lines = subprocess.check_output(['go', 'version', '-m', str(path)]).decode('utf-8').splitlines()
+    compare(target + ' 引擎', lock['go'], [s[1] + '@' + s[2] for line in lines
+                                           if (s := line.split()) and s[0] == 'dep'])
+    if lines[0].split()[-1] != lock['compiler']:
+        raise ValueError('引擎编译器版本有变化，请核对 Go 运行库许可')
+
+
+def package_roots(entries):
+    # PyInstaller 实际收进的包及 setuptools 内嵌的包。不按开发环境的 pip freeze 推测。
+    names = set()
+    for _, source, *_ in entries:
+        path = str(source).replace('\\', '/')
+        if '/site-packages/' not in path:
+            continue
+        parts = path.split('/site-packages/')[-1].split('/')
+        names.add(parts[0])
+        if parts[:2] == ['setuptools', '_vendor']:
+            names.add('/'.join(parts[:4 if parts[2] == 'jaraco' else 3]))
+    return sorted(names)
+
+
+def check_analysis(entries, engine):
+    lock = check_sources()['windows']
+    compare('电脑包', lock['modules'], package_roots(entries))
+    for spec in lock['python']:
+        name, version = spec.split('==')
+        if importlib.metadata.version(name) != version:
+            raise ValueError(f'打包环境中的 {name} 版本有变化')
+    if sys.version.split()[0] != lock['pythonVersion']:
+        raise ValueError('Python 版本有变化，请核对许可')
+    check_engine(engine, 'Windows', lock)
+
+
+def check_installer(path):
+    """只读核对当前 installer.iss 的 Inno 6 固实 LZMA2 数据。格式变化时停下复核。"""
+    expected = [(ROOT / 'notices' / (name + '.txt')).read_bytes() for name in ('windows', 'common')]
+    overlap = max(map(len, expected))
+    with path.open('rb') as f:
+        header = f.read(4 << 20)
+        pos = header.find(b'zlb\x1a')
+        if pos < 0 or pos + 5 > len(header) or header[pos + 4] > 32:
+            raise ValueError('无法识别安装包的 LZMA2 数据段')
+        prop = header[pos + 4]
+        size = (2 | (prop & 1)) << ((prop >> 1) + 11)
+        stream = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[dict(id=lzma.FILTER_LZMA2, dict_size=size)])
+        f.seek(pos + 5)
+        tail = b''
+        remaining = 1 << 30
+        while not stream.eof and remaining:
+            block = f.read(1 << 20) if stream.needs_input else b''
+            if stream.needs_input and not block:
+                break
+            try:
+                chunk = stream.decompress(block, max_length=min(4 << 20, remaining))
+            except lzma.LZMAError as exc:
+                raise ValueError('安装包压缩格式变化或压缩数据损坏') from exc
+            remaining -= len(chunk)
+            if expected:
+                data = tail + chunk
+                expected = [raw for raw in expected if raw not in data]
+                tail = data[-overlap:]
+        if expected or not stream.eof:
+            raise ValueError('安装包内未检出完整的随包许可，或固实压缩数据不完整')
+
+
+def check_archive(path, data=None):
+    data = data or check_sources()
+    mobile = path.suffix == '.apk'
+    platform = 'android' if mobile else 'windows'
+    prefix = 'assets/' if mobile else '链接解析下载器/_internal/'
+    with ZipFile(path) as archive:
+        for key in ('common', platform):
+            name = prefix + 'notices/' + key + '.txt'
+            if name not in archive.namelist() or digest(normalized(archive.read(name))) != data['sha256'][key]:
+                raise ValueError(f'{path.name} 缺少或损坏 {name}')
+        if mobile:
+            with ZipFile(io.BytesIO(archive.read('assets/chaquopy/requirements-common.imy'))) as packages:
+                shipped = [k.split('.dist-info/')[0].replace('-', '==') for k in packages.namelist()
+                           if k.endswith('.dist-info/METADATA')]
+            compare('安卓 Python', data[platform]['python'], shipped)
+        with tempfile.TemporaryDirectory() as folder:
+            engine = Path(folder) / ('libpanengine.so' if mobile else 'pan-engine.exe')
+            engine.write_bytes(archive.read('lib/arm64-v8a/libpanengine.so' if mobile else prefix + 'pan-engine.exe'))
+            check_engine(engine, platform, data[platform])
+
+
+if __name__ == '__main__':
+    manifest = check_sources()
+    for file in sys.argv[1:]:
+        if Path(file).suffix.lower() == '.exe':
+            check_installer(Path(file))
+        else:
+            check_archive(Path(file), manifest)
+    print('两端许可文本和依赖清单核对通过')

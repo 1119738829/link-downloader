@@ -14,6 +14,7 @@ import zipfile
 
 from make_portable_zip import EXE_NAME, FOLDER_NAME, find_personal, make_zip, version
 from release_check import java
+import notices
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,6 +76,7 @@ def preflight():
         raise ValueError('依赖和锁定版本不同，请核对 .venv、requirements.txt 和 constraints.txt：' + '、'.join(sorted(bad)))
     if not shutil.which('go'):
         raise ValueError('找不到 Go，不能沿用旧引擎')
+    notices.check_sources()
     compiler = require(iscc())
     require(ROOT / 'android/gradlew.bat')
     props = require(ROOT / '签名密钥/keystore.properties')
@@ -140,6 +142,7 @@ def verify(path, stamp):
             if not all(sizes.get(n) for n in [marker, *required]) or z.testzip() is not None:
                 raise ValueError(f'文件不完整：{path.name}')
             ok = z.read(marker) == stamp.encode('ascii')
+        notices.check_archive(path)
     if not ok:
         raise ValueError(f'不是本次的打包产物：{path.name}')
 
@@ -164,6 +167,7 @@ def build(work, out, stamp, compiler, files):
     subprocess.run([compiler, '/Q', f'/DAppVersion={version()}', f'/DSrcDir={folder}', f'/DBuildStamp={setup_stamp(stamp)}',
                     f'/O{setup.parent}', 'installer.iss'], cwd=ROOT, check=True)
     verify(setup, stamp)
+    notices.check_installer(setup)
     make_zip(str(folder), str(portable))
     verify(portable, stamp)
     subprocess.run([ROOT / 'android/gradlew.bat', ':app:assembleRelease', '--no-daemon', '--console=plain',

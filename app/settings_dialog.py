@@ -9,7 +9,7 @@ import shiboken6
 from PySide6.QtCore import QObject, QProcess, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
+    QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
     QWidget,
 )
 
@@ -1149,6 +1149,27 @@ class SettingsPanel(ui.Overlay):
                            ('各平台 logo', 'B站、X、YouTube、抖音、快手、视频号、百度网盘、夸克网盘、123云盘、Mega、PikPak 的 logo '
                                           '是各自的商标，只用来标识对应的分区')):
             self._row(lay, name, desc)
+        reader = QPlainTextEdit()
+        reader.setReadOnly(True)
+        reader.setAccessibleName('随包许可原文')
+        reader.setMinimumHeight(320)
+        reader.hide()
+
+        def show_notices():
+            if reader.isHidden() and not reader.toPlainText():
+                folder = os.path.join(getattr(sys, '_MEIPASS', ROOT), 'notices')
+                try:
+                    texts = []
+                    for name in ('windows', 'common'):
+                        with open(os.path.join(folder, name + '.txt'), encoding='utf-8') as f:
+                            texts.append(f.read())
+                    reader.setPlainText('\n\n'.join(texts))
+                except (OSError, UnicodeError):
+                    reader.setPlainText('随包许可文件不完整，请检查安装目录里的 notices 文件夹。')
+            reader.setVisible(reader.isHidden())
+
+        self._row(lay, '随包许可原文', '组件版本、版权声明和许可条款，可离线阅读。', _btn('查看或收起', show_notices))
+        lay.addWidget(reader)
         self._section(lay, '交流与反馈')
         from . import help_guide
         from .help_ui import copy_qq

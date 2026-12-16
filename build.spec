@@ -9,6 +9,7 @@ import os  # noqa: E402
 import yt_dlp.version as _ytv  # noqa: E402
 work = os.environ['LD_BUILD']
 datas.append((os.path.join(work, 'assets', 'build-info.txt'), '.'))
+datas += [(os.path.join('notices', name + '.txt'), 'notices') for name in ('common', 'windows')]
 with open(os.path.join(work, 'ytdlp_version.txt'), 'w', encoding='utf-8') as _f:
     _f.write(_ytv.__version__)
 datas.append((os.path.join(work, 'ytdlp_version.txt'), '.'))
@@ -40,6 +41,10 @@ a = Analysis(['main.py'], pathex=['.'], hiddenimports=hiddenimports, datas=datas
 # api-ms-win-*.dll、ucrtbase.dll 是 Windows 10 起系统自带的运行库，自己带的那份系统根本不用。它们和系统文件同名，安装时
 # 偏偏写不进去（两例反馈都是「MoveFile 失败，错误代码 5」，多半是杀毒软件拦的），所以不带了
 a.binaries = [b for b in a.binaries if not os.path.basename(b[0]).lower().startswith(('api-ms-win-', 'ucrtbase'))]
+import sys  # noqa: E402
+sys.path.insert(0, os.path.join(SPECPATH, 'tools'))
+import notices  # noqa: E402
+notices.check_analysis(a.pure + a.binaries + a.datas, os.path.join(work, 'pan-engine.exe'))
 pyz = PYZ(a.pure)
 # exe 用英文名：exe 文件名是中文时，部分电脑一启动约 5 秒就闪退（DirectWrite 抛异常，见 GitHub #5、#21），
 # 改成英文名就好；文件夹名是中文没关系，所以文件夹、快捷方式、窗口标题照旧叫「链接解析下载器」

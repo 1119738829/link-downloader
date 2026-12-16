@@ -18,7 +18,9 @@ import sys
 import types
 import zipfile
 
+from pathlib import Path
 import no_leak
+import notices
 from make_portable_zip import output_root
 from no_leak import ROOT
 
@@ -276,6 +278,14 @@ else:
     miss = [p for p in (APK, ZIP, SETUP, os.path.join(FOLDER, 'LinkDownloader.exe')) if not os.path.exists(p)]
     if miss:
         sys.exit('没法查，还没打包：' + '、'.join(miss))
+    for archive in (APK, ZIP, SETUP):
+        try:
+            if archive == SETUP:
+                notices.check_installer(Path(archive))
+            else:
+                notices.check_archive(Path(archive))
+        except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
+            found.append(f'{Path(archive).name} 随包许可核对失败，{exc}')
     check_apk(APK)
     check_zip(ZIP)
     check_exe(FOLDER)

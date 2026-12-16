@@ -841,6 +841,33 @@ class VersionTest(unittest.TestCase):
         for name, version in pins(self.needs).items():
             self.assertEqual(locked.get(name), version, name)
 
+    def test_notice_texts_and_inventory(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import shutil
+        root = Path(ROOT)
+        for name in ('common', 'windows', 'android'):
+            self.assertTrue((root / 'notices' / (name + '.txt')).is_file(), f'缺随包文本 {name}')
+        import notices
+        notices.check_sources(root)
+        with TemporaryDirectory() as temp:
+            d = Path(temp) / 'notices'
+            shutil.copytree(root / 'notices', d)
+            for name in ('common', 'windows', 'android'):
+                text = d / (name + '.txt')
+                backup = text.read_bytes()
+                text.unlink()
+                with self.assertRaises(ValueError):
+                    notices.check_texts(d)
+                text.write_bytes(backup[:-1])
+                with self.assertRaises(ValueError):
+                    notices.check_texts(d)
+                text.write_bytes(backup)
+            notices.check_texts(d)
+            for changed in (['a'], ['a', 'b', 'extra'], ['a', 'wrong']):
+                with self.assertRaises(ValueError):
+                    notices.compare('test', ['a', 'b'], changed)
+
     def test_ffmpeg_lock(self):
         data = json.loads(read(ROOT, 'tools', 'ffmpeg.json'))
         self.assertTrue(data['version'])

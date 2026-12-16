@@ -1,4 +1,6 @@
 import java.util.Properties
+import java.security.MessageDigest
+import groovy.json.JsonSlurper
 
 plugins {
     id("com.android.application")
@@ -73,6 +75,7 @@ android {
         }
     }
     sourceSets {
+        getByName("main").assets.srcDir(layout.buildDirectory.dir("noticeAssets").get().asFile)
         releaseDir?.let { getByName("release").assets.srcDir(it.resolve("assets")) }
         getByName("main") {
             jniLibs.srcDir(layout.buildDirectory.dir("panlib").get().asFile)
@@ -114,6 +117,40 @@ val buildPanEngine = tasks.register<Exec>("buildPanEngine") {
     commandLine("go", "build", "-tags", "nowebtorrent,purego_utp", "-trimpath", "-ldflags", "-s -w", "-o", out.get().asFile.absolutePath, "./cmd/pan-engine")
 }
 tasks.named("preBuild") { dependsOn(buildPanEngine) }
+
+// 只带本端的文本。按实际打包的运行时依赖核对，测试工具不进清单。
+val noticeDir = rootProject.file("../notices")
+val copyNotices = tasks.register<Sync>("copyNotices") {
+    from(noticeDir) { include("common.txt", "android.txt") }
+    into(layout.buildDirectory.dir("noticeAssets/notices"))
+    inputs.file(noticeDir.resolve("manifest.json"))
+    doFirst {
+        val manifest = JsonSlurper().parse(noticeDir.resolve("manifest.json")) as Map<*, *>
+        val hashes = manifest["sha256"] as Map<*, *>
+        for (name in listOf("common", "android")) {
+            val raw = noticeDir.resolve("$name.txt").readText().replace("\r\n", "\n")
+            val hash = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+            check(hash.joinToString("") { "%02x".format(it) } == hashes[name]) { "随包许可文本有变化，请核对 $name" }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(copyNotices) }
+listOf("debug", "release").forEach { variant ->
+    val classpath = providers.provider { configurations.getByName(variant + "RuntimeClasspath") }
+    tasks.matching { it.name == "merge" + variant.replaceFirstChar { c -> c.uppercase() } + "Assets" }.configureEach {
+        dependsOn(copyNotices)
+        val modules = classpath.map { cp ->
+            cp.resolvedConfiguration.resolvedArtifacts.map { it.moduleVersion.id.toString() }.distinct().sorted()
+        }
+        inputs.property("noticeModules", modules)
+        inputs.file(noticeDir.resolve("manifest.json"))
+        doFirst {
+            val data = JsonSlurper().parse(noticeDir.resolve("manifest.json")) as Map<*, *>
+            val locked = (data["android"] as Map<*, *>)["runtime"]
+            check(locked == modules.get()) { "安卓随包依赖已有增减，请复核 notices 清单" }
+        }
+    }
+}
 
 // 内置的解析内核版本：和电脑版一致；yt-dlp-ejs（YouTube 验证脚本）必须和 yt-dlp 配套，升级时两个一起改
 val ytDlpVersion = "2026.12.12"

@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -401,13 +402,50 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
             confirmButton = { TextButton(onClick = { vm.changeNickname(name); editName = false }) { Text("保存", color = P.accent) } },
             dismissButton = { TextButton(onClick = { editName = false }) { Text("取消", color = P.text2) } })
     }
+    var notices by remember { mutableStateOf(false) }
+    if (notices) NoticeDialog { notices = false }
     if (credits) VdAlert(title = "致谢与开源许可",
         text = "· yt-dlp：视频解析核心（Unlicense）\n· PanDL 网盘下载器：网盘解析与下载核心（同一作者，Go 编写，已合并进本软件）\n" +
             "· FFmpeg：音视频处理（电脑版内置，GPL）\n" +
             "· Media3 / Compose / WebKit（AndroidX）、Coil：安卓界面与视频处理（Apache 2.0）\n" +
             "· Chaquopy：在安卓上运行 Python（MIT）\n· ZXing：识别二维码（Apache 2.0）\n· Hanken Grotesk、Source Serif 4：界面英文字体，截取拉丁字母后改名 VDSans / VDSerif（SIL Open Font License 1.1）\n" +
             "· B站、X、YouTube、抖音、快手、视频号、百度网盘、夸克网盘、123云盘、Mega、PikPak 的 logo 是各自的商标，只用来标识对应的分区",
-        confirm = "知道了", onConfirm = { credits = false }, onDismiss = { credits = false })
+        confirm = "查看许可原文", dismiss = "关闭", onConfirm = { credits = false; notices = true }, onDismiss = { credits = false })
+}
+
+@Composable
+private fun NoticeDialog(close: () -> Unit) {
+    val context = LocalContext.current
+    var tab by rememberSaveable { mutableStateOf("android") }
+    val paragraphs by produceState<List<String>>(emptyList(), tab) {
+        value = emptyList()
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                context.assets.open("notices/$tab.txt").bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.readText().split("\n\n").filter { it.isNotBlank() }
+                }
+            }.getOrElse { listOf("未能读取随包许可，请检查安装文件。") }
+        }
+    }
+    AlertDialog(onDismissRequest = close, containerColor = P.surface,
+        title = { Text("随包许可原文", color = P.text) },
+        text = {
+            Column {
+                Row {
+                    for ((key, title) in listOf("android" to "安卓组件", "common" to "项目和共用组件")) {
+                        TextButton(onClick = { tab = key }, enabled = tab != key) { Text(title) }
+                    }
+                }
+                key(tab) {
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        items(paragraphs.size) { index ->
+                            Text(paragraphs[index], color = P.text, fontSize = 13.sp, lineHeight = 19.sp,
+                                modifier = Modifier.padding(bottom = 10.dp))
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
 }
 
 @Composable
