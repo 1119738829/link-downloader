@@ -200,6 +200,71 @@ class SettingsPanelTest(unittest.TestCase):
         next(cb for _, p, cb in asked if p['provider'] == 'baidu')(None, '还没有登录')
         self.assertTrue(rows['baidu'][0].text().startswith('未登录'))
 
+    def test_batch_pages(self):
+        from . import _TMP
+        import shiboken6
+        from app import pan, pan_ui
+        from PySide6.QtWidgets import QScrollArea
+        for provider, n in [('quark', k) for k in (3, 100, 101, 200, 201, 1000)] + [('baidu', 201)]:
+            with self.subTest(provider=provider, total=n):
+                sent = []
+                tasks = {str(i): dict(id=str(i), name=f'{i:04d}' + '长名称' * 40, size=100, status=pan.RUNNING)
+                         for i in range(1, n + 1)}
+                eng = types.SimpleNamespace(alive=True, tasks=tasks, call=lambda *a: sent.append(a))
+                win = types.SimpleNamespace(pan=eng, cloud_status=lambda g: ('', None),
+                                            pan_pause_batch=lambda b: sent.append('pause'),
+                                            pan_resume_batch=lambda b: sent.append('resume'))
+                batch = pan.Batch(dict(id=1, provider=provider, share_id='', title='测试', url='', save_dir=_TMP,
+                                       task_ids=tasks, ts=0, state='active', record_id=0))
+                view = pan_ui.PanBatchView(win, batch, False)
+                area = QScrollArea()
+                self.addCleanup(shiboken6.delete, area)
+                area.setWidgetResizable(True)
+                area.resize(600, 360)
+                area.setWidget(view)
+                view.more_btn.click()
+                area.show()
+                self.app.processEvents()
+                bar = area.verticalScrollBar()
+                bar.setValue(bar.maximum())
+                pos = bar.value()
+                def rows():
+                    return [view.files_box.itemAt(i).widget() for i in range(view.files_box.count())
+                            if not view.files_box.itemAt(i).widget().isHidden()]
+                before = rows()
+                tasks['1']['downloaded'] = 45
+                view.refresh()
+                self.app.processEvents()
+                self.assertTrue(view.expanded)
+                self.assertEqual(bar.value(), pos)
+                self.assertEqual(len(set(rows()) & set(before)), len(before), f'共 {n}，能看到 {len(before)} 行')
+                seen = []
+                for page in range((n - 1) // view.PAGE_SIZE + 1):
+                    if page:
+                        view.next_page.click()
+                    self.assertLessEqual(len(rows()), view.PAGE_SIZE)
+                    seen.extend(r.task_id for r in rows())
+                self.assertEqual(seen, list(tasks))
+                view.more_btn.click()
+                self.assertFalse(view.expanded)
+                view.more_btn.click()
+                last = rows()[-1]
+                self.assertEqual(last.task_id, str(n))
+                view.b1.click()
+                for t in tasks.values():
+                    t['status'] = pan.PAUSED
+                view.refresh()
+                view.b1.click()
+                tasks[str(n)] = dict(tasks[str(n)], status=pan.FAILED, error='测试失败')
+                view.refresh()
+                last.action.click()
+                self.assertEqual(sent, ['pause', 'resume', ('resume', {'id': str(n)})])
+                tasks[str(n)]['status'] = pan.COMPLETED
+                view.refresh()
+                self.assertIs(last, rows()[-1])
+                self.assertTrue(last.action.isHidden())
+                area.close()
+
     def test_batch_login_button(self):
         """没登录、登录失效造成的失败：卡片上直接给登录按钮；登录好了只重试这些，别的原因失败的、别的网盘的不动"""
         import shiboken6

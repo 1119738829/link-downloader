@@ -1001,12 +1001,14 @@ def failed_reason(tasks, most=3):
 class PanBatchView(Card):
     """一批网盘下载。compact=True：解析页卡片里的一行进度；否则是「下载」页里的一张卡片（可以展开看每个文件）。"""
 
-    MAX_FILES = 200
+    PAGE_SIZE = 50
 
     def __init__(self, win, batch, compact):
         super().__init__(radius=14, fill=None if compact else 'surface', border=None if compact else 'border')
         self.win, self.batch, self.compact = win, batch, compact
         self.expanded = False
+        self.page = 0
+        self.file_rows = []
         self.b1 = IconButton('pause', '暂停', size=30, icon_size=17)
         self.b2 = IconButton('x', '删除任务', size=30, icon_size=17)
         self.b3 = IconButton('folder', '打开所在文件夹', size=30, icon_size=17)
@@ -1079,6 +1081,21 @@ class PanBatchView(Card):
             h.addLayout(col, 1)
             h.addLayout(btns)
             outer.addLayout(h)
+            self.pager = QWidget()
+            pages = QHBoxLayout(self.pager)
+            pages.setContentsMargins(0, 0, 0, 0)
+            pages.setSpacing(6)
+            self.first_page = _button('首页', lambda: self._page(0))
+            self.prev_page = _button('上一页', lambda: self._page(self.page - 1))
+            self.page_label = _label('', 'meta')
+            self.next_page = _button('下一页', lambda: self._page(self.page + 1))
+            self.last_page = _button('末页', lambda: self._page(len(batch.task_ids)))
+            pages.addStretch()
+            for button in (self.first_page, self.prev_page, self.page_label, self.next_page, self.last_page):
+                pages.addWidget(button)
+            pages.addStretch()
+            self.pager.hide()
+            outer.addWidget(self.pager)
             self.files_box = QVBoxLayout()
             self.files_box.setContentsMargins(126, 0, 0, 0)
             self.files_box.setSpacing(0)
@@ -1120,23 +1137,37 @@ class PanBatchView(Card):
                                '收起' if self.expanded else '查看每个文件')
         self._render_files()
 
+    def _page(self, page):
+        self.page = page
+        self._render_files()
+
     def _render_files(self):
-        if self.files_box is None:
+        if self.compact:
             return
-        while self.files_box.count():
-            w = self.files_box.takeAt(0).widget()
-            if w:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-        if not self.expanded:
-            return
-        order = {FAILED: 0, RUNNING: 1, QUEUED: 2, PAUSED: 3, COMPLETED: 4}
-        tasks = sorted(self.batch.tasks(self.win.pan), key=lambda t: (order.get(t.get('status'), 5), t.get('name', '')))
-        for t in tasks[:self.MAX_FILES]:
-            self.files_box.addWidget(_FileRow(self.win, t))
-        if len(tasks) > self.MAX_FILES:
-            self.files_box.addWidget(_label(f'…还有 {len(tasks) - self.MAX_FILES} 个文件', 'meta'))
+        # 按入队顺序固定位置，不能每次状态变化都把失败项搬到前面。
+        tasks = self.batch.tasks(self.win.pan)
+        last = max(0, (len(tasks) - 1) // self.PAGE_SIZE)
+        self.page = min(last, max(0, self.page))
+        show = self.expanded and len(tasks) > 1
+        self.pager.setVisible(show and last > 0)
+        if show and last:
+            self.page_label.setText(f'{self.page + 1} / {last + 1}')
+            for b in (self.first_page, self.prev_page):
+                b.setEnabled(self.page > 0)
+            for b in (self.next_page, self.last_page):
+                b.setEnabled(self.page < last)
+        start = self.page * self.PAGE_SIZE
+        visible = tasks[start:start + self.PAGE_SIZE] if show else []
+        while len(self.file_rows) < len(visible):
+            row = _FileRow(self.win)
+            self.files_box.addWidget(row)
+            self.file_rows.append(row)
+        for i, row in enumerate(self.file_rows):
+            if i < len(visible):
+                row.bind(visible[i])
+                row.show()
+            else:
+                row.hide()
 
     def refresh(self):
         eng = self.win.pan
@@ -1164,6 +1195,7 @@ class PanBatchView(Card):
             self.reason.hide()
             self.login_btn.hide()
             self.b1.setEnabled(False)
+            self._render_files()
             self._style_status(role)
             return
         self.b1.setEnabled(True)
@@ -1229,17 +1261,47 @@ class PanBatchView(Card):
 class _FileRow(QWidget):
     """批次展开后的一个文件：名字、状态，失败的可以单独重试。"""
 
-    def __init__(self, win, t):
+    def __init__(self, win):
         super().__init__()
+        self.win = win
+        self.task_id = None
+        self._shown = None
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 3, 0, 3)
         h.setSpacing(8)
-        ic = QLabel()
-        ic.setPixmap(icons.pixmap(file_icon(t.get('name', '')), c('text3'), 15))
-        h.addWidget(ic)
-        name = ElidedLabel(t.get('name', ''), 'meta')
-        name.set_full_text(t.get('name', ''), t.get('filePath') or t.get('saveDir', ''))
-        h.addWidget(name, 1)
+        self.icon = QLabel()
+        self.name = ElidedLabel('', 'meta')
+        self.state = ElidedLabel('', 'meta')
+        self.state.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.state.setMaximumWidth(240)
+        self.action = IconButton('refresh', '重试', size=24, icon_size=14)
+        self.action.clicked.connect(self._act)
+        h.addWidget(self.icon)
+        h.addWidget(self.name, 1)
+        h.addWidget(self.state)
+        h.addWidget(self.action)
+        self.setMinimumHeight(30)
+
+    def _act(self):
+        t = self.win.pan.tasks.get(self.task_id)
+        if not t or t.get('status') != self._shown[1]:
+            return
+        if t.get('status') == FAILED:
+            self.win.pan.call('resume', {'id': t['id']})
+        elif t.get('status') == COMPLETED and t.get('filePath'):
+            reveal(t['filePath'])
+
+    def bind(self, t):
+        # 进度事件会原地改字典，要比对值的快照。
+        shown = tuple(t.get(k) for k in ('id', 'status', 'name', 'filePath', 'saveDir', 'size', 'downloaded', 'phase', 'error'))
+        if shown == self._shown:
+            return
+        old, self._shown = self._shown, shown
+        self.task_id = t['id']
+        name = t.get('name', '')
+        if not old or old[2] != name:
+            self.icon.setPixmap(icons.pixmap(file_icon(name), c('text3'), 15))
+        self.name.set_full_text(name, t.get('filePath') or t.get('saveDir') or name)
         s = t.get('status')
         size = t.get('size') or 0
         if s == COMPLETED:
@@ -1253,22 +1315,14 @@ class _FileRow(QWidget):
             text, role = '已暂停', 'text3'
         else:
             text, role = '等待中', 'text3'
-        st = ElidedLabel(text, 'meta')
-        # ElidedLabel 默认不要求宽度（Ignored），和文件名（占满剩余宽度）放在一行时会被挤到只剩「…」：
-        # 状态按文字本身的宽度显示（最宽 300），文件名用剩下的
-        st.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        st.setMaximumWidth(300)
-        st.setStyleSheet(f'color: {c(role).name()};')
-        st.set_full_text(text, t.get('error') or text)
-        h.addWidget(st)
-        if s == FAILED:
-            b = IconButton('refresh', '重试', size=24, icon_size=14)
-            b.clicked.connect(lambda: win.pan.call('resume', {'id': t['id']}))
-            h.addWidget(b)
-        elif s == COMPLETED and t.get('filePath'):
-            b = IconButton('folder', '打开所在文件夹', size=24, icon_size=14)
-            b.clicked.connect(lambda: reveal(t['filePath']))
-            h.addWidget(b)
+        self.state.set_full_text(text, t.get('error') or text)
+        if not old or old[:4] != shown[:4]:
+            self.state.setStyleSheet(f'color: {c(role).name()};')
+            if s == FAILED:
+                self.action.set_icon('refresh', '重试')
+            elif s == COMPLETED:
+                self.action.set_icon('folder', '打开所在文件夹')
+            self.action.setVisible(s == FAILED or (s == COMPLETED and bool(t.get('filePath'))))
 
 
 # ---------------------------------------------------------------- 扫码登录 / 验证码

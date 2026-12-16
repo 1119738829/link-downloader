@@ -92,6 +92,13 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : R
     }
 }
 
+internal const val PAN_PAGE_SIZE = 50
+
+internal fun panFilePage(tasks: List<PanTask>, page: Int): List<PanTask> {
+    val start = page.coerceIn(0, tasks.lastIndex.coerceAtLeast(0) / PAN_PAGE_SIZE) * PAN_PAGE_SIZE
+    return tasks.subList(start, minOf(start + PAN_PAGE_SIZE, tasks.size))
+}
+
 /** 一次「下载」= 一个批次（网盘引擎里的一批任务）。 */
 class PanBatch(val id: Long, val provider: String, val title: String, val url: String, val saveDir: String,
                val taskIds: List<String>, val ts: Long, state: String) {

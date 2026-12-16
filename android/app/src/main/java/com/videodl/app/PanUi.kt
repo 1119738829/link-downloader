@@ -17,6 +17,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -426,7 +430,9 @@ private fun openBatch(b: PanBatch, ctx: Context, vm: MainViewModel) {
 fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
     val ctx = LocalContext.current
     val st = vm.pan.stats(b)
-    var showFiles by remember(b.id) { mutableStateOf(false) }
+    var showFiles by rememberSaveable(b.id) { mutableStateOf(false) }
+    var page by rememberSaveable(b.id) { mutableIntStateOf(0) }
+    val filesState = key(b.id, page) { rememberLazyListState() }
     var confirm by remember(b.id) { mutableStateOf(false) }
     CardBox(padding = 12.dp) {
         Row {
@@ -476,11 +482,25 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
             Text(if (showFiles) "收起" else "查看每个文件", fontSize = 13.sp, color = P.text2)
             LIcon(if (showFiles) LineIcons.ChevronUp else LineIcons.ChevronDown, P.text3, 15.dp)
         }
-        if (showFiles) {
-            val order = mapOf(TaskStatus.FAILED to 0, TaskStatus.RUNNING to 1, TaskStatus.QUEUED to 2, TaskStatus.PAUSED to 3, TaskStatus.COMPLETED to 4)
-            val ts = b.tasks().sortedWith(compareBy({ order[it.status] ?: 5 }, { it.name }))
-            ts.take(100).forEach { t -> key(t.id) { PanFileRow(t, vm, ctx) } }
-            if (ts.size > 100) Text("…还有 ${ts.size - 100} 个文件", fontSize = 12.sp, color = P.text3)
+        if (showFiles && st.total > 1) {
+            // 按入队顺序固定行，更新进度或重试时不跳到别的文件。
+            val tasks = b.tasks()
+            val last = tasks.lastIndex / PAN_PAGE_SIZE
+            val current = page.coerceIn(0, last)
+            if (last > 0) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { page = 0 }, enabled = current > 0) { Text("首页", fontSize = 12.sp) }
+                    RoundIcon(LineIcons.ChevronLeft, { page = current - 1 }, enabled = current > 0)
+                    Text("${current + 1} / ${last + 1}", fontSize = 12.sp, color = P.text2,
+                        modifier = Modifier.widthIn(max = 82.dp), maxLines = 1)
+                    RoundIcon(LineIcons.ChevronRight, { page = current + 1 }, enabled = current < last)
+                    TextButton(onClick = { page = last }, enabled = current < last) { Text("末页", fontSize = 12.sp) }
+                }
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 350.dp), state = filesState) {
+                items(panFilePage(tasks, current), key = { it.id }) { PanFileRow(it, vm, ctx) }
+            }
         }
     }
     if (confirm) {
