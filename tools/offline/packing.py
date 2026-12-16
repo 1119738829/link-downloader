@@ -172,6 +172,14 @@ class BuildReleaseTest(unittest.TestCase):
                                     for module in lock['android']['python']:
                                         python.writestr(module.replace('==', '-') + '.dist-info/METADATA', b'data')
                                 z.writestr('assets/chaquopy/requirements-common.imy', data.getvalue())
+                                native = io.BytesIO()
+                                with zipfile.ZipFile(native, 'w'):
+                                    pass
+                                z.writestr('assets/chaquopy/requirements-arm64-v8a.imy', native.getvalue())
+                                version = lock['android']['pythonVersion']
+                                minor = version.rsplit('.', 1)[0]
+                                z.writestr('assets/chaquopy/build.json', json.dumps({'python_version': minor}))
+                                z.writestr(f'lib/arm64-v8a/libpython{minor}.so', b'\0' + version.encode() + b'\0')
                                 for item in ['classes.dex', 'AndroidManifest.xml', 'META-INF/CERT.RSA',
                                              'lib/arm64-v8a/libpanengine.so']:
                                     z.writestr(item, b'data')

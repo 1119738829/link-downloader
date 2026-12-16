@@ -144,6 +144,20 @@ def check_archive(path, data=None):
             if name not in archive.namelist() or digest(normalized(archive.read(name))) != data['sha256'][key]:
                 raise ValueError(f'{path.name} 缺少或损坏 {name}')
         if mobile:
+            version = data[platform]['pythonVersion']
+            abi = 'arm64-v8a'
+            major_minor = version.rsplit('.', 1)[0]
+            config = json.loads(archive.read('assets/chaquopy/build.json'))
+            runtime = f'lib/{abi}/libpython{major_minor}.so'
+            if (config.get('python_version') != major_minor or runtime not in archive.namelist()
+                    or b'\0' + version.encode() + b'\0' not in archive.read(runtime)):
+                raise ValueError('安卓 Python 运行库版本有变化，请核对随包声明')
+            parts = [p for p in archive.namelist() if p.startswith('assets/chaquopy/requirements-') and p.endswith('.imy')]
+            native = f'assets/chaquopy/requirements-{abi}.imy'
+            compare('安卓 Python 架构包', ['assets/chaquopy/requirements-common.imy', native], parts)
+            with ZipFile(io.BytesIO(archive.read(native))) as packages:
+                # 当前八项依赖都在公共包内，加入原生包后需要人工核对并更新清单。
+                compare('安卓 Python 分架构内容', [], packages.namelist())
             with ZipFile(io.BytesIO(archive.read('assets/chaquopy/requirements-common.imy'))) as packages:
                 shipped = [k.split('.dist-info/')[0].replace('-', '==') for k in packages.namelist()
                            if k.endswith('.dist-info/METADATA')]

@@ -918,6 +918,44 @@ class VersionTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     notices.compare('test', ['a', 'b'], changed)
 
+    def test_android_runtime_contents(self):
+        import io
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        from zipfile import ZipFile
+        import notices
+        root = Path(ROOT) / 'notices'
+        manifest = notices.check_texts(root)
+        lock = manifest['android']
+        with tempfile.TemporaryDirectory() as d, patch.object(notices, 'check_engine'):
+            path = Path(d) / 'sample.apk'
+            for change in ('', 'version', 'native', 'extra'):
+                with self.subTest(change=change):
+                    with ZipFile(path, 'w') as apk:
+                        for label in ('common', 'android'):
+                            apk.write(root / (label + '.txt'), 'assets/notices/' + label + '.txt')
+                        apk.writestr('lib/arm64-v8a/libpanengine.so', b'sample')
+                        version = lock['pythonVersion'] if change != 'version' else '0.0.0'
+                        apk.writestr('lib/arm64-v8a/libpython3.13.so', b'\0' + version.encode() + b'\0')
+                        apk.writestr('assets/chaquopy/build.json', '{"python_version": "3.13"}')
+                        for part in ('common', 'arm64-v8a'):
+                            buf = io.BytesIO()
+                            with ZipFile(buf, 'w') as packages:
+                                if part == 'common':
+                                    for item in lock['python']:
+                                        packages.writestr(item.replace('==', '-') + '.dist-info/METADATA', b'')
+                                elif change == 'native':
+                                    packages.writestr('new_library.so', b'')
+                            apk.writestr(f'assets/chaquopy/requirements-{part}.imy', buf.getvalue())
+                        if change == 'extra':
+                            apk.writestr('assets/chaquopy/requirements-other.imy', b'')
+                    if change:
+                        with self.assertRaises(ValueError):
+                            notices.check_archive(path, manifest)
+                    else:
+                        notices.check_archive(path, manifest)
+
     def test_ffmpeg_lock(self):
         data = json.loads(read(ROOT, 'tools', 'ffmpeg.json'))
         self.assertTrue(data['version'])
