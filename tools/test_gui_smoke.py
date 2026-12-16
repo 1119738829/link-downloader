@@ -998,6 +998,28 @@ class CardTest(kit.Smoke):
             self.assertEqual(put.call_count, 1)
             fake.clipboard.return_value.text.assert_not_called()
 
+    def test_extract_audio_cancel_button(self):
+        task = kit.download(core.MERGING, stage='提取音轨')
+        WIN._go('tasks')
+        kit.spin(least=4)
+        view = WIN.task_views[task.id]
+        view.refresh(force=True)
+        self.assertTrue(view.b2.isEnabled())
+        with mock.patch.object(WIN.manager, 'cancel') as cancel:
+            view.b2.click()
+            cancel.assert_called_once_with(task)
+
+    def test_extract_audio_clip(self):
+        from app import results_page
+        row, = kit.parse('video')
+        WIN._set_preset('audio')
+        opt = row.combo.currentData()
+        self.assertEqual(opt.convert, 'm4a')
+        with mock.patch.object(results_page, 'SectionDialog') as dialog:
+            dialog.return_value.exec.return_value = False
+            WIN._download_section(token_of(row))
+            dialog.return_value.set_quality.assert_called_once_with(row.video.options.index(opt))
+
     def test_keep_audio_choice(self):
         row, = kit.parse('video')
         row.video.title = '很长的标题' * 50

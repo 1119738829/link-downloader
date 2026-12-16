@@ -244,7 +244,7 @@ class TaskView(Card):
         if changed('b2', (finished, rec)):
             self.b2.set_icon('trash' if finished else 'x',
                              '从列表移除' if finished else '不要了（已经录到的会删掉）' if rec else '取消')
-        b2_on = s != core.MERGING or task.stage.startswith('弹幕版')      # 生成弹幕版时可以取消
+        b2_on = s != core.MERGING or task.stage.startswith('弹幕版') or task.stage == '提取音轨'
         if changed('b2_on', b2_on):
             self.b2.setEnabled(b2_on)
 

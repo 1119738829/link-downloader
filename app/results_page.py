@@ -1198,7 +1198,12 @@ class ResultsPage:
             return
         dlg = SectionDialog(row.video, self)
         if row.combo is not None and row.combo.currentData() is not None:
-            dlg.set_quality(row.combo.currentIndex())
+            # 仅音频预设过滤了卡片选项，片段窗口仍包含完整列表。
+            selected = row.combo.currentData().selection
+            index = next((i for i, o in enumerate(row.video.options) if o.selection == selected), None)
+            if index is None:
+                return
+            dlg.set_quality(index)
         if not dlg.exec():
             return
         task = core.DownloadTask(row.video, dlg.option, self.settings.download_dir, save_cover=self.settings.save_cover)
