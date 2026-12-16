@@ -307,3 +307,70 @@ func TestTaskSourceJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 本地只差最后一块且暂时无人做种。取消后重进同一个种子，校验并补齐缺块。
+func TestWaitLastPieceCancel(t *testing.T) {
+	data := random(100 * (64 << 10))
+	mi, seeder := seed(t, t.TempDir(), "last.mkv", map[string][]byte{"": data}, 0)
+	m := testManager(t, seeder)
+	s := open(t, m, mi)
+	root, err := s.List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, raw, err := s.Bundle(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := NewResolver(m).Resolve(context.Background(), raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "last.mkv.pandl")
+	have := len(data) - (64 << 10)
+	if err = os.WriteFile(dest+".part", data[:have], 0600); err != nil {
+		t.Fatal(err)
+	}
+	neighbors := []string{dest + ".other.part", dest + ".mine", filepath.Join(filepath.Dir(dest), "last.mkv")}
+	for _, f := range neighbors {
+		if err = os.WriteFile(f, []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := m.testAdded
+	m.testAdded = nil
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var start time.Time
+	err = src.Fetch(ctx, dest, func(p engine.FetchProgress) {
+		if p.Done == int64(have) {
+			if start.IsZero() {
+				start = time.Now()
+			} else if time.Since(start) >= time.Second {
+				start = time.Now()
+				cancel()
+			}
+		}
+	})
+	if !errors.Is(err, context.Canceled) || start.IsZero() || time.Since(start) > 3*time.Second {
+		t.Fatalf("末块未返回时取消：%v，等待 %s", err, time.Since(start))
+	}
+	t.Logf("停在 99%% 后取消用时 %s", time.Since(start))
+	if _, err = os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatal("留有未完成成品")
+	}
+	m.testAdded = add
+	retry, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	if err = src.Fetch(retry, dest, func(engine.FetchProgress) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("成品不完整 %v", err)
+	}
+	for _, f := range neighbors {
+		if got, err := os.ReadFile(f); err != nil || string(got) != "keep" {
+			t.Fatal("旁边文件被改动")
+		}
+	}
+}

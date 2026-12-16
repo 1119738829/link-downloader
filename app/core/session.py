@@ -2,7 +2,7 @@
 import collections
 import logging
 import urllib.parse
-from .. import fastdl, core
+from .. import fastdl, fragfix, core
 
 
 def ydl_opener(ydl):
@@ -104,4 +104,13 @@ def _patch_urlopen(ydl):
         ydl.write_debug(f'{host} 只支持老式加密，换兼容的方式连')
         req.extensions['legacy_ssl'] = True
         return send(req)
-    ydl.urlopen = urlopen
+    stop = ydl.params.get('vd_cancel')
+
+    def interruptible(req):
+        if not fragfix.requesting_fragment():
+            return urlopen(req)
+        if stop():
+            raise fastdl.Cancelled()
+        response = fastdl.cancellable(lambda: urlopen(req), stop, lambda r: r.close())
+        return fastdl.InterruptibleResponse(response, stop)
+    ydl.urlopen = interruptible if stop else urlopen

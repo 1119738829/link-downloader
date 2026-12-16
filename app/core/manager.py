@@ -199,6 +199,7 @@ class DownloadManager:
             # 杜比视界的标记要加 -strict unofficial 才会写进 MP4；不加的话 ffmpeg 悄悄丢掉它，存下来只是普通 HDR
             'postprocessor_args': {k: ['-strict', 'unofficial'] for k in ('merger+ffmpeg_o', 'embedthumbnail+ffmpeg_o')},
             'external_downloader_args': {'ffmpeg_o': ['-strict', 'unofficial']},      # 只下一段时是 ffmpeg 直接下载
+            'vd_cancel': lambda: bool(task._stop) and not task.live,
             'vd_frag': task._frag,                           # 分片下不下来时怎么办，见 fragfix.py
         })
         if task.overwrite:

@@ -495,11 +495,12 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
         logger.on_retry = on_retry
         o = core.base_options(s, logger)
         o.update({'format': fid, 'outtmpl': {'default': os.path.join(out_dir, f'%(id)s.{fid}.%(ext)s')},
-                  'progress_hooks': [hook], 'continuedl': True, 'concurrent_fragment_downloads': min(bridge._connections, 16), 'vd_frag': frag})
+                  'progress_hooks': [hook], 'continuedl': True, 'concurrent_fragment_downloads': min(bridge._connections, 16), 'vd_frag': frag,
+                  'vd_cancel': callback.is_cancelled})
         try:
             with core.new_ydl(o) as ydl:
                 r = ydl.process_ie_result(dict(info), download=True)
-        except core.yt().DownloadCancelled:
+        except (core.yt().DownloadCancelled, fastdl.Cancelled):
             raise _Cancelled() from None
         path = (r.get('requested_downloads') or [{}])[0].get('filepath') or r.get('filepath')
         if not path or not os.path.exists(path):

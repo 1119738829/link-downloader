@@ -15,7 +15,7 @@ yt-dlp 的两个毛病（都只在几个线程一起下分片时出现）：
   连上了却一直不给数据的试 5 次（超时从 10 秒到 20 秒，再到 30 秒）。有一片停下了，还没开始的片就不再下；
 - 下载地址可能过期了（403 / 404 / 410）：先拿新地址再试。几片一起被拒绝、中间一片都没下成，就是过期了，不用等 10 次试完；
 - 再来一轮（next_round）：前面记下的那几片再试几次，还是不行就跳过它们，把别的都下完。
-  最多跳过 max(3, 1%) 片，再多就是地址过期之类的毛病，报错。第一片从来不跳（里面有整个视频的头部信息）；
+  最多跳过 max(3, 1%) 片，再多就是地址过期之类的毛病，报错。首尾两片从来不跳；
 - 断网、地址过期都不能怪这一片：跳过之前先把最近下成过的那一片再要一次（net）。连不上，就是断网、服务器整个出了毛病，
   记成 offline、停下来，哪一片都不跳过：电脑版和手机版等网络好了接着下。也被拒绝，就是地址过期了。
   以前只要别的片「下成了」就当网络是通的，可是已经在磁盘上、等着合并的片不用联网也算下成了：
@@ -202,7 +202,7 @@ class FragState:
 
     def _skip(self, key, why):
         stream, n = key
-        if n <= 1:
+        if n <= 1 or n >= self.total.get(stream, 0):
             self.dead[key] = why
             return 'stop'
         self.missing[key] = why
@@ -213,6 +213,10 @@ class FragState:
 
 
 _now = threading.local()        # 这个线程正在下哪一片：(FragState, (哪一路, 第几片))
+
+
+def requesting_fragment():
+    return getattr(_now, 'frag', None) is not None
 
 
 def strip_id3(path):

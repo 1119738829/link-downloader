@@ -87,12 +87,53 @@ class FragFixTest(unittest.TestCase):
     def expect(self, missing=()):
         return b''.join(p for i, p in enumerate(self.parts, 1) if i not in missing)
 
+    def test_last_fragment_not_skipped(self):
+        self.bad = {self.SEGS: 404}
+        t = self.task()
+        self.run_task(t)
+        self.assertEqual(t.status, core.FAILED)
+        self.assertFalse(t._frag.missing)
+        self.bad = {}
+        self.run_task(t)
+        self.assertEqual(self.content(), self.expect())
+
+    def test_phone_last_fragment_not_skipped(self):
+        self.bad = {self.SEGS: 'cut'}
+        result, _ = self.phone_download()
+        self.assertIn('error', result)
+        self.bad = {}
+        result, _ = self.phone_download()
+        self.assertNotIn('error', result)
+        self.assertEqual(self.content(), self.expect())
+
+    def test_cancel_stalled_last_fragment(self):
+        reached, release = threading.Event(), threading.Event()
+
+        def lag(i):
+            if i == self.SEGS:
+                reached.set()
+                release.wait(7)
+            return 0
+        self.lag = lag
+        task = self.task()
+        worker = threading.Thread(target=self.run_task, args=(task,))
+        worker.start()
+        try:
+            self.assertTrue(reached.wait(8))
+            task._stop = 'cancel'
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(task.status, core.CANCELED)
+        finally:
+            release.set()
+            worker.join(8)
+
     def test_missing_segments_are_skipped_and_reported(self):
-        self.bad = {12: 404, 30: 404}
+        self.bad = {12: 404, 29: 404}
         t = self.task()
         self.run_task(t)
         self.assertEqual((t.status, t.error), (core.DONE, ''))
-        self.assertEqual(self.content(), self.expect({12, 30}))
+        self.assertEqual(self.content(), self.expect({12, 29}))
         self.assertEqual(t.note, '服务器上缺了 2 小段视频（约 4 秒），已跳过')
 
     def test_dash_bad_segments(self):
@@ -111,11 +152,11 @@ class FragFixTest(unittest.TestCase):
                     os.remove(os.path.join(self.dir, f))
 
     def test_segment_that_never_completes(self):
-        self.bad = {30: 'cut'}                          # 每次都传到一半断开
+        self.bad = {29: 'cut'}                          # 每次都传到一半断开
         t = self.task(sniffed=True)
         self.run_task(t)
         self.assertEqual((t.status, t.error), (core.DONE, ''))
-        self.assertEqual(self.content(), self.expect({30}))
+        self.assertEqual(self.content(), self.expect({29}))
         self.assertIn('有 1 小段视频（约 2 秒）一直下不下来', t.note)
 
     def test_expired_address_loses_nothing(self):
@@ -159,7 +200,7 @@ class FragFixTest(unittest.TestCase):
 
         def give_up(n):                                         # 第 n 片重试完了还是连不上
             return st.failed(('v', n), st.net('v', lambda *good: asked.append(good) or up[0]))
-        st.seen('v', 30)
+        st.seen('v', 31)
         self.assertEqual(give_up(30), 'stop')                   # 什么都没下成过、没有能拿来问的：看不出来，当成断网
         self.assertFalse(st.can_skip())
         self.assertEqual(st.retries(('v', 31), 'x', 10), 0)     # 别的片不用再等
@@ -440,12 +481,12 @@ class FragFixTest(unittest.TestCase):
             core.base_options = base
 
     def test_phone_skips_missing_segments_too(self):
-        self.bad = {12: 404, 30: 404}
+        self.bad = {12: 404, 29: 404}
         r, _ = self.phone_download(options=2)
         self.assertNotIn('error', r)
         self.assertEqual((r['tag'], r['fallback']), ('原画质', ''))        # 跳过缺的，不换成低一档的清晰度从头下
         self.assertEqual(r['note'], '服务器上缺了 2 小段视频（约 4 秒），已跳过')
-        self.assertEqual(self.content(), self.expect({12, 30}))
+        self.assertEqual(self.content(), self.expect({12, 29}))
 
     def test_phone_without_missing_segments_has_no_note(self):
         r, _ = self.phone_download()
