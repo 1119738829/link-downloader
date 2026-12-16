@@ -318,7 +318,27 @@ class DolbyVisionMergeTest(unittest.TestCase):
             return f.read()
 
     def test_merge_keeps_dolby_vision(self):
-        self.assertIn(b'dvvC', self.download())
+        from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP
+        import shutil
+        # 同盘保存只移动成品一次，不能额外复制整片。保留旁边的任务文件。
+        neighbor = os.path.join(self.dir, '测试 [杜比视界].mp4.keep')
+        with open(neighbor, 'wb') as f:
+            f.write(b'other')
+        merge = FFmpegMergerPP.run
+        stamps = []
+
+        def record(pp, info):
+            result = merge(pp, info)
+            stamps.append(os.stat(result[1]['filepath']).st_ino)
+            return result
+
+        with mock.patch.object(FFmpegMergerPP, 'run', record), mock.patch.object(shutil, 'copyfile', wraps=shutil.copyfile) as copy:
+            self.assertIn(b'dvvC', self.download(files=2))
+        copy.assert_not_called()
+        output, = [p for p in os.listdir(self.dir) if p.endswith('.mp4')]
+        self.assertEqual(stamps, [os.stat(os.path.join(self.dir, output)).st_ino])
+        with open(neighbor, 'rb') as f:
+            self.assertEqual(f.read(), b'other')
 
     def test_section_keeps_dolby_vision(self):
         self.assertIn(b'dvvC', self.download((1, 3)))

@@ -17,6 +17,46 @@ from . import _TMP
 
 @slow_suite
 class FastDownloadTest(unittest.TestCase):
+    def test_last_write_wakes_idle_connections(self):
+        """第二段等第一条连接闲下来才返回，合并不该再等它睡完固定的 250 毫秒。"""
+        from pathlib import Path
+        waiting = threading.Event()
+        size = 256 * 1024
+        data = b'a' * size + b'b' * size
+        requests = []
+
+        def serve(h, _):
+            a, b = map(int, h.headers['Range'][6:].split('-'))
+            requests.append((a, b))
+            if a:
+                waiting.wait(3)
+            h.send_response(206)
+            h.send_header('Content-Type', 'video/mp4')
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            h.wfile.write(data[a:b + 1])
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        path = Path(tempfile.mkdtemp(dir=_TMP)) / 'video.mp4'
+        dl = fastdl.FastDownloader([f'http://127.0.0.1:{srv.port}/a'], {}, str(path), _urlopen,
+                                     connections=2, min_split=size)
+        claim = dl._claim
+
+        def observe():
+            result = claim()
+            if result is fastdl._WAIT:
+                waiting.set()
+            return result
+        dl._claim = observe
+        with mock.patch.object(fastdl, 'time', wraps=time) as clock:
+            dl.run()
+        self.assertTrue(waiting.is_set())
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(dl.fetched, len(data))
+        self.assertCountEqual(requests, [(0, 0), (0, size - 1), (size, len(data) - 1)])
+        clock.sleep.assert_not_called()
+
     def test_cancel_stalled_last_bytes_releases_slot(self):
         from concurrent.futures import ThreadPoolExecutor
         from pathlib import Path

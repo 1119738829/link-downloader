@@ -391,6 +391,7 @@ class FastDownloader:
         self._live = 0                  # 正在干活的连接（不算卡死了、不等它的）
         self._zombies = 0               # 不等它了、但是还没醒过来的连接
         self._idle = threading.Event()  # 干活的连接都结束了
+        self._written = threading.Event()  # 最后一块已写完，叫醒等着领活的连接
         self._last_data = 0.0
         self._run_start = 0.0
         self._run_done = 0
@@ -657,6 +658,7 @@ class FastDownloader:
         self._alive = self._live = n
         self._last_data = self._run_start
         self._idle.clear()
+        self._written.clear()
         for i in range(n):
             self._start(i)
         self._watch()
@@ -813,7 +815,7 @@ class FastDownloader:
             if seg is None:
                 return
             if seg is _WAIT:
-                time.sleep(0.25)
+                self._written.wait(0.25)
                 continue
             err = None
             try:
@@ -932,6 +934,8 @@ class FastDownloader:
                     seg.last_recv = self._last_data = now
                     self.done += n
                     self.fetched += n
+                    if self.done == self.total:
+                        self._written.set()
                 w_bytes += n
                 self._report()
                 if n < len(block) or wpos + n >= end:
