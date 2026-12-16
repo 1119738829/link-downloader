@@ -800,6 +800,16 @@ class DirectMediaTest(unittest.TestCase):
             ff('-f', 'lavfi', '-i', f'color=size=320x{height}:rate=8:duration=1', '-i', 'song.m4a',
                '-c:v', 'libx264', '-c:a', 'copy', '-movflags', '+faststart', f'{height}.mp4')
         ff('-i', '120.mp4', '-c', 'copy', '-an', '-movflags', '+faststart', 'silent.mp4')
+        ff('-i', '120.mp4', '-c:v', 'libvpx', '-c:a', 'libopus', 'both.webm')
+        ff('-i', 'both.webm', '-c:v', 'copy', '-an', 'silent.webm')
+        webm = (folder / 'both.webm').read_bytes()
+        (folder / 'init.webm').write_bytes(webm[:webm.index(b'\x1f\x43\xb6\x75')])
+        ff('-i', 'song.m4a', '-metadata', 'comment=' + 'a' * 100, '-c:a', 'libmp3lame', 'song.mp3')
+        mp3 = (folder / 'song.mp3').read_bytes()
+        self.assertEqual(mp3[:3], b'ID3')
+        tag_size = 10 + sum(n << (21 - 7 * i) for i, n in enumerate(mp3[6:10]))
+        (folder / 'tag.mp3').write_bytes(mp3[:tag_size])
+        self.assertGreater(tag_size, 64)
         for name in ('120.mp4', 'song.m4a'):
             data = (folder / name).read_bytes()
             init = data[:data.index(b'mdat') - 4]
@@ -813,7 +823,8 @@ class DirectMediaTest(unittest.TestCase):
             headers.append({k.lower() for k in h.headers})
             body = (folder / name).read_bytes() if name and status == 200 else page
             h.send_response(status if name and status < 600 else 200)
-            h.send_header('Content-Type', 'audio/mp4' if name.endswith('m4a') else 'video/mp4' if name else 'text/html')
+            mime = {'m4a': 'audio/mp4', 'mp3': 'audio/mpeg', 'webm': 'video/webm', 'mp4': 'video/mp4'}
+            h.send_header('Content-Type', mime.get(name.rsplit('.', 1)[-1], 'text/html'))
             h.send_header('Content-Length', str(len(body)))
             if status == 302:
                 h.send_header('Location', '/120.mp4')
@@ -853,6 +864,17 @@ class DirectMediaTest(unittest.TestCase):
                 with self.subTest(kind=chosen['ext']):
                     self.assertFalse(self.media.verify(info, opt))
                 chosen['url'] = url
+            for ext, names_to_try in [('mp3', ['song.mp3', 'tag.mp3']), ('webm', ['both.webm', 'init.webm', 'silent.webm'])]:
+                audio = ext == 'mp3'
+                opt = core.QualityOption('test', 'test', 'id', 'audio' if audio else 'video', streams=[('id', 0)])
+                for j, name in enumerate(names_to_try):
+                    f = dict(self.fmt, url='https://media.example.org/' + name, ext=ext,
+                             vcodec='none' if audio else 'vp8', acodec='mp3' if audio else 'opus')
+                    with self.subTest(file=name):
+                        url = self.media.verify({'formats': [f]}, opt)
+                        self.assertEqual(url, '' if j else f['url'])
+                        if url:
+                            self.assertEqual(fetch('/' + name), (folder / name).read_bytes())
             self.assertFalse(b.direct_media_url('missing', parse_results._choice(options[0])))
             self.assertFalse(b.direct_media_url(key, 'stale'))
             self.assertTrue(all(not h.intersection({'cookie', 'referer', 'authorization', 'origin'}) for h in headers))

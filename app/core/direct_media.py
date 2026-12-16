@@ -99,13 +99,48 @@ def _tracks(data, path=(b'moov', b'trak', b'mdia', b'hdlr')):
             yield from _tracks(body, path[1:])
 
 
+def _mp3_frame(data):
+    # ID3 是歌曲信息，单独的标签也可能有几十 KiB。跳过标签后至少要有一帧完整的 Layer III。
+    pos = 0
+    if data.startswith(b'ID3'):
+        if len(data) < 10 or data[3] not in (2, 3, 4) or any(n >= 128 for n in data[6:10]):
+            return False
+        pos = 10 + sum(n << (21 - 7 * i) for i, n in enumerate(data[6:10]))
+        if data[3] == 4 and data[5] & 16:
+            pos += 10  # 带尾标的 ID3v2.4
+    if pos + 4 > len(data) or data[pos] != 0xff or data[pos + 1] & 0xe6 != 0xe2:
+        return False
+    version = data[pos + 1] >> 3 & 3
+    rate, sample, pad = data[pos + 2] >> 4, data[pos + 2] >> 2 & 3, data[pos + 2] >> 1 & 1
+    if version == 1 or rate in (0, 15) or sample == 3:
+        return False
+    rates = ((32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320) if version == 3 else
+             (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160))
+    hz = (44100, 48000, 32000)[sample] // {3: 1, 2: 2, 0: 4}[version]
+    length = (144000 if version == 3 else 72000) * rates[rate - 1] // hz + pad
+    return pos + length <= len(data)
+
+
+def _webm_tracks(data):
+    # 只在核验范围内能看到音画两种轨道及后面的数据块时提供复制。
+    if not data.startswith(b'\x1a\x45\xdf\xa3'):
+        return False
+    tracks = data.find(b'\x16\x54\xae\x6b')
+    cluster = data.find(b'\x1f\x43\xb6\x75', tracks + 4)
+    if tracks < 0 or cluster < 0:
+        return False
+    header = data[tracks:cluster]
+    return (b'\x83\x81\x01' in header and b'\x83\x81\x02' in header
+            and b'V_' in header and b'A_' in header and re.search(b'[\xa1\xa3].{6}', data[cluster + 4:], re.S) is not None)
+
+
 def _matches(f, mime, data, complete):
     ext = f['ext']
     if ext == 'mp3':
-        return mime == 'audio/mpeg' and (data.startswith(b'ID3') or data[:1] == b'\xff' and data[1] & 224 == 224)
+        return mime == 'audio/mpeg' and _mp3_frame(data)
     known = f.get('vcodec') not in ('none', 'unknown', None, '') and f.get('acodec') not in ('none', 'unknown', None, '')
     if ext == 'webm':
-        return mime == 'video/webm' and known and data.startswith(b'\x1a\x45\xdf\xa3')
+        return mime == 'video/webm' and known and _webm_tracks(data)
     if data[4:8] != b'ftyp':
         return False
     # 已经读完的小文件必须包含实际数据，不能把分段播放的初始化文件当成整片。
