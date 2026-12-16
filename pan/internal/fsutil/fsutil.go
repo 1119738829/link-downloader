@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -28,15 +29,15 @@ func SanitizeName(name string) string {
 			b.WriteRune(r)
 		}
 	}
-	s := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
-	if s == "" {
-		s = "download"
+	trim := func(r rune) bool { return r == '.' || unicode.IsSpace(r) }
+	s := strings.TrimRightFunc(strings.TrimSpace(b.String()), trim)
+	// Windows 在第一个点前识别设备名，多个扩展名也一样。
+	stem, _, _ := strings.Cut(s, ".")
+	if reservedNames[strings.ToUpper(strings.TrimRight(stem, " "))] {
+		s = "_" + s
 	}
 	ext := filepath.Ext(s)
 	base := strings.TrimSuffix(s, ext)
-	if reservedNames[strings.ToUpper(base)] {
-		base = "_" + base
-	}
 	// 限制长度（按字节，留出 “ (99).pandl” 的余量）
 	const maxBytes = 200
 	if len(base)+len(ext) > maxBytes {
@@ -48,7 +49,12 @@ func SanitizeName(name string) string {
 			base = base[:len(base)-size]
 		}
 	}
-	return base + ext
+	// 截掉扩展名或过长的主体后，可能只剩点、空格，甚至空串。
+	s = strings.TrimRightFunc(base+ext, trim)
+	if s == "" {
+		return "download"
+	}
+	return s
 }
 
 // maxUniqueTries 是 UniquePath 最多试多少个名字（正常情况下几次就够了）。
