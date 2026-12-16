@@ -16,7 +16,11 @@ _KEYS = '|'.join(re.escape(n) for n in sorted(_NAMES, key=len, reverse=True))
 # 优先匹配整段引号，允许转义引号、空格以及换行，避免只抹掉第一个词。
 _ESCAPED = re.compile(
     r"""(?i)(?<![\w.\-])((?:[\w.\-]+[_.-])?(?:""" + _KEYS +
-    r"""|__secure-[\w\-]+|(?:set-)?cookie|authorization)\\+["']\s*[:=]\s*)\\+(["']).*?(?:\\+\2|$)""", re.S)
+    r"""|__secure-[\w\-]+|(?:set-)?cookie|authorization)\\+["']\s*[:=]\s*)(\\+)(["']).*?(?:(?<!\\)\2\3|$)""", re.S)
+# 查询串的逗号和右括号也是值的一部分，不能按结构化日志的字段边界截断。
+_QUERY = re.compile(
+    r"""(?i)(?<=[?&])((?:[\w.\-]+[_.-])?(?:""" + _KEYS +
+    r"""|__secure-[\w\-]+)=)[^&;\s'"<>#]+""")
 _PARAM = re.compile(
     r"""(?i)(?<![\w.\-])((?:[\w.\-]+[_.-])?(?:""" + _KEYS +
     r"""|__secure-[\w\-]+|(?:set-)?cookie|authorization)["']?\s*[:=]\s*)"""
@@ -34,6 +38,7 @@ def redact(text):
     if '=' in text or ':' in text:
         if '\\' in text:
             text = _ESCAPED.sub(lambda m: m.group(1) + '***', text)
+        text = _QUERY.sub(lambda m: m.group(1) + '***', text)
         text = _PARAM.sub(lambda m: m.group(1) + '***', text)
         text = _HEADER.sub(lambda m: f'{m.group(1)}{m.group(2)}***', text)
     if ':' in text:

@@ -587,6 +587,18 @@ class LogSafeTest(unittest.TestCase):
             self.assertIn('请检查目录', text)
             self.assertEqual(logsafe.redact(text), text)
 
+    def test_raw_and_escaped_tokens(self):
+        from app import logsafe
+        import json
+        examples = ['https://example.invalid/?token=first' + sep + 'HIDDEN&num=1' for sep in (',', ']', '}')]
+        examples.append(json.dumps(json.dumps({'token': 'first" HIDDEN', 'num': 1})))
+        for text in examples:
+            with self.subTest(text=text):
+                safe = logsafe.redact(text)
+                self.assertNotIn('HIDDEN', safe)
+                self.assertIn('num', safe)
+                self.assertEqual(logsafe.redact(safe), safe)
+
     def test_failure_saved_and_legacy(self):
         import tempfile
         from pathlib import Path
