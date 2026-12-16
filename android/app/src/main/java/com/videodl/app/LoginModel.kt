@@ -33,6 +33,8 @@ internal class LoginModel(private val vm: MainViewModel) {
         }
     }
 
+    private var checkAfterSave = false
+
     /** 带着保存的登录信息问一下每个网站认不认：只看「保存过」的话，早就失效了也看不出来。force：10 分钟内问过的也再问一次 */
     fun checkLogins(force: Boolean = false) {
         if (checkingLogins) return
@@ -41,8 +43,14 @@ internal class LoginModel(private val vm: MainViewModel) {
         vm.viewModelScope.launch(Dispatchers.IO) {
             if (!vm.awaitReady { checkingLogins = false }) return@launch
             val r = runCatching { PyBridge.loginsCheck(force) }
-                .onFailure { android.util.Log.w("videodl", "检查网站登录失败", it) }.getOrNull()
+                .onFailure { android.util.Log.w("videodl", "检查网站登录失败（${it.javaClass.simpleName}）") }.getOrNull()
             withContext(Dispatchers.Main) {
+                if (checkAfterSave) {
+                    checkAfterSave = false
+                    checkingLogins = false
+                    checkLogins()
+                    return@withContext
+                }
                 r?.keys()?.forEach { k -> r.getJSONObject(k).let { loginStates[k] = LoginState(it.optString("state"), it.optString("text")) } }
                 checkingLogins = false
             }
@@ -96,7 +104,9 @@ internal class LoginModel(private val vm: MainViewModel) {
     fun onSiteLoggedIn(said: String) {
         refreshCookies()
         loginStates.clear()
-        if (showCookieManager) checkLogins()
+        if (showCookieManager) {
+            if (checkingLogins) checkAfterSave = true else checkLogins()
+        }
         retryAfterLogin(said)
     }
 

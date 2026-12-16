@@ -235,6 +235,45 @@ class LoginCheckTest(unittest.TestCase):
                 self.lc.forget()
                 self.assertEqual(self.ask(key, answer), (*want, False))
 
+    def test_x_unconfirmed_is_not_a_verdict(self):
+        logs = []
+        key = 'x.com'
+        good = (200, '{"users":[{"screen_name":"example"}]}')
+        self.assertEqual(self.ask(key, good)[0], 'ok')
+        for response in ((200, '{"users":[{}]}'), (200, '{"users":42}'),
+                         (200, '<html>home</html>'), (401, '<html>login</html>'),
+                         (403, ''), (429, ''), (503, ''), ValueError('fake-account?private=secret')):
+            with self.subTest(kind=type(response).__name__):
+                result = self.lc.check(key, None, force=True, net=self.Net(response, [('.x.com', 'auth_token')]),
+                                       log=lambda *v: logs.append(str(v)))
+                self.assertEqual((result.state, result.offline), ('saved', False))
+                self.assertIn('未确认', result.text)
+                self.assertEqual(self.ask(key, good)[0], 'ok')
+        self.assertNotIn('secret', str(logs))
+        self.assertNotIn('fake-account', str(logs))
+        self.assertEqual(self.ask(key, TimeoutError(), force=True), ('saved', '', True))
+        self.assertEqual(self.ask(key, (401, '{"errors":[{"code":32}]}'))[0], 'bad')
+        self.assertEqual(self.ask(key, good, [])[0], 'none')
+
+    def test_x_phone_save_and_check_again(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        import bridge_login as login
+        net = self.Net(RuntimeError('private-example'), [('.x.com', 'auth_token'), ('.youtube.com', 'LOGIN_INFO')])
+        with mock.patch.object(self.lc, '_Net', return_value=net), mock.patch.object(b, '_settings', return_value=None), \
+                mock.patch.object(login, '_cookie_files', return_value=['x.com', 'youtube.com']), \
+                mock.patch.object(login, '_login_saved', return_value=True), mock.patch.object(b, '_print') as log:
+            first = json.loads(login.login_test('x.com'))
+            self.assertFalse(first['offline'])
+            self.assertIn('未确认', first['text'])
+            net.answers = lambda url: (200, '{"users":[{"screen_name":"fake"}]}') if 'x.com' in url else (200, '{"LOGGED_IN":true}')
+            for force in (True, False):
+                states = json.loads(login.logins_check(force))
+                self.assertEqual([s['state'] for s in states.values()], ['ok', 'ok'])
+            self.assertEqual(len(list(net.jar)), 2)
+            self.assertNotIn('private-example', str(log.call_args_list))
+            self.assertNotIn('@fake', str(log.call_args_list))
+
     def test_offline_is_not_expired(self):
         self.assertEqual(self.ask('x.com', OSError('timed out')), ('saved', '', True))
         self.assertEqual(self.ask('x.com', (200, '{"users":[{"screen_name":"abc"}]}')), ('ok', '@abc', False))       # 没连上的结果不留着

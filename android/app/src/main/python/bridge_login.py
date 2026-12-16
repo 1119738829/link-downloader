@@ -132,7 +132,7 @@ def login_test(site):
     """刚登录完 / 刚导入一个网站：登录成功没有 → {state, text, offline}"""
     from app import login_check
     r = login_check.check(login_check.key_of(f'https://{site}/'), bridge._settings(), True, True, bridge._print)
-    return json.dumps({'state': r.state, 'text': r.text, 'offline': r.offline}, ensure_ascii=False)
+    return json.dumps({'state': r.state, 'text': r.text, 'offline': r.offline, 'detail': r.detail}, ensure_ascii=False)
 
 
 def _save_site(site, cookies):

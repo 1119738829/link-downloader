@@ -328,6 +328,8 @@ class SiteLoginActivity : ComponentActivity() {
                 } else if (saved) {
                     setResult(Activity.RESULT_OK, intent.putExtra(RESULT_SAID, when {
                         test?.optString("state") == "ok" -> "✓ ${site.name} 登录成功，登录信息已加密保存"
+                        site.key == "x.com" -> "X 的登录信息已加密保存。" +
+                            (test?.optString("detail")?.takeIf { it.isNotBlank() } ?: "登录状态未确认，请稍后重新检查")
                         test?.optBoolean("offline") == true -> "${site.name} 的登录信息已加密保存（刚才没连上它，没法确认有没有效）"
                         else -> "${site.name} 的登录信息已加密保存（这个网站没法自动确认，解析一个要登录才能看的视频就知道了）"
                     }))

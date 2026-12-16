@@ -678,7 +678,7 @@ class SettingsPanel(ui.Overlay):
             try:
                 login_check.check_all(keys, self.s, login_saved, force, log, lambda res: emit(lambda: self._show_site(res)))
             except Exception as e:  # noqa: BLE001 - 解析内核没加载起来之类
-                log('warning', f'检查网站登录失败：{e}')
+                log('warning', f'检查网站登录失败（{type(e).__name__}）')
         threading.Thread(target=work, daemon=True, name='login-check').start()
 
     def _recheck_logins(self):
@@ -692,7 +692,7 @@ class SettingsPanel(ui.Overlay):
             return
         by = site_login.browser_of(res.key)
         by = ' · 来自导入的 cookies' if not by else f' · 用 {by} 登录的' if by != browser.find_browser()[1] else ''
-        more = '。解析一个要登录才能看的视频就知道了' if res.state == login_check.SAVED and not res.offline else ''
+        more = '。解析一个要登录才能看的视频就知道了' if res.state == login_check.SAVED and not res.offline and not res.detail else ''
         desc.set_status(res.text + more + by, error=res.state == login_check.BAD)
 
     def _site_login(self, site):
