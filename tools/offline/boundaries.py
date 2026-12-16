@@ -185,11 +185,56 @@ class BiliPageTest(unittest.TestCase):
         dlg._accept()
         self.assertEqual([e['id'] for e in dlg.selected], ['2', '1001', '4053'])
 
-    def test_first_page_blocked_uses_other_api_and_limits(self):
+    def test_stop_on_limits_without_fallback(self):
+        for status, code, reason in [(200, -352, '风控'), (200, -412, '频繁'), (412, 0, '频繁'),
+                                     (403, 0, '权限'), (401, 0, '登录'), (429, 0, '频繁'),
+                                     (200, -101, '登录'), (200, -105, '验证码'),
+                                     (200, -999, '安全验证'), (200, -403, '权限')]:
+            with self.subTest(status=status, code=code), patch.object(bili_lists, '_wbi', return_value={}):
+                s = Mock()
+                s.get.return_value.status_code = status
+                s.get.return_value.json.return_value = dict(code=code, message=reason, data={'list': {'vlist': []}})
+                with self.assertRaisesRegex(bili_lists.ListError, reason):
+                    bili_lists.post_page({'mid': 1}, {}, set(), s=s)
+                self.assertEqual(s.get.call_count, 1)
+
+    def test_post_errors_reach_both_clients(self):
+        import sys
+        from app import core
+        with patch.object(sys, 'path', [BRIDGE, *sys.path]):
+            import bridge_parse
+        url = 'https://space.bilibili.com/123'
+        settings = SimpleNamespace(proxy='')
+        for code in (-352, -412, -101, -403):
+            error = bili_lists.Restricted(bili_lists._ERRORS[code])
+            report = Mock()
+            with patch.object(bili_lists, 'collection', side_effect=error) as read, \
+                    patch.object(bridge_parse, 'bridge', SimpleNamespace(_settings=lambda: settings)):
+                self.assertTrue(core.Parser._bili_list(Mock(), url, settings, Mock(), report))
+                phone = bridge_parse._bili_list_result(url)
+                self.assertEqual(read.call_count, 2)
+                report.assert_called_once()
+                self.assertEqual(phone['error'], bridge_parse._bili_error(report.call_args.args[1]))
+
+    def test_nav_limit_and_partial_list(self):
+        s = Mock()
+        s.get.return_value.status_code = 412
+        s.get.return_value.json.return_value = {}
+        with patch.dict(bili_lists._mixin, key=''), self.assertRaisesRegex(bili_lists.ListError, '频繁'):
+            bili_lists.post_page({'mid': 1}, {}, set(), s=s)
+        self.assertEqual(s.get.call_count, 1)
+        page = {'list': {'vlist': [{'bvid': 'a'}]}, 'page': {'count': 3}}
+        with patch.object(bili_lists, '_get', side_effect=[page, bili_lists.ListError('网络中断')]):
+            with self.assertRaisesRegex(bili_lists.ListError, '已保留') as got:
+                bili_lists.load({'kind': '投稿视频', 'mid': 1}, s=object())
+            self.assertEqual([v['id'] for v in got.exception.partial], ['a'])
+
+    def test_first_page_compatibility_error_tries_once_and_limits(self):
         page = {'archives': [{'bvid': 'a'}, {'title': 'no id'}, {'bvid': 'b'}], 'page': {'total': 6}}
-        with patch.object(bili_lists, '_get', side_effect=[bili_lists.ListError('blocked'), page]) as get:
+        with patch.object(bili_lists, '_get', side_effect=[bili_lists.ListError('旧版接口格式变化'), page]) as get:
             rows = bili_lists.load({'kind': '投稿视频', 'mid': 1}, s=object(), limit=1)
         self.assertEqual([v['id'] for v in rows], ['a'])
+        self.assertEqual(get.call_count, 2)
         self.assertEqual(get.call_args.args[1], '/x/series/recArchivesByKeywords')
 
     def test_later_page_error_does_not_restart_list(self):

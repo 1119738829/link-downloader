@@ -8,7 +8,7 @@
 
 接口（2026-12 实测）：
 - UP 主名字 / 投稿数   /x/web-interface/card?mid=
-- 投稿视频            /x/space/wbi/arc/search（WBI 签名，每页最多 50；被风控时退回 /x/series/recArchivesByKeywords）
+- 投稿视频            /x/space/wbi/arc/search（WBI 签名，每页最多 50；仅首屏普通兼容错误试一次备用来源，遇限制即停）
 - 合集和系列          /x/polymer/web-space/seasons_series_list → seasons_archives_list / /x/series/archives
 - 收藏夹列表          /x/v3/fav/folder/created/list-all?up_mid=（别人的只返回公开的；attr 最低位 = 私密）
 - 收藏夹内容          /x/v3/fav/resource/list（每页最多 20；type 2 = 视频；失效视频 attr != 0）
@@ -38,13 +38,34 @@ _lock = threading.Lock()
 
 
 class ListError(Exception):
-    pass
+    def __init__(self, message, partial=None):
+        super().__init__(message)
+        self.partial = partial
+
+
+class Restricted(ListError):
+    """明确的站点限制，不能换入口尝试。"""
 
 
 _ERRORS = {-101: '要先登录 B站（左下角头像菜单里扫码登录）', -352: 'B站暂时拦截了请求（风控），过一会儿再试',
            -412: 'B站暂时限制了访问（请求太频繁），过一会儿再试', -404: '列表不存在或已删除',
            11010: '收藏夹不存在或已删除', -403: '没有权限查看（私密收藏夹只有主人登录后能看）',
            53013: '对方设置了隐私，看不到这个列表'}
+
+
+def _response(r):
+    status = getattr(r, 'status_code', 200)
+    if status in (401, 403, 412, 429):
+        raise Restricted({401: _ERRORS[-101], 403: '没有权限查看此列表', 412: _ERRORS[-412], 429: _ERRORS[-412]}[status])
+    j = r.json()
+    message = str(j.get('message') or j.get('msg') or '')
+    code = j.get('code')
+    if code in _ERRORS:
+        raise Restricted(_ERRORS[code])
+    if code in (-105, -111, -351, -353, -509, 401, 403, 412, 429) or re.search(
+            r'风控|登录|登陆|验证|权限|访问受限|限制访问|拦截|频繁|限流|captcha|forbidden|access denied|blocked|sign in', message, re.I):
+        raise Restricted(f'B站限制了请求（{code}）' + (f'：{message}' if message else '，请稍后再试'))
+    return j
 
 
 def _session(proxy=None):
@@ -58,7 +79,7 @@ def _session(proxy=None):
 def _wbi(s, params):
     with _lock:
         if not _mixin['key'] or time.time() - _mixin['at'] > 3600:
-            nav = s.get(API + '/x/web-interface/nav', timeout=12).json().get('data') or {}
+            nav = _response(s.get(API + '/x/web-interface/nav', timeout=12)).get('data') or {}
             img = nav.get('wbi_img') or {}
             lookup = ''.join(u.rpartition('/')[2].partition('.')[0] for u in (img.get('img_url', ''),
                                                                            img.get('sub_url', '')))
@@ -73,15 +94,17 @@ def _wbi(s, params):
     return p
 
 
-def _get(s, path, params, sign=False, tries=3):
-    """GET 接口返回 data；被限流（412 / -412）时等一会儿再试。"""
+def _get(s, path, params, sign=False, tries=3, *, posts=False):
+    """投稿明确受限立即停止。其他列表的 412 仍按原次数退避。"""
     last = None
     for attempt in range(tries):
         try:
             r = s.get(API + path, params=_wbi(s, params) if sign else params, timeout=15)
-            if r.status_code == 412:
+            if not posts and r.status_code == 412:
                 raise ListError(_ERRORS[-412])
-            j = r.json()
+            j = _response(r) if posts else r.json()
+        except Restricted:
+            raise
         except ListError as e:
             last = e
             if attempt == tries - 1:
@@ -265,14 +288,14 @@ def post_page(source, cursor, seen, s=None, proxy=None):
     if not alt:
         try:
             d = _get(s, '/x/space/wbi/arc/search', {'mid': mid, 'ps': 50, 'pn': pn, 'order': 'pubdate',
-                                                    'platform': 'web', **_DM}, sign=True, tries=1)
+                                                    'platform': 'web', **_DM}, sign=True, tries=1, posts=True)
         except ListError as e:
             # 只在第一页沿用原有的兼容来源。遇到站点限制停下，不反复请求。
-            if pn != 1 or str(e) in _ERRORS.values():
+            if pn != 1 or isinstance(e, Restricted) or str(e) in _ERRORS.values():
                 raise
             alt = True
     if alt:
-        d = _get(s, '/x/series/recArchivesByKeywords', {'mid': mid, 'keywords': '', 'ps': 100, 'pn': pn}, tries=1)
+        d = _get(s, '/x/series/recArchivesByKeywords', {'mid': mid, 'keywords': '', 'ps': 100, 'pn': pn}, tries=1, posts=True)
     raw = (d.get('archives') if alt else (d.get('list') or {}).get('vlist'))
     if not isinstance(raw, list):
         raise ListError('B站没有返回投稿列表，请稍后再试')
@@ -309,7 +332,12 @@ def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
     if kind == '投稿视频':
         posts, seen = {}, set()
         while len(out) < limit and not stop():
-            rows, posts = post_page(source, posts, seen, s=s)
+            try:
+                rows, posts = post_page(source, posts, seen, s=s)
+            except ListError as err:
+                if not out:
+                    raise
+                raise ListError(f'第 {posts["next"]} 页未读到，已保留前 {len(out)} 条。{err}', out) from err
             seen.update(e['url'] for e in rows)
             out.extend(rows)
             source['count'] = posts['total']
