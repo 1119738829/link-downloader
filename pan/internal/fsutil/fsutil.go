@@ -31,11 +31,6 @@ func SanitizeName(name string) string {
 	}
 	trim := func(r rune) bool { return r == '.' || unicode.IsSpace(r) }
 	s := strings.TrimRightFunc(strings.TrimSpace(b.String()), trim)
-	// Windows 在第一个点前识别设备名，多个扩展名也一样。
-	stem, _, _ := strings.Cut(s, ".")
-	if reservedNames[strings.ToUpper(strings.TrimRight(stem, " "))] {
-		s = "_" + s
-	}
 	ext := filepath.Ext(s)
 	base := strings.TrimSuffix(s, ext)
 	// 限制长度（按字节，留出 “ (99).pandl” 的余量）
@@ -53,6 +48,11 @@ func SanitizeName(name string) string {
 	s = strings.TrimRightFunc(base+ext, trim)
 	if s == "" {
 		return "download"
+	}
+	// 裁短后才可能露出设备名。加前缀后再限制一次总长，前缀保证不会再次命中。
+	stem, _, _ := strings.Cut(s, ".")
+	if reservedNames[strings.ToUpper(strings.TrimRight(stem, " "))] {
+		return SanitizeName("_" + s)
 	}
 	return s
 }

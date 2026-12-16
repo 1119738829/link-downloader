@@ -11,6 +11,8 @@ func TestSanitizeStableAfterCropping(t *testing.T) {
 	long := strings.Repeat("扩", 75)
 	for name, expected := range map[string]string{
 		"": "download", "... ": "download", "." + long: "download", "..." + long: "download", "a." + long: "a", "a. ." + long: "a",
+		"CON" + strings.Repeat(" ", 197) + "x":     "_CON",
+		"AUX" + strings.Repeat(" ", 193) + "x.mp4": "_AUX" + strings.Repeat(" ", 192) + ".mp4",
 		"CON": "_CON", "NuL.MP4": "_NuL.MP4", "COM1.part.txt": "_COM1.part.txt", "NUL .txt": "_NUL .txt",
 		"文件　.　.": "文件", "视频.mp4": "视频.mp4", strings.Repeat("a", 196) + ".mp4": strings.Repeat("a", 196) + ".mp4",
 		long + ".mp4": strings.Repeat("扩", 65) + ".mp4", strings.Repeat("a", 199) + ". .mp4": strings.Repeat("a", 196) + ".mp4",
