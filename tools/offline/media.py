@@ -800,6 +800,11 @@ class DirectMediaTest(unittest.TestCase):
             ff('-f', 'lavfi', '-i', f'color=size=320x{height}:rate=8:duration=1', '-i', 'song.m4a',
                '-c:v', 'libx264', '-c:a', 'copy', '-movflags', '+faststart', f'{height}.mp4')
         ff('-i', '120.mp4', '-c', 'copy', '-an', '-movflags', '+faststart', 'silent.mp4')
+        for name in ('120.mp4', 'song.m4a'):
+            data = (folder / name).read_bytes()
+            init = data[:data.index(b'mdat') - 4]
+            self.assertIn(b'moov', init)
+            (folder / ('header' + name[-4:])).write_bytes(init)
         page = b'<video><source src="/120.mp4"><source src="/240.mp4"></video><audio src="/song.m4a"></audio>'
         headers = []
         status = 200
@@ -841,6 +846,13 @@ class DirectMediaTest(unittest.TestCase):
                 self.assertTrue(url.endswith('/' + name))
                 self.assertEqual(b.direct_media_url(key, parse_results._choice(opt)), url)
                 self.assertEqual(fetch('/' + url.rsplit('/', 1)[1]), (folder / name).read_bytes())
+            for opt in options:
+                chosen = fmts[int(opt.format)]
+                url = chosen['url']
+                chosen['url'] = 'https://media.example.org/header.' + chosen['ext']
+                with self.subTest(kind=chosen['ext']):
+                    self.assertFalse(self.media.verify(info, opt))
+                chosen['url'] = url
             self.assertFalse(b.direct_media_url('missing', parse_results._choice(options[0])))
             self.assertFalse(b.direct_media_url(key, 'stale'))
             self.assertTrue(all(not h.intersection({'cookie', 'referer', 'authorization', 'origin'}) for h in headers))

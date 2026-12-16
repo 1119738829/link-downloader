@@ -73,23 +73,33 @@ def _connection(u):
         raise
 
 
-def _tracks(data):
-    # 常见 MP4 的 moov 在开头。只看完整的盒子，避免把网页里的关键词当成音视频。
+def _boxes(data):
     pos = 0
     while pos + 8 <= len(data):
         length = int.from_bytes(data[pos:pos + 4], 'big')
-        if length < 8 or pos + length > len(data):
+        header = 8
+        if length == 1:
+            length = int.from_bytes(data[pos + 8:pos + 16], 'big')
+            header = 16
+        elif length == 0:
+            length = len(data) - pos
+        if length < header or pos + length > len(data):
             break
-        key = data[pos + 4:pos + 8]
-        body = data[pos + 8:pos + length]
-        if key in (b'moov', b'trak', b'mdia'):
-            yield from _tracks(body)
-        elif key == b'hdlr':
-            yield body[8:12]
+        yield data[pos + 4:pos + 8], data[pos + header:pos + length]
         pos += length
 
 
-def _matches(f, mime, data):
+def _tracks(data, path=(b'moov', b'trak', b'mdia', b'hdlr')):
+    for key, body in _boxes(data):
+        if key != path[0]:
+            continue
+        if len(path) == 1:
+            yield body[8:12]
+        else:
+            yield from _tracks(body, path[1:])
+
+
+def _matches(f, mime, data, complete):
     ext = f['ext']
     if ext == 'mp3':
         return mime == 'audio/mpeg' and (data.startswith(b'ID3') or data[:1] == b'\xff' and data[1] & 224 == 224)
@@ -98,10 +108,13 @@ def _matches(f, mime, data):
         return mime == 'video/webm' and known and data.startswith(b'\x1a\x45\xdf\xa3')
     if data[4:8] != b'ftyp':
         return False
+    # 已经读完的小文件必须包含实际数据，不能把分段播放的初始化文件当成整片。
+    if complete and not any(key == b'mdat' and body for key, body in _boxes(data)):
+        return False
     tracks = set(_tracks(data))
     if ext == 'm4a':
         return mime in ('audio/mp4', 'audio/x-m4a') and b'soun' in tracks and b'vide' not in tracks
-    return mime == 'video/mp4' and ({b'soun', b'vide'} <= tracks or not tracks and known and b'mdat' in data)
+    return mime == 'video/mp4' and ({b'soun', b'vide'} <= tracks or not complete and not tracks and known and b'mdat' in data)
 
 
 def verify(info, opt):
@@ -130,7 +143,7 @@ def verify(info, opt):
                     if not part or time.monotonic() > end:
                         return ''
                     data.extend(part)
-                if _matches(f, r.headers.get_content_type(), bytes(data)):
+                if _matches(f, r.headers.get_content_type(), bytes(data), size == len(data)):
                     return f['url']
         finally:
             conn.close()
