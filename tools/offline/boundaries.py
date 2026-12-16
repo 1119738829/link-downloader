@@ -82,6 +82,13 @@ class BiliPageTest(unittest.TestCase):
         self.assertEqual([e['id'] for e in rows], [str(i) for i in range(1, total + 1)])
         return state
 
+    def test_stop_before_posts(self):
+        source = dict(kind='投稿视频', key='up:1', mid=1)
+        with patch.object(bili_lists, 'post_page', return_value=([], {'total': 0})) as read:
+            col = bili_lists._with_entries({'sources': [source]}, source, object(), lambda: True)
+        read.assert_not_called()
+        self.assertEqual(col['entries'], [])
+
     def test_posts_pages(self):
         for n in (0, 1000, 1001, 4053):
             def answer(s, path, params, **kw):
@@ -120,6 +127,7 @@ class BiliPageTest(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
+        import shiboken6
         from app.episode_dialog import EpisodeDialog
         app = QApplication.instance() or QApplication([])
 
@@ -144,6 +152,7 @@ class BiliPageTest(unittest.TestCase):
             hold.wait(4)
             return batch(1001, 4054), dict(state, next=0)
         dlg = EpisodeDialog(col, loader=lambda c, k: batch(5001, 5002) if k == 'other' else rows, post_loader=read)
+        self.addCleanup(shiboken6.delete, dlg)  # 无父窗口，close 只会隐藏，不能留到 Qt 退出再销毁
         self.addCleanup(dlg.close)
         font = dlg.font()
         font.setPixelSize(20)

@@ -426,7 +426,10 @@ def my_collection(proxy=None, should_stop=None):
 def _with_entries(col, source, s, should_stop=None):
     col['source'] = source['key']
     if source.get('kind') == '投稿视频':
-        col['entries'], col['posts'] = post_page(source, {}, set(), s=s)
+        if should_stop and should_stop():
+            col['entries'], col['posts'] = [], {'total': 0, 'next': 0, 'note': ''}
+        else:
+            col['entries'], col['posts'] = post_page(source, {}, set(), s=s)
         col['post_entries'] = col['entries']
         source['count'] = col['posts']['total']
     else:
