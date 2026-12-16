@@ -211,6 +211,10 @@ class TaskView(Card):
             status = f'{task.stage}…'
         if s == core.FAILED and task.error:
             status = f'失败：{task.error}'
+            if task.recovery and task.filepath:
+                status += '（右键打开所在文件夹查看原文件，重试只继续处理）'
+            elif task.downloaded and task.files.dump()['files']:
+                status += '（保留了临时文件，重试时核对续传）'
         if changed('status', status):
             self.status.setText(status)
         tip = task.error_raw or task.error or status

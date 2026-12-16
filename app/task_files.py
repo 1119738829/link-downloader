@@ -176,6 +176,22 @@ class TaskFiles:
         ydl.get_output_path, ydl.dl = path, dl
         return True
 
+    def reopen(self, path, companions):
+        # 只重新启用这一个目录，绝不把邻居或途中换入的文件登记为下载所得。
+        with self._lock:
+            folder = os.path.dirname(path)
+            if (folder not in self._dirs or not self._inside(folder)
+                    or signature(folder, True) != self._dirs[folder][1]):
+                raise OSError('原任务目录已变动，已保留现有文件，请检查保存位置')
+            for p in (path, *companions):
+                parent = os.path.dirname(p)
+                if (not self._files.get(p) or signature(p) != self._files[p] or not self._inside(p)
+                        or parent != folder and (os.path.dirname(parent) != folder
+                        or not self._subdirs.get(parent) or signature(parent, True) != self._subdirs[parent])):
+                    raise OSError('原文件已变动，已保留现有文件，请检查保存位置')
+            self._active = {folder}
+            self._sealed.update((path, *companions))
+
     def check(self, path):
         """外部程序交还的文件如果又被替换，不能移动、覆盖、删除或上传。"""
         if self._active and (not self._files.get(path) or self._files[path] != signature(path) or not self._inside(path)):

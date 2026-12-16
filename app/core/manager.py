@@ -254,6 +254,60 @@ class DownloadManager:
                              + re.escape(fastdl.PAGE_TEXT) + '|' + re.escape(fragfix.CHANGED), re.I)
     _LOCKED_RE = re.compile(r'WinError 32|being used by another process|另一个程序正在使用此文件', re.I)
 
+    @staticmethod
+    def _source(task):
+        import hashlib
+        import json
+        info = task.video.info
+        key = [task.video.url, info.get('id'), info.get('vd_source_id'), info.get('webpage_url'),
+               task.option.selection, task.pick, task.section]
+        return hashlib.sha256(json.dumps(key, default=str).encode()).hexdigest()
+
+    def _checkpoint(self, task, step):
+        task.recovery = dict(step=step, source=self._source(task), path=task.filepath,
+                             burned=task.burned_path, xml=task.danmaku_xml, note=task.note,
+                             attachments={p: k for p, k in task.attachments.items() if os.path.isfile(p)})
+
+    def _complete_local(self, task, logger):
+        from .. import extractors
+        if task.recovery['step'] == 'fix':
+            if task.video.info.get('extractor_key') == 'Twitter' and task.filepath.lower().endswith('.mp4'):
+                task.files.check(task.filepath)
+                if extractors.fix_mp4_ctts(task.filepath):
+                    task.files.finished(task.filepath, changed=True)
+                    self.log('info', f'[任务{task.id}] 已修正 X 视频文件里的一处格式错误（不改的话安卓手机的相册放不了）')
+            self._checkpoint(task, 'gif')
+        if task.recovery['step'] == 'gif':
+            if task.option.convert == 'gif':
+                if os.path.lexists(os.path.splitext(task.filepath)[0] + '.gif'):
+                    raise OSError('临时 GIF 文件已占用，已保留原视频，请检查所在文件夹')
+                self._make_gif(task)
+            self._checkpoint(task, 'extras')
+        if task.recovery['step'] == 'extras':
+            self._download_extras(task, logger)
+            self._checkpoint(task, 'publish')
+        task.files.publish(task, task.filepath)
+        task.recovery = {}
+
+    def _retry_local(self, task, logger):
+        rec = task.recovery
+        try:
+            if rec['source'] != self._source(task):
+                raise OSError('来源或选择已变化，已保留原文件，请重新解析')
+            task.files.reopen(rec['path'], [p for p in (rec['burned'], rec['xml'], *rec['attachments']) if p])
+            task.filepath, task.burned_path, task.danmaku_xml = rec['path'], rec['burned'], rec['xml']
+            task.attachments, task.note = rec['attachments'].copy(), rec['note']
+            if task._stop:
+                raise core.yt().DownloadCancelled()
+            self._complete_local(task, logger)
+            self._finish(task)
+        except core.yt().DownloadCancelled:
+            if self._stopped(task):
+                self._cleanup_partial(task)
+        except Exception as exc:
+            hint, raw = core.friendly_error(exc, task.video.url)
+            self._fail_task(task, error=hint, error_raw=raw)
+
     def _download(self, task):
         task.outputs, task.attachments = None, {}
         task.stage, task.error, task._stream_progress = '', '', {}
@@ -264,6 +318,8 @@ class DownloadManager:
         if not task.live:
             task.stage = '正在连接'         # 选下载节点、连服务器要一两秒到十几秒：别只显示一个 0%
         logger = core._Logger(self.log, f'[任务{task.id}] ', _stream_ids(task.option))
+        if task.recovery:
+            return self._retry_local(task, logger)
         info = task.video.info
         y = core.yt()
         core.site_cookies_fresh(info.get('webpage_url') or task.video.url, self.log)
@@ -345,19 +401,11 @@ class DownloadManager:
                     self.log('warning', f'[任务{task.id}] {task.note}（跳过的分片：'
                                         f'{"、".join(str(n) for _s, n in sorted(task._frag.missing))}）')
                 self._drop_old_partials(task, first_name)
-                if info.get('extractor_key') == 'Twitter' and task.filepath.lower().endswith('.mp4'):
-                    from .. import extractors
-                    task.files.check(task.filepath)
-                    if extractors.fix_mp4_ctts(task.filepath):
-                        task.files.finished(task.filepath, changed=True)
-                        self.log('info', f'[任务{task.id}] 已修正 X 视频文件里的一处格式错误（不改的话安卓手机的相册放不了）')
-                original = task.filepath
-                if task.option.convert == 'gif':
-                    self._make_gif(task)
-                if not extract:
-                    self._download_extras(task, logger)
                 if staged:
-                    task.files.publish(task, original)
+                    self._checkpoint(task, 'fix')
+                    self._complete_local(task, logger)
+                elif not extract:
+                    self._download_extras(task, logger)
                 self._finish(task, task.live and logger.already_downloaded and not (resumed or locked or reparsed))
                 return
             except y.DownloadCancelled:
@@ -396,6 +444,10 @@ class DownloadManager:
                 if task._stop:
                     break
                 continue
+            if task.recovery:
+                hint, raw = core.friendly_error(error, task.video.url)
+                self._fail_task(task, error=hint, error_raw=raw, retry='', speed=0, eta=None)
+                return
             text = str(error)
             # 文件被别的程序短暂占着（杀毒软件在检查刚写完的文件之类）：等一下再试，已经下好的部分不会重下
             if locked < 2 and self._LOCKED_RE.search(text):
@@ -971,6 +1023,7 @@ class DownloadManager:
     @staticmethod
     def _cleanup_partial(task):
         task.files.cleanup()
+        task.recovery = {}
 
     def _drop_old_partials(self, task, old_name):
         if old_name and old_name != task._expected_name:

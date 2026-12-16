@@ -850,6 +850,34 @@ class SameNameTest(unittest.TestCase):
             self.assertEqual(task_store.save(tasks), len(tasks))
             return task_store.load()
 
+    def test_failed_steps(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        for step, target in [('gif', 'app.gif.make'), ('fix', 'app.extractors.fix_mp4_ctts'),
+                             ('save', 'app.task_files._move_new')]:
+            for restart in (False, True):
+                with self.subTest(step=step, restart=restart):
+                    task = self.task(1)
+                    task.video.info['extractor_key'] = 'Twitter'
+                    if step == 'gif':
+                        task.option.convert = 'gif'
+                    with patch(target, side_effect=OSError('模拟失败 ' + step)):
+                        self.manager._download(task)
+                    self.assertEqual(task.status, core.FAILED, task.error)
+                    self.assertIn(step, task.error_raw)
+                    self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
+                    hits = self.srv.count
+                    if restart:
+                        task, = self.restart(task)
+                        self.assertEqual(task.status, core.FAILED)
+                        self.assertIn(step, task.error_raw)
+                        self.assertTrue(Path(task.filepath).is_file())
+                    self.manager._download(task)
+                    self.assertEqual(task.status, core.DONE, task.error)
+                    self.assertEqual(self.srv.count, hits)
+                    self.assertEqual(Path(task.filepath).parent, self.dest)
+                    self.assertEqual(Path(task.filepath).suffix, '.gif' if step == 'gif' else '.mp4')
+
     def test_failed_partial(self):
         from pathlib import Path
         from unittest.mock import patch
@@ -872,6 +900,77 @@ class SameNameTest(unittest.TestCase):
                 self.manager._download(task)
                 self.verify([task])
                 self.assertIn('bytes=1024-' + str(len(self.data['/1.mp4']) - 1), self.ranges)
+
+    @needs('PySide6')
+    def test_failed_retry_queue(self):
+        from pathlib import Path
+        from unittest.mock import patch, Mock
+        from app import task_events
+        from app.cloud_ui import CloudMixin
+        from app.history import History
+        source = self.task(2)
+        source.cloud, source.cloud_account = True, 'test'
+        history = History(':memory:')
+        self.addCleanup(history.conn.close)
+        sent = []
+        host = Mock(history=history)
+        host._batch_done = 0
+        host._bg = lambda work, *a: work()
+        host._task_path = lambda t: t.filepath
+        host.cloud_account.return_value = 'test'
+        host.cloud_upload_task = lambda task: CloudMixin.cloud_upload_task(host, task)
+        host._cloud_add = lambda paths, *_: sent.extend(paths)
+        with patch('app.task_files._move_new', side_effect=OSError('已占用')):
+            self.manager._download(source)
+        source.video.info['formats'][0]['url'] += '?token=DEMO_ONLY'
+        task, = self.restart(source)
+        self.assertNotIn('DEMO_ONLY', (self.root / 'restore.json').read_text('utf-8'))
+        self.assertEqual(task.status, core.FAILED)
+        previous = {}
+        def update():
+            task_events.advance(previous, task, lambda t, old: task_events.on_status_changed(host, t, old, None))
+        update()
+        self.assertFalse(sent)
+        user = self.dest / Path(task.filepath).name
+        user.write_bytes(b'old')
+        hits = self.srv.count
+        self.manager._download(task)
+        update()
+        update()
+        self.assertEqual(task.status, core.DONE, task.error)
+        self.assertEqual(self.srv.count, hits)
+        self.assertEqual(sent, [(task.filepath, task.outputs[0]['stamp'])])
+        self.assertEqual(host._batch_done, 1)
+        self.assertEqual(len(history.lookup(task.video.info)), 1)
+        self.assertEqual(user.read_bytes(), b'old')
+        self.assertEqual(Path(task.filepath).read_bytes(), self.data['/2.mp4'])
+
+    def test_failed_neighbors(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        tasks = [self.task(i) for i in (1, 2)]
+        with patch('app.task_files._move_new', side_effect=OSError('移出失败')):
+            for task in tasks:
+                self.manager._download(task)
+        a, b = self.restart(*tasks)
+        other = self.dest / (Path(a.filepath).parent.name + '-other')
+        other.mkdir()
+        user = other / Path(a.filepath).name
+        user.write_bytes(b'other')
+        p = Path(a.filepath)
+        p.write_bytes(b'replaced')
+        self.manager._download(a)
+        self.assertEqual(a.status, core.FAILED)
+        self.manager.cancel(a)
+        self.assertEqual((p.read_bytes(), user.read_bytes()), (b'replaced', b'other'))
+        self.assertEqual(Path(b.filepath).read_bytes(), self.data['/2.mp4'])
+        self.manager.restore(b)
+        self.assertTrue(self.manager.remove(b))
+        self.assertTrue(Path(b.filepath).exists())
+        b.video.info['id'] = 'changed'
+        self.manager._download(b)
+        self.assertEqual(b.status, core.FAILED)
+        self.assertTrue(Path(b.filepath).exists())
 
     def test_competing_and_restart(self):
         import hashlib

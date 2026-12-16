@@ -37,6 +37,7 @@ class DownloadTask:
     error: str
     error_raw: str
     stage: str
+    recovery: dict
     refresh_source: bool
     _stop: str | None  # None / 'pause' / 'cancel' / 'finish'（录直播时点了「结束录制」，录到的要存好）
     _stream_progress: dict
@@ -87,6 +88,7 @@ class DownloadTask:
         self.error = ''
         self.error_raw = ''
         self.stage = ''
+        self.recovery = {}
         self.refresh_source = False
         self._stop = None
         self._stream_progress = {}

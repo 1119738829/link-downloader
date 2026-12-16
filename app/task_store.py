@@ -96,6 +96,7 @@ def _snapshot(tasks):
                 info = {k: info[k] for k in (*core._IDENTITY_KEYS, 'vd_source_id', 'ext', 'duration') if k in info}
                 refresh = True
         items.append({
+            'recovery': t.recovery,
             'failed': failed, 'refresh_source': refresh,
             'error': logsafe.redact(t.error)[:1000] if failed else '',
             'detail': logsafe.redact(t.error_raw)[:2000] if failed else '',
@@ -310,6 +311,18 @@ def load():
                 t.status = core.FAILED
                 t.error = logsafe.redact(get(it, 'error', '')) or '上次未完成，请重试'
                 t.error_raw = logsafe.redact(get(it, 'detail', ''))
+            rec = it.get('recovery')
+            if rec:
+                if (not isinstance(rec, dict) or rec.get('step') not in ('fix', 'gif', 'extras', 'publish')
+                        or not all(valid(rec.get(k), str) for k in ('source', 'path', 'burned', 'xml', 'note'))
+                        or not isinstance(rec.get('attachments'), dict)
+                        or not all(valid(k, str) and valid(v, str) for k, v in rec['attachments'].items())):
+                    raise ValueError
+                t.recovery = rec
+                if rec['path'] in t.files.dump()['files']:
+                    t.filepath = rec['path']
+                else:
+                    t.error = '原文件已变动或不在原处，请检查保存位置'
             tasks.append(t)
         except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
             broken = True
