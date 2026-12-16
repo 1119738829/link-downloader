@@ -747,3 +747,110 @@ class OriginalAudioTest(unittest.TestCase):
         self.assertEqual(saved[0].read_bytes(), saved[1].read_bytes())
         saved[1].write_bytes(b'new file belonging to someone else')
         self.assertEqual(output_paths(task.outputs, str(neighbor)), [])
+
+
+class DirectMediaTest(unittest.TestCase):
+    def setUp(self):
+        from app.core import direct_media
+        self.media = direct_media
+        self.fmt = dict(format_id='id', url='https://media.example.org/file.mp4', ext='mp4',
+                        vcodec='avc1', acodec='mp4a', protocol='https')
+        self.opt = core.QualityOption('HD', 'HD', 'id', 'video', streams=[('id', 10)])
+
+    def test_refuse(self):
+        for field in ('is_live', 'has_drm', 'cookies', 'manifest_url', 'fragments', 'requires_login',
+                      'fragment_base_url', 'requested_fragments', 'is_private'):
+            for info in ({field: True, 'formats': [self.fmt]}, {'formats': [dict(self.fmt, **{field: True})]}):
+                self.assertFalse(self.media.candidate(info, self.opt), field)
+        for change in (dict(acodec='none'), dict(vcodec='none'), dict(protocol='m3u8_native'),
+                       dict(http_headers={'Authorization': 'dummy'}), dict(http_headers={'Cookie': 'fake'}),
+                       dict(http_headers={'X-Custom': 'required'}), dict(http_headers={'Referer': 'required'})):
+            self.assertFalse(self.media.candidate(dict(formats=[dict(self.fmt, **change)]), self.opt))
+        for tail in ('index.m3u8', 'master.mpd', '1.ts', 'part.m4s', 'x.mp4?sign=demo', 'x.mp4?expires=1',
+                     'auth/private.mp4', 'token/abc.mp4', 'private/123.mp4', 'x.mp4#fragment', 'a%2Fb.mp4',
+                     '1e7d06f5f3ae703c4d122a40bef586c1/a.mp4', 'a.mp4\nbad'):
+            fmt = dict(self.fmt, url='https://media.example.org/' + tail)
+            self.assertFalse(self.media.candidate(dict(formats=[fmt]), self.opt), tail)
+        for addr in ('file:///a.mp4', 'http://localhost/a.mp4', 'https://127.0.0.1/a.mp4',
+                     'https://person@media.example.org/a.mp4', 'https://cdn.local/a.mp4'):
+            self.assertFalse(self.media.candidate(dict(formats=[dict(self.fmt, url=addr)]), self.opt))
+        for info in (dict(availability='needs_auth'), dict(http_headers={'Origin': 'site'})):
+            self.assertFalse(self.media.candidate(dict(info, formats=[self.fmt]), self.opt))
+        self.assertFalse(self.media.candidate(dict(formats=[self.fmt, self.fmt]), self.opt))
+        for opt in core.build_options(dict(formats=[self.fmt])):
+            if opt.convert:
+                self.assertFalse(self.media.candidate(dict(formats=[self.fmt]), opt))
+        self.opt.streams.append(('other', 20))
+        self.assertFalse(self.media.candidate(dict(formats=[self.fmt]), self.opt))
+
+    @needs_program('ffmpeg')
+    def test_public_page_and_selection(self):
+        import http.client
+        from pathlib import Path
+        from unittest.mock import patch
+        from .support import _Server
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        import parse_results
+        folder = Path(tempfile.mkdtemp(dir=_TMP))
+        def ff(*args):
+            subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', *args], cwd=folder, check=True)
+        ff('-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac', '-movflags', '+faststart', 'song.m4a')
+        for height in (120, 240):
+            ff('-f', 'lavfi', '-i', f'color=size=320x{height}:rate=8:duration=1', '-i', 'song.m4a',
+               '-c:v', 'libx264', '-c:a', 'copy', '-movflags', '+faststart', f'{height}.mp4')
+        ff('-i', '120.mp4', '-c', 'copy', '-an', '-movflags', '+faststart', 'silent.mp4')
+        page = b'<video><source src="/120.mp4"><source src="/240.mp4"></video><audio src="/song.m4a"></audio>'
+        headers = []
+        status = 200
+        def serve(h, n):
+            name = h.path.lstrip('/')
+            headers.append({k.lower() for k in h.headers})
+            body = (folder / name).read_bytes() if name and status == 200 else page
+            h.send_response(status if name and status < 600 else 200)
+            h.send_header('Content-Type', 'audio/mp4' if name.endswith('m4a') else 'video/mp4' if name else 'text/html')
+            h.send_header('Content-Length', str(len(body)))
+            if status == 302:
+                h.send_header('Location', '/120.mp4')
+            h.end_headers()
+            h.wfile.write(body)
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        def connection(*a):
+            return http.client.HTTPConnection('127.0.0.1', srv.port, timeout=3)
+        def fetch(path):
+            conn = connection()
+            try:
+                conn.request('GET', path)
+                return conn.getresponse().read()
+            finally:
+                conn.close()
+        names = re.findall(r'src="/([^"]+)"', fetch('/').decode())
+        fmts = [dict(self.fmt, format_id=str(i), url='https://media.example.org/' + name,
+                     height=(120, 240, 0)[i], ext=name.split('.')[-1], vcodec='none' if i == 2 else 'avc1')
+                for i, name in enumerate(names)]
+        info = dict(formats=fmts)
+        options = [o for o in core.build_options(info) if not o.convert]
+        self.assertEqual(len(options), 3)
+        key = parse_results.remember((info, options))
+        self.addCleanup(parse_results.release_result, key)
+        with patch.object(self.media, '_connection', connection):
+            for opt in options:
+                url = self.media.verify(info, opt)
+                name = names[int(opt.format)]
+                self.assertTrue(url.endswith('/' + name))
+                self.assertEqual(b.direct_media_url(key, parse_results._choice(opt)), url)
+                self.assertEqual(fetch('/' + url.rsplit('/', 1)[1]), (folder / name).read_bytes())
+            self.assertFalse(b.direct_media_url('missing', parse_results._choice(options[0])))
+            self.assertFalse(b.direct_media_url(key, 'stale'))
+            self.assertTrue(all(not h.intersection({'cookie', 'referer', 'authorization', 'origin'}) for h in headers))
+            opt = options[0]
+            picked = fmts[int(opt.format)]
+            picked.pop('acodec')
+            self.assertTrue(self.media.verify(info, opt))
+            picked['url'] = 'https://media.example.org/silent.mp4'
+            self.assertFalse(self.media.verify(info, opt))
+            for status in (401, 403, 404, 410, 500, 302, 600):
+                self.assertFalse(self.media.verify(info, opt))
+            with patch.object(self.media, '_connection', side_effect=TimeoutError):
+                self.assertFalse(self.media.verify(info, opt))

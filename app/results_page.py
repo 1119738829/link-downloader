@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
 from . import collection, comments, explain, bilibili, core, greetings, icons, pan, ui
+from .core import direct_media
 from .episode_dialog import EpisodeDialog
 from .history import VIDEO, video_key
 from .section_dialog import SectionDialog
@@ -1279,6 +1280,32 @@ class ResultsPage:
         jobs.append(dlg)
         dlg.show()
 
+    def _copy_direct(self, token):
+        row = self.rows.get(token)
+        if not row or row.state != 'ok' or row.combo is None:
+            return
+        video, option = row.video, row.combo.currentData()
+        self._direct_request += 1
+        serial = self._direct_request
+        self.notify('正在核对公开直链…')
+
+        def done(url):
+            if self._direct_request != serial or self.rows.get(token) is not row or row.video is not video:
+                return
+            if row.state != 'ok' or row.combo is None or row.combo.currentData() is not option:
+                return
+            if not url:
+                self.notify('无法确认这个地址能直接下载，未复制')
+                return
+            QGuiApplication.clipboard().setText(url)
+            self.notify('已复制当前清晰度的下载直链')
+
+        def work():
+            url = direct_media.verify(video.info, option)
+            if shiboken6.isValid(self.bridge):
+                self.bridge.ui_call.emit(lambda: done(url))
+        threading.Thread(target=work, daemon=True).start()
+
     def _result_menu(self, token, pos):
         row = self.rows.get(token)
         if not row:
@@ -1290,6 +1317,8 @@ class ResultsPage:
             m.addAction(ic('record' if live else 'download'), '录制' if live else '下载', lambda: self._download_row(token))
             if not gallery and not live:
                 m.addAction(ic('scissors'), '下载片段…', lambda: self._download_section(token))
+                if row.combo is not None and direct_media.candidate(row.video.info, row.combo.currentData()):
+                    m.addAction(ic('copy'), '复制下载直链', lambda: self._copy_direct(token))
             if row.cover_url and not gallery:
                 m.addAction(ic('image'), '保存封面', lambda: self._save_cover(token))
                 if self.thumbs.has_raw(row.cover_url):

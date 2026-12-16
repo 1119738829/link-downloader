@@ -135,7 +135,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             }
             if (item.images.size > 1) GalleryStrip(item) { vm.galleryItem = item }     // 图文帖：选择要哪几张
             Spacer(Modifier.height(10.dp))
-            QualitySelector(item)
+            QualitySelector(item, vm)
             // 选了 120 帧弹幕、清晰度又很高：提前说这台手机会怎么处理（查编码器能力放在后台线程）
             val hint by produceState("", item.selected, vm.wantDanmaku, vm.danmakuFps, vm.danmakuHevc, vm.danmakuPreferFps) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.danmakuHint(item) }
@@ -194,7 +194,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
 }
 
 @Composable
-private fun QualitySelector(item: VideoItem) {
+private fun QualitySelector(item: VideoItem, vm: MainViewModel) {
+    val ctx = LocalContext.current
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(12.dp))
@@ -207,6 +208,15 @@ private fun QualitySelector(item: VideoItem) {
         // 选项多时（很多音轨）限制高度，其余滚动
         DropdownMenu(open, { open = false }, containerColor = P.surface, shape = RoundedCornerShape(14.dp),
             modifier = Modifier.heightIn(max = 520.dp)) {
+            if (item.options.getOrNull(item.selected)?.direct == true) {
+                MenuItem(LineIcons.Copy, "复制当前下载直链") {
+                    open = false
+                    vm.copyDirect(item) { url ->
+                        ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("link", url))
+                    }
+                }
+            }
             item.options.forEachIndexed { i, o ->
                 // 字体调得很大时一项会折成两行：上下留一点空，看得出哪两行是一项（一行的高度不变，菜单项最矮 48.dp）
                 DropdownMenuItem(text = { Text(item.pickedLabel(o, o.label), Modifier.padding(vertical = 7.dp), fontSize = 14.sp, color = P.text) },

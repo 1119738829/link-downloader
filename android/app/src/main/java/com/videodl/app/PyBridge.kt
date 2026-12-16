@@ -44,6 +44,8 @@ object PyBridge {
     fun parse(url: String, probe: Boolean, note: ParseNote): JSONObject =
         JSONObject(module.callAttr("parse", url, probe, note).toString())
 
+    fun directMedia(key: String, choice: String): String = module.callAttr("direct_media_url", key, choice).toString()
+
     fun retain(key: String) = key.isNotEmpty() &&
         bridgeResult { module.callAttr("retain_result", key).toBoolean() }.getOrDefault(false)
 

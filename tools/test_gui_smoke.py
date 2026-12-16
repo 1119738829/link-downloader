@@ -967,6 +967,37 @@ class CardTest(kit.Smoke):
             kit.step(how, loose=True)
             kit.clean(how.__name__)
 
+    def test_direct_copy(self):
+        from app.core import direct_media
+        from app import results_page
+        with mock.patch.dict(kit.INFOS, {'second': dict(kit.VIDEO, id='two')}):
+            first, second = kit.parse('video', 'second')
+        pending = []
+        fake = mock.Mock()
+        with (mock.patch.object(results_page, 'QGuiApplication', fake),
+              mock.patch.object(results_page, 'threading') as threads,
+              mock.patch.object(direct_media, 'verify', lambda info, opt: info['id'] + opt.format),
+              mock.patch.object(WIN, 'notify')):
+            threads.Thread.side_effect = lambda target, daemon: mock.Mock(start=lambda: pending.append(target))
+            put = fake.clipboard.return_value.setText
+            WIN._copy_direct(token_of(first))
+            first.combo.setCurrentIndex(1)
+            pending.pop()()
+            kit.spin()
+            put.assert_not_called()
+            WIN._copy_direct(token_of(first))
+            WIN._copy_direct(token_of(second))
+            pending.pop()()
+            pending.pop()()
+            kit.spin()
+            put.assert_called_once_with('two' + second.combo.currentData().format)
+            with mock.patch.object(direct_media, 'verify', return_value=''):
+                WIN._copy_direct(token_of(first))
+                pending.pop()()
+                kit.spin()
+            self.assertEqual(put.call_count, 1)
+            fake.clipboard.return_value.text.assert_not_called()
+
     def test_keep_audio_choice(self):
         row, = kit.parse('video')
         row.video.title = '很长的标题' * 50

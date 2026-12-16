@@ -226,6 +226,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         from .gallery_ui import GalleryImages
         self.gallery_images = GalleryImages(lambda: self.settings.proxy, self)     # 图文帖的小图 / 大图
         self.rows = {}              # token -> ResultRow
+        self._direct_request = 0    # 只接受最近一次复制直链的核验结果
         self._next_token = 1
         self.task_views = {}        # task.id -> TaskView（下载页）
         self.task_lines = {}        # task.id -> TaskView（解析结果卡片里）

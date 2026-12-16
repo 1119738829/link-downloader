@@ -30,6 +30,15 @@ _core = None
 _history = None
 
 
+def direct_media_url(key, choice):
+    from app.core import direct_media
+    info, options, index = results.selection(key, choice)
+    if not info:
+        return ''
+    url = direct_media.verify(info, options[index])
+    return url if results.video(key)[0] is info else ''
+
+
 def retain_result(key):
     return results.retain_result(key)
 

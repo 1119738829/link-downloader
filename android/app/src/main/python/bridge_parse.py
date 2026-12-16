@@ -216,6 +216,7 @@ def _video_result(info, url, s, logger, probe=True):
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
     from app.history import video_key
+    from app.core import direct_media
     col = None
     if probe:
         from app import collection
@@ -256,7 +257,7 @@ def _video_result(info, url, s, logger, probe=True):
         'images': [[it['i'], it['thumb'], it['live'], it['url']] for it in core.gallery_items(info)]
         if core.is_gallery(info) else [],
         'options': [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
-                     'streams': len(o.streams), 'save': bridge._GALLERY_SAVE.get(o.format, '')} for o in options],
+                     'streams': len(o.streams), 'direct': direct_media.candidate(info, o), 'save': bridge._GALLERY_SAVE.get(o.format, '')} for o in options],
     }
 
 

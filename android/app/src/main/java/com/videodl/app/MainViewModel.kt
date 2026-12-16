@@ -451,6 +451,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------ 下载直链
+
+    private var directRequest = 0
+
+    fun copyDirect(item: VideoItem, copy: (String) -> Unit) {
+        val option = item.options.getOrNull(item.selected)?.takeIf { it.direct } ?: return
+        val key = item.key
+        val serial = ++directRequest
+        toast("正在核对公开直链…")
+        viewModelScope.launch {
+            val url = withContext(Dispatchers.IO) {
+                runCatching { PyBridge.directMedia(key, option.choice) }.getOrDefault("")
+            }
+            if (serial != directRequest || item !in items || item.state != "ok" ||
+                key != item.key || item.options.getOrNull(item.selected) !== option) return@launch
+            if (url.isEmpty()) toast("无法确认这个地址能直接下载，未复制")
+            else if (runCatching { copy(url) }.isSuccess) toast("已复制当前清晰度的下载直链")
+            else toast("复制失败，请重试")
+        }
+    }
+
     // ------------------------------------------------------------ 封面
 
     fun saveCoverNow(item: VideoItem) {
