@@ -922,11 +922,68 @@ class SameNameTest(unittest.TestCase):
                     self.assertEqual(Path(task.filepath).parent, self.dest)
                     self.assertEqual(Path(task.filepath).suffix, '.gif' if step == 'gif' else '.mp4')
 
+    def test_retry_does_not_claim_neighbors(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import task_store
+        task = self.task(1)
+        task.option.convert = 'gif'
+        with patch('app.gif.make', side_effect=OSError('转码失败')):
+            self.manager._download(task)
+        self.assertEqual(task.status, core.FAILED)
+        user = Path(task.filepath).with_suffix('.temp.mp4')
+        user.write_bytes(b'neighbor')
+        task, = self.restart(task)
+        self.manager.on_update = lambda t: task_store._snapshot([t])
+        self.manager._download(task)
+        self.assertEqual(task.status, core.DONE, task.error)
+        self.assertTrue(user.exists())
+        self.assertEqual(user.read_bytes(), b'neighbor')
+        self.assertEqual([o['path'] for o in task.outputs], [task.filepath])
+
+    def test_refresh_after_restart(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        for action in ('changed', 'pause', 'cancel', 'same'):
+            with self.subTest(action=action):
+                task = self.task(1, action)
+                task.status = core.FAILED
+                task.cloud = True
+                task.video.info['webpage_url'] += '?page'
+                partial = Path(task.files.temp(str(self.dest / (action + '.mp4'))) + '.part')
+                partial.write_bytes(b'owned')
+                task.files.remember(str(partial))
+                task, = self.restart(task)
+                self.assertTrue(task.refresh_source)
+                other = self.dest / ('user-' + action)
+                other.write_bytes(b'user')
+                calls = self.srv.count
+
+                def reparse(*a, **kw):
+                    if action in ('cancel', 'pause'):
+                        task._stop = action
+                        raise OSError('模拟网络中断')
+                    return self.task(2 if action == 'changed' else 1).video.info
+                with patch.object(core, 'extract', reparse):
+                    self.manager._download(task)
+                self.assertEqual(other.read_bytes(), b'user')
+                if action == 'same':
+                    self.assertEqual(task.status, core.DONE, task.error)
+                    self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
+                    continue
+                self.assertEqual(task.status, {'changed': core.FAILED, 'pause': core.PAUSED, 'cancel': core.CANCELED}[action])
+                self.assertFalse(task.outputs)
+                self.assertEqual(self.srv.count, calls)
+                self.assertEqual(partial.exists(), action != 'cancel')
+                if action == 'changed':
+                    self.assertIn('作品', task.error_raw)
+
     def test_failed_partial(self):
         from pathlib import Path
         from unittest.mock import patch
         for restart in (False, True):
             with self.subTest(restart=restart):
+                self.ranges.clear()
                 task = self.task(1)
                 self.settings.connections = 1
                 import yt_dlp
@@ -1111,6 +1168,120 @@ class SameNameTest(unittest.TestCase):
             self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
             self.assertFalse(task.danmaku_xml)
             self.assertFalse(list(self.dest.glob('.vd-*')))
+
+    def test_burn_resumes_without_redownload(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import danmaku
+        from .render import DanmakuAreaTest
+        self.settings.keep_original = False
+        self.settings.save_danmaku = self.settings.burn_danmaku = True
+        self.data['/dm.xml'] = DanmakuAreaTest.XML.encode()
+        task = self.task(1)
+        task.save_danmaku = True
+        url = task.video.url.rsplit('/', 1)[0]
+        task.video.info.update(duration=1, subtitles={'danmaku': [{'url': url + '/dm.xml', 'ext': 'xml'}]})
+
+        def pause(*a, **kw):
+            task._stop = 'pause'
+            raise InterruptedError()
+        with patch.object(danmaku, 'burn', pause):
+            self.manager._download(task)
+        self.assertEqual(task.status, core.PAUSED)
+        hits = self.srv.count
+        task, = self.restart(task)
+        video = Path(task.filepath)
+        neighbor = video.with_name(video.stem + core.BURNED_MARK + '.mp4')
+        neighbor.write_bytes(b'user')
+        os.utime(neighbor, (1000000000, 1000000000))
+        self.manager._download(task)
+        self.assertEqual(task.status, core.FAILED)
+        self.assertEqual(neighbor.read_bytes(), b'user')
+        self.assertTrue(video.exists())
+        neighbor.rename(self.dest / 'user.mp4')
+        self.manager._download(task)
+        self.assertEqual(task.status, core.DONE, task.error)
+        self.assertEqual(self.srv.count, hits)
+        self.assertTrue(task.danmaku_xml)
+        self.assertEqual(Path(task.danmaku_xml).read_bytes(), self.data['/dm.xml'])
+        self.assertEqual(task.filepath, task.burned_path)
+        self.assertFalse(list(self.dest.glob('.vd-*')))
+
+    def test_embedded_after_burn_restart(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from .render import DanmakuAreaTest
+        self.settings.keep_original = False
+        self.settings.save_danmaku = self.settings.burn_danmaku = True
+        self.settings.save_subs = self.settings.embed_subs = True
+        self.data['/dm.xml'] = DanmakuAreaTest.XML.encode()
+        self.data['/1.srt'] = b'1\n00:00:00,000 --> 00:00:00,500\nTest\n'
+        task = self.task(1)
+        task.save_danmaku = task.save_subs = True
+        url = task.video.url.rsplit('/', 1)[0]
+        task.video.info.update(duration=1, subtitles={'danmaku': [{'url': url + '/dm.xml', 'ext': 'xml'}],
+                                                     'zh': [{'url': url + '/1.srt', 'ext': 'srt'}]})
+
+        def pause(*a, **kw):
+            task._stop = 'pause'
+            raise InterruptedError()
+        with patch('app.proc_job.run_ffmpeg', pause):
+            self.manager._download(task)
+        self.assertEqual(task.status, core.PAUSED, task.error_raw)
+        self.assertTrue(task.burned_path)
+        neighbor = Path(task.filepath).with_suffix('.temp.mp4')
+        neighbor.write_bytes(b'neighbor')
+        hits = self.srv.count
+        task, = self.restart(task)
+        self.manager._download(task)
+        self.assertEqual(task.status, core.DONE, task.error_raw)
+        self.assertTrue(task.subs_embedded)
+        self.assertEqual(self.srv.count, hits)
+        self.assertTrue(neighbor.exists())
+        self.assertEqual(neighbor.read_bytes(), b'neighbor')
+        self.assertEqual(Path(task.danmaku_xml).read_bytes(), self.data['/dm.xml'])
+
+    def test_burned_group_after_restart(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from .render import DanmakuAreaTest
+        self.settings.embed_cover = self.settings.keep_original = False
+        self.settings.save_danmaku = self.settings.burn_danmaku = True
+        self.settings.filename_template = 'title_quality'
+        self.data['/dm.xml'] = DanmakuAreaTest.XML.encode()
+        self.data['/1.jpg'] = subprocess.check_output([PROGRAMS['ffmpeg'], '-v', 'error', '-i', self.root / '1.mp4',
+                                                      '-frames:v', '1', '-f', 'mjpeg', '-'])
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                title = '重开' if restart else '直接'
+                task = self.task(1, title)
+                base = title + ' [120p]'
+                neighbor = self.dest / (base + '.jpg')
+                neighbor.write_bytes(b'user')
+                task.save_cover = task.save_danmaku = True
+                url = task.video.url.rsplit('/', 1)[0]
+                task.video.info.update(thumbnail=url + '/1.jpg', duration=1,
+                                       subtitles={'danmaku': [{'url': url + '/dm.xml', 'ext': 'xml'}]})
+                if restart:
+                    with patch('app.task_files._move_new', side_effect=OSError('暂时不能移出')):
+                        self.manager._download(task)
+                    self.assertEqual(task.status, core.FAILED)
+                    self.assertIn('暂时不能移出', task.error_raw)
+                    hits = self.srv.count
+                    task, = self.restart(task)
+                self.manager._download(task)
+                self.assertEqual(task.status, core.DONE, task.error_raw)
+                if restart:
+                    self.assertEqual(self.srv.count, hits)
+                video = self.dest / (base + ' (2)' + core.BURNED_MARK + '.mp4')
+                cover = self.dest / (base + ' (2).jpg')
+                self.assertEqual(Path(task.filepath), video)
+                self.assertEqual(Path(task.burned_path), video)
+                self.assertEqual({Path(o['path']) for o in task.outputs}, {video, cover})
+                self.assertEqual(Path(task.danmaku_xml).stem, video.stem)
+                self.assertEqual(Path(task.danmaku_xml).read_bytes(), self.data['/dm.xml'])
+                self.assertEqual(cover.read_bytes(), self.data['/1.jpg'])
+                self.assertEqual(neighbor.read_bytes(), b'user')
 
     def test_interrupted_cover(self):
         """封面先下好，视频中途取消或暂停。只清理这次确实写入且没变的封面。"""

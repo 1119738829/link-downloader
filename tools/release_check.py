@@ -38,7 +38,8 @@ REQUIRED = {
         *('SameNameTest.test_' + name for name in (
             'sequential', 'paused_first_finishes_last', 'playlet_outputs', 'failed_steps', 'failed_partial',
             'failed_retry_queue', 'failed_neighbors', 'competing_and_restart', 'replaced_before_publish',
-            'cancel_danmaku', 'interrupted_cover', 'sidecars_and_backup')),
+            'retry_does_not_claim_neighbors', 'refresh_after_restart', 'burn_resumes_without_redownload',
+            'cancel_danmaku', 'embedded_after_burn_restart', 'burned_group_after_restart', 'interrupted_cover', 'sidecars_and_backup')),
         'OriginalAudioTest.test_save', 'OriginalAudioTest.test_reject_unowned_video',
         'OriginalAudioTest.test_prefer_voice_and_show_transfer', 'OriginalAudioTest.test_unavailable',
     ],

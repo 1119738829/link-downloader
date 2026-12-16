@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import traceback
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from .. import danmaku, fastdl, fragfix, core
 from ..config import ffmpeg_dir
@@ -265,9 +266,11 @@ class DownloadManager:
                task.option.selection, task.pick, task.section]
         return hashlib.sha256(json.dumps(key, default=str).encode()).hexdigest()
 
-    def _checkpoint(self, task, step):
-        task.recovery = dict(step=step, source=self._source(task), path=task.filepath,
-                             burned=task.burned_path, xml=task.danmaku_xml, note=task.note,
+    def _checkpoint(self, task, step, **extra):
+        # 只留弹幕版时主文件会改名，封面仍用处理前的名字。整组共用原来的重名序号。
+        original = task.recovery.get('original', task.filepath)
+        task.recovery = dict(step=step, source=self._source(task), path=task.filepath, original=original,
+                             burned=task.burned_path, xml=task.danmaku_xml, note=task.note, **extra,
                              attachments={p: k for p, k in task.attachments.items() if os.path.isfile(p)})
 
     def _complete_local(self, task, logger):
@@ -285,10 +288,13 @@ class DownloadManager:
                     raise OSError('临时 GIF 文件已占用，已保留原视频，请检查所在文件夹')
                 self._make_gif(task)
             self._checkpoint(task, 'extras')
-        if task.recovery['step'] == 'extras':
-            self._download_extras(task, logger)
+        if task.recovery['step'] in ('extras', 'burn', 'embed'):
+            if task.recovery['step'] == 'extras':
+                self._download_extras(task, logger)
+            else:
+                self._finish_extras(task, task.recovery['subs'], task.recovery['autos'])
             self._checkpoint(task, 'publish')
-        task.files.publish(task, task.filepath)
+        task.files.publish(task, task.recovery.get('original', task.filepath))
         task.recovery = {}
 
     def _retry_local(self, task, logger):
@@ -329,8 +335,13 @@ class DownloadManager:
             try:
                 info = self._reparse(task, info, logger)
             except Exception as exc:
-                hint, raw = core.friendly_error(exc, task.video.url)
-                self._fail_task(task, error=hint, error_raw=raw)
+                if not task._stop:
+                    hint, raw = core.friendly_error(exc, task.video.url)
+                    self._fail_task(task, error=hint, error_raw=raw)
+                    return
+            if task._stop:
+                if self._stopped(task):
+                    self._cleanup_partial(task)
                 return
             task.refresh_source = False
         reparsed = idle = locked = 0
@@ -631,6 +642,9 @@ class DownloadManager:
         new = y.YoutubeDL.sanitize_info(core.extract(opts, url, log=self.log, again=again), True)
         if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
             raise y.DownloadError(f'重新解析 {url} 没有拿到下载地址')
+        expected = old.get('vd_source_id') or old.get('id')
+        if task.refresh_source and expected is not None and str(new.get('id')) != str(expected):
+            raise y.DownloadError('重新解析得到的作品与原任务不同，已保留旧文件，请重新选择')
         new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
         new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})
         task.video.info = new
@@ -708,9 +722,24 @@ class DownloadManager:
                 self.log('info', f'[任务{task.id}] 已保存弹幕 {n} 条 → {os.path.basename(base)}.danmaku.ass')
             except Exception as e:  # noqa: BLE001
                 self.log('warning', f'[任务{task.id}] 弹幕转换失败（保留原始 XML）：{e}')
-        task.extras = got + (['danmaku'] if os.path.exists(base + '.danmaku.ass') else [])
-        if 'danmaku' in task.extras and s.burn_danmaku and task.option.kind == 'video':
-            self._burn_danmaku(task, base, s)
+        if task.recovery:
+            self._checkpoint(task, 'burn', subs=got, autos=autos)
+        self._finish_extras(task, got, autos)
+
+    def _finish_extras(self, task, got, autos):
+        # 弹幕和字幕已下载，暂停后只恢复本地处理，不重取或覆盖已保存的附件。
+        s = self.get_settings()
+        if task.recovery.get('step') != 'embed':
+            base = os.path.splitext(task.filepath)[0]
+            ass = base + '.danmaku.ass'
+            if not (s.save_danmaku and task.save_danmaku):
+                task.attachments.pop(ass, None)
+                task.danmaku_xml = ''
+            task.extras = got + (['danmaku'] if ass in task.attachments else [])
+            if 'danmaku' in task.extras and s.burn_danmaku and task.option.kind == 'video':
+                self._burn_danmaku(task, base, s)
+            if task.recovery:
+                self._checkpoint(task, 'embed', subs=got, autos=autos)
         if got and s.embed_subs and task.option.kind == 'video':
             self._embed_subs(task, got, autos)
         task.stage = ''
@@ -741,8 +770,8 @@ class DownloadManager:
         try:
             for path in videos:
                 task.files.check(path)
-                stem, ext = os.path.splitext(path)
-                tmp = f'{stem}.temp{ext}'
+                ext = os.path.splitext(path)[1]
+                tmp = os.path.join(os.path.dirname(path), f'{uuid.uuid4().hex}.temp{ext}')
                 cmd = [ff, '-hide_banner', '-v', 'error', '-y', '-i', path]
                 for _, f in files:
                     task.files.check(f)
@@ -847,6 +876,8 @@ class DownloadManager:
     def _burn_danmaku(self, task, base, s):
         """生成「弹幕版」：弹幕画进视频并升到 60/120 帧，VLC 等任何播放器里都和网页版一样顺滑。"""
         out = f'{base}{core.BURNED_MARK}.mp4'
+        if os.path.lexists(out):
+            task.files.check(out)
         if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(task.filepath) and not task.overwrite:
             task.burned_path = out
             task.extras.append('burned')

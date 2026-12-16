@@ -1,4 +1,4 @@
-"""未完成任务的保存与恢复：排队 / 下载中 / 暂停和失败的任务写进 tasks.json，下次启动恢复为「已暂停」。
+"""未完成任务的保存与恢复：排队 / 下载中 / 暂停和失败的任务写进 tasks.json，下次启动保留失败状态，其他任务恢复为「已暂停」。
 
 文件里只留断点续传要用的内容：
 - 不写登录 Cookie（yt-dlp 会把和视频地址同域名的 Cookie 放进每个格式的 cookies 字段和请求头里）。
@@ -84,7 +84,7 @@ def _snapshot(tasks):
         slim = getattr(t, '_slim_info', None)
         if slim is None or slim[0] is not v.info:       # 过期重新解析后 info 会换成新的
             slim = t._slim_info = (v.info, slim_info(v.info, t.option))
-        if t.status in (core.RUNNING, core.MERGING):
+        if not t.recovery and t.status in (core.RUNNING, core.MERGING):
             t.files.collect()  # 退出时后台下载可能还没停
         failed = t.status == core.FAILED
         info = slim[1]
@@ -313,8 +313,13 @@ def load():
                 t.error_raw = logsafe.redact(get(it, 'detail', ''))
             rec = it.get('recovery')
             if rec:
-                if (not isinstance(rec, dict) or rec.get('step') not in ('fix', 'gif', 'extras', 'publish')
+                if (not isinstance(rec, dict) or rec.get('step') not in ('fix', 'gif', 'extras', 'burn', 'embed', 'publish')
+                        or rec.get('step') in ('burn', 'embed') and not {'subs', 'autos'} <= rec.keys()
+                        or not all(isinstance(rec.get(k, []), list) and all(valid(lang, str) for lang in rec.get(k, []))
+                                   for k in ('subs', 'autos'))
                         or not all(valid(rec.get(k), str) for k in ('source', 'path', 'burned', 'xml', 'note'))
+                        or not valid(rec.get('original', rec['path']), str)
+                        or os.path.dirname(rec.get('original', rec['path'])) != os.path.dirname(rec['path'])
                         or not isinstance(rec.get('attachments'), dict)
                         or not all(valid(k, str) and valid(v, str) for k, v in rec['attachments'].items())):
                     raise ValueError
