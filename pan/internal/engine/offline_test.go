@@ -35,3 +35,14 @@ func TestRefusalIsNotOffline(t *testing.T) {
 		}
 	}
 }
+
+func TestTimeoutClassification(t *testing.T) {
+	for _, err := range []error{syscall.ECONNREFUSED, &HTTPError{Code: 429}, &HTTPError{Code: 403}, ErrCorrupted, Permanent(context.DeadlineExceeded), &RefreshError{Err: context.DeadlineExceeded}, &net.OpError{Op: "proxyconnect", Err: context.DeadlineExceeded}} {
+		if NetworkTimeout(err) {
+			t.Errorf("误判 %v", err)
+		}
+	}
+	if !NetworkTimeout(context.DeadlineExceeded) || !NetworkTimeout(errStall) {
+		t.Fatal("漏掉超时")
+	}
+}

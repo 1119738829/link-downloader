@@ -95,7 +95,9 @@ func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
 					t.Status = StatusQueued
 					t.RetryAt = 0
 				}
-			case StatusPaused, StatusQueued, StatusCompleted:
+			case StatusQueued:
+				t.RetryAt = 0 // 旧进程的网络等待定时器已退出，重开后重新调度。
+			case StatusPaused, StatusCompleted:
 			default:
 				ok = false
 				continue

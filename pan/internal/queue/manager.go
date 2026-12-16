@@ -67,6 +67,9 @@ type Manager struct {
 	order          []string
 	jobs           map[string]*job
 	timers         map[string]*time.Timer
+	allowFresh     bool      // 多条连接超时时，每轮仅放行一个新来源
+	networkOK      time.Time // 最近一次取到数据
+	afterFunc      func(time.Duration, func()) *time.Timer
 	cleanups       []Cleanup // 失败待重试的善后工作（例如删除网盘里的临时文件）
 	cleanupRunning bool      // 正在重试的清理记录仍留在 cleanups，防止崩溃丢失
 	started        bool
@@ -121,6 +124,7 @@ func New(opts Options) (*Manager, error) {
 		tasks:          map[string]*Task{},
 		jobs:           map[string]*job{},
 		timers:         map[string]*time.Timer{},
+		afterFunc:      time.AfterFunc,
 		saveCh:         make(chan struct{}, 1),
 		saverDone:      make(chan struct{}),
 		stopTick:       make(chan struct{}),
@@ -366,6 +370,7 @@ func (m *Manager) Pause(id string) error {
 		return ErrNotFound
 	}
 	m.pauseLocked(t)
+	m.scheduleLocked()
 	return nil
 }
 
@@ -377,6 +382,8 @@ func (m *Manager) pauseLocked(t *Task) {
 			j.cancel(errPause) // 状态在下载协程退出后变为“已暂停”
 		}
 	case StatusQueued:
+		m.stopTimerLocked(t.ID)
+		t.RetryAt = 0
 		t.Status = StatusPaused
 	case StatusFailed:
 		if t.RetryAt == 0 {
@@ -415,6 +422,8 @@ func (m *Manager) resumeLocked(t *Task) bool {
 	}
 	m.stopTimerLocked(t.ID)
 	t.Crashes = 0
+	t.NetworkWaits = 0
+	t.waitSince = time.Time{}
 	t.Status = StatusQueued
 	t.Error, t.NeedLogin, t.Code = "", false, ""
 	t.RetryAt = 0
@@ -561,7 +570,20 @@ func (m *Manager) scheduleLocked() {
 	if !m.started || m.closed {
 		return
 	}
-	for _, j := range m.jobs {
+	waiting := 0
+	for id := range m.timers {
+		if t := m.tasks[id]; t != nil && t.NetworkWaits > 0 && !m.networkOK.After(t.waitSince) {
+			waiting++
+			if waiting >= 2 {
+				break
+			}
+		}
+	}
+	probing := false
+	for id, j := range m.jobs {
+		if m.tasks[id].NetworkWaits > 0 {
+			probing = true
+		}
 		if j.offline {
 			return
 		}
@@ -569,7 +591,10 @@ func (m *Manager) scheduleLocked() {
 	for len(m.jobs) < m.settings.MaxConcurrent {
 		var next *Task
 		for _, id := range m.order {
-			if t := m.tasks[id]; t.Status == StatusQueued {
+			if t := m.tasks[id]; t.Status == StatusQueued && t.RetryAt == 0 && (!probing || t.NetworkWaits == 0) {
+				if t.NetworkWaits == 0 && waiting >= 2 && !m.allowFresh {
+					continue
+				}
 				next = t
 				break
 			}
@@ -578,6 +603,12 @@ func (m *Manager) scheduleLocked() {
 			return
 		}
 		m.startLocked(next)
+		if next.NetworkWaits == 0 {
+			m.allowFresh = false
+		}
+		if next.NetworkWaits > 0 {
+			probing = true
+		}
 	}
 }
 
@@ -600,7 +631,7 @@ func (m *Manager) startLocked(t *Task) {
 			if saveErr != nil && t.Crashes > 0 {
 				return engine.Permanent(saveErr)
 			}
-			for {
+			for attempt := 1; ; attempt++ {
 				err := m.download(ctx, t, j)
 				if !engine.Offline(err) || ctx.Err() != nil {
 					return err
@@ -618,7 +649,7 @@ func (m *Manager) startLocked(t *Task) {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
-				case <-time.After(5 * time.Second):
+				case <-time.After(min(retryDelay(attempt), time.Minute)):
 				}
 			}
 		})
@@ -1012,6 +1043,8 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 		return
 	case err == nil:
 		t.Status = StatusCompleted
+		m.networkOK = time.Now()
+		t.NetworkWaits = 0
 		t.FinishedAt = time.Now().UnixMilli()
 		t.Error, t.NeedLogin, t.Code = "", false, ""
 		t.AutoRetries = 0
@@ -1022,7 +1055,17 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 		t.Status = StatusPaused
 	case errors.Is(cause, errShutdown):
 		t.Status = StatusQueued // 下次启动继续
+	case engine.NetworkTimeout(err) && !account.NeedsLogin(err) && !m.closed &&
+		(t.waitSince.IsZero() || !m.networkOK.After(t.waitSince)):
+		// 尚无证据表明只是一个坏节点。让出下载名额，原任务自己限频重连。
+		t.Status = StatusQueued
+		if t.waitSince.IsZero() {
+			t.waitSince = time.Now()
+		}
+		t.NetworkWaits = min(max(t.NetworkWaits, 0)+1, 5)
+		m.retryLaterLocked(t, min(retryDelay(t.NetworkWaits), 5*time.Minute))
 	default:
+		t.NetworkWaits = 0
 		t.Status = StatusFailed
 		shown := engine.Friendly(err)
 		if shown != err {
@@ -1032,10 +1075,7 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 		m.noteExpired(t.Provider, err)
 		if !engine.IsPermanent(err) && t.AutoRetries < m.settings.MaxAutoRetries && !m.closed {
 			t.AutoRetries++
-			delay := retryDelay(t.AutoRetries)
-			t.RetryAt = time.Now().Add(delay).UnixMilli()
-			id := t.ID
-			m.timers[id] = time.AfterFunc(delay, func() { m.autoRetry(id) })
+			m.retryLaterLocked(t, retryDelay(t.AutoRetries))
 		}
 	}
 	m.saveLocked()
@@ -1055,16 +1095,31 @@ func retryDelay(n int) time.Duration {
 	return d
 }
 
-func (m *Manager) autoRetry(id string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *Manager) retryLaterLocked(t *Task, delay time.Duration) {
+	t.RetryAt = time.Now().Add(delay).UnixMilli()
+	id := t.ID
+	var timer *time.Timer
+	timer = m.afterFunc(delay, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.timers[id] == timer {
+			m.autoRetryLocked(id)
+		}
+	})
+	m.timers[id] = timer
+}
+
+func (m *Manager) autoRetryLocked(id string) {
 	delete(m.timers, id)
 	t := m.tasks[id]
-	if m.closed || t == nil || t.Status != StatusFailed || t.RetryAt == 0 {
+	if m.closed || t == nil || (t.Status != StatusFailed && t.Status != StatusQueued) || t.RetryAt == 0 {
 		return
 	}
 	t.Status = StatusQueued
 	t.RetryAt = 0
+	if t.NetworkWaits > 0 {
+		m.allowFresh = true
+	}
 	m.saveLocked()
 	m.events.TaskUpdated(m.viewLocked(t))
 	m.scheduleLocked()
@@ -1140,6 +1195,11 @@ func (m *Manager) viewLocked(t *Task) TaskView {
 		Verified:   t.Verified,
 		Files:      t.Files,
 	}
+	if t.Status == StatusQueued && t.NetworkWaits > 0 && t.RetryAt != 0 {
+		// 沿用两端已支持的可暂停等待状态，不向 UI 报失败，也不占实际连接。
+		v.Status = StatusRunning
+		v.Phase = "网络没有反应，正在重新连接"
+	}
 	if t.Status == StatusCompleted {
 		v.Outputs = t.Outputs
 	}
@@ -1214,6 +1274,14 @@ func (m *Manager) tick(checkpoint bool) {
 			continue
 		}
 		t := m.tasks[id]
+		if j.received.Load() > j.meter.lastBytes {
+			m.networkOK = now
+			if t.NetworkWaits > 0 {
+				t.NetworkWaits = 0
+				t.waitSince = time.Time{}
+				m.scheduleLocked()
+			}
+		}
 		if j.offline && j.received.Load() > j.beforeOffline {
 			j.offline = false
 			m.scheduleLocked()

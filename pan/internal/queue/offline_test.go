@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,4 +224,169 @@ func TestCheckpointAfterReconnect(t *testing.T) {
 	}
 	sameFile(t, name, []byte("abcdef"))
 	sameFile(t, part+".other", []byte("mine!!"))
+}
+
+func TestTimeoutWaitsWithoutSpendingRetries(t *testing.T) {
+	var stuck atomic.Bool
+	stuck.Store(true)
+	data := randBytes(65536)
+	files := &fileServer{data: data, name: "sample.bin"}
+	var bill atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if stuck.Load() {
+			<-r.Context().Done()
+			return
+		}
+		if r.Method == "GET" {
+			bill.Add(1)
+		}
+		files.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	m := newManager(t, t.TempDir(), t.TempDir(), newRecorder(), func(s *config.Settings) { s.MaxAutoRetries = 1; s.MaxConcurrent = 1; s.ConnsPerTask = 1 })
+	defer m.Close()
+	m.client.Transport.(*http.Transport).ResponseHeaderTimeout = 100 * time.Millisecond
+	v := addURL(t, m, srv.URL+"/sample.bin")
+	waitFor(t, "等待网络", func() bool {
+		g, _ := m.Get(v.ID)
+		return g.Status == StatusFailed || strings.Contains(g.Phase, "重新连接")
+	})
+	m.mu.Lock()
+	retry := m.tasks[v.ID].AutoRetries
+	m.mu.Unlock()
+	if retry != 0 || status(m, v.ID) == StatusFailed {
+		t.Fatalf("耗掉普通重试 %d", retry)
+	}
+	if bill.Load() != 0 {
+		t.Fatal("等待时取了数据")
+	}
+	stuck.Store(false)
+	waitFor(t, "单任务自动恢复", func() bool { return status(m, v.ID) == StatusCompleted })
+	g, _ := m.Get(v.ID)
+	sameFile(t, g.FilePath, data)
+	if bill.Load() > 2 {
+		t.Fatalf("重复获取 %d", bill.Load())
+	}
+}
+
+type simulatedTimeout struct {
+	disconnected
+}
+
+func (r *simulatedTimeout) Resolve(ctx context.Context, raw json.RawMessage, refresh bool) (*engine.Source, error) {
+	if strings.Contains(string(raw), "bad") && r.offline.Load() {
+		r.first.Add(1)
+		return nil, &net.OpError{Op: "read", Net: "tcp", Err: context.DeadlineExceeded}
+	}
+	return (&disconnected{}).Resolve(ctx, raw, refresh)
+}
+
+type wakeup struct {
+	delay time.Duration
+	fire  func()
+}
+
+func TestTimeoutBackoffAndRetirement(t *testing.T) {
+	for _, action := range []string{"alone", "remove", "pause", "restart", "mixed", "multiple"} {
+		t.Run(action, func(t *testing.T) {
+			dir, dl := t.TempDir(), t.TempDir()
+			m := newManager(t, dir, dl, newRecorder(), func(c *config.Settings) { c.MaxConcurrent = 1; c.MaxAutoRetries = 1 })
+			defer m.Close()
+			r := &simulatedTimeout{}
+			r.offline.Store(true)
+			m.Register("fake", r)
+			clock := make(chan wakeup, 32)
+			m.mu.Lock()
+			m.afterFunc = func(delay time.Duration, f func()) *time.Timer {
+				clock <- wakeup{delay, f}
+				return time.AfterFunc(time.Hour, func() {})
+			}
+			m.mu.Unlock()
+			add := func(name string) string {
+				raw, _ := json.Marshal(name)
+				v, err := m.Add(AddRequest{Provider: "fake", Name: name, Source: raw, Size: 4})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v.ID
+			}
+			next := func() wakeup {
+				select {
+				case tick := <-clock:
+					return tick
+				case <-time.After(4 * time.Second):
+					t.Fatal("未安排重连")
+					return wakeup{}
+				}
+			}
+			id := add("bad")
+			w := next()
+			switch action {
+			case "mixed":
+				other := add("ok")
+				waitFor(t, "其他任务不受影响", func() bool { return status(m, other) == StatusCompleted })
+				w.fire()
+				next().fire()
+				waitFor(t, "单一故障有界重试", func() bool { g, _ := m.Get(id); return g.Status == StatusFailed && g.RetryAt == 0 })
+				if r.first.Load() != 3 {
+					t.Fatal(r.first.Load())
+				}
+				return
+			case "multiple":
+				other := add("bad2")
+				x := next()
+				fresh := add("ok")
+				if status(m, fresh) != StatusQueued {
+					t.Fatal("多条无响应仍继续启动后续任务")
+				}
+				r.offline.Store(false)
+				x.fire()
+				waitFor(t, "第二项", func() bool { return status(m, other) == StatusCompleted })
+				waitFor(t, "后续任务", func() bool { return status(m, fresh) == StatusCompleted })
+			case "pause", "remove":
+				if action == "pause" {
+					_ = m.Pause(id)
+				} else {
+					_ = m.Remove(id, true)
+				}
+				w.fire()
+				if r.first.Load() != 1 || action == "pause" && status(m, id) != StatusPaused || action == "remove" && status(m, id) != "" {
+					t.Fatal("迟到唤醒复活任务")
+				}
+				return
+			case "restart":
+				m.Close()
+				w.fire()
+				var err error
+				m, err = New(Options{DataDir: dir, Defaults: config.Defaults(dl)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer m.Close()
+				r.offline.Store(false)
+				m.Register("fake", r)
+				m.Start()
+			case "alone":
+				for _, d := range []int{5, 15, 45, 135, 300, 300} {
+					if w.delay != time.Duration(d)*time.Second {
+						t.Fatal(w.delay)
+					}
+					w.fire()
+					w.fire() // 迟到的定时器不能摘掉新的
+					w = next()
+				}
+				m.mu.Lock()
+				retries := m.tasks[id].AutoRetries
+				m.mu.Unlock()
+				if retries != 0 || r.first.Load() != 7 {
+					t.Fatal(retries, r.first.Load())
+				}
+			}
+			r.offline.Store(false)
+			w.fire()
+			waitFor(t, "恢复", func() bool { return status(m, id) == StatusCompleted })
+			g, _ := m.Get(id)
+			sameFile(t, g.FilePath, []byte("demo"))
+		})
+	}
 }

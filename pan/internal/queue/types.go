@@ -4,6 +4,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"pandl/internal/engine"
 )
@@ -64,34 +65,36 @@ type EventSink interface {
 
 // Task 是保存到磁盘的任务数据。
 type Task struct {
-	Crashes  int          `json:"crashes,omitempty"` // 只有上次异常退出时仍在跑的任务计数
-	Tracking bool         `json:"tracking,omitempty"`
-	Outputs  []OutputFile `json:"outputs,omitempty"`
-	Root     string       `json:"root,omitempty"`
-	Parents  []OutputFile `json:"parents,omitempty"`
+	waitSince time.Time
+	Crashes   int          `json:"crashes,omitempty"` // 只有上次异常退出时仍在跑的任务计数
+	Tracking  bool         `json:"tracking,omitempty"`
+	Outputs   []OutputFile `json:"outputs,omitempty"`
+	Root      string       `json:"root,omitempty"`
+	Parents   []OutputFile `json:"parents,omitempty"`
 
-	ID          string          `json:"id"`
-	Provider    string          `json:"provider"`
-	Source      json.RawMessage `json:"source"`
-	Name        string          `json:"name"`
-	NameFixed   bool            `json:"nameFixed,omitempty"`
-	SaveDir     string          `json:"saveDir"`
-	FilePath    string          `json:"filePath,omitempty"`
-	Size        int64           `json:"size"`
-	Downloaded  int64           `json:"downloaded"`
-	Status      Status          `json:"status"`
-	Error       string          `json:"error,omitempty"`
-	Code        string          `json:"code,omitempty"`
-	NeedLogin   bool            `json:"needLogin,omitempty"` // 失败是因为没登录或登录失效：界面给「登录」按钮，登录好了自动重试
-	Conns       int             `json:"conns,omitempty"`
-	Files       int             `json:"files,omitempty"` // 一个任务里有几个文件（BT 种子里勾选的那些）；0 表示就是一个文件
-	AutoRetries int             `json:"autoRetries,omitempty"`
-	RetryAt     int64           `json:"retryAt,omitempty"`
-	CreatedAt   int64           `json:"createdAt"`
-	FinishedAt  int64           `json:"finishedAt,omitempty"`
-	State       engine.State    `json:"state"`
-	Cleaned     bool            `json:"cleaned,omitempty"`  // 善后（如删除临时转存的文件）已做或已交给待清理清单
-	Verified    string          `json:"verified,omitempty"` // 下载后校验通过时的校验方式（如 “MD5”），空表示平台没有提供校验信息
+	ID           string          `json:"id"`
+	Provider     string          `json:"provider"`
+	Source       json.RawMessage `json:"source"`
+	Name         string          `json:"name"`
+	NameFixed    bool            `json:"nameFixed,omitempty"`
+	SaveDir      string          `json:"saveDir"`
+	FilePath     string          `json:"filePath,omitempty"`
+	Size         int64           `json:"size"`
+	Downloaded   int64           `json:"downloaded"`
+	Status       Status          `json:"status"`
+	Error        string          `json:"error,omitempty"`
+	Code         string          `json:"code,omitempty"`
+	NeedLogin    bool            `json:"needLogin,omitempty"` // 失败是因为没登录或登录失效：界面给「登录」按钮，登录好了自动重试
+	Conns        int             `json:"conns,omitempty"`
+	Files        int             `json:"files,omitempty"` // 一个任务里有几个文件（BT 种子里勾选的那些）；0 表示就是一个文件
+	NetworkWaits int             `json:"networkWaits,omitempty"`
+	AutoRetries  int             `json:"autoRetries,omitempty"`
+	RetryAt      int64           `json:"retryAt,omitempty"`
+	CreatedAt    int64           `json:"createdAt"`
+	FinishedAt   int64           `json:"finishedAt,omitempty"`
+	State        engine.State    `json:"state"`
+	Cleaned      bool            `json:"cleaned,omitempty"`  // 善后（如删除临时转存的文件）已做或已交给待清理清单
+	Verified     string          `json:"verified,omitempty"` // 下载后校验通过时的校验方式（如 “MD5”），空表示平台没有提供校验信息
 }
 
 // TaskView 是给界面显示的任务信息。
