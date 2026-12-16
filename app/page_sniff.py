@@ -209,11 +209,13 @@ _REDIRECTS = (301, 302, 303, 307, 308)
 _CHARSET = re.compile(rb'charset\s*=\s*["\x27]?([\w.:-]+)', re.I)
 
 
-def _read(r, limit):
+def _read(r, limit, check=None):
     """流式读最多 limit 字节就关掉连接：网址实际是几百 MB 的视频、服务器又不理 Range 时，也不会整个读进内存"""
     data = bytearray()
     try:
         for chunk in r.iter_content(64 * 1024):
+            if check:
+                check()
             if chunk:
                 data += chunk
             if len(data) >= limit:
@@ -226,9 +228,9 @@ def _read(r, limit):
     return bytes(data[:limit])
 
 
-def _text(r, limit):
+def _text(r, limit, check=None):
     """读最多 limit 字节并解码：编码按响应头 → 网页里的 <meta charset> → UTF-8 的顺序认"""
-    data = _read(r, limit)
+    data = _read(r, limit, check)
     m = _CHARSET.search((r.headers.get('Content-Type') or '').encode('latin-1', 'replace')) or _CHARSET.search(data[:4096])
     enc = m.group(1).decode('ascii', 'replace') if m else 'utf-8'
     try:
@@ -256,13 +258,20 @@ def _fetch(session, url, referer=None, cookies=None, timeout=20):
     return r
 
 
-def _probe(session, res, timeout=12):
+def _probe(session, res, timeout=12, *, deadline=None, stopped=None):
     """读一下播放列表：清晰度、时长、是否 DRM；单个文件看大小。读不到也保留（下载时 yt-dlp 会带着请求头再试）。"""
+    def remaining():
+        left = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+        if left <= 0 or (stopped and stopped()):
+            raise TimeoutError('已停止探测')
+        return left
+
     try:
         if res.kind == 'file':
-            r = session.head(res.url, headers=res.headers, timeout=timeout, allow_redirects=True)
+            r = session.head(res.url, headers=res.headers, timeout=remaining(), allow_redirects=True)
+            r.close()
             if r.status_code >= 400:    # 有的服务器不理 HEAD、签名只给 GET 用：回的是错误页，别当成「不是视频」。只要第一个字节再问一次
-                r = session.get(res.url, headers=dict(res.headers, Range='bytes=0-0'), timeout=timeout, stream=True)
+                r = session.get(res.url, headers=dict(res.headers, Range='bytes=0-0'), timeout=remaining(), stream=True)
                 r.close()
                 if r.status_code >= 400:
                     return True
@@ -275,11 +284,11 @@ def _probe(session, res, timeout=12):
             if ctype.startswith(('text/', 'image/')):
                 return False
             return True
-        r = session.get(res.url, headers=res.headers, timeout=timeout, stream=True)
+        r = session.get(res.url, headers=res.headers, timeout=remaining(), stream=True)
         if r.status_code >= 400:
             r.close()
             return True
-        body = _text(r, 2_000_000)
+        body = _text(r, 2_000_000, remaining)
         if res.kind == 'hls':
             if '#EXTM3U' not in body[:2000]:
                 return True             # 地址没有后缀、配置里写着 hls：内容不像播放列表也先留着
@@ -290,8 +299,8 @@ def _probe(session, res, timeout=12):
                 # 主列表本身没有时长：读第一个子列表补上
                 if info['variants']:
                     try:
-                        sub = session.get(info['variants'][0][1], headers=res.headers, timeout=timeout, stream=True)
-                        si = parse_m3u8(_text(sub, 2_000_000), str(sub.url))
+                        sub = session.get(info['variants'][0][1], headers=res.headers, timeout=remaining(), stream=True)
+                        si = parse_m3u8(_text(sub, 2_000_000, remaining), str(sub.url))
                         res.duration, res.live = si['duration'], si['live']
                         res.protected = res.protected or si['protected']
                     except Exception as fallback:  # noqa: BLE001
@@ -303,9 +312,9 @@ def _probe(session, res, timeout=12):
                 if m:
                     try:
                         init = session.get(urljoin(str(r.url), m.group(1)),
-                                           headers=dict(res.headers, Range='bytes=0-65535'), timeout=timeout, stream=True)
+                                           headers=dict(res.headers, Range='bytes=0-65535'), timeout=remaining(), stream=True)
                         if init.status_code < 400:
-                            codec, height = _init_info(_read(init, 65536))       # 服务器不理 Range 也只读 64 KB
+                            codec, height = _init_info(_read(init, 65536, remaining))       # 服务器不理 Range 也只读 64 KB
                             res.codec = res.codec or codec
                             if height and not res.heights:
                                 res.heights = [height]
@@ -384,7 +393,7 @@ def _resources(session, found, page, title, ua=UA, referer=None, stopped=None):
         res = Resource(f'{kind}:{key}', kind, u, label, page_url=page, page_title=title,
                        headers={'Referer': ref, 'Origin': f'{urlparse(ref).scheme}://{urlparse(ref).netloc}', 'User-Agent': ua},
                        codec=_codec_of_hint(hint))
-        if _probe(session, res, timeout=min(left, 12)):
+        if _probe(session, res, deadline=deadline, stopped=stopped):
             res.small = res.small or bool(_PREVIEW.search(urlparse(u).path))
             out.append(res)
     return out

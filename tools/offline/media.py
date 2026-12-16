@@ -658,6 +658,31 @@ class OriginalAudioTest(unittest.TestCase):
         for opts in self.variants(None):
             self.assertIn('确认', next(o for o in opts if o.convert == 'm4a').label)
 
+    @needs_program('ffmpeg')
+    def test_reject_unowned_video(self):
+        from pathlib import Path
+        folder = Path(tempfile.mkdtemp(dir=_TMP))
+        source, target = folder / 'temp.mp4', folder / 'track.m4a'
+        opt = core.QualityOption('音频', '音频', 'v', 'audio')
+        task = core.DownloadTask(core.ParsedVideo('demo', {}, '样本', '网页', 1, '', [opt]), opt, str(folder))
+        task._expected_name = str(target)
+        manager = core.DownloadManager(core_settings, lambda t: None, lambda *_: None)
+        source.write_bytes(b'old')
+        task.files.remember(str(source))
+        source.unlink()
+        for present in (False, True):
+            with self.subTest(present=present):
+                if present:
+                    subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-f', 'lavfi', '-i', 'color=size=160x120:duration=1',
+                                    '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'libx264', '-c:a', 'aac', source],
+                                   check=True)
+                    before = source.read_bytes()
+                with self.assertRaisesRegex(RuntimeError, '临时视频已变化'):
+                    manager._extract_audio(task, str(source))
+                self.assertFalse(target.exists())
+                if present:
+                    self.assertEqual(source.read_bytes(), before)
+
     @needs('yt_dlp')
     @needs_program('ffmpeg')
     def test_save(self):
@@ -821,7 +846,26 @@ class SameNameTest(unittest.TestCase):
                 for task in tasks:
                     self.manager._download(task)
                 self.verify(tasks)
+                if template == 'title_quality':
+                    self.assertEqual([os.path.basename(t.filepath) for t in tasks], ['同名 [120p].mp4', '同名 [120p] (2).mp4'])
 
+    def test_paused_first_finishes_last(self):
+        from unittest import mock
+        from app import task_store
+        self.settings.filename_template = 'title_quality'
+        first, second = self.task(1), self.task(2)
+        self.manager.on_update = lambda t: setattr(t, '_stop', 'pause') if t.downloaded else None
+        self.manager._download(first)
+        self.assertEqual(first.status, core.PAUSED)
+        path = self.root / 'tasks.json'
+        path.write_text(json.dumps(task_store._snapshot([first])), encoding='utf-8')
+        self.manager.on_update = lambda t: None
+        self.manager._download(second)
+        self.verify([second])
+        with mock.patch.object(task_store, 'PATH', str(path)):
+            resumed, = task_store.load()
+        self.manager._download(resumed)
+        self.verify([second, resumed])
 
     def test_playlet_outputs(self):
         from pathlib import Path

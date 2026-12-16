@@ -86,6 +86,59 @@ class PageWatchTest(unittest.TestCase):
         return page_sniff.from_browser({'title': ' 第 1\n集 ', 'url': 'https://site.com/v/1', 'html': html, 'ua': 'UA-PHONE', 'drm': drm,
                                         'hits': [{'url': self.b + u, 'referer': r} for u, r in hits]}, 'https://site.com/short')
 
+    def test_shared_probe_deadline(self):
+        found = [(f'https://example.invalid/{i}.m3u8', 'hls', '', '') for i in range(8)]
+        for cancel in (False, True):
+            clock, waits, responses = [100.0], [], []
+            def get(url, **kwargs):
+                waits.append(kwargs['timeout'])
+                clock[0] += min(6, waits[-1])
+                r = mock.Mock(status_code=200, url=url, headers={})
+                r.iter_content.return_value = [b'#EXTM3U\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n']
+                responses.append(r)
+                return r
+            with mock.patch.object(page_sniff, 'time', types.SimpleNamespace(monotonic=lambda: clock[0])):
+                found_items = page_sniff._resources(types.SimpleNamespace(get=get), found, self.b, '',
+                                                    stopped=lambda: cancel and len(waits) == 1)
+                self.assertEqual(len(found_items), 1 if cancel else 3)
+            self.assertEqual(waits, [12] if cancel else [12, 9, 3])
+            self.assertLessEqual(clock[0], 115)
+            for r in responses:
+                r.close.assert_called_once()
+
+    def test_probe_fallback_uses_remaining_budget(self):
+        for cancel in (False, True):
+            clock = [0]
+            denied = mock.Mock(status_code=403, headers={})
+            res = mock.Mock(status_code=206, headers={})
+            def head(*args, **kwargs):
+                clock[0] += 10
+                return denied
+            session = types.SimpleNamespace(head=head, get=mock.Mock(return_value=res))
+            with mock.patch.object(page_sniff, 'time', types.SimpleNamespace(monotonic=lambda: clock[0])):
+                page_sniff._resources(session, [(self.b + '/a.mp4', 'file', '', '')], self.b, '',
+                                      stopped=lambda: cancel and clock[0] > 0)
+            if cancel:
+                session.get.assert_not_called()
+            else:
+                self.assertLessEqual(session.get.call_args.kwargs['timeout'], 5)
+                res.close.assert_called_once()
+            denied.close.assert_called_once()
+
+    def test_probe_nested_deadline(self):
+        for body in (b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=50000\na.m3u8\n',
+                     b'#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2,\na.m4s\n'):
+            clock, waits = [0], []
+            def get(url, **kwargs):
+                waits.append(kwargs['timeout'])
+                clock[0] += 11
+                r = mock.Mock(status_code=200, url=url, headers={})
+                r.iter_content.return_value = [body]
+                return r
+            with mock.patch.object(page_sniff, 'time', types.SimpleNamespace(monotonic=lambda: clock[0])):
+                page_sniff._resources(types.SimpleNamespace(get=get), [(self.b + '/a.m3u8', 'hls', '', '')], self.b, '')
+            self.assertEqual(waits, [12, 4])
+
     def test_regular_pages(self):
         pages = {'/frame': '<audio src="/voice.m4a"></audio><iframe src="/video"></iframe>',
                  '/video': '<video src="/direct.mp4"></video>', '/voice': '<audio src="/voice.m4a"></audio>',

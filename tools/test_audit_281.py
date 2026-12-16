@@ -164,7 +164,13 @@ class OwnershipTest(Case):
                                         resource=('site', 'video', '137'))
             old.total, old.etag, old._segs = 8, '"1"', [fastdl._Seg(0, 8, 4)]
             old._save_state(True)
-            new = fastdl.FastDownloader(['https://example.invalid/1'], {}, str(part), None, state_path=state,
+            # 旧前缀和资源标记都一样时，也不能跨作品或跨音轨接着写。
+            def same_prefix(*_):
+                r = io.BytesIO(b'orig')
+                r.status = 206
+                r.headers = {'Content-Range': 'bytes 0-3/8'}
+                return r
+            new = fastdl.FastDownloader(['https://example.invalid/1'], {}, str(part), same_prefix, state_path=state,
                                         resource=source)
             new.total, new.etag = old.total, old.etag
             self.assertIsNone(new._load_state())

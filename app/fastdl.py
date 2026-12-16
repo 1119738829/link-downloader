@@ -605,7 +605,15 @@ class FastDownloader:
                 try:
                     # 服务器给的 Content-Length 才是准数；total_hint 只是估算（如 filesize_approx），
                     # 不能拿来判断下没下完：实际 17 字节、估算 19 时，下完了也会报「下载不完整」
-                    exact = int(_header(resp, 'Content-Length') or 0)
+                    length = _header(resp, 'Content-Length')
+                    exact = int(length or 0)
+                    if _status(resp) == 206:
+                        # 顺序下载不再补下一段。即使这段的长度正确，也得覆盖整个文件。
+                        span = _CONTENT_RANGE.fullmatch(_header(resp, 'Content-Range').strip())
+                        if (not span or span[3] == '*' or int(span[1]) != 0 or int(span[2]) + 1 != int(span[3])
+                                or (length and exact != int(span[3]))):
+                            raise DownloadFailed('服务器只返回了部分文件，无法顺序下载')
+                        exact = int(span[3])
                     if exact:
                         self.total = exact
                     block = resp.read(256 * KB)
@@ -624,7 +632,7 @@ class FastDownloader:
                             block = resp.read(256 * KB)
                 finally:
                     resp.close()
-                if exact and self.done < exact:
+                if exact and self.done != exact:
                     raise DownloadFailed(f'下载不完整（{self.done}/{exact}）')
                 if not exact:
                     self.total = self.done          # 不知道总大小：下完的就是全部

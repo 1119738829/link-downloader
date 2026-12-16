@@ -1,12 +1,14 @@
 """多连接直链和下载器接入。"""
 import errno
 import hashlib
+import io
 import json
 import os
 import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 from testkit import needs
 from app import core, fastdl, fragfix
@@ -268,6 +270,106 @@ class FastDownloadTest(unittest.TestCase):
             with self.assertRaises(fastdl.Broken):
                 fastdl.download([url], {}, path + '2', _urlopen, connections=2, state_path=path + '2.vdstate')
             self.assertLess(len(asked), 40)
+
+    def closed_event(self, body):
+        closed = threading.Event()
+        close = body.close
+
+        def finish():
+            close()
+            closed.set()
+        body.close = finish
+        return closed
+
+    def test_short_sequential(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        user = folder / 'movie.mp4'
+        user.write_bytes(b'keep')
+        for code, size, span in [(200, 8, ''), (206, 4, 'bytes 0-3/8'), (206, 4, 'bytes 4-7/8')]:
+            with self.subTest(code=code, span=span):
+                path = folder / 'movie.mp4.part'
+                body = io.BytesIO(b'abcd')
+                closed = self.closed_event(body)
+                body.status = code
+                body.headers = {'Content-Length': str(size), 'Content-Range': span}
+                dl = fastdl.FastDownloader(['demo'], {}, str(path), lambda *_: body)
+                with self.assertRaises(fastdl.DownloadFailed):
+                    dl._single()
+                self.assertTrue(closed.wait(2))
+                self.assertEqual(user.read_bytes(), b'keep')
+        body = io.BytesIO(b'abcdefgh')
+        body.status = 206
+        body.headers = {'Content-Range': 'bytes 0-7/8'}
+        fastdl.FastDownloader(['demo'], {}, str(path), lambda *_: body)._single()
+        self.assertEqual(path.read_bytes(), b'abcdefgh')
+
+    def test_compare_rejects_longer_range(self):
+        body = io.BytesIO(b'abcde')
+        closed = self.closed_event(body)
+        body.status = 206
+        body.headers = {'Content-Range': 'bytes 0-4/8'}
+        dl = fastdl.FastDownloader(['demo'], {}, '', lambda *_: body)
+        dl.total = 8
+        self.assertFalse(dl._compare(io.BytesIO(b'abcdefgh'), 0, 4))
+        self.assertTrue(closed.wait(2))
+
+    def test_tag_switch_at_second_chunk(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        user, path = folder / 'file', folder / 'file.part'
+        user.write_bytes(b'user')
+        seen = []
+
+        def open_part(url, headers):
+            a, b = map(int, headers['Range'][6:].split('-'))
+            seen.append(a)
+            body = io.BytesIO((b'A' if a == 0 else b'B') * (b - a + 1))
+            body.status = 206
+            body.headers = {'Content-Type': 'video/mp4', 'Content-Range': f'bytes {a}-{b}/8',
+                            'ETag': '"first"' if a == 0 else '"second"'}
+            return body
+        dl = fastdl.FastDownloader(['demo'], {}, str(path), open_part, connections=1, max_request=4)
+        with mock.patch.object(fastdl, 'RETRY_STEP', .001), self.assertRaisesRegex(fastdl.DownloadFailed, '刚才的不一样'):
+            dl.run()
+        self.assertEqual(seen[:3], [0, 0, 4])
+        self.assertEqual(path.read_bytes(), b'AAAA' + bytes(4))
+        self.assertEqual(user.read_bytes(), b'user')
+
+    def test_out_of_order_with_clock_jumps(self):
+        from itertools import cycle
+        size = 256 * 1024
+        data = b'a' * size + b'b' * size
+        later = threading.Event()
+        replies = []
+
+        def serve(h, _):
+            a, b = map(int, h.headers['Range'][6:].split('-'))
+            if not a and b:
+                later.wait(3)
+            h.send_response(206)
+            h.send_header('Content-Type', 'video/mp4')
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            if b:
+                replies.append((a, clock.time()))
+            h.wfile.write(data[a:b + 1])
+            if a:
+                later.set()
+
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        path = Path(tempfile.mkdtemp(dir=_TMP)) / 'video.mp4'
+        with mock.patch.object(fastdl, 'time', wraps=time) as clock:
+            clock.time.side_effect = cycle((10_000, 1))
+            for _ in range(3):
+                later.clear()
+                replies.clear()
+                dl = fastdl.FastDownloader([f'http://127.0.0.1:{srv.port}/a'], {}, str(path), _urlopen,
+                                            connections=2, min_split=size)
+                dl.run()
+                self.assertEqual(replies, [(size, 10_000), (0, 1)])
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(dl.fetched, len(data))
 
     def test_wrong_range_is_rejected(self):
         data = os.urandom(3 * 1024 * 1024 + 123)
