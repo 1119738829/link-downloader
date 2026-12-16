@@ -158,7 +158,7 @@ class SidebarMixin:
     def _record_row(self, h, height=32):
         n = NavItem(h['title'] or h['url'], height=height, font_px=13)
         n.setCheckable(False)
-        n.setToolTip(f'{h["title"]}\n{(h["quality"] or "").replace("] [", " · ")} · {fmt_ago(h["ts"])}')
+        n.setToolTip(ui.plain_tip(f'{h["title"]}\n{(h["quality"] or "").replace("] [", " · ")} · {fmt_ago(h["ts"])}'))
         n.clicked.connect(lambda _=False, rec=h: self._open_recent(rec))
         n.setContextMenuPolicy(Qt.CustomContextMenu)
         n.customContextMenuRequested.connect(lambda pos, rec=h, w=n: self._item_menu(rec, w.mapToGlobal(pos)))
@@ -236,8 +236,8 @@ class SidebarMixin:
         n = NavItem(s['name'], s['icon'], height=34, font_px=14)
         n.setCheckable(False)
         n.set_trailing(str(s['count']) if s['count'] else '')
-        n.setToolTip(f'{s["name"]}：{s["count"]} {unit}\n点击展开 / 收起，右键可以' +
-                     ('改名' if s['builtin'] else '编辑或删除'))
+        n.setToolTip(ui.plain_tip(f'{s["name"]}：{s["count"]} {unit}\n点击展开 / 收起，右键可以' +
+                     ('改名' if s['builtin'] else '编辑或删除')))
         n.clicked.connect(lambda _=False, sid=s['id']: self._toggle_section(sid))
         n.setContextMenuPolicy(Qt.CustomContextMenu)
         n.customContextMenuRequested.connect(lambda pos, sec=s, w=n: self._section_menu(sec, w.mapToGlobal(pos)))
@@ -291,7 +291,7 @@ class SidebarMixin:
         """侧边栏里的一条解析记录（网盘分区）：点一下重新解析。"""
         n = NavItem(rec['title'] or rec['url'], height=height, font_px=13)
         n.setCheckable(False)
-        n.setToolTip(f'{rec["title"]}\n{rec["url"]}\n{rec["info"] or ""} · {fmt_ago(rec["ts"])}\n点击重新解析')
+        n.setToolTip(ui.plain_tip(f'{rec["title"]}\n{rec["url"]}\n{rec["info"] or ""} · {fmt_ago(rec["ts"])}\n点击重新解析'))
         n.clicked.connect(lambda _=False, r=rec: self._reparse_record(r))
         n.setContextMenuPolicy(Qt.CustomContextMenu)
         n.customContextMenuRequested.connect(lambda pos, r=rec, w=n: self._parse_menu(r, w.mapToGlobal(pos)))

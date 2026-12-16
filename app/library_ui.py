@@ -177,7 +177,7 @@ class VideoCard(QWidget):
         self.setAttribute(Qt.WA_Hover)
         title = rec.get('title') or rec.get('url') or ''
         self.title = ' '.join(title.split())
-        self.setToolTip(f'{title}\n{rec.get("filepath") or ""}' + ('' if self.exists else '\n（文件已被移动或删除）'))
+        self.setToolTip(ui.plain_tip(f'{title}\n{rec.get("filepath") or ""}' + ('' if self.exists else '\n（文件已被移动或删除）')))
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(lambda pos: win._item_menu(rec, self.mapToGlobal(pos)))
         self.more = ui.IconButton('more', '打开所在文件夹、详细信息、重命名…', size=28, icon_size=17, parent=self)

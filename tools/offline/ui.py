@@ -548,6 +548,31 @@ class SettingsPanelTest(unittest.TestCase):
         self.assertEqual([p['bg'] for p in drawn], [theme.OLED['bg'], theme.DARK['bg']])
 
 
+@needs('PySide6')
+class PlainTitleTest(unittest.TestCase):
+    def test_labels_and_tips(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QTextDocument
+        from PySide6.QtWidgets import QApplication
+        from app.widgets import ElidedLabel
+        from app.ui_kit import label
+        app = QApplication.instance() or QApplication([])
+        for value in ('<b>A & B</b>', '<img src="sample.invalid"> 日本語 & >', '<i>长标题</i>\\n' + '标题A' * 300):
+            for item in (ElidedLabel(value), label(value)):
+                with self.subTest(value=value[:18], kind=type(item).__name__):
+                    self.assertEqual(item.textFormat(), Qt.PlainText)
+                    self.assertEqual(item.text().replace('\\n', ' '), value.replace('\\n', ' '))
+                    if isinstance(item, ElidedLabel):
+                        self.assertEqual(item.accessibleName(), value)
+                        self.assertNotIn('<img', item.toolTip())
+                        doc = QTextDocument()
+                        doc.setHtml(item.toolTip())
+                        self.assertEqual(doc.toPlainText(), value)
+                        item.resize(40, 20)
+                        self.assertFalse(item.grab().isNull())
+        app.processEvents()
+
+
 class LogSafeTest(unittest.TestCase):
     def test_redact(self):
         """日志是让用户复制给别人看的：登录信息、签名参数、用户名都要打码，别的照样看得清"""

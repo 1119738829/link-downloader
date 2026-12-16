@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSizePo
 
 from .config import DATA
 from .theme import c
+from .ui import plain_tip
 
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36')
@@ -25,6 +26,7 @@ class ElidedLabel(QLabel):
 
     def __init__(self, text='', object_name=None, parent=None):
         super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
         if object_name:
             self.setObjectName(object_name)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -35,7 +37,8 @@ class ElidedLabel(QLabel):
     def set_full_text(self, text, tooltip=None, extra=''):
         """extra：接在最后、可有可无的一句，整句放得下才显示（提示里总有）"""
         text = text or ''
-        tip = tooltip if tooltip is not None else text + extra
+        tip = plain_tip(tooltip if tooltip is not None else text + extra)
+        self.setAccessibleName(text + extra)
         if '\n' in text or '\r' in text:
             text = ' '.join(text.split())       # 单行显示：带换行的文字（抖音文案）会把卡片撑高、排版错乱
         if (text, extra) == (self._full, self._extra) and tip == self.toolTip():      # 没变就不动（状态栏每秒会设好几次同样的文字）

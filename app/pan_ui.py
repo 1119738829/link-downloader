@@ -184,7 +184,7 @@ class PanTree(QTreeWidget):
         for e in entries:
             it = QTreeWidgetItem([e['name'], '' if e.get('isDir') else fmt_bytes(e.get('size', -1))])
             it.setData(0, self.ENTRY, e)
-            it.setToolTip(0, e.get('path') or e['name'])
+            it.setToolTip(0, ui.plain_tip(e.get('path') or e['name']))
             flags = Qt.ItemIsEnabled | Qt.ItemIsUserCheckable
             if e.get('isDir'):
                 flags |= Qt.ItemIsAutoTristate
@@ -871,7 +871,7 @@ class PanCard(Card):
     def _update_folder_btn(self):
         d = self.save_dir
         self.folder_btn.setText(os.path.basename(d.rstrip('\\/')) or d)
-        self.folder_btn.setToolTip(f'保存到：{d}\n（会按分享里的文件夹结构保存）')
+        self.folder_btn.setToolTip(ui.plain_tip(f'保存到：{d}\n（会按分享里的文件夹结构保存）'))
 
     def _folder_menu(self):
         ui.folder_menu(self.win, self.folder_btn, self.save_dir, lambda: reveal(self.save_dir),

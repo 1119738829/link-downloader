@@ -7,6 +7,7 @@
 - 窗口外观：Win11 标题栏配色、菜单圆角
 """
 import logging
+import html
 import ctypes
 import math
 import os
@@ -32,6 +33,13 @@ from PySide6.QtWidgets import (
 from . import config, icons, theme
 from .theme import PLATFORM_COLORS, P, c
 from .titlebar import TITLE_H
+
+
+def plain_tip(text):
+    """Qt 自动识别提示里的 HTML。只有需要转义时才用显式的富文本容器。"""
+    if '<' not in text:
+        return text
+    return '<qt>' + html.escape(text).replace('\n', '<br>') + '</qt>'
 
 
 _font_cache = {}
@@ -461,13 +469,13 @@ class NavItem(_HoverButton):
 
     def set_collapsed(self, on):
         self.collapsed = on
-        self.setToolTip(self.text() if on else '')
+        self.setToolTip(plain_tip(self.text()) if on else '')
         self.update()
 
     def event(self, e):
         if e.type() == QEvent.ToolTip and not self.toolTip():
             if self._elided:
-                QToolTip.showText(e.globalPos(), self.text(), self)
+                QToolTip.showText(e.globalPos(), plain_tip(self.text()), self)
             else:
                 QToolTip.hideText()
             return True
@@ -1790,12 +1798,16 @@ class Dialog(Overlay):
         v.setSpacing(0)
         self.head = QHBoxLayout()
         self.head.setSpacing(12)
-        self.title = QLabel(title)
+        self.title = QLabel()
+        self.title.setTextFormat(Qt.PlainText)
+        self.title.setText(title)
         self.title.setObjectName('dialogTitle')
         self.title.setWordWrap(True)
         self.head.addWidget(self.title, 1)
         v.addLayout(self.head)
-        self.text = QLabel(text)
+        self.text = QLabel()
+        self.text.setTextFormat(Qt.PlainText)
+        self.text.setText(text)
         self.text.setObjectName('dialogText')
         self.text.setWordWrap(True)
         self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)

@@ -191,7 +191,7 @@ class TgList(QTreeWidget):
             row.setCheckState(0, Qt.Checked if iid in card.checked else Qt.Unchecked)
             row.setIcon(0, QIcon(card.thumb(it)))
             tip = it.get('caption') or title
-            row.setToolTip(0, f'{tip}\n\n保存为：{it.get("name", "")}')
+            row.setToolTip(0, ui.plain_tip(f'{tip}\n\n保存为：{it.get("name", "")}'))
             for col in (1, 2, 3):
                 row.setTextAlignment(col, int(Qt.AlignRight | Qt.AlignVCenter))
                 row.setForeground(col, c('text3'))
@@ -798,7 +798,7 @@ class TgCard(Card):
     def _update_folder_btn(self):
         d = self.save_dir
         self.folder_btn.setText(os.path.basename(d.rstrip('\\/')) or d)
-        self.folder_btn.setToolTip(f'保存到：{d}')
+        self.folder_btn.setToolTip(ui.plain_tip(f'保存到：{d}'))
 
     def _folder_menu(self):
         ui.folder_menu(self.win, self.folder_btn, self.save_dir, self._open_dir,

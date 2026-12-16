@@ -50,7 +50,7 @@ def button(text, slot=None, name='', tip='', icon=None, icon_role='text2'):
         b.setObjectName(name)
     b.setCursor(Qt.PointingHandCursor)
     if tip:
-        b.setToolTip(tip)
+        b.setToolTip(ui.plain_tip(tip))
     if slot:
         b.clicked.connect(slot)
     if icon:
@@ -59,7 +59,9 @@ def button(text, slot=None, name='', tip='', icon=None, icon_role='text2'):
 
 
 def label(text='', name='', wrap=False):
-    lab = QLabel(text)
+    lab = QLabel()
+    lab.setTextFormat(Qt.PlainText)
+    lab.setText(text)
     if name:
         lab.setObjectName(name)
     lab.setWordWrap(wrap)

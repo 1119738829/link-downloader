@@ -36,7 +36,7 @@ class AccountButton(ui._HoverButton):
     def set_info(self, name, sub, initial):
         self.name, self.sub = name, sub
         self.avatar.set_text(initial)
-        self.setToolTip(f'{name}\n{sub}')
+        self.setToolTip(ui.plain_tip(f'{name}\n{sub}'))
         self.update()
 
     def set_collapsed(self, on):
