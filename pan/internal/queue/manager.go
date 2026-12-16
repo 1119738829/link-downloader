@@ -567,12 +567,13 @@ func (m *Manager) settingsPath() string { return filepath.Join(m.dataDir, "setti
 func (m *Manager) tasksPath() string    { return filepath.Join(m.dataDir, "tasks.json") }
 
 func (m *Manager) scheduleLocked() {
-	if !m.started || m.closed {
+	if !m.started || m.closed || len(m.jobs) >= m.settings.MaxConcurrent {
 		return
 	}
+	// 定时器触发后，排队中和正在试连的任务仍没有拿到数据，不能把它们当作网络已恢复。
 	waiting := 0
-	for id := range m.timers {
-		if t := m.tasks[id]; t != nil && t.NetworkWaits > 0 && !m.networkOK.After(t.waitSince) {
+	for _, t := range m.tasks {
+		if (t.Status == StatusQueued || t.Status == StatusRunning) && t.NetworkWaits > 0 && !m.networkOK.After(t.waitSince) {
 			waiting++
 			if waiting >= 2 {
 				break

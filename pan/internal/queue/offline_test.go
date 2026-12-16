@@ -287,10 +287,16 @@ type wakeup struct {
 }
 
 func TestTimeoutBackoffAndRetirement(t *testing.T) {
-	for _, action := range []string{"alone", "remove", "pause", "restart", "mixed", "multiple"} {
+	for _, action := range []string{"alone", "remove", "pause", "restart", "mixed", "multiple", "concurrent"} {
 		t.Run(action, func(t *testing.T) {
 			dir, dl := t.TempDir(), t.TempDir()
-			m := newManager(t, dir, dl, newRecorder(), func(c *config.Settings) { c.MaxConcurrent = 1; c.MaxAutoRetries = 1 })
+			m := newManager(t, dir, dl, newRecorder(), func(c *config.Settings) {
+				c.MaxConcurrent = 1
+				if action == "concurrent" {
+					c.MaxConcurrent = 4
+				}
+				c.MaxAutoRetries = 1
+			})
 			defer m.Close()
 			r := &simulatedTimeout{}
 			r.offline.Store(true)
@@ -330,6 +336,24 @@ func TestTimeoutBackoffAndRetirement(t *testing.T) {
 				waitFor(t, "单一故障有界重试", func() bool { g, _ := m.Get(id); return g.Status == StatusFailed && g.RetryAt == 0 })
 				if r.first.Load() != 3 {
 					t.Fatal(r.first.Load())
+				}
+				return
+			case "concurrent":
+				add("bad2")
+				next()
+				fresh := []string{add("bad3"), add("bad4"), add("bad5")}
+				w.fire()
+				// 此时重试项和新放行的一项可能已经超时。两项都没有取得过数据。
+				m.mu.Lock()
+				untouched := 0
+				for _, k := range fresh {
+					if g := m.tasks[k]; g.Status == StatusQueued && g.NetworkWaits == 0 {
+						untouched++
+					}
+				}
+				m.mu.Unlock()
+				if untouched != 2 {
+					t.Fatalf("多条无响应时一次放行 %d 个新任务，预期只放行 1 个", len(fresh)-untouched)
 				}
 				return
 			case "multiple":
