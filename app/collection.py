@@ -205,12 +205,17 @@ def from_playlist(pl, kind=None):
         return None
     col = {'kind': kind, 'title': (pl or {}).get('title') or '', 'current': -1, 'entries': entries}
     if kind == '短剧':
-        total = pl.get('playlist_count') or len(entries)
+        total = pl.get('playlist_count')
+        if type(total) is not int or total < 1:
+            total = len(entries)
         col['episodes'] = total
+        # 列表可能不完整。只用真实集号决定补零宽度，不把最高集号当成已知总集数。
+        largest = max((e['no'] for e in entries if type(e.get('no')) is int), default=0)
+        padding = max(total, largest)
         for e in entries:
             no = e.get('no')
             if type(no) is int and no > 0 and e['url'] == f'https://www.douyin.com/video/{e["id"]}':
-                e['title'] = playlet_title(e['title'], no, total)
+                e['title'] = playlet_title(e['title'], no, padding)
                 e['playlet'] = {'id': str(e['id']), 'title': e['title']}
     if (pl or {}).get('uploader'):
         col['uploader'] = pl['uploader']

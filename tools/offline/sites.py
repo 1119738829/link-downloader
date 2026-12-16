@@ -642,6 +642,10 @@ class DouyinMixTest(unittest.TestCase):
         self.assertEqual(collection.playlet_title('某剧 第84集 特别篇', 84, 85), '第84集 某剧 特别篇')
         self.assertEqual(collection.playlet_title('第2集 大结局', 2, 105), '第002集 大结局')
         self.assertLess(collection.playlet_title('剧', 2, 85), collection.playlet_title('剧', 10, 85))
+        sparse = [dict(id=str(i), url=f'https://www.douyin.com/video/{i}', title='剧', episode_number=i)
+                  for i in (2, 10, 102)]
+        entries = collection.from_playlist(dict(vd_kind='短剧', entries=sparse))['entries']
+        self.assertEqual([e['title'] for e in entries], ['第002集 剧', '第010集 剧', '第102集 剧'])
         for kind, no in [('合集', 7), ('短剧', 0), ('短剧', None), ('播放列表', 99)]:
             entry = dict(id='701', title='原文', url='https://www.douyin.com/video/701', episode_number=no)
             e, = collection.from_playlist(dict(vd_kind=kind, entries=[entry]))['entries']
