@@ -286,13 +286,14 @@ class DownloadManager:
         logger.on_retry = on_retry
         while True:
             t0 = time.monotonic()
+            staged = False
             task._frag.next_round()      # 上一轮一直下不下来的分片，这一轮再不行就跳过（见 fragfix.py）
             try:
                 with core.new_ydl(self._build_opts(task, logger)) as ydl:
                     extract = task.option.convert == 'm4a'
                     task._expected_name = ydl.prepare_filename({**info, 'ext': 'm4a'} if extract else info)
                     first_name = first_name or task._expected_name
-                    task.files.watch(ydl, task, temp_source=extract)
+                    staged = task.files.watch(ydl, task) and not extract
                     if task.live:
                         remux = os.path.splitext(task._expected_name)[0] + '.mp4'
                         if os.path.lexists(remux):
@@ -330,17 +331,18 @@ class DownloadManager:
                     self.log('warning', f'[任务{task.id}] {task.note}（跳过的分片：'
                                         f'{"、".join(str(n) for _s, n in sorted(task._frag.missing))}）')
                 self._drop_old_partials(task, first_name)
-                if not task.live:
-                    task.files.cleanup()
                 if info.get('extractor_key') == 'Twitter' and task.filepath.lower().endswith('.mp4'):
                     from .. import extractors
                     if extractors.fix_mp4_ctts(task.filepath):
                         self.log('info', f'[任务{task.id}] 已修正 X 视频文件里的一处格式错误（不改的话安卓手机的相册放不了）')
+                original = task.filepath
                 if task.option.convert == 'gif':
                     self._make_gif(task)
                 if not extract:
                     self._download_extras(task, logger)
-                self._finish(task, not extract and logger.already_downloaded and not (resumed or locked or reparsed))
+                if staged:
+                    task.files.publish(task, original)
+                self._finish(task, task.live and logger.already_downloaded and not (resumed or locked or reparsed))
                 return
             except y.DownloadCancelled:
                 break
@@ -362,6 +364,8 @@ class DownloadManager:
                 # 只是封面嵌入失败时视频本身已经下好了，不算失败
                 if 'Thumbnail' in str(e) and task.filepath and os.path.exists(task.filepath):
                     self.log('warning', f'[任务{task.id}] 封面嵌入失败（视频已下载）：{e}')
+                    if staged:
+                        task.files.publish(task, task.filepath)
                     self._finish(task)
                     return
             if task._frag.offline and task._frag.reconnect and not task.live:

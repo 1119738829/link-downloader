@@ -10,6 +10,17 @@ import uuid
 from .config import FILENAME_TEMPLATES
 
 
+_publish_lock = threading.Lock()
+
+
+def _move_new(source, dest):
+    if os.name == 'nt':
+        os.rename(source, dest)  # Windows 不覆盖
+    else:
+        os.link(source, dest)
+        os.unlink(source)
+
+
 def output_template(task, s, now_name):
     """输出文件名模板（完整路径，yt-dlp 格式）：下载目录 [/平台[/作者]]/文件名模板"""
     tmpl = FILENAME_TEMPLATES[s.filename_template][1].replace('{quality}', task.tag.replace('%', '%%'))
@@ -116,7 +127,7 @@ class TaskFiles:
         with self._lock:
             self._streams.add(os.path.abspath(path))
 
-    def watch(self, ydl, task, *, temp_source=False):
+    def watch(self, ydl, task):
         self._active.clear()
         if task.live:
             name = task._expected_name
@@ -129,9 +140,8 @@ class TaskFiles:
 
         def path(dir_type='', filename=None):
             dest = output(dir_type, filename)
-            # 从视频提取音轨时，yt-dlp 交还的整段视频也属于临时文件。不能读取或替换用户的同名视频。
-            video_source = temp_source and dir_type in ('', 'default')
-            return self.temp(dest) if filename and (dir_type == 'temp' or video_source) else dest
+            # 最终文件也要隔离，否则下载器会先看到旁边的同名成品，直接返回「已下载」。
+            return self.temp(dest) if filename and dir_type in ('', 'default', 'temp', 'thumbnail') else dest
 
         def dl(name, *args, **kwargs):
             self.stream(name)
@@ -150,6 +160,61 @@ class TaskFiles:
             return download(name, *args, **kwargs)
 
         ydl.get_output_path, ydl.dl = path, dl
+        return True
+
+    def publish(self, task, original):
+        """在同盘一次移出成品。同组视频、字幕、弹幕和封面共用一个空闲名字。"""
+        folder, name = os.path.split(original)
+        stem = os.path.splitext(name)[0]
+        root = os.path.dirname(folder)
+        if folder not in self._active or not self._inside(folder) or signature(folder, True) != self._dirs[folder][1]:
+            raise OSError('下载临时目录已变化，请重新下载')
+        parts = {}
+        for p in (task.filepath, task.burned_path, task.danmaku_xml, *task.attachments):
+            if not p or p in parts or not signature(p):
+                continue  # 嵌入字幕后已删掉独立字幕
+            parent, leaf = os.path.split(p)
+            if not leaf.startswith(stem) or parent not in (folder, os.path.join(folder, '弹幕数据')):
+                raise OSError('下载文件位置已变化，请重新下载')
+            dest = root if parent == folder else os.path.join(root, '弹幕数据')
+            if not self._inside(dest):
+                raise OSError('保存目录已变化，请重新下载')
+            if dest != root:
+                os.makedirs(dest, exist_ok=True)
+            parts[p] = (os.path.join(dest, stem), leaf[len(stem):], signature(p))
+        if task.filepath not in parts:
+            raise OSError('没有找到本次下载的成品')
+        with _publish_lock:
+            for i in range(1, 10001):
+                suffix = '' if i == 1 else f' ({i})'
+                targets = {p: base + suffix + ext for p, (base, ext, _) in parts.items()}
+                if any(os.path.lexists(t) for t in targets.values()):
+                    continue
+                moved = []
+                try:
+                    for p, target in targets.items():
+                        if signature(p) != parts[p][2]:
+                            raise OSError('下载文件已变化，请重新下载')
+                        _move_new(p, target)
+                        moved.append(p)
+                except OSError as e:
+                    for p in reversed(moved):
+                        if signature(targets[p]) == parts[p][2]:
+                            _move_new(targets[p], p)
+                    if isinstance(e, FileExistsError):
+                        continue
+                    raise
+                break
+            else:
+                raise OSError('同名文件太多，请更换下载目录')
+        task.filepath = task._expected_name = targets[task.filepath]
+        task.burned_path = targets.get(task.burned_path, '')
+        task.danmaku_xml = targets.get(task.danmaku_xml, '')
+        task.attachments = {targets[p]: k for p, k in task.attachments.items() if p in targets}
+        if task.danmaku_xml:
+            with contextlib.suppress(OSError):
+                os.rmdir(os.path.join(folder, '弹幕数据'))
+        self.cleanup()
 
     def remember(self, path):
         with self._lock:

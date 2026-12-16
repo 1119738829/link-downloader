@@ -749,6 +749,145 @@ class OriginalAudioTest(unittest.TestCase):
         self.assertEqual(output_paths(task.outputs, str(neighbor)), [])
 
 
+@needs('yt_dlp')
+@needs_program('ffmpeg')
+class SameNameTest(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from .support import _Server
+        self.root = Path(tempfile.mkdtemp(dir=_TMP))
+        self.dest = self.root / 'saved'
+        self.dest.mkdir()
+        self.data = {}
+        for i, color in enumerate(('red', 'blue'), 1):
+            name = f'{i}.mp4'
+            subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-f', 'lavfi', '-i',
+                            f'color=c={color}:size=160x120:rate=10:duration=1', '-f', 'lavfi', '-i',
+                            f'sine=frequency={i * 440}:duration=1', '-c:v', 'libx264', '-c:a', 'aac', name],
+                           cwd=self.root, check=True)
+            self.data['/' + name] = (self.root / name).read_bytes()
+
+        def serve(h, n):
+            body = self.data[h.path]
+            span = re.fullmatch(r'bytes=(\d+)-(\d*)', h.headers.get('Range', ''))
+            h.send_response(206 if span else 200)
+            if span:
+                a, b = int(span[1]), min(int(span[2] or len(body)), len(body) - 1)
+                h.send_header('Content-Range', f'bytes {a}-{b}/{len(body)}')
+                body = body[a:b + 1]
+            h.send_header('ETag', '"test"')
+            h.send_header('Content-Length', str(len(body)))
+            h.end_headers()
+            h.wfile.write(body)
+
+        self.srv = _Server(serve)
+        self.addCleanup(self.srv.close)
+        self.settings = core_settings()
+        self.manager = core.DownloadManager(lambda: self.settings, lambda t: None, lambda *_: None)
+
+    def task(self, n, title='同名', tag='120p'):
+        url = f'http://127.0.0.1:{self.srv.port}/{n}.mp4'
+        info = dict(id=str(n), title=title, webpage_url=url, extractor='generic', extractor_key='Generic',
+                    formats=[dict(format_id='v', url=url, ext='mp4', vcodec='avc1', acodec='aac')])
+        opt = core.QualityOption(tag, tag, 'v', 'video')
+        return core.DownloadTask(core.ParsedVideo(url, info, title, '网页', 1, '', [opt]), opt, str(self.dest))
+
+    def verify(self, tasks):
+        from pathlib import Path
+        from app.history import History
+        from app.task_files import output_paths
+        history = History(':memory:')
+        self.addCleanup(history.conn.close)
+        report = [(t.status, Path(t.filepath).name, t.error) for t in tasks], [p for _, p, _ in self.srv.seen]
+        self.assertEqual([t.status for t in tasks], [core.DONE] * len(tasks), report)
+        self.assertEqual(len({t.filepath for t in tasks}), len(tasks), report)
+        for task in tasks:
+            source = '/' + task.video.info['id'] + '.mp4'
+            self.assertIn(source, report[1])
+            self.assertEqual(Path(task.filepath).read_bytes(), self.data[source])
+            history.add(task)
+            self.assertEqual(history.lookup(task.video.info)[0]['filepath'], task.filepath)
+            self.assertEqual(output_paths(task.outputs, ''), [(task.filepath, task.outputs[0]['stamp'])])
+
+    def test_sequential(self):
+        for template in ('title_id', 'title_quality'):
+            with self.subTest(template=template):
+                self.settings.filename_template = template
+                self.srv.seen.clear()
+                tasks = [self.task(i) for i in (1, 2)]
+                for task in tasks:
+                    self.manager._download(task)
+                self.verify(tasks)
+
+
+    def test_competing_and_restart(self):
+        import hashlib
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+        from unittest import mock
+        from app import task_store
+        from app.task_files import signature
+        neighbors = [self.dest / name for name in ('同名 [120p].mp4', '同名 [120p].mp4.keep',
+                     '同名 [120p].mp4.part', '同名 [120p].zh.srt', '同名 [120p].jpg', '旁边.txt')]
+        for p in neighbors:
+            p.write_bytes(p.name.encode())
+
+        def snapshot():
+            return [(signature(p), hashlib.sha256(p.read_bytes()).hexdigest()) for p in neighbors]
+        before = snapshot()
+        for titles in [('同名', '同名'), ('剧' * 85 + '1', '剧' * 85 + '2'), ('a:b', 'a：b')]:
+            tasks = [self.task(i, title) for i, title in enumerate(titles, 1)]
+            tasks[0].overwrite = True
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(self.manager._download, tasks))
+            self.verify(tasks)
+        first = self.task(1, tag='360p')
+        self.manager._download(first)
+        self.verify([first])
+        neighbors.append(Path(first.filepath))
+        self.assertEqual(snapshot()[:-1], before)
+        before = snapshot()
+        for stop in ('cancel', 'pause'):
+            task = self.task(2)
+            self.manager.on_update = lambda t: setattr(t, '_stop', stop) if t.downloaded else None
+            self.manager._download(task)
+            self.assertEqual(task.status, core.CANCELED if stop == 'cancel' else core.PAUSED)
+            if stop == 'pause':
+                path = self.root / 'tasks.json'
+                path.write_text(json.dumps(task_store._snapshot([task])), encoding='utf-8')
+                with mock.patch.object(task_store, 'PATH', str(path)):
+                    resumed, = task_store.load()
+                self.manager.on_update = lambda t: None
+                self.manager._download(resumed)
+                self.verify([resumed])
+            self.assertEqual(snapshot(), before)
+        self.assertFalse(list(self.dest.glob('.vd-*')))
+
+    @needs('PySide6')
+    def test_sidecars_and_backup(self):
+        from pathlib import Path
+        from app.cloud_ui import CloudMixin
+        task = self.task(1)
+        url = task.video.url.rsplit('/', 1)[0]
+        self.settings.embed_cover = False
+        task.save_cover = True
+        task.video.info.update(thumbnail=url + '/1.jpg', subtitles={'zh': [{'url': url + '/1.srt', 'ext': 'srt'}]})
+        self.data['/1.srt'] = b'1\n00:00:00,000 --> 00:00:00,500\nTest\n'
+        self.data['/1.jpg'] = subprocess.check_output([PROGRAMS['ffmpeg'], '-v', 'error', '-i', self.root / '1.mp4',
+                                                     '-frames:v', '1', '-f', 'mjpeg', '-'])
+        user = self.dest / '同名 [120p].zh.srt'
+        user.write_bytes(b'user')
+        self.manager._download(task)
+        self.assertEqual(task.status, core.DONE, task.error)
+        self.assertEqual(user.read_bytes(), b'user')
+        sent = {}
+        host = types.SimpleNamespace(_task_path=lambda t: t.filepath, _cloud_refresh_task=lambda *_: None,
+                                     _cloud_add=lambda paths, *_: sent.update((Path(p), Path(p).read_bytes()) for p, _ in paths))
+        CloudMixin.cloud_upload_task(host, task)
+        self.assertEqual(sent, {self.dest / ('同名 [120p] (2)' + ext): self.data['/1' + src]
+                                for ext, src in [('.mp4', '.mp4'), ('.jpg', '.jpg'), ('.zh.srt', '.srt')]})
+
+
 class DirectMediaTest(unittest.TestCase):
     def setUp(self):
         from app.core import direct_media
