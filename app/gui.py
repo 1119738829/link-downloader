@@ -185,6 +185,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.pan: pan.Engine
         self.pan_cards: dict
         self.pan_batches: dict
+        self._pan_receipts: dict[str, int]
         self.pan_views: dict
         self.pan_lines: dict
         self._pan_captchas: set
