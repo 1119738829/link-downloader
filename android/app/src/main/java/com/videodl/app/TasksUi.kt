@@ -34,7 +34,7 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
     TaskStatus.CONVERTING -> (if (task.stage in listOf("转成 GIF", "提取音轨")) task.stage + "…" else "转换为 MP4…") to P.info
     TaskStatus.BURNING -> ("生成弹幕版 ${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.accent
     TaskStatus.SAVING -> "保存到下载文件夹…" to P.info
-    TaskStatus.FINISHING -> "正在收尾…" to P.info
+    TaskStatus.FINISHING -> (if (task.canSkipExtras) "主文件已保存，正在处理附件…" else "正在收尾…") to P.info
     TaskStatus.DONE -> "已完成" to P.ok
     TaskStatus.CANCELLED -> "已取消" to P.text3
     TaskStatus.PAUSED -> (if (task.heldByNet) "已暂停 · 等连上 Wi-Fi" else "已暂停") to P.warn
@@ -100,6 +100,7 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
             if (task.pausable) RoundIcon(LineIcons.Pause, { vm.pauseTask(task) }, size = 32.dp, iconSize = 17.dp)
             when {
                 task.status == TaskStatus.PAUSED -> ResumeVideo(task, vm, compact = true)
+                task.canSkipExtras -> TextButton(onClick = { vm.cancel(task) }) { Text("跳过附件", color = P.text3) }
                 task.cancellable -> RoundIcon(LineIcons.X, { vm.cancel(task) }, size = 32.dp, iconSize = 17.dp)
                 task.active -> Spacer(Modifier.size(32.dp))
                 task.status == TaskStatus.DONE -> RoundIcon(LineIcons.PlayCircle, { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
@@ -228,6 +229,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                     TextButton(onClick = { vm.cancel(task) }) { Text("取消", color = P.text3) }
                     OutlineButton("暂停", icon = LineIcons.Pause) { vm.pauseTask(task) }
                 }
+                task.canSkipExtras -> OutlineButton("跳过附件") { vm.cancel(task) }
                 task.cancellable -> OutlineButton("取消") { vm.cancel(task) }
                 task.active -> {}
                 task.status == TaskStatus.DONE -> {

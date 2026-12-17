@@ -48,7 +48,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
     val title = item.title
     // queued / running / merging / converting / burning / saving / finishing / done / failed / cancelled / paused
-    // finishing：视频已经存好，只剩字幕、封面、记历史这些很快的收尾，不能再取消（免得「已取消」了文件却在）
+    // finishing：主文件已存好，允许跳过剩余附件，不能取消已发布的文件或历史登记。
     // paused：用户暂停或流量保护暂停。已经下载的内容保留，继续时接着下。
     var status by mutableStateOf(TaskStatus.QUEUED)
     /** 是流量保护（NetGuard）暂停的：连回 Wi-Fi 自动继续 */
@@ -112,8 +112,34 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
 
     internal fun stopped() {
         cancelling = false
+        canSkipExtras = false
         callback = null
         scheduled = false
+    }
+
+    var canSkipExtras by mutableStateOf(false)
+        private set
+
+    internal fun beginFinishing(extras: Boolean) {
+        status = TaskStatus.FINISHING
+        cancelling = false
+        speed = 0
+        progress = 1f
+        canSkipExtras = extras && !isCancelled
+    }
+
+    internal fun skipExtras() {
+        if (!canSkipExtras) return
+        canSkipExtras = false
+        callback?.cancelled = true
+    }
+
+    internal fun finishExtras(missing: Boolean) {
+        canSkipExtras = false
+        if (missing) {
+            val message = if (isCancelled) "已跳过剩余附件，主文件已保留" else "部分附件未保存，主文件已保留"
+            note = listOf(note, message).filter { it.isNotEmpty() }.joinToString("；")
+        }
     }
     /** 图文帖：只下这几张（第几张，从 1 起）；null = 全部 */
     var pick: List<Int>? = null
@@ -244,9 +270,13 @@ object DownloadRepo {
     }
 
     fun cancel(task: DownloadTask) {
+        if (task.status == TaskStatus.FINISHING) {
+            task.skipExtras()
+            return
+        }
         task.pausing = false
         task.heldByNet = false
-        if (task.active && task.status != TaskStatus.QUEUED && task.status != TaskStatus.FINISHING)
+        if (task.active && task.status != TaskStatus.QUEUED)
             task.cancelling = true
         task.callback?.cancelled = true
         if (task.status == TaskStatus.QUEUED || task.status == TaskStatus.PAUSED) {
@@ -441,8 +471,8 @@ object DownloadRepo {
                         setStatus(task, TaskStatus.MERGING)
                         val webm = ext == "webm"          // YouTube 2K/4K 的 VP9 只能合并成 WebM
                         File(work, if (webm) "merged.webm" else "merged.mp4").also {
-                            // 只有音视频都下完、进入本地合并才让出下载位。弹幕、封面和第三方目录可能还要联网。
-                            val moreNetwork = task.burn || task.saveCover || Storage.location(app) == "tree"
+                            // 封面在主文件发布后单独排队，不让主文件为了封面等下载位。
+                            val moreNetwork = task.burn || Storage.location(app) == "tree"
                             mergeNote = merge(stop, moreNetwork) {
                                 Muxer.merge(files[0], files[1], it, webm, isCancelled = stop)
                             }
@@ -457,14 +487,14 @@ object DownloadRepo {
                         setStatus(task, TaskStatus.CONVERTING)
                         withContext(Dispatchers.Main) { task.stage = "提取音轨" }
                         val audio = File(work, "track.m4a")
-                        Muxer.remux(output, audio, audioOnly = true, isCancelled = stop)
+                        merge(stop, false) { Muxer.remux(output, audio, audioOnly = true, isCancelled = stop) }
                         output = audio
                         ext = "m4a"
                     } else if (files.size == 1 && Muxer.isMpegTs(output)) {
                         setStatus(task, TaskStatus.CONVERTING)
                         val mp4 = File(work, "remux.mp4")
                         try {
-                            Muxer.remux(output, mp4, isCancelled = stop)
+                            merge(stop, false) { Muxer.remux(output, mp4, isCancelled = stop) }
                             output = mp4
                             ext = "mp4"
                         } catch (e: CancellationException) {
@@ -480,7 +510,7 @@ object DownloadRepo {
                         withContext(Dispatchers.Main) { task.stage = "转成 GIF" }
                         val gif = File(work, "out.gif")
                         try {
-                            mergeNote = GifMaker.make(output, gif, r.getLong("gif"), stop).note
+                            mergeNote = merge(stop, false) { GifMaker.make(output, gif, r.getLong("gif"), stop).note }
                             output = gif
                             ext = "gif"
                         } catch (e: CancellationException) {
@@ -505,6 +535,7 @@ object DownloadRepo {
                     if (task.burn) {
                         setStatus(task, TaskStatus.BURNING)
                         try {
+                            beforeNetwork(stop)
                             val burned = burnDanmaku(task, work, output, files[0].length(), r.optDouble("start", 0.0), r.optDouble("end", 0.0))
                             output = burned.first
                             danmakuXml = burned.second
@@ -521,39 +552,51 @@ object DownloadRepo {
                         }
                     }
 
-                    if (stop()) throw CancellationException("已取消")
+                    val remote = Storage.location(app) == "tree"
+                    beforeSaving(remote, stop)
+                    if (remote) withContext(Dispatchers.Main) {
+                        if (!allowVideoRequest(task)) throw CancellationException("已取消")
+                    }
                     setStatus(task, TaskStatus.SAVING)
                     task.mime = Storage.mimeOf(ext)
                     val file = Storage.saveMedia(app, output, name, task.mime, isCancelled = stop)
                     val uri = file.uri
+                    val subs = r.optJSONArray("subs")
+                    val expected = (subs?.length() ?: 0) + (if (danmakuXml != null) 1 else 0) + (if (task.saveCover) 1 else 0)
+                    withContext(Dispatchers.Main) {
+                        task.savedUri = uri
+                        task.beginFinishing(expected > 0)
+                    }
                     val where = if (task.mime.startsWith("image/")) Storage.describePictures(app).let { if ('「' in it) it else "「$it」" }
                                 else "「${Storage.describe(app)}」"
-                    setStatus(task, TaskStatus.FINISHING)          // 视频已经存好：剩下的收尾很快，不再响应取消
                     val savedBase = name.substringBeforeLast('.')
                     val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
                     // 原始弹幕存进「弹幕数据」文件夹（和电脑版一样，留给以后的播放器用）
-                    danmakuXml?.let { xml ->
+                    danmakuXml?.takeUnless { stop() }?.let { xml ->
                         runCatching {
-                            val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER)
+                            val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER, stop)
                             outputs += SavedOutput.capture(app, saved, "danmaku", "xml")
                         }
                     }
                     // 字幕放进「字幕」文件夹，文件名和视频同名（如 标题 [1080P].zh-CN.srt）：主文件夹里只有视频
-                    val subs = r.optJSONArray("subs")
                     var subCount = 0
                     for (i in 0 until (subs?.length() ?: 0)) {
-                        val sub = subs!!.getJSONObject(i)
+                        if (stop()) break
                         runCatching {
+                            val sub = subs!!.getJSONObject(i)
                             val saved = Storage.saveExtra(app, File(sub.getString("path")),
                                 "$savedBase.${sub.getString("lang")}.${sub.optString("ext", "srt")}", "application/x-subrip",
-                                Storage.SUBS_FOLDER)
+                                Storage.SUBS_FOLDER, stop)
                             outputs += SavedOutput.capture(app, saved, "subtitle", sub.optString("ext", "srt"))
                             subCount++
                         }
                     }
-                    val cover = if (task.saveCover && withContext(Dispatchers.Main) { allowVideoRequest(task, saved = true) })
-                        saveCover(task.parseKey, Storage.safeName(r.getString("title")), work) else null
+                    val cover = if (task.saveCover && beforeCover(stop) &&
+                        withContext(Dispatchers.Main) { allowVideoRequest(task, saved = true) })
+                        saveCover(task.parseKey, Storage.safeName(r.getString("title")), work, cb) else null
                     if (cover != null) outputs += SavedOutput.capture(app, cover, "cover", "jpg")
+                    release()
+                    withContext(Dispatchers.Main) { task.finishExtras(outputs.size - 1 < expected) }
                     val coverOk = cover != null
                     task.outputs = outputs
                     val suffix = (task.section?.let { (a, b) -> "] [片段 ${Clip.label(a)}-${Clip.label(b)}" } ?: "") +      // 和电脑版记的一样
@@ -561,7 +604,6 @@ object DownloadRepo {
                     task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, uri.toString(), output.length(), outputs, suffix) }.getOrDefault(0L)
                     finishAttempt(task)
                     withContext(Dispatchers.Main) {
-                        task.savedUri = uri
                         task.savedWhere = where
                         task.savedTag = r.getString("tag")
                         // 完成后显示存下来的文件真正的大小：下载时的是音视频两路加起来的（有的还是估计的），弹幕版更是重新编码过
@@ -704,7 +746,8 @@ object DownloadRepo {
             task.stage = "获取弹幕"
             task.progress = 0f
         }
-        val dm = PyBridge.danmakuPrepare(task.parseKey, task.option.choice, File(work, "dm").absolutePath, start, end, danmakuArea)
+        val dm = PyBridge.danmakuPrepare(task.parseKey, task.option.choice, File(work, "dm").absolutePath, start, end, danmakuArea, task.callback)
+        if (task.isCancelled) throw CancellationException("已取消")
         if (dm.has("error")) error(dm.getString("error"))
         val layout = DanmakuBurner.loadLayout(File(dm.getString("layout")))
         val out = File(work, "danmaku.mp4")
@@ -730,10 +773,10 @@ object DownloadRepo {
     }
 
     /** 下载封面并存到相册；失败不影响视频。 */
-    fun saveCover(key: String, safeTitle: String, work: File): Storage.Written? = runCatching {
-        val r = PyBridge.cover(key, File(work, "cover").absolutePath)
+    fun saveCover(key: String, safeTitle: String, work: File, cb: DownloadCallback? = null): Storage.Written? = runCatching {
+        val r = PyBridge.cover(key, File(work, "cover").absolutePath, cb)
         if (r.has("error")) error(r.getString("error"))
-        Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]")
+        Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]") { cb?.cancelled == true }
     }.getOrNull()
 
     private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =

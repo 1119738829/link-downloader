@@ -105,11 +105,13 @@ object PyBridge {
         JSONObject(module.callAttr("comments_fetch", url, opts, outRoot, cb, ytKey).toString())
 
     /** 下载封面原图到 outDir：{path, ext} 或 {error} */
-    fun cover(key: String, outDir: String): JSONObject = JSONObject(module.callAttr("cover", key, outDir).toString())
+    fun cover(key: String, outDir: String, cb: DownloadCallback? = null): JSONObject =
+        JSONObject(module.callAttr("cover", key, outDir, cb).toString())
 
     /** 弹幕版（start、end：只要其中一段的弹幕，时间从 0 开始；area：显示范围，画面高度的百分之几）：下载弹幕并排好位置：{xml, layout, count} 或 {error} */
-    fun danmakuPrepare(key: String, choice: String, outDir: String, start: Double, end: Double, area: Int): JSONObject =
-        JSONObject(module.callAttr("danmaku_prepare", key, choice, outDir, start, end, area).toString())
+    fun danmakuPrepare(key: String, choice: String, outDir: String, start: Double, end: Double, area: Int,
+                       cb: DownloadCallback?): JSONObject =
+        JSONObject(module.callAttr("danmaku_prepare", key, choice, outDir, start, end, area, cb).toString())
 
     // ---------------------------------------------------------- 下载历史
     fun historyAdd(key: String, choice: String, uri: String, size: Long, outputs: List<SavedOutput>, suffix: String = "") =

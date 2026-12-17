@@ -19,6 +19,133 @@ from . import _TMP
 
 
 @needs('yt_dlp')
+class PhoneFinishTest(unittest.TestCase):
+    """卡在普通流末尾或附件网络读取。只让假响应等待，文件仍由原下载线程处理。"""
+    def setUp(self):
+        sys.path.insert(0, BRIDGE)
+        self.addCleanup(sys.path.remove, BRIDGE)
+        import android_bridge as b
+        import bridge_extras as extras
+        self.b, self.extras = b, extras
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(dir=_TMP))
+        self.stop = threading.Event()
+        self.cb = mock.Mock()
+        self.cb.is_cancelled.side_effect = self.stop.is_set
+        self.info = dict(id='demo', title='test', formats=[dict(format_id='v', protocol='m3u8_native')])
+        self.opt = core.QualityOption('test', 'test', 'v', 'video', streams=[('v', 100)])
+        self.ydl = core.yt().YoutubeDL
+        self.enterContext(mock.patch.object(b, '_core', core))
+        self.enterContext(mock.patch.object(core, 'folder_cookies', return_value=[]))
+        self.enterContext(mock.patch.object(core, 'base_options', return_value={'quiet': True}))
+        self.enterContext(mock.patch.object(core, 'pick_subtitles', return_value=(['zh'], [])))
+        self.enterContext(mock.patch.object(core, 'fix_hls_subs', return_value=self.info))
+        self.enterContext(mock.patch.object(extras.results, 'video', return_value=(self.info, [])))
+        self.enterContext(mock.patch.object(b, '_cover_url', return_value='https://offline.invalid/cover'))
+
+    def stalled(self, work, cancel=True):
+        entered, release, closed, left = (threading.Event() for _ in range(4))
+        result = []
+
+        def read(*args):
+            entered.set()
+            release.wait(5)
+            return b'late'
+        response = types.SimpleNamespace(read=read, close=closed.set, headers={})
+        def process(ydl, info, download):
+            if not ydl.params.get('skip_download'):
+                ydl.params['progress_hooks'][0](dict(status='downloading', info_dict={'format_id': 'v'},
+                                                     total_bytes=100, downloaded_bytes=99))
+            ydl.urlopen('https://offline.invalid/body').read()
+            return {}
+        def run():
+            try:
+                result.append(work())
+            except Exception as e:
+                result.append(e)
+            finally:
+                left.set()
+
+        def urlopen(self, req):
+            return response
+        with mock.patch.object(self.ydl, 'urlopen', urlopen), mock.patch.object(self.ydl, 'process_ie_result', process):
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(2), result)
+                if cancel:
+                    self.stop.set()
+                self.assertTrue(left.wait(1), '队列仍在等卡住的响应')
+            finally:
+                release.set()
+                thread.join(2)
+            self.assertTrue(closed.wait(2))
+        return result[0]
+
+    def test_cancel_stalled_last_read(self):
+        result = self.stalled(lambda: self.b._download_option(self.info, self.opt, self.tmp, self.cb))
+        self.assertIsInstance(result, self.b._Cancelled)
+        self.assertEqual(self.cb.on_progress.call_args.args[:2], (99, 100))
+
+    def test_cancel_subtitle(self):
+        self.assertEqual(self.stalled(lambda: self.extras._download_subs(self.info, self.opt, self.tmp, self.cb)), [])
+
+    def test_cancel_cover_and_danmaku(self):
+        result = self.stalled(lambda: self.extras.cover('test', self.tmp, self.cb))
+        self.assertIn('error', json.loads(result))
+        self.stop.clear()
+        with mock.patch.object(self.extras.results, 'selection', return_value=(self.info, [self.opt], 0)), \
+                mock.patch.object(core, 'has_danmaku', return_value=True):
+            result = self.stalled(lambda: self.extras.danmaku_prepare('test', 0, self.tmp, callback=self.cb))
+        self.assertIn('error', json.loads(result))
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_incomplete_danmaku_is_not_an_attachment(self):
+        from app import danmaku
+        with open(os.path.join(self.tmp, 'dm.danmaku.xml.part'), 'wb') as f:
+            f.write(b'<i/>')
+        with mock.patch.object(self.extras.results, 'selection', return_value=(self.info, [self.opt], 0)), \
+                mock.patch.object(core, 'has_danmaku', return_value=True), \
+                mock.patch.object(self.ydl, 'process_ie_result', return_value={}), \
+                mock.patch.object(danmaku, 'layout', return_value={'items': []}) as layout:
+            result = self.extras.danmaku_prepare('test', 0, self.tmp, callback=self.cb)
+        self.assertIn('error', json.loads(result))
+        layout.assert_not_called()
+
+    def test_subtitle_timeout_preserves_download_and_warns(self):
+        video = os.path.join(self.tmp, 'finished.mp4')
+        with open(video, 'wb') as f:
+            f.write(b'video')
+        with mock.patch.object(self.extras.results, 'selection', return_value=(self.info, [self.opt], 0)), \
+                mock.patch.object(self.extras, '_EXTRA_TIMEOUT', 0.15), \
+                mock.patch.object(self.b, '_download_option', return_value=([video], [])):
+            result = json.loads(self.stalled(lambda: self.b.download('test', 0, self.tmp, self.cb), cancel=False))
+        self.assertEqual(result['files'], [video])
+        self.assertEqual(result['subs'], [])
+        self.assertIn('字幕', result['note'])
+        with open(video, 'rb') as f:
+            self.assertEqual(f.read(), b'video')
+
+    def test_cover_timeout_never_writes_late(self):
+        with mock.patch.object(self.extras, '_EXTRA_TIMEOUT', 0.15, create=True):
+            result = self.stalled(lambda: self.extras.cover('test', self.tmp), cancel=False)
+        self.assertIn('error', json.loads(result))
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_incomplete_subtitle_is_not_an_attachment(self):
+        def broken(*a, **kw):
+            with open(os.path.join(self.tmp, 'subs.zh.srt.part'), 'wb') as f:
+                f.write(b'partial')
+            raise OSError('offline')
+        with mock.patch.object(self.ydl, 'process_ie_result', broken):
+            self.assertEqual(self.extras._download_subs(self.info, self.opt, self.tmp, self.cb), [])
+            complete = os.path.join(self.tmp, 'subs.zh.srt')
+            with open(complete, 'wb') as f:
+                f.write(b'finished')
+            subs = self.extras._download_subs(self.info, self.opt, self.tmp, self.cb)
+            self.assertEqual([s['path'] for s in subs], [complete])
+
+
+@needs('yt_dlp')
 class VideoRestoreTest(unittest.TestCase):
     def setUp(self):
         sys.path.insert(0, BRIDGE)

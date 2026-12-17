@@ -63,6 +63,7 @@ type Manager struct {
 
 	filesMu        sync.Mutex // 选名、改名、移除共用；不可拿着 mu 等它
 	settingsMu     sync.Mutex
+	submitMu       sync.Mutex // 只串行化同一队列的查重和建单，目录遍历和联网不占用它
 	mu             sync.Mutex
 	settings       config.Settings
 	resolvers      map[string]Resolver
@@ -281,28 +282,68 @@ func (m *Manager) shutdown() {
 
 // Add 添加一个下载任务。
 func (m *Manager) Add(req AddRequest) (TaskView, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	v, err := m.addLocked(req)
-	if err != nil {
-		return v, err
+	added, errs := m.AddBatch([]AddRequest{req})
+	if errs[0] != nil {
+		return TaskView{}, errs[0]
 	}
-	m.saveLocked()
-	m.scheduleLocked()
-	return v, nil
+	return added[0], nil
 }
 
 // AddBatch 一次添加多个任务（比逐个 Add 快很多）。errs 和 reqs 一一对应，成功的为 nil。
 func (m *Manager) AddBatch(reqs []AddRequest) (added []TaskView, errs []error) {
+	return m.addBatch(reqs, "")
+}
+
+// Submit 只有明确指定了上次看到的批次，才允许再次添加相同选择。确认本身重发也只建一批。
+// 部分平台在构造任务来源时就会登记转存计划，所以必须先查重；build 只做本地转换。
+func (m *Manager) Submit(ctx context.Context, key, repeat string, build func() []AddRequest) (added []TaskView, errs []error, duplicate string, err error) {
+	m.submitMu.Lock()
+	defer m.submitMu.Unlock()
+	m.mu.Lock()
+	var last string
+	for i := len(m.order) - 1; i >= 0; i-- {
+		if t := m.tasks[m.order[i]]; t.BatchKey == key && t.BatchID != "" {
+			last = t.BatchID
+			break
+		}
+	}
+	m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, "", err
+	}
+	if repeat != last {
+		if last == "" {
+			return nil, nil, "", errors.New("原任务或选择已变，请重新核对后再下载")
+		}
+		if err := m.flush(); err != nil {
+			return nil, nil, "", errors.New("这批任务已在下载列表，但暂时无法保存。请检查剩余空间")
+		}
+		return nil, nil, last, nil
+	}
+	added, errs = m.addBatch(build(), key)
+	// 新任务可能全在排队，没有下载协程替它们存盘。成功回信前要能在重启后找回。
+	if len(added) != 0 && m.flush() != nil {
+		return added, errs, "", errors.New("任务已加入下载列表，但暂时无法保存。请检查剩余空间")
+	}
+	return added, errs, "", nil
+}
+
+func (m *Manager) addBatch(reqs []AddRequest, key string) (added []TaskView, errs []error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	errs = make([]error, len(reqs))
+	start := len(m.order)
 	for i, req := range reqs {
-		v, err := m.addLocked(req)
-		if err != nil {
-			errs[i] = err
-			continue
+		errs[i] = m.addLocked(req)
+	}
+	ids := m.order[start:]
+	for _, id := range ids {
+		t := m.tasks[id]
+		if key != "" {
+			t.BatchID, t.BatchSize, t.BatchKey = ids[0], len(ids), key
 		}
+		v := m.viewLocked(t)
+		m.events.TaskUpdated(v)
 		added = append(added, v)
 	}
 	if len(added) > 0 {
@@ -312,12 +353,12 @@ func (m *Manager) AddBatch(reqs []AddRequest) (added []TaskView, errs []error) {
 	return added, errs
 }
 
-func (m *Manager) addLocked(req AddRequest) (TaskView, error) {
+func (m *Manager) addLocked(req AddRequest) error {
 	if m.closed {
-		return TaskView{}, errors.New("程序正在退出")
+		return errors.New("程序正在退出")
 	}
 	if _, ok := m.resolvers[req.Provider]; !ok {
-		return TaskView{}, fmt.Errorf("不支持的平台：%s", req.Provider)
+		return fmt.Errorf("不支持的平台：%s", req.Provider)
 	}
 	saveDir := strings.TrimSpace(req.SaveDir)
 	if saveDir == "" {
@@ -340,9 +381,7 @@ func (m *Manager) addLocked(req AddRequest) (TaskView, error) {
 	}
 	m.tasks[t.ID] = t
 	m.order = append(m.order, t.ID)
-	v := m.viewLocked(t)
-	m.events.TaskUpdated(v)
-	return v, nil
+	return nil
 }
 
 // List 按添加顺序返回所有任务。
@@ -350,8 +389,17 @@ func (m *Manager) List() []TaskView {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]TaskView, 0, len(m.order))
+	sizes := make(map[string]int)
 	for _, id := range m.order {
-		out = append(out, m.viewLocked(m.tasks[id]))
+		v := m.viewLocked(m.tasks[id])
+		if v.BatchID != "" {
+			sizes[v.BatchID]++
+		}
+		out = append(out, v)
+	}
+	// 完整快照是权威列表，即使重开时某批只剩部分任务也能找回。
+	for i := range out {
+		out[i].BatchSize = sizes[out[i].BatchID]
 	}
 	return out
 }
@@ -1379,6 +1427,8 @@ func (m *Manager) pathTaken(self string) func(string) bool {
 
 func (m *Manager) viewLocked(t *Task) TaskView {
 	v := TaskView{
+		BatchID:    t.BatchID,
+		BatchSize:  t.BatchSize,
 		Notice:     t.Notice,
 		ID:         t.ID,
 		Provider:   t.Provider,

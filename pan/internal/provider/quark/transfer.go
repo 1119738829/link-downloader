@@ -303,7 +303,10 @@ func (r *Resolver) source(ctx context.Context, ts taskSource, link, cookie strin
 	h.Set("Cookie", cookie)
 	h.Set("Referer", panBase+"/")
 	// ReconnectSlow：有用户反馈非会员先快几秒再被限速、暂停一下再继续又快几秒——发现「先快后慢」就自动重连（用户同意这么做）
-	src := &engine.Source{URL: link, Header: h, Size: ts.Size, FileName: ts.Name, Persist: persist, ReconnectSlow: true}
+	// 大文件平分后单次请求可能长达数百 MiB。实测部分夸克节点在这种范围下
+	// 从第一秒就很慢，无法触发先快后慢检测。只缩短单次 Range，不增加并发。
+	src := &engine.Source{URL: link, Header: h, Size: ts.Size, FileName: ts.Name, Persist: persist,
+		MaxChunk: 32 << 20, ReconnectSlow: true}
 	// 夸克的下载服务器（阿里云 OSS）会在响应头里给出整个文件的 CRC64，下完用它校验。
 	// 注意：夸克接口里的 md5 字段和文件真实的 MD5 对不上，不能用。
 	if resp, err := engine.ProbeHeaders(ctx, r.client, link, h); err == nil {

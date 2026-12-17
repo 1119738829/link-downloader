@@ -172,6 +172,7 @@ fun TgShareCard(s: TgShare, vm: MainViewModel) {
 @Composable
 private fun TgShareBody(s: TgShare, vm: MainViewModel) {
     val tg = vm.tg
+    RepeatBatchDialog(s.repeatBatch, s.title, { s.repeatBatch = "" }) { tg.download(s, it) }
     val counts = TG_KINDS.filter { (s.counts[it] ?: 0) > 0 }
     val r = s.res
     val about = r?.optString("about").orEmpty()

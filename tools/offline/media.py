@@ -1415,6 +1415,135 @@ class SameNameTest(unittest.TestCase):
             self.assertFalse(task.danmaku_xml)
             self.assertFalse(list(self.dest.glob('.vd-*')))
 
+    def test_cancel_blocked_subtitle_runs_next(self):
+        import threading
+        import time
+        from pathlib import Path
+        from .support import _Server
+        reached, release, done = (threading.Event() for _ in range(3))
+        part = b'1\n00:00:00,000 --> 00:00:00,100\n' + b'x' * 8192
+
+        def serve(h, n):
+            h.send_response(200)
+            h.send_header('Content-Length', str(len(part) + 2))
+            h.end_headers()
+            h.wfile.write(part)
+            if n == 2:
+                reached.set()
+            release.wait(12)
+            h.wfile.write(b'\n\n')
+        server = _Server(serve)
+        self.addCleanup(server.close)
+        self.settings.max_concurrent = 2
+        self.settings.embed_subs = False
+        first, second, last = self.task(1), self.task(2), self.task(1)
+        old = self.dest / '同名 [120p].mp4'
+        old.write_bytes(b'mine')
+        for task in (first, second):
+            task.video.info['subtitles'] = {'zh': [{'url': f'http://127.0.0.1:{server.port}/sub.srt', 'ext': 'srt'}]}
+        self.manager.on_update = lambda t: done.set() if t is last and t.status == core.DONE else None
+        try:
+            for task in (first, second, last):
+                self.manager.add(task)
+            self.assertTrue(reached.wait(6), (first.error, second.error))
+            self.assertEqual(last.status, core.QUEUED)
+            partial = Path(first.filepath).with_suffix('.zh.srt.part')
+            for _ in range(100):
+                if partial.exists():
+                    break
+                time.sleep(0.01)
+            self.assertTrue(partial.exists())
+            self.manager.cancel(first)
+            self.assertTrue(first._settled.wait(2))
+            self.assertEqual(first.status, core.CANCELED)
+            self.assertTrue(done.wait(4), last.error)
+            self.assertEqual(Path(last.filepath).read_bytes(), self.data['/1.mp4'])
+            self.assertEqual(Path(second.filepath).read_bytes(), self.data['/2.mp4'])
+            self.assertFalse(partial.exists())
+        finally:
+            release.set()
+            for task in (first, second, last):
+                task._settled.wait(8)
+        self.assertEqual(second.status, core.DONE, second.error)
+        self.assertEqual(Path(second.filepath).with_suffix('.zh.srt').read_bytes(), part + b'\n\n')
+        self.assertEqual(old.read_bytes(), b'mine')
+        self.assertEqual(server.count, 2)
+        self.assertFalse(list(self.dest.glob('.vd-*')))
+
+    def test_subtitle_offline_has_limited_retries(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from .support import _Server
+        server = _Server(lambda h, n: h.send_error(503))
+        self.addCleanup(server.close)
+        task = self.task(1)
+        task.video.info['subtitles'] = {'zh': [{'url': f'http://127.0.0.1:{server.port}/sub.srt', 'ext': 'srt'}]}
+        with patch.object(core, '_retry_sleep', lambda n: 0):
+            self.manager._download(task)
+        self.assertEqual(task.status, core.DONE, task.error)
+        self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
+        self.assertIn(server.count, (2, 3))
+        self.assertFalse(task.attachments)
+
+    def test_resume_does_not_claim_unrelated_subtitle(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        task = self.task(1)
+        self.settings.embed_subs = False
+        self.data['/sub.srt'] = b'1\n00:00:00,000 --> 00:00:00,100\ntext\n\n'
+        url = task.video.url.rsplit('/', 1)[0] + '/sub.srt'
+        task.video.info['subtitles'] = {'zh': [{'url': url, 'ext': 'srt'}]}
+
+        def pause(t, _):
+            t._stop = 'pause'
+            raise core.yt().DownloadCancelled()
+        with patch.object(self.manager, '_download_extras', pause):
+            self.manager._download(task)
+        self.assertEqual(task.status, core.PAUSED)
+        neighbor = Path(task.filepath).with_suffix('.zh.srt.part')
+        neighbor.write_bytes(b'mine')
+        task._stop = None
+        self.manager._download(task)
+        self.assertEqual(task.status, core.DONE, task.error)
+        self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
+        self.assertTrue(neighbor.exists())
+        self.assertEqual(neighbor.read_bytes(), b'mine')
+        self.assertFalse(task.attachments)
+
+    def test_stalled_second_subtitle_keeps_video_and_first_subtitle(self):
+        import threading
+        from pathlib import Path
+        from .support import _Server
+        release = threading.Event()
+        subtitle = b'1\n00:00:00,000 --> 00:00:00,100\ntext\n\n'
+
+        def serve(h, n):
+            h.send_response(200)
+            h.send_header('Content-Length', str(len(subtitle)))
+            h.end_headers()
+            if n == 2:
+                release.wait(10)
+            h.wfile.write(subtitle)
+        server = _Server(serve)
+        self.addCleanup(server.close)
+        self.settings.embed_subs = False
+        self.settings.sub_langs = 'all'
+        self.manager._EXTRA_IDLE = 0.8
+        task = self.task(1)
+        task.video.info['subtitles'] = {lang: [{'url': f'http://127.0.0.1:{server.port}/{lang}.srt', 'ext': 'srt'}]
+                                        for lang in ('zh', 'en')}
+        try:
+            self.manager.add(task)
+            self.assertTrue(task._settled.wait(5))
+            self.assertEqual(task.status, core.DONE, task.error)
+            self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
+            self.assertEqual(server.count, 2)
+            self.assertEqual(len(task.attachments), 1)
+            self.assertEqual(Path(next(iter(task.attachments))).read_bytes(), subtitle)
+        finally:
+            release.set()
+            task._settled.wait(8)
+
     def test_burn_resumes_without_redownload(self):
         from pathlib import Path
         from unittest.mock import patch

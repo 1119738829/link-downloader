@@ -262,8 +262,9 @@ func (c *Core) Detect(text string) share.DetectResult { return share.Detect(text
 
 // AddResult 是添加任务的结果。
 type AddResult struct {
-	Added  []queue.TaskView `json:"added"`
-	Errors []string         `json:"errors"`
+	Added     []queue.TaskView `json:"added"`
+	Errors    []string         `json:"errors"`
+	Duplicate string           `json:"duplicate,omitempty"` // 同一批已接单，明确再下一份时回传这个批次号
 }
 
 // AddDirect 添加普通直链。
@@ -392,6 +393,10 @@ func (c *Core) ListShareTree(ctx context.Context, sid string, dirIDs []string) (
 // AddShareTasks 把选中的文件和文件夹（会展开成里面的所有文件）加入下载队列，
 // 并在 saveDir 下按分享里的目录结构保存。
 func (c *Core) AddShareTasks(ctx context.Context, sid string, entries []share.Entry, saveDir string) (AddResult, error) {
+	return c.SubmitShareTasks(ctx, sid, entries, saveDir, "")
+}
+
+func (c *Core) SubmitShareTasks(ctx context.Context, sid string, entries []share.Entry, saveDir, repeat string) (AddResult, error) {
 	ctx = c.captchaContext(ctx)
 	res := AddResult{Added: []queue.TaskView{}, Errors: []string{}}
 	s, err := c.session(sid)
@@ -414,47 +419,44 @@ func (c *Core) AddShareTasks(ctx context.Context, sid string, entries []share.En
 		if err != nil {
 			return res, err
 		}
-		v, err := c.Queue.Add(queue.AddRequest{Provider: s.link.Provider, Source: src, Name: name, NameFixed: true,
-			SaveDir: saveDir, Size: size, Files: len(files)})
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s：%v", name, err))
-		} else {
-			res.Added = append(res.Added, v)
-		}
-		return res, nil
+		key := submissionKey(s.link.Provider, "", string(src), saveDir, nil)
+		err = c.submit(ctx, &res, key, repeat, func() []queue.AddRequest {
+			return []queue.AddRequest{{Provider: s.link.Provider, Source: src, Name: name, NameFixed: true,
+				SaveDir: saveDir, Size: size, Files: len(files)}}
+		})
+		return res, err
 	}
 
-	reqs := make([]queue.AddRequest, 0, len(files))
-	names := make([]string, 0, len(files))
-	for _, f := range files {
-		src, err := s.sess.TaskSource(f)
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s：%v", f.Name, err))
-			continue
+	key := submissionKey(s.link.Provider, c.shareOwner(s.link.Provider), s.link.ID, saveDir, files)
+	err = c.submit(ctx, &res, key, repeat, func() []queue.AddRequest {
+		reqs := make([]queue.AddRequest, 0, len(files))
+		for _, f := range files {
+			src, err := s.sess.TaskSource(f)
+			if err != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s：%v", f.Name, err))
+				continue
+			}
+			reqs = append(reqs, queue.AddRequest{
+				Provider:  s.link.Provider,
+				Source:    src,
+				Name:      f.Name,
+				NameFixed: true,
+				SaveDir:   localDir(saveDir, f.Path),
+				Root:      saveDir,
+				Size:      f.Size,
+			})
 		}
-		reqs = append(reqs, queue.AddRequest{
-			Provider:  s.link.Provider,
-			Source:    src,
-			Name:      f.Name,
-			NameFixed: true,
-			SaveDir:   localDir(saveDir, f.Path),
-			Root:      saveDir,
-			Size:      f.Size,
-		})
-		names = append(names, f.Name)
-	}
-	added, errs := c.Queue.AddBatch(reqs)
-	res.Added = append(res.Added, added...)
-	for i, err := range errs {
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s：%v", names[i], err))
-		}
-	}
-	return res, nil
+		return reqs
+	})
+	return res, err
 }
 
 // AddTelegramTasks 把 Telegram 频道里选中的文件（扫描结果里的 ID）加入下载队列，保存到 saveDir。
 func (c *Core) AddTelegramTasks(sid string, ids []string, saveDir string) (AddResult, error) {
+	return c.SubmitTelegramTasks(context.Background(), sid, ids, saveDir, "")
+}
+
+func (c *Core) SubmitTelegramTasks(ctx context.Context, sid string, ids []string, saveDir, repeat string) (AddResult, error) {
 	res := AddResult{Added: []queue.TaskView{}, Errors: []string{}}
 	if strings.TrimSpace(saveDir) == "" {
 		saveDir = c.Queue.Settings().DownloadDir
@@ -467,14 +469,16 @@ func (c *Core) AddTelegramTasks(sid string, ids []string, saveDir string) (AddRe
 		return res, err
 	}
 	res.Errors = append(res.Errors, errs...)
-	added, addErrs := c.Queue.AddBatch(reqs)
-	res.Added = append(res.Added, added...)
-	for i, err := range addErrs {
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s：%v", reqs[i].Name, err))
-		}
+	var uid int64
+	if u := c.Telegram.Status().User; u != nil {
+		uid = u.ID
 	}
-	return res, nil
+	key, err := telegramKey(uid, saveDir, reqs)
+	if err != nil {
+		return res, err
+	}
+	err = c.submit(ctx, &res, key, repeat, func() []queue.AddRequest { return reqs })
+	return res, err
 }
 
 // localDir 按文件在分享里的相对路径算出本地保存目录（每一级目录名都清理非法字符，防止跳出 saveDir）。

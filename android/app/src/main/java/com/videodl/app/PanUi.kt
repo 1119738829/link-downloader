@@ -211,8 +211,20 @@ private fun TagLine(name: String, info: @Composable () -> String) {
 }
 
 @Composable
+internal fun RepeatBatchDialog(batch: String, title: String, close: () -> Unit, repeat: (String) -> Unit) {
+    if (batch.isEmpty()) return
+    AlertDialog(onDismissRequest = close, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
+        title = { Text("这批文件已经加入下载列表", color = P.text, fontSize = 18.sp) },
+        text = { Text("「$title」可以在「下载」页查看进度、继续或重试。再下一份会新建任务，原任务和文件都会保留。",
+            color = P.text2, fontSize = 14.sp, lineHeight = 21.sp) },
+        confirmButton = { TextButton(onClick = { close(); repeat(batch) }) { Text("再下一份", color = P.accent) } },
+        dismissButton = { TextButton(onClick = close) { Text("取消", color = P.text2) } })
+}
+
+@Composable
 private fun PanShareBody(s: PanShare, vm: MainViewModel) {
     val pan = vm.pan
+    RepeatBatchDialog(s.repeatBatch, s.title, { s.repeatBatch = "" }) { pan.download(s, it) }
     if (s.note.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().padding(top = 10.dp)) {
             LIcon(LineIcons.Alert, P.warn, 15.dp, Modifier.padding(top = 2.dp))

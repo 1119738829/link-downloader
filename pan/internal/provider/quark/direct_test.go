@@ -141,6 +141,9 @@ func TestShareDirectNoWrites(t *testing.T) {
 				if err != nil || src == nil || src.Verify == nil || src.VerifyName != "CRC64" || len(src.Persist) != 0 || probes.Load() != 1 {
 					t.Fatalf("直连或校验异常 %v", err)
 				}
+				if src.MaxChunk <= 0 || src.MaxChunk > 64<<20 {
+					t.Fatalf("直下未限制单次读取的范围：%d", src.MaxChunk)
+				}
 				if e := r.Finish(ctx, raw); e != nil {
 					t.Fatal(e)
 				}
@@ -150,6 +153,9 @@ func TestShareDirectNoWrites(t *testing.T) {
 			case "unsupported", "size-limit":
 				if err != nil || src == nil || len(src.Persist) == 0 || f.saves != 1 {
 					t.Fatalf("不支持直连时转存异常 %v", err)
+				}
+				if src.MaxChunk <= 0 || src.MaxChunk > 64<<20 {
+					t.Fatalf("转存回执取链未限制单次读取的范围：%d", src.MaxChunk)
 				}
 				if _, err := r.Resolve(ctx, src.Persist, true); err != nil || direct.Load() != 1 || f.saves != 1 {
 					t.Fatal("应复用已有回执")

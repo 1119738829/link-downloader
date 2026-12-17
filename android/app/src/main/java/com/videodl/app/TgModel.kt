@@ -84,6 +84,7 @@ class TgShare(val seq: Long, val link: JSONObject, override val batch: Int) : Re
     var req = 0L
     var filter by mutableStateOf("")
     var adding by mutableStateOf(false)
+    var repeatBatch by mutableStateOf("")
     val batchIds = mutableStateListOf<Long>()
     var saveDir = ""
     val key get() = TgModel.linkKey(link)
@@ -233,6 +234,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: TgShare) {
+        s.repeatBatch = ""
         PanEngine.retryIfNeeded()
         close(s)
         s.state = "opening"
@@ -386,8 +388,9 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     // ---- 下载
-    fun download(s: TgShare) {
+    fun download(s: TgShare, repeat: String = "") {
         if (s.adding || s.state != "list") return
+        s.repeatBatch = ""
         val picked = s.picked()
         if (picked.isEmpty()) { vm.toast("还没有勾选要下载的文件"); return }
         val dir = File(s.saveDir.ifEmpty { File(root(), safeDirName(s.title)).path })
@@ -401,15 +404,17 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         val ids = picked.map { it.id }
         val addedBatch = (app as LinkApplication).transfers.Addition(TG_PROVIDER, title, s.url, dir.path, owner)
         s.req = PanEngine.call("tgDownload", JSONObject().put("sessionId", s.session).put("ids", JSONArray(ids))
-            .put("saveDir", dir.path), save = addedBatch::save) { r, e ->
+            .put("saveDir", dir.path).put("repeatBatch", repeat), save = addedBatch::save) { r, e ->
             s.req = 0
             s.adding = false
             if (e.isNotEmpty()) {
                 if (e.expired) { vm.toast("打开太久了，已重新打开，请重新勾选后再点下载"); open(s) }
-                else vm.toast("添加失败：$e")
+                else vm.toast("未能确认添加：$e")
                 return@call
             }
             val res = r as? JSONObject ?: return@call
+            s.repeatBatch = res.optString("duplicate")
+            if (s.repeatBatch.isNotEmpty()) return@call
             val added = res.optJSONArray("added") ?: JSONArray()
             val errors = res.optJSONArray("errors")?.length() ?: 0
             if (added.length() == 0) {
@@ -417,7 +422,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                 return@call
             }
             val b = addedBatch.batch ?: return@call
-            s.batchIds.add(b.id)
+            if (b.id !in s.batchIds) s.batchIds.add(b.id)
             picked.forEach { it.checked = false; it.state = TaskStatus.QUEUED }
             vm.toast("✓ 已开始下载 ${b.taskIds.size} 个文件，进度在通知栏" + if (errors > 0) "（$errors 个没加进去）" else "")
             vm.maybeAskBattery()

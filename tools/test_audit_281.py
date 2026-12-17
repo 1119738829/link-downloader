@@ -1528,8 +1528,9 @@ class PanClientTest(Case):
     def test_login_warning(self):
         from app import gui
         win = SimpleNamespace(notice=mock.Mock(), _pan_retry_engine=mock.Mock(), _pan_apply_proxy=mock.Mock(),
-                              pan_batches={}, settings_panel=None)
+                              pan_batches={}, settings_panel=None, _pan_receipts={'previous': -1})
         gui.MainWindow._pan_on_ready(win, {'loginWarning': '已备份'})
+        self.assertEqual({}, win._pan_receipts)
         win.notice.show_notice.assert_called_once_with('已备份')
         gui.MainWindow._pan_on_ready(win, {'loginWarning': '已备份', 'cleanup': {'retained': 3, 'pending': 2}})
         warning = win.notice.show_notice.call_args.args[0]

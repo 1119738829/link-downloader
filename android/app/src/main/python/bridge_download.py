@@ -135,7 +135,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         ext = os.path.splitext(files[0])[1].lstrip('.') if len(files) == 1 else bridge._merged_ext(info, cand)
         return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
-                           'fallback': opt.tag if cand is not opt else '', 'note': frag.note(info.get('duration')),
+                           'fallback': opt.tag if cand is not opt else '',
+                           'note': '；'.join(filter(None, (frag.note(info.get('duration')), callback.extra_note))),
                            'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a',
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
@@ -523,7 +524,7 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
         o = core.base_options(s, logger)
         o.update({'format': fid, 'outtmpl': {'default': os.path.join(out_dir, f'%(id)s.{fid}.%(ext)s')},
                   'progress_hooks': [hook], 'continuedl': True, 'concurrent_fragment_downloads': min(bridge._connections, 16), 'vd_frag': frag,
-                  'vd_cancel': callback.is_cancelled})
+                  'vd_cancel_http': callback.is_cancelled})
         try:
             with core.new_ydl(o) as ydl:
                 r = ydl.process_ie_result(dict(info), download=True)
@@ -552,6 +553,7 @@ class _SafeCallback:
 
     def __init__(self, cb):
         self._cb = cb
+        self.extra_note = ''
         self.top = 0            # 下到过多少字节
         self._now = (0, 0)
 

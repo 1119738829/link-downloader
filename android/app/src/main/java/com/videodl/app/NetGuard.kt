@@ -152,13 +152,25 @@ object NetGuard {
             .count { DownloadRepo.pause(it, byNet = true) }
         val pan = PanEngine.tasks.values.filter { it.active && it.id !in exemptPan && it.id !in heldPan }.map { it.id }
         if (pan.isNotEmpty()) {
-            heldPan += pan
-            saveHeld()
-            PanEngine.call("pauseMany", JSONObject().put("ids", JSONArray(pan)))
+            holdForNetwork(pan) { done ->
+                PanEngine.call("pauseMany", JSONObject().put("ids", JSONArray(pan)), save = done)
+            }
             n += pan.size
         }
         if (AppUpdate.pauseForNet()) n++
         if (n > 0) held()
+    }
+
+    internal fun holdForNetwork(ids: List<String>, send: ((Any?, String) -> Unit) -> Unit) {
+        heldPan += ids
+        saveHeld()
+        send { _, error ->
+            // 发送失败不能一直算作已暂停。下一次流量保护检查重新尝试，已暂停的仍可恢复。
+            if (error.isNotEmpty()) {
+                heldPan.removeAll(ids.filter { PanEngine.tasks[it]?.status != TaskStatus.PAUSED }.toSet())
+                saveHeld()
+            }
+        }
     }
 
     /** 有任务被流量保护暂停了：问用户（ask）+ 通知栏提醒，前台服务保持运行 */

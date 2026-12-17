@@ -467,7 +467,7 @@ class History:
 
     def update_batch(self, batch_id, **fields):
         allowed = {k: (json.dumps(list(v)) if k == 'task_ids' else v) for k, v in fields.items()
-                   if k in ('state', 'record_id', 'task_ids', 'title')}
+                   if k in ('state', 'record_id', 'task_ids', 'title', 'share_id', 'url', 'save_dir')}
         if allowed:
             with self._lock:
                 self.conn.execute(f'UPDATE pan_batches SET {", ".join(k + "=?" for k in allowed)} WHERE id=?',

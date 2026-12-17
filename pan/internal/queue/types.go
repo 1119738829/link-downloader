@@ -72,8 +72,11 @@ type EventSink interface {
 // Task 是保存到磁盘的任务数据。
 type Task struct {
 	waitSince time.Time
-	Crashes   int          `json:"crashes,omitempty"` // 只有上次异常退出时仍在跑的任务计数
-	Recheck   bool         `json:"recheck,omitempty"` // 异常退出后首次打开普通文件前核实进度，手动继续也保留
+	BatchID   string       `json:"batchId,omitempty"`
+	BatchSize int          `json:"batchSize,omitempty"`
+	BatchKey  string       `json:"batchKey,omitempty"` // 来源、账号和整批选择的摘要，仅用于本地防重
+	Crashes   int          `json:"crashes,omitempty"`  // 只有上次异常退出时仍在跑的任务计数
+	Recheck   bool         `json:"recheck,omitempty"`  // 异常退出后首次打开普通文件前核实进度，手动继续也保留
 	Notice    string       `json:"notice,omitempty"`
 	Tracking  bool         `json:"tracking,omitempty"`
 	BTPart    bool         `json:"btPart,omitempty"` // 单文件种子仍在 .pandl.part，尚未转为 .pandl
@@ -108,6 +111,8 @@ type Task struct {
 
 // TaskView 是给界面显示的任务信息。
 type TaskView struct {
+	BatchID    string       `json:"batchId,omitempty"`
+	BatchSize  int          `json:"batchSize,omitempty"`
 	Notice     string       `json:"notice,omitempty"`
 	Outputs    []OutputFile `json:"outputs,omitempty"`
 	ID         string       `json:"id"`

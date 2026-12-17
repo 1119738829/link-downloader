@@ -135,7 +135,7 @@ CALLBACKS = [
     ('android_bridge', '', '_js_engine', 'JsEngine', 'set_js_engine'),
     ('android_bridge', 'set_page_fetcher', 'f', 'PageFetcher', 'set_page_fetcher'),
     ('android_bridge', 'parse', 'note', 'ParseNote', 'parse'),
-    ('android_bridge', '_SafeCallback', 'self._cb', 'DownloadCallback', 'download clip_prepare'),
+    ('android_bridge', '_SafeCallback', 'self._cb', 'DownloadCallback', 'download clip_prepare cover danmaku_prepare'),
     ('android_bridge', 'video_resume', 'callback', 'DownloadCallback', 'video_resume'),
     ('android_bridge', 'app_download', 'callback', 'DownloadCallback', 'app_download'),
     ('android_bridge', 'core_update', 'callback', 'ProgressCallback', 'core_update'),

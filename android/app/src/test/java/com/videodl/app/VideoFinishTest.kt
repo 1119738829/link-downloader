@@ -1,0 +1,149 @@
+package com.videodl.app
+
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart.UNDISPATCHED
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class VideoFinishTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private fun task(id: Long): DownloadTask {
+        val item = VideoItem(id, "demo", 0).apply {
+            options = listOf(QualityOpt("HD", "HD", "video", 100, 720, 1))
+        }
+        return DownloadTask(id, item, 0, false, true).apply {
+            assertTrue(schedule())
+            assertTrue(claim(false, DownloadCallback { _, _, _, _ -> }))
+        }
+    }
+
+    @Test fun twoSlowLocalSavesDoNotBlockNextDownload() = runBlocking {
+        val slots = VideoSlots(2)
+        val finish = CompletableDeferred<Unit>()
+        val saving = List(2) {
+            launch(start = UNDISPATCHED) {
+                slots.withPermit {
+                    beforeSaving(false) { false }
+                    finish.await()
+                }
+            }
+        }
+        var ran = false
+        val next = launch(start = UNDISPATCHED) { slots.withPermit { beforeSaving(false) { false }; ran = true } }
+        try {
+            yield()
+            assertTrue("两项在本地保存，第三项仍在等下载位", ran)
+        } finally {
+            finish.complete(Unit)
+            withTimeout(1500) { saving.joinAll(); next.join() }
+        }
+    }
+
+    @Test fun skipOnlyPendingAttachmentAndKeepPublishedFile() {
+        val saved = folder.newFile("saved.mp4").apply { writeText("finished") }
+        val next = folder.newFile("other.mp4").apply { writeText("other") }
+        val source = folder.newFile("subtitle.srt").apply { writeText("subtitle") }
+        val t = task(1)
+        val other = task(2)
+        t.beginFinishing(true)
+        assertTrue(t.canSkipExtras)
+        val pending = folder.newFile("pending.srt")
+        val out = object : ByteArrayOutputStream() {
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                super.write(b, off, len)
+                DownloadRepo.cancel(t)
+            }
+        }
+        val err = runCatching {
+            Storage.publishPending(
+                write = { Storage.copy(source, out) { t.isCancelled } },
+                publish = { fail("已跳过的字幕不能发布"); 0 },
+                discard = { pending.delete() })
+        }.exceptionOrNull()
+        assertTrue(err is CancellationException)
+        assertFalse(pending.exists())
+        assertEquals("finished", saved.readText())
+        assertEquals("other", next.readText())
+        assertEquals("subtitle", source.readText())
+        assertFalse(other.isCancelled)
+        assertEquals(TaskStatus.FINISHING, t.status)
+        t.finishExtras(missing = true)
+        assertFalse(t.canSkipExtras)
+        assertTrue("跳过" in t.note)
+    }
+
+    @Test fun completedAttachmentAndHistoryCannotBeCancelled() {
+        val t = task(1)
+        t.beginFinishing(true)
+        t.finishExtras(missing = false)
+        DownloadRepo.cancel(t)
+        assertFalse(t.canSkipExtras)
+        assertFalse(t.isCancelled)
+        assertFalse(t.cancellable)
+        assertTrue(t.note.isEmpty())
+    }
+
+    @Test fun skippingOneOfTwoCoversUnblocksDownloadWithoutStoppingTheOther() = runBlocking {
+        val slots = VideoSlots(2)
+        val items = listOf(task(1), task(2))
+        val covers = items.map { t ->
+            launch(start = UNDISPATCHED) {
+                slots.withPermit {
+                    beforeSaving(false) { t.isCancelled }
+                    t.beginFinishing(true)
+                    assertTrue(beforeCover({ t.isCancelled }))
+                    while (!t.isCancelled) delay(10)
+                    t.finishExtras(missing = true)
+                }
+            }
+        }
+        var ran = false
+        val next = launch(start = UNDISPATCHED) { slots.withPermit { ran = true } }
+        try {
+            assertFalse(ran)
+            DownloadRepo.cancel(items[0])
+            withTimeout(1500) { covers[0].join(); next.join() }
+            assertTrue(ran)
+            assertTrue(items[1].canSkipExtras)
+            assertFalse(items[1].isCancelled)
+        } finally {
+            items.forEach(DownloadRepo::cancel)
+            withTimeout(1500) { covers.joinAll() }
+        }
+    }
+
+    @Test fun remoteStorageKeepsItsSlotAndQueuedCoverCanTimeOut() = runBlocking {
+        val slots = VideoSlots(1)
+        val finish = CompletableDeferred<Unit>()
+        var saving = false
+        slots.withPermit {
+            beforeSaving(false) { false }
+            val remote = launch(start = UNDISPATCHED) {
+                slots.withPermit {
+                    beforeSaving(true) { false }
+                    saving = true
+                    finish.await()
+                }
+            }
+            try {
+                assertTrue(saving)
+                assertFalse(withTimeout(1500) { beforeCover({ false }, waitMs = 60) })
+            } finally {
+                finish.complete(Unit)
+                remote.join()
+            }
+        }
+        withTimeout(1500) { slots.withPermit { assertTrue(beforeCover({ false })) } }
+    }
+}

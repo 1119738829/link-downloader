@@ -110,6 +110,7 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : R
     var session = ""
     val roots = mutableStateListOf<PanNode>()
     var adding by mutableStateOf(false)
+    var repeatBatch by mutableStateOf("")
     var addNote by mutableStateOf("")
     val batchIds = mutableStateListOf<Long>()
     var req = 0L
@@ -139,13 +140,34 @@ internal fun panFilePage(tasks: List<PanTask>, page: Int): List<PanTask> {
 }
 
 /** 一次「下载」= 一个批次（网盘引擎里的一批任务）。 */
-class PanBatch(val id: Long, val provider: String, val title: String, val url: String, val saveDir: String,
-               val taskIds: List<String>, val ts: Long, state: String) {
+class PanBatch(val id: Long, val provider: String, title: String, url: String, saveDir: String,
+               taskIds: List<String>, val ts: Long, state: String) {
+    var title by mutableStateOf(title)
+        private set
+    var url by mutableStateOf(url)
+        private set
+    var saveDir by mutableStateOf(saveDir)
+        private set
+    var taskIds by mutableStateOf(taskIds)
+        private set
+    internal var awaitingReply = false
     internal val removal = BatchRemoval()
     var state by mutableStateOf(state)          // active / done
     val name get() = PAN_PROVIDERS[provider] ?: provider
 
     fun tasks() = taskIds.mapNotNull { PanEngine.tasks[it] }
+
+    /** 任务事件先到时，只有同一批仍在等的申请才能补齐原卡片和备份选择。 */
+    internal fun confirmReceipt(provider: String, title: String, url: String, dir: String, ids: List<String>): Boolean {
+        if (!awaitingReply || removal.waiting || removal.failed || this.provider != provider ||
+            ids.size != taskIds.size || ids.toSet() != taskIds.toSet()) return false
+        awaitingReply = false
+        this.title = title
+        this.url = url
+        saveDir = dir
+        taskIds = ids
+        return true
+    }
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("provider", provider).put("title", title).put("url", url)
         .put("saveDir", saveDir).put("taskIds", JSONArray(taskIds)).put("ts", ts).put("state", state)
@@ -300,6 +322,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: PanShare, pwd: String = s.pwd) {
+        s.repeatBatch = ""
         PanEngine.retryIfNeeded()
         s.pwd = pwd
         s.state = "opening"
@@ -617,8 +640,9 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     fun saveDir(provider: String) = if (provider == "torrent") File(PanEngine.downloadRoot().parentFile, "BT 种子").path
         else File(PanEngine.downloadRoot(), PAN_PROVIDERS[provider] ?: provider).path
 
-    fun download(s: PanShare) {
+    fun download(s: PanShare, repeat: String = "") {
         if (s.adding || s.state != "list") return
+        s.repeatBatch = ""
         incompleteSelection(s.roots)?.let { vm.toast(it); return }
         val picked = picked(s)
         if (picked.isEmpty()) { vm.toast("还没有勾选要下载的文件"); return }
@@ -637,21 +661,23 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         val entries = JSONArray(picked.map { it.entry })
         val addedBatch = transfers.Addition(s.provider, title, s.shareUrl(), dir.path, owner)
         s.req = PanEngine.call("addShareTasks", JSONObject().put("sessionId", s.session).put("entries", entries)
-            .put("saveDir", dir.path), save = addedBatch::save) { r, e ->
+            .put("saveDir", dir.path).put("repeatBatch", repeat), save = addedBatch::save) { r, e ->
             s.req = 0
             s.adding = false
             s.addNote = ""
             if (e.isNotEmpty()) {
                 if (e.expired) { vm.toast("解析结果过期了，已重新打开分享，请再点一次下载"); open(s) }
-                else vm.toast("添加失败：$e")
+                else vm.toast("未能确认添加：$e")
                 return@call
             }
             val res = r as? JSONObject ?: return@call
+            s.repeatBatch = res.optString("duplicate")
+            if (s.repeatBatch.isNotEmpty()) return@call
             val added = res.optJSONArray("added") ?: JSONArray()
             val errors = res.optJSONArray("errors")?.length() ?: 0
             if (added.length() == 0) { vm.toast("没有加入任何文件" + if (errors > 0) "：${res.getJSONArray("errors").getString(0)}" else ""); return@call }
             val b = addedBatch.batch ?: return@call
-            s.batchIds.add(b.id)
+            if (b.id !in s.batchIds) s.batchIds.add(b.id)
             vm.toast(if (s.provider == "torrent") "✓ 已开始下载：$title，进度在通知栏"
                      else "✓ 已开始下载 ${b.taskIds.size} 个文件，进度在通知栏" + if (errors > 0) "（$errors 个没加进去）" else "")
         }

@@ -941,3 +941,140 @@ class MirrorTargetTest(unittest.TestCase):
                 d = types.SimpleNamespace(direct=False, mirror=mirror, rel=rel, _set_status=mock.Mock())
                 update_ui.UpdateDialog._go_mirror(d)
                 self.assertEqual(show.call_args.args[0].toString(), expected)
+
+
+@needs('PySide6')
+class PanSubmissionTest(unittest.TestCase):
+    def window(self):
+        import shiboken6
+        from unittest.mock import Mock
+        from app import pan, pan_ui
+        win = pan_ui.PanMixin()
+        win.pan = pan.Engine()
+        self.addCleanup(shiboken6.delete, win.pan)
+        win.pan._send = Mock(return_value=True)
+        win.pan.alive = True
+        win.pan_batches, win.pan_lines, win.pan_views, win._cloud_flags, win._pan_receipts = {}, {}, {}, {}, {}
+        win.history = None
+        win._pan_add_view, win._pan_refresh_views, win._refresh_status = Mock(), Mock(), Mock()
+        win.notice = Mock()
+        win.cloud_wanted, win.cloud_flag_batch = Mock(return_value=True), Mock()
+        win.cloud_account = Mock(return_value='owner')
+        win.pan.tasks_changed.connect(win._pan_on_tasks)
+        return win
+
+    def test_missed_receipt(self):
+        from app import pan
+        for provider, action in [('quark', '_expire'), ('telegram', 'cancel')]:
+            with self.subTest(provider=provider, action=action):
+                win = self.window()
+                engine = win.pan
+                engine._on_task_list([], '', 0)
+                tasks = [dict(id=str(i), provider=provider, name=f'样本{i}', status=pan.PAUSED,
+                              batchId='batch', batchSize=2) for i in range(2)]
+                def done(result, error):
+                    if not error:
+                        win.pan_new_batch(None, provider, {}, '', '样本', '', result['added'])
+                engine._callbacks[1] = done
+                getattr(engine, action)(1)
+                engine._dispatch(dict(event='tasks', data=dict(updated=tasks[:1])))
+                self.assertFalse(win.pan_batches)
+                engine._dispatch(dict(id=1, result=dict(added=tasks)))
+                engine._dispatch(dict(event='tasks', data=dict(updated=tasks[1:])))
+                self.assertEqual([sorted(b.task_ids) for b in win.pan_batches.values()], [['0', '1']])
+                win.cloud_flag_batch.assert_not_called()
+                # 过期或取消后又收到成功回信，刷新或重连都不应重复登记。
+                engine._dispatch(dict(id=1, result=dict(added=tasks)))
+                engine._on_task_list(tasks, '', 0)
+                self.assertEqual(len(win.pan_batches), 1)
+                win._pan_add_view.assert_called_once()
+                win.cloud_flag_batch.assert_not_called()
+                fresh = self.window()
+                fresh.pan._on_task_list(tasks + [dict(id='old', status=pan.PAUSED)], '', 0)
+                self.assertEqual([sorted(b.task_ids) for b in fresh.pan_batches.values()], [['0', '1']])
+
+    def test_valid_reply_preserves_metadata(self):
+        from app import history, pan
+        for event_first in (False, True):
+            with self.subTest(event_first=event_first):
+                win = self.window()
+                win.history = history.History(':memory:')
+                self.addCleanup(win.history.conn.close)
+                engine = win.pan
+                engine._on_task_list([], '', 0)
+                task = dict(id='a', provider='quark', status=pan.PAUSED, batchId='a', batchSize=1,
+                            name='file', saveDir='out/sub')
+                def done(result, error):
+                    win.pan_new_batch(None, 'quark', dict(id='share', url='sample'), '', 'title', 'out', result['added'],
+                                      owner='owner')
+                engine._callbacks[1] = done
+                reply = dict(id=1, result=dict(added=[task]))
+                event = dict(event='tasks', data=dict(updated=[task]))
+                for msg in ([event, reply] if event_first else [reply, event]):
+                    engine._dispatch(msg)
+                engine._dispatch(reply)
+                b, = win.pan_batches.values()
+                self.assertEqual((b.title, b.share_id, b.url, b.save_dir), ('title', 'share', 'sample', 'out'))
+                saved, = win.history.batches()
+                self.assertEqual((saved['title'], saved['share_id'], saved['url'], saved['save_dir']),
+                                 ('title', 'share', 'sample', 'out'))
+                win.cloud_flag_batch.assert_called_once_with(b.id)
+
+    def test_removed_and_switched_account(self):
+        from unittest.mock import Mock
+        from app import pan
+        win = self.window()
+        win._pan_drop_views, win._pan_add_line = Mock(), Mock()
+        win.pan._on_task_list([], '', 0)
+        def sample(tid):
+            return dict(id=tid, provider='quark', name='file', status=pan.PAUSED, batchId=tid, batchSize=1)
+        a, b = sample('a'), sample('b')
+        win.pan._dispatch(dict(event='tasks', data=dict(updated=[a])))
+        old, = win.pan_batches.values()
+        win.pan.call = lambda method, params, cb: cb({}, '')
+        win.pan_clear_batch(old)
+        win.pan._dispatch(dict(event='tasks', data=dict(updated=[b], removed=['a'])))
+        current, = win.pan_batches.values()
+        self.assertNotEqual(old.id, current.id)
+        win.pan_new_batch(Mock(), 'quark', {}, '', 'late', 'late', [a], owner='owner')
+        win._pan_add_line.assert_not_called()
+        self.assertNotIn('a', win.pan.tasks)
+        win.pan_new_batch(None, 'quark', {}, '', 'valid', 'out', [b], owner='another')
+        self.assertEqual(current.title, 'valid')
+        win.cloud_flag_batch.assert_not_called()
+
+    def test_repeat_requires_explicit_choice(self):
+        import shiboken6
+        from unittest.mock import Mock
+        from PySide6.QtCore import QObject
+        from app import pan_ui, tg_ui
+        for cls in (pan_ui.PanCard, tg_ui.TgCard):
+            with self.subTest(card=cls.__name__):
+                card = QObject()
+                self.addCleanup(shiboken6.delete, card)
+                card.download = types.MethodType(cls.download, card)
+                card.win, card.engine = self.window(), Mock()
+                card.session, card.provider, card.save_dir = 's', 'quark', 'out'
+                card.adding, card.result, card.tree = False, {}, Mock()
+                card.dl_btn, card.add_label, card._update_summary = Mock(), Mock(), Mock()
+                card.picked = card.tree.picked = Mock(return_value=[dict(id='1', name='sample')])
+                card.file_state = Mock(return_value='')
+                card.tree.failed_preview_picked.return_value = card.tree.loading_partly_picked.return_value = False
+                card.download()
+                call = card.engine.call
+                self.assertEqual(call.call_args.args[1]['repeatBatch'], '')
+                with patch.object(pan_ui.ui, 'confirm', return_value=False):
+                    call.call_args.args[2](dict(duplicate='original'), '')
+                self.assertEqual(call.call_count, 1)
+                card.download()
+                with patch.object(pan_ui.ui, 'confirm', return_value=True):
+                    call.call_args.args[2](dict(duplicate='original'), '')
+                self.assertEqual(call.call_count, 3)
+                self.assertEqual(call.call_args.args[1]['repeatBatch'], 'original')
+                # 已经通过任务事件建卡，又手动移除，这时正常回信也不能重新标成排队。
+                card.win.pan_new_batch, card.win.notify = Mock(return_value=None), Mock()
+                card.link, card.pwd, card.res, card.list = {}, '', {}, None
+                card.share_url, card.queued, card.checked = Mock(return_value=''), set(), {'1'}
+                call.call_args.args[2](dict(added=[dict(id='late')]), '')
+                self.assertFalse(card.queued)
+                card.win.notify.assert_not_called()

@@ -468,7 +468,7 @@ class FakeEngine:
     def do_stageNote(self, sessionId, sizes, folders):
         return {'text': '会先转存到你的网盘', 'warn': False, 'login': False}
 
-    def do_addShareTasks(self, sessionId, entries, saveDir):
+    def do_addShareTasks(self, sessionId, entries, saveDir, repeatBatch=''):
         return {'added': [self.task(f'第{i + 1}集.mp4', saveDir=saveDir) for i in range(3)], 'errors': []}
 
     def do_closeShare(self, sessionId):
@@ -563,7 +563,7 @@ class FakeEngine:
                   'msgId': i, 'thumb': data_uri(32, 18) if i < 3 else ''} for i in range(1, n + 1)]
         return {'items': items, 'loaded': n, 'total': 40 if kind == 'video' else n, 'done': kind != 'video'}
 
-    def do_tgDownload(self, sessionId, ids, saveDir):
+    def do_tgDownload(self, sessionId, ids, saveDir, repeatBatch=''):
         return {'added': [self.task(f'{i}.mp4', provider='telegram', saveDir=saveDir) for i in ids], 'errors': []}
 
     def do_tgLoginQR(self):

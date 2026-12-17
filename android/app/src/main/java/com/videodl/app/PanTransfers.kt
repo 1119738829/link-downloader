@@ -49,12 +49,38 @@ internal class BatchRemoval {
     }
 }
 
+/** 先到的回信或任务事件只登记一次。移除后仍记住批次号，防止迟到的回信重建任务。 */
+internal class PanReceipts {
+    private val known = HashMap<String, Long>()
+
+    fun claim(id: String, local: Long) {
+        if (id.isNotEmpty()) known[id] = local
+    }
+
+    fun find(id: String) = known[id]
+
+    fun missing(tasks: Collection<PanTask>, batches: List<PanBatch>): List<List<PanTask>> {
+        // 增量事件可能分多次推送。重开时引擎完整列表返回每批实际剩余的数量。
+        val groups = tasks.asSequence().filter { it.batchId.isNotEmpty() && it.batchId !in known }.groupBy { it.batchId }
+        if (groups.isEmpty()) return emptyList()
+        val registered = HashMap<String, Long>()
+        for (batch in batches) for (id in batch.taskIds) registered[id] = batch.id
+        return groups.values.filter { group ->
+            val first = group.first()
+            val local = group.firstNotNullOfOrNull { registered[it.id] }
+            if (local != null) claim(first.batchId, local)
+            local == null && group.size == first.batchSize
+        }
+    }
+}
+
 /** 页面划掉后，批次登记、流量保护、系统通知、媒体库和前台服务仍需跟进任务。 */
 class PanTransfers(private val app: LinkApplication) {
     val batches = mutableStateListOf<PanBatch>()
     private val prefs = app.getSharedPreferences("pan", Context.MODE_PRIVATE)
     private val warned = HashMap<Long, Int>()
     private val scanned = HashSet<String>()
+    private val receipts = PanReceipts()
 
     init {
         runCatching {
@@ -67,6 +93,14 @@ class PanTransfers(private val app: LinkApplication) {
     }
 
     fun onTasks() {
+        if (PanEngine.alive && PanEngine.tasksLoaded) {
+            for (group in receipts.missing(PanEngine.tasks.values, batches)) {
+                val t = group.first()
+                val title = t.name.ifEmpty { "已加入的下载" } + if (group.size > 1) " 等 ${group.size} 个文件" else ""
+                // 只有引擎快照时，不猜分享链接、账号或自动上传设置。
+                Addition(t.provider, title, "", t.saveDir, "").register(group, recovered = true)
+            }
+        }
         checkBatches()
         NetGuard.onPanTasks()
         keepRunning()
@@ -86,14 +120,30 @@ class PanTransfers(private val app: LinkApplication) {
             if (error.isNotEmpty()) return
             val added = (result as? JSONObject)?.optJSONArray("added") ?: return
             if (added.length() == 0) return
-            val tasks = List(added.length()) { PanTask.from(added.getJSONObject(it)) }
-            tasks.forEach { PanEngine.tasks.putIfAbsent(it.id, it) }
-            val b = PanBatch(newBatchId(), provider, title, url, dir, tasks.map { it.id }, System.currentTimeMillis(), "active")
-            app.cloud.flagBatch(b.id, owner)
-            batches.add(b)
+            register(List(added.length()) { PanTask.from(added.getJSONObject(it)) })
+        }
+
+        internal fun register(tasks: List<PanTask>, recovered: Boolean = false) {
+            val first = tasks.first()
+            val ids = tasks.map { it.id }
+            val local = receipts.find(first.batchId)
+            val b: PanBatch
+            if (local != null) {
+                b = batches.firstOrNull { it.id == local } ?: return
+                if (recovered || !b.confirmReceipt(provider, title, url, dir, ids)) return
+            } else {
+                tasks.forEach { PanEngine.tasks.putIfAbsent(it.id, it) }
+                b = PanBatch(newBatchId(), provider, title, url, dir, ids, System.currentTimeMillis(), "active")
+                b.awaitingReply = recovered
+                receipts.claim(first.batchId, b.id)
+                batches.add(b)
+            }
+            if (!recovered) app.cloud.flagBatch(b.id, owner)
             saveBatches()
             batch = b
-            DownloadService.start(app)
+            if (!recovered && b.state == TaskStatus.DONE && ids.all { PanEngine.tasks[it]?.status == TaskStatus.COMPLETED }) {
+                app.cloud.batchFinished(b)
+            } else if (!recovered) DownloadService.start(app)
         }
     }
 

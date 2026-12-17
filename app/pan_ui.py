@@ -37,6 +37,18 @@ LOGOS = {'baidu': 'brand_baidupan', 'quark': 'brand_quark', 'pan123': 'brand_123
 
 STAGE_PROVIDERS = ('baidu', 'quark', 'pikpak')     # 下载前可能要先临时转存到自己网盘的
 
+
+def _repeat_download(card, duplicate):
+    """确认只针对引擎刚才核对过的一批；清卡、换选择或迟到的确认都不能直接开新任务。"""
+    if not shiboken6.isValid(card) or not card.session:
+        return
+    session = card.session
+    if ui.confirm(card.win, '这批文件已经加入下载列表',
+                  '可以在「下载」页查看进度、继续或重试。再下一份会新建任务，原任务和文件都会保留。',
+                  ok='再下一份') and shiboken6.isValid(card) and card.session == session:
+        card.download(repeat=duplicate)
+
+
 _EXT_ICONS = {}
 for _icon, _exts in (('film', 'mp4 mkv avi mov wmv flv webm m4v ts rmvb rm mpg mpeg 3gp'),
                      ('music', 'mp3 flac wav aac m4a ogg wma ape opus'),
@@ -934,7 +946,7 @@ class PanCard(Card):
         self.engine.call('downloadNote', {'sessionId': self.session}, done)
 
     # ---- 下载
-    def download(self):
+    def download(self, *, repeat=''):
         if self.tree is None or self.adding:
             return
         picked = self.tree.picked()
@@ -959,6 +971,7 @@ class PanCard(Card):
             first = res.get('title') or picked[0]['name']
             title = f'{first} 等 {len(picked)} 项'
         save_dir = self.save_dir
+        owner = self.win.cloud_account() if self.win.cloud_wanted() else ''
 
         def done(r, err):
             if shiboken6.isValid(self):
@@ -970,13 +983,17 @@ class PanCard(Card):
                     self.win.notify('解析结果过期了，已重新打开分享，请再点一次下载', 'error')
                     self.open()
                 else:
-                    self.win.notify(f'添加失败：{err}', 'error')
+                    self.win.notify(f'未能确认添加：{err}', 'error')
+                return
+            if r.get('duplicate'):
+                _repeat_download(self, r['duplicate'])
                 return
             added = r.get('added') or []
             errors = r.get('errors') or []
             if added:
-                self.win.pan_new_batch(self if shiboken6.isValid(self) else None, self.provider, self.link, self.pwd,
-                                       title, save_dir, added)
+                if not self.win.pan_new_batch(self if shiboken6.isValid(self) else None, self.provider, self.link,
+                                              self.pwd, title, save_dir, added, owner=owner):
+                    return
                 if self.provider == 'torrent':      # 一个种子一个任务（里面是勾选的那些文件）
                     self.win.notify(f'已开始下载：{title}', 'ok')
                 else:
@@ -987,8 +1004,8 @@ class PanCard(Card):
             for e in errors[:20]:
                 log.warning('网盘文件加入失败：%s', e)
 
-        self.req = self.engine.call('addShareTasks', {'sessionId': self.session, 'entries': picked, 'saveDir': save_dir},
-                                    done)
+        params = {'sessionId': self.session, 'entries': picked, 'saveDir': save_dir, 'repeatBatch': repeat}
+        self.req = self.engine.call('addShareTasks', params, done)
 
     def on_add_progress(self, data):
         if self._tree_req is not None and data.get('sessionId') == self.session and self.find_label is not None \
@@ -1622,6 +1639,7 @@ class PanMixin:
         self.pan = Engine(self)
         self.pan_cards = {}          # (平台, 分享ID) → PanCard
         self.pan_batches = {}        # 批次 ID → Batch
+        self._pan_receipts = {}      # 引擎批次号 → 本地批次 ID，保留已移除的编号以拦住迟到回信
         self.pan_views = {}          # 批次 ID → 下载页卡片
         self.pan_lines = {}          # 批次 ID → 解析页卡片里的进度行
         self._pan_captchas = set()
@@ -1647,6 +1665,7 @@ class PanMixin:
         self._pan_refresh_views()
 
     def _pan_on_ready(self, data):
+        self._pan_receipts.clear()
         if self.notice._on_click == self._pan_retry_engine:
             self.notice.hide()
         warnings = [data.get('loginWarning')]
@@ -1742,27 +1761,74 @@ class PanMixin:
                 card.on_add_progress(data)
 
     # ---- 批次
-    def pan_new_batch(self, card, provider, link, pwd, title, save_dir, added):
+    def pan_new_batch(self, card, provider, link, pwd, title, save_dir, added, *, recovered=False, owner=''):
+        receipt = added[0].get('batchId')
         ids = [t['id'] for t in added]
-        for t in added:
-            self.pan.tasks.setdefault(t['id'], t)
         url = card.share_url() if card is not None else link.get('url', '')
-        row = {'id': None, 'provider': provider, 'share_id': link.get('id', ''), 'title': title, 'url': url,
-               'save_dir': save_dir, 'task_ids': ids, 'ts': now(), 'state': 'active', 'record_id': None}
-        if self.history:
-            row['id'] = self.history.add_batch(provider, row['share_id'], title, url, save_dir, ids)
+        share_id = link.get('id', '')
+        if receipt and receipt in self._pan_receipts:
+            b = self.pan_batches.get(self._pan_receipts[receipt])
+            if (not b or b.removing or b.remove_failed or b.provider != provider or set(b.task_ids) != set(ids)
+                    or recovered or not getattr(b, '_awaiting_reply', False)):
+                return
+            # 增量事件先到，随后仍在等待的原请求正常返回。补全同一张卡，不新建、不覆盖进度。
+            if self.history:
+                self.history.update_batch(b.id, title=title, share_id=share_id, url=url, save_dir=save_dir, task_ids=ids)
+            b.title, b.share_id, b.url, b.save_dir, b.task_ids = title, share_id, url, save_dir, ids
+            view = self.pan_views.get(b.id)
+            if view is not None:
+                view.name.set_full_text(title)
+                view.refresh()
         else:
-            row['id'] = -len(self.pan_batches) - 1
-        b = Batch(row)
-        self.pan_batches[b.id] = b
-        if self.cloud_wanted():
+            for t in added:
+                self.pan.tasks.setdefault(t['id'], t)
+            if self.history:
+                bid = self.history.add_batch(provider, share_id, title, url, save_dir, ids)
+            else:
+                bid = min([0, *self.pan_batches, *self._pan_receipts.values()]) - 1
+            b = Batch({'id': bid, 'provider': provider, 'share_id': share_id, 'title': title, 'url': url,
+                       'save_dir': save_dir, 'task_ids': ids, 'ts': now(), 'state': 'active', 'record_id': None})
+            self.pan_batches[b.id] = b
+            if receipt:
+                self._pan_receipts[receipt] = b.id
+            self._pan_add_view(b)
+        b._awaiting_reply = recovered
+        if not recovered and owner and self.cloud_wanted() and owner == self.cloud_account():
             self.cloud_flag_batch(b.id)
-        self._pan_add_view(b)
+            if b.state == 'done' and all(self.pan.tasks.get(i, {}).get('status') == COMPLETED for i in ids):
+                self.cloud_batch_finished(b)
         if card is not None:
-            line = PanBatchView(self, b, compact=True)
-            card.lines.addWidget(line)
-            self.pan_lines[b.id] = line
+            self._pan_add_line(b, card)
         self._refresh_status()
+        return b
+
+    def _pan_add_line(self, b, card):
+        line = PanBatchView(self, b, compact=True)
+        card.lines.addWidget(line)
+        self.pan_lines[b.id] = line
+
+    def _pan_recover_batches(self, updated):
+        # 任务事件可能拆成多次，不能拿半批建卡。重开后的完整快照会带回各批实际剩余数量。
+        missing = {t['batchId'] for t in updated if t.get('batchId') and t['batchId'] not in self._pan_receipts}
+        if not missing:
+            return
+        known = {tid: b.id for b in self.pan_batches.values() for tid in b.task_ids}
+        groups = {}
+        for t in self.pan.tasks.values():
+            receipt = t.get('batchId')
+            if receipt in missing:
+                if t['id'] in known:
+                    self._pan_receipts[receipt] = known[t['id']]
+                groups.setdefault(receipt, []).append(t)
+        for receipt, tasks in groups.items():
+            first = tasks[0]
+            if receipt in self._pan_receipts or len(tasks) != first.get('batchSize'):
+                continue
+            title = first.get('name') or '已加入的下载'
+            if len(tasks) > 1:
+                title += f' 等 {len(tasks)} 个文件'
+            # 没有原卡片时不猜分享链接、账号或自动上传设置。
+            self.pan_new_batch(None, first['provider'], {}, '', title, first.get('saveDir', ''), tasks, recovered=True)
 
     def _pan_add_view(self, b):
         if b.id in self.pan_views:
@@ -1793,6 +1859,8 @@ class PanMixin:
     def _pan_on_tasks(self, updated, removed):
         if self.pan.tasks_loaded and self.notice._on_click == self._pan_retry_engine:
             self.notice.hide()
+        if self.pan.tasks_loaded and self.pan.alive:
+            self._pan_recover_batches(updated)
         self._pan_check_batches()
         self._pan_refresh_views()
 
@@ -1917,8 +1985,9 @@ class PanMixin:
             m.addAction(ic('play'), '继续', lambda: self.pan_resume_batch(b))
         if st['failed']:
             m.addAction(ic('refresh'), f'重试失败的 {st["failed"]} 个文件', lambda: self.pan_retry_failed(b))
-        m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(b.url))
-        m.addAction(ic('refresh'), '重新解析这个分享', lambda: self._submit_text(b.url))
+        if b.url:
+            m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(b.url))
+            m.addAction(ic('refresh'), '重新解析这个分享', lambda: self._submit_text(b.url))
         if st['done']:
             self.cloud_batch_menu(m, b)
             if self.cloud and (self.cloud.group_state(f'batch:{b.id}') or ('',))[0] == 'failed':
