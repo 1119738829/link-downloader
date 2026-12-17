@@ -88,6 +88,7 @@ type Manager struct {
 	// 测试用：改客户端设置（关掉 DHT、Tracker）、种子加进客户端后（加上本地做种的节点）
 	testConfig func(*torrent.ClientConfig)
 	testAdded  func(*torrent.Torrent)
+	testPoll   <-chan time.Time // 让测试控制进度轮询
 	noTrackers bool
 }
 
@@ -638,8 +639,14 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		files[i].Download()
 	}
 
-	tk := time.NewTicker(500 * time.Millisecond)
-	defer tk.Stop()
+	poll := m.testPoll
+	if poll == nil {
+		tk := time.NewTicker(500 * time.Millisecond)
+		defer tk.Stop()
+		poll = tk.C
+	}
+	// 整份种子校验完时提前检查一次。部分勾选仍靠轮询，完成与否统一由 verifiedSelection 判断。
+	verified := t.Complete().On()
 	phase, reason := "", ""
 	var lastRecv int64
 	lastData, lastLook := time.Now(), time.Time{}
@@ -691,7 +698,9 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 			return ctx.Err()
 		case err := <-writeErr:
 			return engine.WriteError(err)
-		case <-tk.C:
+		case <-verified:
+			verified = nil // 避免完成信号一直可读，复核未通过时空转
+		case <-poll:
 		}
 	}
 

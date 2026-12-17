@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 from . import fsutil
@@ -931,7 +932,8 @@ class FastDownloader:
                     if failures >= (3 if code in (403, 404, 410) else 8):
                         self._fatal = err or DownloadFailed('连接反复中断')
                         return
-            time.sleep(RETRY_STEP * min(failures, 6))
+            # 其他连接可能已经接手这段。全部写完就结束等待，仍由原流程检查缺段和错误。
+            self._written.wait(RETRY_STEP * min(failures, 6))
 
     def _fetch(self, seg, me, url, window):
         """下载这一段剩下的部分，直到这段结束（可能被别的连接劈走了后半段）。收到了多少记在 seg.recv 里。"""
@@ -946,7 +948,12 @@ class FastDownloader:
         try:
             resp = self.urlopen(url, dict(self.headers, Range=f'bytes={start}-{end - 1}'))
         except Exception as e:
-            if _http_code(e) == 416:
+            # urllib 和 yt-dlp 均把 HTTP 错误响应交给调用者关闭。重试时不要继续占用旧连接。
+            code = _http_code(e)
+            if code is not None and hasattr(e, 'close'):
+                with suppress(Exception):
+                    e.close()
+            if code == 416:
                 # 要的位置超出了文件：这个地址现在给的是别的东西（多半是登录网页）。等一会儿重新问，已经下好的先不动
                 raise DownloadFailed('服务器上的文件和刚才的不一样') from e
             raise

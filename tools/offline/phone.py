@@ -94,6 +94,34 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertIsNone(self.b._refresh_info(self.key, self.opts[0], self.cb))
         self.assertEqual(self.b.results.video(self.key)[0]['formats'][0]['height'], 2160)
 
+    def test_phone_starts_from_ranked_node(self):
+        """测速排在最后的地址只作备用。快节点中途失效时仍允许换过去。"""
+        from pathlib import Path
+        import bridge_download
+        from .support import _urlopen
+        first, spare = 'http://fast.invalid/a', 'http://backup.invalid/a'
+        f = dict(self.fs[0], url=spare, url_candidates=[spare, first])
+        info = dict(self.i, extractor_key='BiliBili')
+        known = {'fast.invalid': 1000000, 'backup.invalid': -1}
+        for fail in (False, True):
+            requests = []
+
+            def open_url(url, headers):
+                probe = headers.get('Range') == 'bytes=0-0'
+                if not probe:
+                    requests.append(url)
+                    if (url == first) == fail:
+                        raise OSError('当前节点不可用')
+                resp = _urlopen(self.fs[0]['url'], headers)
+                resp.url = url
+                return resp
+
+            with mock.patch.object(core, 'ydl_opener', return_value=open_url), mock.patch.object(self.b, '_connections', 4):
+                path, _ = bridge_download._fast_download(info, f, str(fail), self.d, self.cb, lambda *_: None, known, lambda *_: None)
+            self.assertEqual(Path(path).read_bytes(), self.net.data['hi'])
+            self.assertIn(first, requests)
+            self.assertEqual(spare in requests, fail)
+
     def test_wrong_video_size(self):
         self.fs[0]['filesize'] += 1
         result = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
@@ -353,6 +381,7 @@ class PhoneOfflineTest(unittest.TestCase):
         self.stages, self.dones, self.said = [], [], 0
         self.back_after = 0         # 卡片上说了几次「正在重新连接」以后，网络恢复正常
         self.stop = lambda: False
+        from app import fastdl
         real, base = time.sleep, core.base_options
         core.yt()
         from yt_dlp.networking.exceptions import TransportError
@@ -360,6 +389,7 @@ class PhoneOfflineTest(unittest.TestCase):
                   mock.patch.object(socket.socket, 'connect', _small_buffer),
                   mock.patch.object(core, 'extract', mock.Mock(side_effect=TransportError('getaddrinfo failed'))),     # 重新解析：默认连不上
                   mock.patch.object(core, '_retry_sleep', lambda n: 0.01),
+                  mock.patch.object(fastdl, 'RETRY_STEP', 0.01),  # 分段退避改用事件等待，下面的 sleep 替身不再覆盖
                   mock.patch.object(core, 'base_options', lambda *a, **k: dict(base(*a, **k), fixup='never')),
                   mock.patch.object(time, 'sleep', lambda sec: real(min(sec, 0.01)))):
             p.start()

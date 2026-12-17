@@ -646,7 +646,8 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
         restored = bool(info.get('_vd_restored'))
         transfer = fastdl.FastDownloader(urls, headers, part, opener, on_progress=on_prog, is_cancelled=callback.is_cancelled,
                               resource=resource(info, fid) if bound else None, bind_part=bound, restored=restored,
-                              spread=1 if f.get('vd_verified_url') else 0,
+                              # 与电脑版一致。开局只用实测首选，出错或卡住时仍可切换备用节点。
+                              spread=1,
                               on_verify=lambda: say('正在核对已下载部分，可能额外使用流量'),
                               expected_size=f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else None,
                               connections=bridge._connections, max_request=chunk, state_path=part + '.vdstate', adopt_partial=not (bound or restored),

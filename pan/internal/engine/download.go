@@ -505,6 +505,8 @@ func (d *Download) runWorkers(ctx context.Context) error {
 
 	wctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	// 每轮独立。分段下载退回单连接时，不能沿用上一轮的信号。
+	finished := make(chan struct{})
 	var (
 		wg       sync.WaitGroup
 		once     sync.Once
@@ -514,7 +516,7 @@ func (d *Download) runWorkers(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := Guard("下载连接", func() error { return d.worker(wctx, n) }); err != nil {
+			if err := Guard("下载连接", func() error { return d.worker(wctx, n, finished) }); err != nil {
 				once.Do(func() {
 					firstErr = err
 					cancel(err)
@@ -529,8 +531,22 @@ func (d *Download) runWorkers(ctx context.Context) error {
 	return firstErr
 }
 
-func (d *Download) worker(ctx context.Context, n int) error {
-	buf := make([]byte, d.opts.BufSize)
+// 全部写完后，空闲和退避中的连接都不用再等。不要取消正在收尾的连接，仍要等它们交回错误。
+func waitWorker(ctx context.Context, finished <-chan struct{}, delay time.Duration) bool {
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-finished:
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func (d *Download) worker(ctx context.Context, n int, finished chan struct{}) error {
+	var buf []byte
 	fails := 0
 	afterCut := false
 	for {
@@ -540,17 +556,16 @@ func (d *Download) worker(ctx context.Context, n int) error {
 				return nil // 全部下完了
 			}
 			// 暂时没活：别的连接还在下，等一会儿看要不要接管拖后腿的连接
-			t := time.NewTimer(idleWait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
+			if !waitWorker(ctx, finished, idleWait) {
 				return ctx.Err()
-			case <-t.C:
 			}
 			continue
 		}
+		if buf == nil { // 真领到任务再分配，小文件通常只用得上一条连接
+			buf = make([]byte, d.opts.BufSize)
+		}
 		progressed, gen, err := d.fetch(ctx, seg, buf, afterCut)
-		d.release(seg)
+		d.release(seg, finished)
 		if errors.Is(err, errStall) {
 			d.mu.Lock()
 			src := d.src
@@ -607,12 +622,8 @@ func (d *Download) worker(ctx context.Context, n int) error {
 		default:
 			delay = backoff(fails, 500*time.Millisecond, 30*time.Second)
 		}
-		t := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			t.Stop()
+		if !waitWorker(ctx, finished, delay) {
 			return ctx.Err()
-		case <-t.C:
 		}
 	}
 }
@@ -717,7 +728,7 @@ func (d *Download) stragglerLocked(conns int) (worst *segment, stopped bool) {
 	return worst, stopped
 }
 
-func (d *Download) release(seg *segment) {
+func (d *Download) release(seg *segment, finished chan struct{}) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	seg.busy = false
@@ -725,6 +736,9 @@ func (d *Download) release(seg *segment) {
 		for i, s := range d.segs {
 			if s == seg {
 				d.segs = append(d.segs[:i], d.segs[i+1:]...)
+				if len(d.segs) == 0 {
+					close(finished) // 持锁移除最后一段，只会关闭一次
+				}
 				break
 			}
 		}

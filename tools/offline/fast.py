@@ -35,6 +35,61 @@ class FastDownloadTest(unittest.TestCase):
             timer.cancel()
         response.read.assert_called_once()
 
+    def test_last_write_wakes_retrying_connection(self):
+        """一条连接进入退避，另一条接手并写完全部字节后，不应再等重试计时。"""
+        retrying = threading.Event()
+        data = b'a' * (256 * 1024) + b'b' * (256 * 1024)
+        attempts = []
+
+        def serve(h, _):
+            a, b = map(int, h.headers['Range'][6:].split('-'))
+            if a:
+                attempts.append(a)
+                if len(attempts) == 1:
+                    _FakeNet.reply(h, 503)
+                    return
+            elif b:
+                retrying.wait(3)
+            body = data[a:b + 1]
+            _FakeNet.reply(h, 206, body, extra=[('Content-Range', f'bytes {a}-{b}/{len(data)}')])
+            h.wfile.write(body)
+
+        errors = []
+
+        def opener(url, headers):
+            from urllib.error import HTTPError
+            try:
+                return _urlopen(url, headers)
+            except HTTPError as exc:
+                errors.append(exc)
+                self.addCleanup(exc.close)
+                raise
+
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        root = Path(tempfile.mkdtemp(dir=_TMP))
+        (root / 'neighbor').write_bytes(b'keep')
+        dl = fastdl.FastDownloader([f'http://127.0.0.1:{srv.port}/a'], {}, str(root / 'owned'), opener,
+                                   connections=2, min_split=len(data) // 2)
+        wait = dl._written.wait
+        resumed = []
+
+        def observe(timeout):
+            if timeout != fastdl.RETRY_STEP:
+                return wait(timeout)
+            retrying.set()
+            woke = wait(timeout)
+            resumed.append(woke)
+            return woke
+
+        with mock.patch.object(fastdl, 'RETRY_STEP', 5), mock.patch.object(dl._written, 'wait', observe):
+            dl.run()
+        self.assertEqual(resumed, [True])
+        self.assertEqual([e.closed for e in errors], [True])
+        self.assertEqual((root / 'owned').read_bytes(), data)
+        self.assertEqual((root / 'neighbor').read_bytes(), b'keep')
+        self.assertEqual(attempts, [len(data) // 2] * 2)
+
     def test_last_write_wakes_idle_connections(self):
         """第二段等第一条连接闲下来才返回，合并不该再等它睡完固定的 250 毫秒。"""
         from pathlib import Path

@@ -35,6 +35,64 @@ func testWholeSource(t *testing.T, m *Manager, mi *metainfo.MetaInfo) *engine.So
 	return src
 }
 
+// 第一次取进度后才接通本机来源。暂停定时轮询，整份种子校验完应能独立唤醒，
+// 仍要通过最后一次进度汇报、取消检查和文件交付。
+func TestVerifiedTorrentWakesFetch(t *testing.T) {
+	data := random(128 << 10)
+	mi, seeder := seed(t, t.TempDir(), "ready.bin", map[string][]byte{"": data}, 0)
+	for _, tc := range []struct {
+		name        string
+		cancelAtEnd bool
+	}{{"finish", false}, {"cancel", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testManager(t, seeder)
+			m.testPoll = make(chan time.Time)
+			var active *torrent.Torrent
+			m.testAdded = func(tt *torrent.Torrent) { active = tt }
+			src := testWholeSource(t, m, mi)
+			dest := filepath.Join(t.TempDir(), "ready.bin.pandl")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var last engine.FetchProgress
+			verified := false
+			err := src.Fetch(ctx, dest, func(p engine.FetchProgress) {
+				last = p
+				if !verified {
+					if p.Done != 0 {
+						t.Fatalf("连接前进度错误：%+v", p)
+					}
+					active.AddClientPeer(seeder)
+					select {
+					case <-active.Complete().On():
+						verified = true
+					case <-ctx.Done():
+						t.Fatal("本机来源未完成分块校验")
+					}
+				} else if tc.cancelAtEnd && p.Done == int64(len(data)) {
+					cancel()
+				}
+			})
+			if !verified || last.Done != int64(len(data)) || last.Received != int64(len(data)) {
+				t.Fatalf("校验完成 %v，未等到最终进度：%+v，返回 %v", verified, last, err)
+			}
+			if tc.cancelAtEnd {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("最后一次进度汇报时取消，实际 %v", err)
+				}
+				if _, err := os.Stat(dest); !os.IsNotExist(err) {
+					t.Fatal("取消后不应交付成品")
+				}
+				dest += ".part"
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("内容不符：%v", err)
+			}
+		})
+	}
+}
+
 // 已经收到整份数据，但校验还排在队里。末字节错误，即使进度刚好轮询到
 // 这个时刻，也不能报告完成或把 .part 当成成品。重开后再用正常节点补坏片。
 func TestBadTailWaitingForHash(t *testing.T) {
