@@ -88,7 +88,7 @@ func main() {
 	c.Start()
 	s := &server{core: c, out: out, inflight: map[int64]context.CancelFunc{}}
 	s.base, s.stop = context.WithCancel(context.Background())
-	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings(), "loginWarning": c.LoginWarning}})
+	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings(), "loginWarning": c.LoginWarning, "cleanup": c.Queue.CleanupCounts()}})
 
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	for {
@@ -359,7 +359,7 @@ var methods = map[string]method{
 		return nil, each(p.IDs, s.core.Queue.Resume)
 	}},
 	"removeMany": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
-		return nil, s.core.Queue.RemoveMany(ctx, p.IDs, p.DeleteFile)
+		return s.core.Queue.RemoveManyWithReport(ctx, p.IDs, p.DeleteFile)
 	}},
 	"pauseAll": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
 		s.core.Queue.PauseAll()

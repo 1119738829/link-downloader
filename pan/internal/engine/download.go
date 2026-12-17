@@ -28,6 +28,9 @@ type Options struct {
 	Counter      *atomic.Int64 // 收到的字节数（测速用），可为 nil
 	MaxRetries   int           // 单条连接连续失败多少次后放弃，默认 8
 	StallTimeout time.Duration // 多久收不到数据算卡死，默认 30 秒（正在下着突然没动静的等得更短，见 stallAfter）
+
+	// 队列已独占创建文件时，在截断或续写前核对实际打开的句柄。
+	AcceptFile func(*os.File) error
 }
 
 const unknownEnd = math.MaxInt64
@@ -384,13 +387,28 @@ func (d *Download) prepare(size int64, ranges bool) error {
 	if err := os.MkdirAll(filepath.Dir(d.opts.Path), 0o755); err != nil {
 		return Permanent(fmt.Errorf("无法创建目录：%w", err))
 	}
-	flag := os.O_RDWR | os.O_CREATE
-	if !resumable {
-		flag |= os.O_TRUNC
+	flag := os.O_RDWR
+	if d.opts.AcceptFile == nil {
+		flag |= os.O_CREATE
+		if !resumable {
+			flag |= os.O_TRUNC
+		}
 	}
 	f, err := os.OpenFile(d.opts.Path, flag, 0o644)
 	if err != nil {
 		return Permanent(fmt.Errorf("无法创建文件：%w", err))
+	}
+	if d.opts.AcceptFile != nil {
+		if err := d.opts.AcceptFile(f); err != nil {
+			f.Close()
+			return err
+		}
+		if !resumable {
+			if err := f.Truncate(0); err != nil {
+				f.Close()
+				return WriteError(err)
+			}
+		}
 	}
 	front := false
 	if !resumable && size > 0 {

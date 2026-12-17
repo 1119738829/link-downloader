@@ -368,6 +368,13 @@ class History:
             self.conn.commit()
             return rid
 
+    def video_source(self, *, key=None, row_id=None):
+        """任务恢复只引用已有的视频解析记录。记录被清掉时不再找回原链接。"""
+        field, value = ('pkey', key) if key is not None else ('id', row_id)
+        with self._lock:
+            return self.conn.execute(
+                f"SELECT id, pkey, url FROM parses WHERE kind='video' AND {field}=?", (value,)).fetchone()
+
     def parses(self, search='', limit=500, kind=None, section=None):
         """解析记录（最近的在前）。title 是显示用的名字，orig_title 是原标题。section：None = 不限，0 = 不在分区里的。"""
         sql = ("SELECT id, kind, pkey, COALESCE(NULLIF(custom_title, ''), title), title, platform, uploader, url, info, "

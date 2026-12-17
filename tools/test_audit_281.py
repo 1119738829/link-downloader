@@ -214,7 +214,12 @@ class OwnershipTest(Case):
                 self.assertIn(1, w.pan_batches)
                 self.assertFalse(dropped or changes)
                 remove()
-                calls[1][1](None, '')
+                events.clear()
+                calls[1][1]({'kept': 2, 'failed': 2, 'deleted': 3, 'missing': 1,
+                             'items': [{'status': 'kept', 'reason': 'requested'}, {'status': 'kept', 'reason': 'changed'}]}, '')
+                self.assertEqual(len(events), 1)
+                self.assertIn('保留 1', events[0])
+                self.assertIn('未能删除 2', events[0])
                 self.assertEqual(dropped, [1])
                 self.assertEqual(changes, [(1, 'cleared')])
                 self.assertEqual(list(w.pan_batches), [2])
@@ -1526,6 +1531,11 @@ class PanClientTest(Case):
                               pan_batches={}, settings_panel=None)
         gui.MainWindow._pan_on_ready(win, {'loginWarning': '已备份'})
         win.notice.show_notice.assert_called_once_with('已备份')
+        gui.MainWindow._pan_on_ready(win, {'loginWarning': '已备份', 'cleanup': {'retained': 3, 'pending': 2}})
+        warning = win.notice.show_notice.call_args.args[0]
+        self.assertIn('已备份', warning)
+        self.assertIn('保留 3', warning)
+        self.assertIn('待清理 2', warning)
 
     def test_bad_line_then_exit(self):
         from app import pan

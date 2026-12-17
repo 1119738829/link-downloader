@@ -406,6 +406,9 @@ fun PanBatchLine(b: PanBatch, vm: MainViewModel) {
 private fun BatchReason(b: PanBatch, st: BatchStats, vm: MainViewModel) {
     val text = if (st.active > 0) (if (longPhase(st)) st.phase else "") else if (st.failed > 0) st.error else ""
     if (text.isNotEmpty()) Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = P.text2, modifier = Modifier.padding(top = 6.dp))
+    b.tasks().firstOrNull { it.notice.isNotBlank() }?.let {
+        Text(it.notice, fontSize = 13.sp, lineHeight = 18.sp, color = P.text2, modifier = Modifier.padding(top = 6.dp))
+    }
     if (st.active == 0 && st.needLogin) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
         PrimaryButton("登录 ${b.name}", icon = LineIcons.User) { vm.pan.startLogin(b.provider) }
     }
@@ -545,6 +548,8 @@ private fun PanFileRow(t: PanTask, vm: MainViewModel, ctx: Context) {
             TaskStatus.COMPLETED -> RoundIcon(LineIcons.PlayCircle, { openPanFile(ctx, t.filePath, vm) }, size = 30.dp, iconSize = 16.dp)
         }
     }
+    if (t.notice.isNotEmpty()) Text(t.notice, fontSize = 12.sp, lineHeight = 16.sp, color = P.text2,
+        modifier = Modifier.padding(start = 24.dp))
     if (t.status == TaskStatus.FAILED && t.error.isNotEmpty()) Text(t.error, fontSize = 12.sp, lineHeight = 16.sp, color = P.err,
         modifier = Modifier.padding(start = 24.dp))
 }

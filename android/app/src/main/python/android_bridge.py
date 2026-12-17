@@ -15,6 +15,7 @@ import bridge_download as _part_download
 import bridge_clip as _part_clip
 import bridge_extras as _part_extras
 import bridge_history as _part_history
+import bridge_resume as _part_resume
 import bridge_login as _part_login
 import bridge_js as _part_js
 import bridge_updates as _part_updates
@@ -271,6 +272,9 @@ danmaku_prepare = _part_extras.danmaku_prepare
 _download_subs = _part_extras._download_subs
 
 history_add = _part_history.history_add
+history_item = _part_history.history_item
+video_resume_token = _part_resume.video_resume_token
+video_resume = _part_resume.video_resume
 output_identity = _part_history.output_identity
 history_outputs = _part_history.history_outputs
 history_details = _part_history.history_details

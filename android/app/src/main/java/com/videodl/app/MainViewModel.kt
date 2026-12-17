@@ -330,6 +330,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { PyBridge.setCodecPref(codecPref) }
             runCatching { PyBridge.setShowHdr(showHdr) }
             runCatching { PyBridge.setConnections(connections) }
+            DownloadRepo.restore()
             cloud.start()
             withContext(Dispatchers.Main) { ready = true }
             if (freshInstall && !prefs.getBoolean("tour_done", false)) withContext(Dispatchers.Main) { openTour() }
@@ -349,8 +350,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 用户点了暂停任务的「继续」：在移动数据下也照下 */
-    fun resumeTask(task: DownloadTask) = DownloadRepo.resume(task, byUser = true)
+    /** 恢复旧任务还要联网校验内容，继续遵循流量保护。 */
+    fun resumeTask(task: DownloadTask) = DownloadRepo.resume(task, byUser = task.parseKey.isNotEmpty())
+    fun restartTask(task: DownloadTask) = DownloadRepo.resume(task, restart = true)
+    fun pauseTask(task: DownloadTask) = DownloadRepo.pause(task)
+    fun pauseVideos() { tasks.toList().forEach { DownloadRepo.pause(it) } }
+    fun resumeVideos() {
+        // 批量继续不等于用户同意用流量。流量保护仍会在下载实际开始前逐条检查。
+        tasks.reversed().filter { it.canResume }.forEach { DownloadRepo.resume(it) }
+    }
 
     override fun onCleared() {
         episodeSheet = null
@@ -930,7 +938,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 下载过：先问一下（图文只选了几张时不问：用户就是要补下这几张）
         val hit = if (item.pick != null && item.gallery.isNotEmpty()) null else item.history.firstOrNull { it.quality == tag }
         if (hit != null) { duplicate = item to hit; return }
-        startDownload(item)
+        if (!startDownload(item)) { toast("未重复添加，请查看下载列表"); return }
         toast(if (DownloadRepo.willBurn(item, item.selected)) "✓ 已加入下载，下载完会生成弹幕版，进度在通知栏"
               else "✓ 已加入下载，可以切到别的 App，进度在通知栏")
         maybeAskBattery()
@@ -939,7 +947,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 只下载 [from, to) 秒这一段 */
     fun downloadClip(item: VideoItem, from: Double, to: Double) {
         item.clip = from to to
-        DownloadRepo.enqueue(item, item.selected, from to to)
+        if (!DownloadRepo.enqueue(item, item.selected, from to to)) { toast("未重复添加，请查看下载列表"); return }
         toast("✓ 已加入下载：${Clip.clock(from)} ～ ${Clip.clock(to)}")
         maybeAskBattery()
     }
@@ -959,7 +967,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             when {
                 busy -> {}
                 item.history.any { it.quality == effectiveTag(item) } -> skipped++
-                else -> { startDownload(item); n++ }
+                else -> if (startDownload(item)) n++
             }
         }
         toast(when {
@@ -988,7 +996,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putBoolean("sub_hint_shown", true).apply()
             task.subHint = true
         }
-        items.filter { it.videoKey == task.videoKey }.forEach { item ->
+        items.filter {
+            if (task.videoKey.isNotEmpty()) it.videoKey == task.videoKey
+            else task.source.isNotEmpty() && VideoJob.source(it.videoKey, task.option.choice) == task.source
+        }.forEach { item ->
             item.history = listOf(HistoryHit(q, uri, System.currentTimeMillis() / 1000.0)) + item.history.filter { it.quality != q }
         }
         loadHistory()

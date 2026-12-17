@@ -680,7 +680,10 @@ internal fun DuplicateDialog(item: VideoItem, hit: HistoryHit, vm: MainViewModel
         title = { Text("已经下载过了", color = P.text, fontSize = 18.sp) },
         text = { Text("「${item.title}」的「${hit.quality}」在 ${fmtTime(hit.ts)} 下载过，还要再下载一次吗？", color = P.text2, fontSize = 14.sp) },
         confirmButton = {
-            TextButton(onClick = { vm.duplicate = null; vm.startDownload(item); vm.toast("✓ 已加入下载") }) { Text("重新下载", color = P.accent) }
+            TextButton(onClick = {
+                vm.duplicate = null
+                vm.toast(if (vm.startDownload(item)) "✓ 已加入下载" else "未重复添加，请查看下载列表")
+            }) { Text("重新下载", color = P.accent) }
         },
         dismissButton = {
             Row {

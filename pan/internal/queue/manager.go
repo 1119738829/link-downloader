@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"pandl/internal/engine"
 	"pandl/internal/fsutil"
 	"pandl/internal/problem"
+	"pandl/internal/provider/staging"
 	"pandl/internal/share"
 )
 
@@ -95,8 +97,10 @@ type Manager struct {
 
 type job struct {
 	done          chan struct{} // 等待下载退出和文件清理结束
+	removal       []RemovalItem // 只在 done 关闭后读取
 	cancel        context.CancelCauseFunc
 	dl            *engine.Download
+	writing       atomic.Bool // 当前引擎已核过实际写入句柄，才可以更新文件归属
 	received      atomic.Int64
 	meter         speedMeter
 	speed         int64
@@ -198,8 +202,8 @@ func (m *Manager) Start() {
 	go m.saver()
 	go m.tickLoop()
 	m.scheduleLocked()
-	// 启动时：重试上次没做完的善后，并让各平台清理没有任务引用的残留临时文件
-	m.retryCleanupsLocked()
+	// 启动时重试上次没做完的善后。共享目录的副本只能按保存的转存回执处理。
+	m.startCleanupsLocked(cleanupOnStart)
 	m.sweepLocked()
 }
 
@@ -440,37 +444,52 @@ func (m *Manager) Remove(id string, deleteFile bool) error {
 	return nil
 }
 
-func (m *Manager) remove(id string, deleteFile bool) <-chan struct{} {
+func (m *Manager) remove(id string, deleteFile bool) (*job, []RemovalItem) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t := m.tasks[id]
 	if t == nil {
-		return nil
+		return nil, nil
 	}
 	if j := m.jobs[id]; j != nil {
 		j.phase = "正在删除"
 		j.cancel(removeCause{deleteFile: deleteFile}) // 下载协程退出后再删文件
-		return j.done
+		return j, nil
 	}
 	m.stopTimerLocked(id)
-	m.removeLocked(t, t.Status == StatusCompleted, deleteFile)
+	items := m.removeLocked(t, t.Status == StatusCompleted, deleteFile)
 	m.scheduleLocked()
-	return nil
+	return nil, items
 }
 
 // RemoveMany 先通知所有下载停止。等退出和保存都完成，界面才能移除批次。
 func (m *Manager) RemoveMany(ctx context.Context, ids []string, deleteFile bool) error {
-	var waiting []<-chan struct{}
+	_, err := m.RemoveManyWithReport(ctx, ids, deleteFile)
+	return err
+}
+
+// RemoveManyWithReport 在原来的停止、清理、存盘约定上返回本机文件的实际处理结果。
+func (m *Manager) RemoveManyWithReport(ctx context.Context, ids []string, deleteFile bool) (RemovalReport, error) {
+	report := RemovalReport{Items: []RemovalItem{}}
+	var waiting []*job
+	seen := make(map[string]bool)
 	for _, id := range ids {
-		if done := m.remove(id, deleteFile); done != nil {
-			waiting = append(waiting, done)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		j, items := m.remove(id, deleteFile)
+		report.add(items)
+		if j != nil {
+			waiting = append(waiting, j)
 		}
 	}
-	for _, done := range waiting {
+	for _, j := range waiting {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-done:
+			return report, ctx.Err()
+		case <-j.done:
+			report.add(j.removal)
 		}
 	}
 	m.mu.Lock()
@@ -483,12 +502,12 @@ func (m *Manager) RemoveMany(ctx context.Context, ids []string, deleteFile bool)
 	}
 	m.mu.Unlock()
 	if !ready {
-		return errors.New("任务还没停止，请稍后重试")
+		return report, errors.New("任务还没停止，请稍后重试")
 	}
 	if err := m.flush(); err != nil {
-		return errors.New("未能保存任务列表，请检查剩余空间后重试")
+		return report, errors.New("未能保存任务列表，请检查剩余空间后重试")
 	}
-	return nil
+	return report, nil
 }
 
 // PauseAll 暂停所有任务。
@@ -707,7 +726,6 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 	if conns <= 0 {
 		conns = m.settings.ConnsPerTask
 	}
-	state := t.State
 	m.mu.Unlock()
 	if res == nil {
 		return engine.Permanent(fmt.Errorf("不支持的平台：%s", t.Provider))
@@ -793,6 +811,7 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 	}
 	m.mu.Lock()
 	partial := t.FilePath + partialExt
+	state := t.State
 	if src.Size >= 0 {
 		t.Size = src.Size
 	}
@@ -815,8 +834,20 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 			}
 			return resolve(ctx, refresh)
 		}
+		if len(t.Outputs) != 1 {
+			return singleChanged()
+		}
+		original := t.Outputs[0]
+		j.writing.Store(false)
 		dl := engine.New(engine.Options{
-			Path:    partial,
+			Path: partial,
+			AcceptFile: func(h *os.File) error {
+				if err := original.acceptSingle(h); err != nil {
+					return err
+				}
+				j.writing.Store(true)
+				return nil
+			},
 			Conns:   conns,
 			Client:  m.client,
 			Limiter: m.limiter,
@@ -830,18 +861,30 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 
 		m.mu.Lock()
 		j.dl = nil // 这轮已经交还文件，迟到的检查点不能覆盖最终进度和文件记录。
+		if !j.writing.Load() {
+			m.mu.Unlock()
+			return runErr // 探测或验明文件失败。不能登记此时路径下的外来内容。
+		}
 		t.State = dl.State()
 		if s := dl.Size(); s >= 0 {
 			t.Size = s
 		}
 		t.Downloaded = dl.Downloaded()
 		m.mu.Unlock()
+		// 只更新实际写入的原件。即使出错，也不能把路径下的新文件登记为任务所有。
+		now, ok := identify(partial, "", false)
+		if !ok || now.ID != original.ID || runErr == nil && dl.Size() >= 0 && now.Size != dl.Size() {
+			return singleChanged()
+		}
+		m.mu.Lock()
+		t.Outputs = []OutputFile{now}
+		m.mu.Unlock()
 	}
 	if bt {
 		if err := m.recordTorrent(t, runErr == nil, engine.FetchGuard(ctx)); err != nil {
 			return err
 		}
-	} else if t.Tracking {
+	} else if src.Fetch != nil && t.Tracking {
 		// 文件句柄已关闭。成功时下一步只改根路径的名字，文件身份不变。
 		outputs := recordOutputs(partial, src.RelativeFiles, runErr != nil && src.Fetch != nil)
 		m.mu.Lock()
@@ -859,17 +902,21 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 		m.mu.Unlock()
 		verified = src.VerifyName
 		vctx := engine.WithVerifyReporter(ctx, func(name string) { verified = name })
+		// 种子按所选文件逐项登记并核对分块。多文件时 partial 是目录，
+		// 不能当成普通单文件核验或按损坏单件清理。
+		if !bt {
+			if err := checkSingle(partial, t.Outputs); err != nil {
+				return err
+			}
+		}
 		if err := src.Verify(vctx, partial); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err() // 校验时被暂停：下次继续时会重新校验
 			}
-			// 文件损坏：删掉重来，重试时从头下载
-			_ = os.Remove(partial)
-			m.mu.Lock()
-			t.State = engine.State{Size: -1}
-			t.Downloaded = 0
-			m.mu.Unlock()
-			return engine.ErrCorrupted
+			if bt {
+				return err
+			}
+			return m.discardCorrupt(t, partial)
 		}
 	}
 	if bt {
@@ -927,16 +974,32 @@ func (m *Manager) finishInBackgroundLocked(t *Task) {
 	t.Cleaned = true
 	// 先把清理意图加入持久化状态，再删除任务。首次清理中断也能在重启后重试。
 	m.addCleanupLocked(t.Provider, t.Source, nil)
-	m.startCleanupsLocked(false)
+	m.startCleanupsLocked(cleanupNew)
 }
 
-// retryCleanupsLocked 在后台重试所有待清理的善后工作（最多重试 50 次）。
+// retryCleanupsLocked 定时重试待清理的善后工作。
 func (m *Manager) retryCleanupsLocked() {
-	m.startCleanupsLocked(true)
+	m.startCleanupsLocked(cleanupPeriodic)
 }
 
-func (m *Manager) startCleanupsLocked(retry bool) {
+type cleanupTrigger int
+
+const (
+	cleanupNew cleanupTrigger = iota
+	cleanupPeriodic
+	cleanupOnStart
+)
+
+func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 	if len(m.cleanups) == 0 || m.closed || m.cleanupRunning {
+		return
+	}
+	now := time.Now().Unix()
+	due := func(c Cleanup) bool {
+		return c.Retained == 0 && (c.Tries == 0 || trigger == cleanupOnStart ||
+			trigger == cleanupPeriodic && c.RetryAfter <= now)
+	}
+	if !slices.ContainsFunc(m.cleanups, due) {
 		return
 	}
 	// 重试成功前保留记录，持久化与 Sweep 都仍能看到它。并发新增的记录会追加到尾部。
@@ -951,11 +1014,17 @@ func (m *Manager) startCleanupsLocked(retry bool) {
 			m.mu.Unlock()
 			return
 		}
-		var failed []Cleanup
-		for _, c := range pending {
-			// 新任务只触发首次清理，之前失败的等启动或定时重试，避免一批下载耗尽 50 次机会。
-			if !retry && c.Tries > 0 {
-				failed = append(failed, c)
+		var waiting, failed []Cleanup
+		retained := make(map[string]int)
+		// 首次清理不受旧记录限额影响。未轮到的排到下轮最前，避免长期失败的任务堵住后面的。
+		retries := 20
+		for i, c := range pending {
+			if c.Retained > 0 {
+				retained[c.Provider] += c.Retained
+				continue
+			}
+			if !due(c) || (c.Tries > 0 && retries == 0) || m.bgCtx.Err() != nil {
+				waiting = append(waiting, c)
 				continue
 			}
 			m.mu.Lock()
@@ -965,35 +1034,59 @@ func (m *Manager) startCleanupsLocked(retry bool) {
 				failed = append(failed, c) // 平台还没注册：留着下次
 				continue
 			}
+			if c.Tries > 0 {
+				retries--
+			}
 			ctx, cancel := context.WithTimeout(m.bgCtx, time.Minute)
+			// 预先批量转存的回执可能到清理时才交给队列。访问网盘前先持久化，
+			// 失败重试也要沿用更新后的记录。此批结束前队列只会向尾部追加。
+			ctx = engine.WithSourcePersister(ctx, func(raw json.RawMessage) error {
+				c.Source = append(json.RawMessage(nil), raw...)
+				m.mu.Lock()
+				m.cleanups[i].Source = c.Source
+				m.saveLocked()
+				m.mu.Unlock()
+				return m.flush()
+			})
 			err := engine.Guard("清理临时文件", func() error { return f.Finish(ctx, c.Source) })
 			cancel()
+			if errors.Is(err, staging.ErrRetained) {
+				retained[c.Provider]++
+				continue
+			}
 			if err != nil && m.bgCtx.Err() != nil { // 软件要退出了，没做完：不算一次失败，下次启动再来
 				failed = append(failed, c)
 				continue
 			}
 			if err != nil {
 				m.noteExpired(c.Provider, err)
-				c.Tries++
-				c.LastErr = err.Error()
 				if c.Tries < 50 {
-					failed = append(failed, c)
+					c.Tries++
 				}
+				c.LastErr = err.Error()
+				if c.Tries >= 50 {
+					c.RetryAfter = time.Now().Add(6 * time.Hour).Unix()
+				}
+				failed = append(failed, c)
 			}
+		}
+		// 不确定归属的副本不再尝试删除，也不保留原始链接、提取码或账号标记。
+		for provider, count := range retained {
+			failed = append(failed, Cleanup{Provider: provider, Source: json.RawMessage("{}"), Retained: count, LastErr: staging.ErrRetained.Error()})
 		}
 		m.mu.Lock()
 		added := len(m.cleanups) > len(pending) && m.cleanups[len(pending)].Tries == 0
-		m.cleanups = append(failed, m.cleanups[len(pending):]...)
+		m.cleanups = append(append(waiting, failed...), m.cleanups[len(pending):]...)
 		m.cleanupRunning = false
 		m.saveLocked()
 		if added {
-			m.startCleanupsLocked(false)
+			m.startCleanupsLocked(cleanupNew)
 		}
 		m.mu.Unlock()
 	}()
 }
 
-// sweepLocked 让各平台清理没有任务引用的残留临时文件（例如转存后软件正好崩溃）。
+// sweepLocked 提供本机引用作为保护名单。未列入的文件也可能属于用户或另一台设备。
 func (m *Manager) sweepLocked() {
 	refs := map[string][]json.RawMessage{}
 	for _, t := range m.tasks {
@@ -1030,15 +1123,31 @@ func (m *Manager) noteExpired(provider string, err error) {
 
 // PendingCleanups 返回还没完成的善后工作数量（给界面提示用）。
 func (m *Manager) PendingCleanups() int {
+	return m.CleanupCounts().Pending
+}
+
+// CleanupCounts 将仍会重试的记录与仅提示、不会再尝试删除的累计记录分开。
+func (m *Manager) CleanupCounts() CleanupCounts {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.cleanups)
+	var counts CleanupCounts
+	for _, c := range m.cleanups {
+		if c.Retained > 0 {
+			counts.Retained += c.Retained
+		} else {
+			counts.Pending++
+		}
+	}
+	return counts
 }
 
 // 同一任务只有一个下载协程修改路径。锁住路径分配，不妨碍查询任务和接收暂停请求。
 func (m *Manager) preparePath(t *Task, src *engine.Source) error {
 	m.filesMu.Lock()
 	defer m.filesMu.Unlock()
+	if src.Fetch == nil && t.Provider != share.Torrent {
+		m.checkSingleResume(t)
+	}
 	if t.FilePath == "" { // 第一次开始：确定最终文件名
 		name := t.Name
 		if !t.NameFixed && src.FileName != "" {
@@ -1085,6 +1194,9 @@ func (m *Manager) preparePath(t *Task, src *engine.Source) error {
 			return engine.Permanent(errors.New("下载临时文件已变动，已停止下载，请检查保存目录"))
 		}
 	}
+	if src.Fetch == nil && t.Provider != share.Torrent {
+		return m.prepareSingle(t)
+	}
 	return nil
 }
 
@@ -1108,6 +1220,10 @@ func (m *Manager) finalize(t *Task) error {
 				return torrentChanged()
 			}
 		}
+	} else if len(t.Outputs) == 1 && t.Outputs[0].Relative == "" {
+		if err := checkSingle(partial, t.Outputs); err != nil {
+			return err
+		}
 	}
 	if err := fsutil.RenameNew(partial, final); err != nil {
 		return engine.Permanent(fmt.Errorf("下载完成但重命名文件失败：%w", err))
@@ -1128,7 +1244,7 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 	var rc removeCause
 	switch {
 	case errors.As(cause, &rc):
-		m.removeLocked(t, err == nil, rc.deleteFile)
+		j.removal = m.removeLocked(t, err == nil, rc.deleteFile)
 		m.scheduleLocked()
 		return
 	case err == nil:
@@ -1223,7 +1339,7 @@ func (m *Manager) stopTimerLocked(id string) {
 }
 
 // removeLocked 从列表删除任务，并删除临时文件；completed && deleteFile 时连正式文件也删除。
-func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) {
+func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) []RemovalItem {
 	m.finishInBackgroundLocked(t) // 例如删除临时转存到网盘里的文件
 	delete(m.tasks, t.ID)
 	for i, id := range m.order {
@@ -1239,16 +1355,7 @@ func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) {
 	defer m.mu.Lock()
 	m.filesMu.Lock()
 	defer m.filesMu.Unlock()
-	if t.Tracking && t.FilePath != "" && (!completed || deleteFile) {
-		path := t.FilePath
-		if !completed {
-			path = t.workingPath()
-		}
-		removeOutputs(path, t.Outputs)
-		for _, p := range t.Parents {
-			p.remove(t.Root, true)
-		}
-	}
+	return m.removeLocal(t, completed, deleteFile)
 }
 
 // pathTaken 判断某个路径是否已被其他任务占用。
@@ -1272,6 +1379,7 @@ func (m *Manager) pathTaken(self string) func(string) bool {
 
 func (m *Manager) viewLocked(t *Task) TaskView {
 	v := TaskView{
+		Notice:     t.Notice,
 		ID:         t.ID,
 		Provider:   t.Provider,
 		Name:       t.Name,
@@ -1390,7 +1498,7 @@ func (m *Manager) tick(checkpoint bool) {
 				t.Size = s
 			}
 			item.Conns = j.dl.ActiveConns()
-			if checkpoint {
+			if checkpoint && j.writing.Load() {
 				c := cp{t: t, j: j, dl: j.dl}
 				if len(t.Outputs) == 1 && t.Outputs[0].Relative == "" {
 					c.partial = t.FilePath + partialExt

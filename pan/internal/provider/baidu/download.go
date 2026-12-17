@@ -15,6 +15,7 @@ import (
 
 	"pandl/internal/account"
 	"pandl/internal/engine"
+	"pandl/internal/provider/staging"
 	"pandl/internal/share"
 )
 
@@ -35,8 +36,9 @@ type taskSource struct {
 	Size    int64  `json:"size"`
 	Name    string `json:"name"`
 	// 临时转存到自己网盘后的位置和文件编号（下载完删除，见 transfer.go）
-	TempPath string `json:"tempPath,omitempty"`
-	TempFsID string `json:"tempFsId,omitempty"`
+	TempPath  string `json:"tempPath,omitempty"`
+	TempFsID  string `json:"tempFsId,omitempty"`
+	TempOwner string `json:"tempOwner,omitempty"`
 }
 
 // Resolver 实现 queue.Resolver、queue.Finisher、queue.Sweeper：用自己的账号获取分享文件的下载地址。
@@ -83,6 +85,12 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 	}
 	// 已经转存过（暂停后继续、下载地址过期）：接着用
 	if ts.TempPath != "" {
+		if ts.TempOwner != "" && ts.TempOwner != staging.Owner(v.acc.UID) {
+			return nil, engine.Permanent(staging.ErrAccountChanged)
+		}
+		if !inTemp(ts.TempPath) || ts.TempFsID == "" || ts.TempFsID == "0" {
+			return nil, engine.Permanent(errors.New("临时文件信息不完整，请重新添加任务"))
+		}
 		src, err := r.fromDrive(ctx, v, ts, ts.TempPath, ts.TempFsID)
 		if err == nil {
 			r.space.Hold(ctx, ts.TempFsID, ts.Size)
@@ -91,7 +99,7 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 		if !errors.Is(err, errGone) {
 			return nil, err
 		}
-		ts.TempPath, ts.TempFsID = "", "" // 临时文件没了（比如清空了那个文件夹）：重新来
+		ts.TempPath, ts.TempFsID, ts.TempOwner = "", "", "" // 临时文件没了（比如清空了那个文件夹）：重新来
 	}
 	// 自己的分享：原文件就在自己网盘里，百度也不让转存，直接下它。
 	// 注意不记 TempPath，这样下载完不会去删自己的原文件。

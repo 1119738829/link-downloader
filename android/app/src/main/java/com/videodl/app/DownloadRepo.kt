@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,26 +26,37 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
                    val section: Pair<Double, Double>? = null) {
     // 原卡片关掉、重新解析、登录解锁清晰度，都不改变已加入的任务。
     val card = item.identity
-    val parseKey = item.key
+    @Volatile var parseKey = item.key
+        internal set
     val videoKey = item.videoKey
-    val option = item.options[optIndex]
+    @Volatile var option = item.options[optIndex]
+        internal set
+    internal var source = VideoJob.source(videoKey, option.choice)
+    internal var job: VideoJob? = null // 仅由后台存盘队列更新
+    internal var lastProgressSave = 0L
+    internal var historyId = 0L
+    internal var needsRestart by mutableStateOf(false)
+    internal var restartApproved = false
+    internal var unsupported = false
+    internal val canResume get() = status == TaskStatus.PAUSED && !unsupported && !needsRestart
     val platform = item.platform
     val thumbnail = item.thumbnail
     val duration = item.duration
-    val imageCount = item.images.size
+    var imageCount = item.images.size
+        internal set
     val tag = option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: "")
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
     val title = item.title
     // queued / running / merging / converting / burning / saving / finishing / done / failed / cancelled / paused
     // finishing：视频已经存好，只剩字幕、封面、记历史这些很快的收尾，不能再取消（免得「已取消」了文件却在）
-    // paused：暂停（现在只有流量保护会暂停）。已经下的留在临时文件夹里，继续时接着下
+    // paused：用户暂停或流量保护暂停。已经下载的内容保留，继续时接着下。
     var status by mutableStateOf(TaskStatus.QUEUED)
     /** 是流量保护（NetGuard）暂停的：连回 Wi-Fi 自动继续 */
     var heldByNet by mutableStateOf(false)
     /** 用户在移动数据下自己点了「继续」：流量保护不再拦它 */
     @Volatile var exemptNet = false
     /** 正在暂停：下载停下来以后记成 paused（而不是 cancelled），临时文件夹留着 */
-    @Volatile var pausing = false
+    var pausing by mutableStateOf(false)
     var progress by mutableStateOf(0f)
     var done by mutableStateOf(0L)
     var total by mutableStateOf(section?.takeIf { item.duration > 0 }?.let { (a, b) -> (option.size * (b - a) / item.duration).toLong() }
@@ -108,6 +120,8 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     /** 存到哪了（给用户看，如「「下载/链接解析下载器」」）：存的时候记下，之后改了保存位置也不变 */
     var savedWhere by mutableStateOf("")
     val active get() = status in ACTIVE
+    val clearable get() = status == TaskStatus.DONE || status == TaskStatus.CANCELLED
+    val pausable get() = !cancelling && !pausing && (status == TaskStatus.QUEUED || status == TaskStatus.RUNNING)
     var cancelling by mutableStateOf(false)
         internal set
     val cancellable get() = status in ACTIVE && status != TaskStatus.FINISHING && !cancelling
@@ -145,18 +159,51 @@ object DownloadRepo {
     private val ids = AtomicLong(1)
     private lateinit var app: Application
 
-    private var cleaned = false
+    private val disk = Dispatchers.IO.limitedParallelism(1)
+    private lateinit var jobs: VideoJobs
+    private val restoreLock = Mutex()
+    private var restored = false
 
     fun attach(ctx: Application) {
         app = ctx
-        if (cleaned) return                     // 界面重新打开时也会来：下载可能还在进行，只在进程刚启动时清一次
-        cleaned = true
-        // 上次没下完 App 就被关掉，临时文件会留下来：任务列表不保存到下次，这些续不上了，只占空间。
-        // 先改名再慢慢删，不挡着新任务用同一个文件夹
-        val left = File(app.cacheDir, "dl")
-        if (left.exists()) left.renameTo(File(app.cacheDir, "dl_old_${System.currentTimeMillis()}"))
-        scope.launch {
-            app.cacheDir.listFiles { f -> f.name.startsWith("dl_old_") }?.forEach { it.deleteRecursively() }
+        if (!::jobs.isInitialized) jobs = VideoJobs(app.noBackupFilesDir)
+    }
+
+    /** 只加载本地队列。未完成的任务等用户手动继续，已完成的只展示仍存在的下载记录。 */
+    suspend fun restore() = restoreLock.withLock {
+        if (restored) return@withLock
+        val rows = withContext(disk) {
+            jobs.load().mapNotNull { row ->
+                runCatching {
+                    if (row.history == 0L) return@runCatching row.pausedTask(ids.getAndIncrement())
+                    val record = PyBridge.historyItem(row.history)
+                    if (record == null || record.optLong("id") != row.history) {
+                        jobs.forget(row)
+                        return@runCatching null
+                    }
+                    val uri = Uri.parse(record.getString("filepath"))
+                    if (uri.scheme !in setOf("content", "file")) return@runCatching null
+                    val id = ids.getAndIncrement()
+                    val item = VideoItem(id, "", 0).apply {
+                        title = record.optString("title")
+                        platform = record.optString("platform")
+                        options = listOf(QualityOpt("", showTag(record.optString("quality")), "video", record.optLong("size"), 0, 0))
+                    }
+                    DownloadTask(id, item, 0, false, false).apply {
+                        job = row
+                        historyId = row.history
+                        mime = row.mime
+                        savedUri = uri
+                        done = total
+                        progress = 1f
+                        status = TaskStatus.DONE
+                    }
+                }.getOrNull()
+            }
+        }
+        withContext(Dispatchers.Main) {
+            tasks.addAll(rows)
+            restored = true
         }
     }
 
@@ -166,17 +213,32 @@ object DownloadRepo {
     fun willBurn(item: VideoItem, index: Int) =
         wantDanmaku && item.danmaku && item.options.getOrNull(index)?.kind == "video"
 
-    fun enqueue(item: VideoItem, index: Int, section: Pair<Double, Double>? = null) {
+    fun enqueue(item: VideoItem, index: Int, section: Pair<Double, Double>? = null): Boolean {
         val task = DownloadTask(ids.getAndIncrement(), item, index, willBurn(item, index), wantCover, section)
-        if (!PyBridge.retain(task.parseKey)) return
-        task.cloudAccount = cloudAccount
         if (item.options.getOrNull(index)?.kind == "gallery") task.pick = item.pick?.sorted()
+        if (tasks.any { it.duplicates(task) } || !PyBridge.retain(task.parseKey)) return false
+        task.cloudAccount = cloudAccount
+        val initial = task.newJob()
+        scope.launch(disk) {
+            val token = runCatching { PyBridge.videoResumeToken(task.parseKey, task.option.choice) }.getOrDefault("")
+            task.job = initial.copy(token = token)
+            runCatching { jobs.write(task.job!!) }
+        }
         tasks.add(0, task)
         start(task)
+        return true
     }
 
     fun retry(task: DownloadTask) {
         if (task !in tasks || task.status !in setOf(TaskStatus.FAILED, TaskStatus.CANCELLED)) return
+        if (task.needsRestart) {
+            task.status = TaskStatus.PAUSED
+            return
+        }
+        if (tasks.any { it !== task && it.duplicates(task) }) {
+            onMessage?.invoke("相同任务已在下载列表中")
+            return
+        }
         task.status = TaskStatus.QUEUED; task.error = ""; task.note = ""; task.stage = ""; task.progress = 0f; task.done = 0; task.speed = 0
         start(task)
     }
@@ -187,26 +249,28 @@ object DownloadRepo {
         if (task.active && task.status != TaskStatus.QUEUED && task.status != TaskStatus.FINISHING)
             task.cancelling = true
         task.callback?.cancelled = true
-        if (task.status == TaskStatus.QUEUED) task.status = TaskStatus.CANCELLED
-        if (task.status == TaskStatus.PAUSED) {
+        if (task.status == TaskStatus.QUEUED || task.status == TaskStatus.PAUSED) {
             task.status = TaskStatus.CANCELLED
-            task.heldByNet = false
-            workDir(task).deleteRecursively()
+            checkpoint(task, clear = true)
         }
     }
 
     fun remove(task: DownloadTask) {
-        if (task.active) return
-        if (task.status == TaskStatus.PAUSED || task.status == TaskStatus.FAILED) workDir(task).deleteRecursively()
-        if (tasks.remove(task) && task.status != TaskStatus.DONE) PyBridge.release(task.parseKey)
+        if (task.active || !tasks.remove(task)) return
+        checkpoint(task, clear = true, remove = true)
+        if (task.status != TaskStatus.DONE) PyBridge.release(task.parseKey)
+    }
+
+    fun historyRemoved(id: Long? = null) {
+        tasks.filter { it.status == TaskStatus.DONE && (id == null || it.historyId == id) }.forEach { remove(it) }
     }
 
     /**
-     * 暂停（流量保护用）：正在下的停下来，已经下的留在临时文件夹，继续时接着下（Python 那边的 .part + .vdstate）；
+     * 暂停：正在下的停下来，已经下的留在工作目录里，继续时接着下（Python 那边的 .part + .vdstate）。
      * 排队的直接标成暂停。合并、保存这些不用网络的步骤不打断。返回是否暂停了。
      */
     fun pause(task: DownloadTask, byNet: Boolean = false): Boolean {
-        if (byNet && task.exemptNet) return false
+        if (!task.pausable || byNet && task.exemptNet) return false
         when (task.status) {
             TaskStatus.QUEUED -> { task.status = TaskStatus.PAUSED; task.heldByNet = byNet }
             TaskStatus.RUNNING -> { task.heldByNet = byNet; task.pausing = true; task.callback?.cancelled = true }
@@ -216,8 +280,10 @@ object DownloadRepo {
     }
 
     /** 继续暂停的任务。[byUser]：用户自己点的，在移动数据下也照下（流量保护不再拦它） */
-    fun resume(task: DownloadTask, byUser: Boolean = false) {
-        if (task.status != TaskStatus.PAUSED) return
+    fun resume(task: DownloadTask, byUser: Boolean = false, restart: Boolean = false) {
+        if (task.status != TaskStatus.PAUSED || task.unsupported || task.needsRestart && !restart && !task.restartApproved) return
+        if (tasks.any { it !== task && it.duplicates(task) }) return
+        if (restart) task.restartApproved = true
         if (byUser && NetGuard.blocked) task.exemptNet = true
         task.heldByNet = false
         task.pausing = false
@@ -226,7 +292,88 @@ object DownloadRepo {
         start(task)
     }
 
-    private fun workDir(task: DownloadTask) = File(app.cacheDir, "dl/${task.id}")
+    private fun checkpoint(task: DownloadTask, clear: Boolean = false, remove: Boolean = false): kotlinx.coroutines.Job {
+        val status = task.status
+        val bytes = task.done
+        val total = task.total
+        val historyId = task.historyId
+        val mime = task.mime
+        val review = task.needsRestart
+        return scope.launch(disk) {
+            val before = task.job ?: return@launch
+            var row = before.copy(done = bytes, total = total, state = if (review) VideoJob.REVIEW else status)
+            if (clear) {
+                if (!review) runCatching { jobs.clearWork(before) }
+                row = row.copy(work = "", identity = "")
+            }
+            if (status == TaskStatus.DONE) row = row.copy(history = historyId, mime = mime)
+            task.job = if (remove) null else row
+            runCatching {
+                if (remove || status == TaskStatus.CANCELLED || status == TaskStatus.DONE && historyId <= 0)
+                    jobs.forget(row)
+                else jobs.write(row)
+            }
+        }
+    }
+
+    private class RestoreError(message: String, val restart: Boolean = false) : Exception(message)
+
+    private suspend fun prepare(task: DownloadTask, cb: DownloadCallback): File {
+        val approved = task.restartApproved
+        val (row, original) = withContext(disk) {
+            val saved = checkNotNull(task.job)
+            if (saved.state == VideoJob.REVIEW && !approved)
+                throw RestoreError("请确认是否从头下载。", true)
+            // 用户已确认重下时，连重新解析也只把新目录交给下载器。
+            val prior = if (approved) null else jobs.owned(saved)
+            if (prior == null && saved.work.isNotEmpty() && !approved)
+                throw RestoreError("原来的缓存已移动或被更换，无法接着下载。", true)
+            if (!approved && saved.done > 0 && (prior == null || !jobs.hasData(prior)))
+                throw RestoreError("原来的缓存已不在，需要从头下载。", true)
+            val row = if (prior != null) saved else jobs.fresh(saved).also { task.job = it }
+            jobs.write(row)
+            row to checkNotNull(jobs.owned(row))
+        }
+        if (cb.cancelled) throw CancellationException("已取消")
+        var key = ""
+        try {
+            var choice = task.option.choice
+            if (task.parseKey.isEmpty()) {
+                if (row.token.isEmpty()) throw RestoreError("无法核实原链接，请重新解析。")
+                withContext(Dispatchers.Main) { task.stage = "核对原链接和清晰度" }
+                val result = runCatching { PyBridge.videoResume(row.token, original.absolutePath, cb) }.getOrNull()
+                key = result?.optString("key").orEmpty()
+                if (cb.cancelled || result?.optBoolean("cancelled") == true) throw CancellationException("已取消")
+                choice = result?.optString("choice").orEmpty()
+                if (result == null || key.isEmpty() || choice.isEmpty() || result.has("error"))
+                    throw RestoreError(result?.optString("error")?.takeIf { it.isNotBlank() } ?: "暂时无法核实原链接，请稍后继续。")
+                if (!approved && (result.optBoolean("restart", true) || task.section != null) &&
+                    (row.done > 0 || jobs.hasData(original)))
+                    throw RestoreError("原来的缓存无法安全续用，需要从头下载。", true)
+            }
+            val work = withContext(disk) {
+                if (jobs.owned(row) != original) throw RestoreError("缓存已变更，不能继续使用。", true)
+                if (key.isNotEmpty()) jobs.verifiedAfterResume(row, original)
+                original
+            }
+            withContext(Dispatchers.Main) {
+                if (cb.cancelled) throw CancellationException("已取消")
+                if (key.isNotEmpty()) {
+                    task.option = task.option.copy(choice = choice)
+                    task.parseKey = key
+                    key = ""
+                }
+                if (approved) { task.done = 0; task.progress = 0f }
+                task.needsRestart = false
+                task.restartApproved = false
+                task.note = ""
+                task.stage = ""
+            }
+            return work
+        } finally {
+            if (key.isNotEmpty()) PyBridge.release(key)
+        }
+    }
 
     private fun start(task: DownloadTask) {
         if (!task.schedule()) return
@@ -243,6 +390,11 @@ object DownloadRepo {
                         task.progress = if (d >= task.done) maxOf(p, task.progress) else p
                         // 只下一段时，定位好才知道要下多少（这之前 t 是 0）：先不写总大小，按时长估的那个常常比已经下的还小
                         task.done = d; if (t > 0 || task.section != null) task.total = t; task.speed = sp; task.stage = st
+                        val now = System.nanoTime()
+                        if (task.lastProgressSave == 0L || now - task.lastProgressSave >= 2_000_000_000L) {
+                            task.lastProgressSave = now
+                            checkpoint(task)
+                        }
                     }
                 }
                 val claimed = withContext(Dispatchers.Main) {
@@ -252,15 +404,16 @@ object DownloadRepo {
                     ok
                 }
                 if (!claimed) return@withPermit
-                val work = workDir(task)
-                var keep = false                // 下载失败：已经下的留着，点重试接着下
+                var keep = true                // 身份核对失败或下载失败，保留现有内容
                 try {
                     if (cb.cancelled) throw CancellationException("已取消")
-                    work.mkdirs()
+                    val work = prepare(task, cb)
+                    keep = false
                     val r = if (task.section != null) Clip.download(task, work, cb) { cb.cancelled }
                             else PyBridge.download(task.parseKey, task.option.choice, work.absolutePath, cb, wantSubs,
                                 task.pick?.joinToString(",") ?: "")
                     if (r.has("error")) {
+                        if (r.optBoolean("restart")) throw RestoreError(r.getString("error"), true)
                         if (cb.cancelled || r.optBoolean("cancelled")) throw CancellationException("已取消")
                         keep = true
                         setStatus(task, TaskStatus.FAILED, r.getString("error"))
@@ -397,7 +550,7 @@ object DownloadRepo {
                     task.outputs = outputs
                     val suffix = (task.section?.let { (a, b) -> "] [片段 ${Clip.label(a)}-${Clip.label(b)}" } ?: "") +      // 和电脑版记的一样
                         if (task.burned) DownloadTask.DANMAKU_SUFFIX else ""
-                    runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, uri.toString(), output.length(), outputs, suffix) }
+                    task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, uri.toString(), output.length(), outputs, suffix) }.getOrDefault(0L)
                     withContext(Dispatchers.Main) {
                         task.savedUri = uri
                         task.savedWhere = where
@@ -420,6 +573,18 @@ object DownloadRepo {
                         task.deliver({ (app as LinkApplication).cloud.uploadTask(it) }, onDone)
                     }
                     Notifier.done(app, task)
+                } catch (e: RestoreError) {
+                    keep = true
+                    if (e.restart) withContext(disk) {
+                        task.job = task.job?.let { jobs.rejectWork(it) }
+                    }
+                    withContext(Dispatchers.Main) {
+                        task.restartApproved = false
+                        task.note = e.message.orEmpty()
+                        task.needsRestart = task.needsRestart || e.restart
+                        task.status = if (task.cancelling) TaskStatus.CANCELLED else TaskStatus.PAUSED
+                        task.speed = 0
+                    }
                 } catch (e: CancellationException) {
                     // 刚下完、正在合并时赶上暂停：也记成暂停，继续时文件都在，直接重新合并
                     withContext(Dispatchers.Main) {
@@ -434,7 +599,7 @@ object DownloadRepo {
                     Notifier.failed(app, task)
                 } finally {
                     // 暂停的留着，继续时接着下。合并、保存时出错的不留：万一是下坏了，重试要从头下
-                    if (!keep) work.deleteRecursively()
+                    withContext(Dispatchers.Main) { checkpoint(task, clear = !keep).join() }
                 }
             }
             // 流量保护暂停到一半时已经连回 Wi-Fi（或用户同意用流量）：停下来后马上接着下
@@ -474,7 +639,7 @@ object DownloadRepo {
         val usedChoice = r.getString("choice")
         val first = Uri.parse(outputs.first().uri)
         task.outputs = outputs
-        runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total, outputs) }
+        task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total, outputs) }.getOrDefault(0L)
         val count = r.optInt("images", r.optInt("count", files.size))
         val where = Storage.describePictures(app).let { w ->
             if (w.startsWith("相册「")) w.dropLast(1) + (if (folder.isNotEmpty()) "/$folder" else "") + "」"
@@ -560,7 +725,12 @@ object DownloadRepo {
     }.getOrNull()
 
     private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =
-        withContext(Dispatchers.Main) { task.status = status; task.error = error; if (status != TaskStatus.RUNNING) task.speed = 0 }
+        withContext(Dispatchers.Main) {
+            task.status = status
+            task.error = error
+            if (status != TaskStatus.RUNNING) task.speed = 0
+            if (status == TaskStatus.SAVING) checkpoint(task).join()
+        }
 }
 
 /** 等上一条弹幕版释放编码器时也能取消，只释放本次拿到的锁。 */

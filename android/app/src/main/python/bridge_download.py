@@ -19,10 +19,11 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     callback（Kotlin 对象）需要有：
       on_progress(done_bytes: long, total_bytes: long, speed: long, stage: str)
       is_cancelled() -> bool
-    选中的格式下载失败时，自动换同一视频的其他格式再试（同清晰度的其他下载方式优先，再降一档）。
+    抖音和重启恢复的任务固定所选档位。其他视频失败时优先换同清晰度的下载方式，再降一档。
     返回 JSON：{files, subs, title, tag, index, fallback, ext, nodes, note} 或 {error}
       tag / index：实际下载的格式；fallback：换了格式时，原来选的清晰度；note：要告诉用户的话（「服务器上缺了 2 小段视频…」）
     """
+    from app import fastdl
     core = bridge._core
     callback = _SafeCallback(callback)
     info, options, index = results.selection(key, index)
@@ -44,7 +45,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
                            'images': len(chosen) if chosen else len(info.get('vd_gallery') or [])},
                           ensure_ascii=False)
-    cands = [opt] + _fallback_options(options, opt)
+    cands = [opt] if _fixed_quality(info) else [opt] + _fallback_options(options, opt)
     left = _halfway.pop(out_dir, None)
     i, frag = left if left and _half_done(out_dir) else (0, core.fragfix.FragState())       # 分片下载里哪几片下不下来，见 app/fragfix.py
     first_error = None          # 换了别的清晰度也都不行时，告诉用户的是最先选的那个为什么不行
@@ -61,13 +62,15 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         except _Cancelled:
             _halfway[out_dir] = i, frag
             return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
+        except fastdl.ChangedPart:
+            return json.dumps({'error': '原来的进度无法核实，请确认后重新下载。', 'restart': True}, ensure_ascii=False)
         except Exception as e:  # noqa: BLE001
             now = time.monotonic()
             if callback.top > got:
                 idle = 0 if callback.top else idle
                 got, tries, stuck, since = callback.top, 0, 0, now
             why = None                      # 地址过期了，重新解析又没成功：为什么
-            if _EXPIRED_RE.search(str(e)) and not idle and reparsed < 20:
+            if (isinstance(e, fastdl.ChangedStream) or _EXPIRED_RE.search(str(e))) and not idle and reparsed < 20:
                 callback.say('下载地址过期，重新解析')
                 try:
                     new = bridge._refresh_info(key, cand, callback, True)
@@ -138,6 +141,10 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
 
 
+def _fixed_quality(info):
+    return info.get('extractor_key') == 'DouyinShare' or info.get('_vd_restored')
+
+
 class _Cancelled(Exception):
     pass
 
@@ -193,6 +200,8 @@ def _half_done(out_dir):
     from app import fastdl
     names = os.listdir(out_dir) if os.path.isdir(out_dir) else []
     for n in names:
+        if n == '.job-owner':
+            continue
         p = os.path.join(out_dir, n)
         if n + '.vdstate' in names:
             if fastdl.saved_progress(p, p + '.vdstate')[0] > 0:
@@ -236,8 +245,18 @@ def _refresh_info(key, opt, callback, strict=False):
             lambda: core.extract(o, url, again=lambda _text: not callback.is_cancelled()), callback.is_cancelled), True)
         if new.get('_type') == 'playlist' or not new.get('formats'):
             return None
+        if _fixed_quality(old):
+            from app.history import video_key
+            from bridge_resume import _signature
+            if video_key(new) != video_key(old):
+                return None
+            new, fresh = bridge._phone_options(new)
+            if not any(_signature(new, o) == _signature(old, opt) for o in fresh):
+                return None
+            new['_vd_restored'] = old.get('_vd_restored', False)
+        else:
+            new, _ = bridge._phone_options(new)
         new.update({k: old[k] for k in core._IDENTITY_KEYS if k in old})
-        new, _ = bridge._phone_options(new)
     except fastdl.Cancelled:
         if strict:
             raise _Cancelled() from None
@@ -246,6 +265,8 @@ def _refresh_info(key, opt, callback, strict=False):
         if strict:
             raise
         return None
+    if '_vd_ready' in old:
+        new['_vd_ready'] = old['_vd_ready']
     have = {f.get('format_id') for f in new['formats']}
     # 新的里没有的格式留着旧的：界面上的选项还能点，再过期时再解析一次，说不定又有了
     new['formats'] += [f for f in old.get('formats') or [] if f.get('format_id') not in have]
@@ -404,6 +425,8 @@ def _fallback_options(options, opt, limit=2):
 def _clear_dir(path):
     import shutil
     for name in os.listdir(path):
+        if name == '.job-owner':
+            continue
         full = os.path.join(path, name)
         try:
             shutil.rmtree(full) if os.path.isdir(full) else os.remove(full)
@@ -472,6 +495,8 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
                 raise _Cancelled() from None
             except Exception as e:  # noqa: BLE001 - 加速下载失败：交给 yt-dlp 再试一次
                 part = _fast_path(info, f, fid, out_dir) + '.part'
+                if _fixed_quality(info) or isinstance(e, fastdl.ChangedPart):
+                    raise
                 if (_EXPIRED_RE.search(str(e)) and os.path.exists(part + '.vdstate')
                         or (_on_disk(fid, out_dir) or not plain) and _try_later(e, _half_done(out_dir))):
                     raise           # 地址过期、断网、服务器忙：交给 download() 换新地址 / 等一会儿，接着下，不从头下
@@ -581,7 +606,7 @@ def _safe_fid(fid):
 
 
 def _fast_path(info, f, fid, out_dir):
-    return os.path.join(out_dir, f'{info.get("id") or "video"}.{_safe_fid(fid)}.{f.get("ext") or "mp4"}')
+    return os.path.join(out_dir, f'{_safe_fid(info.get("id") or "video")}.{_safe_fid(fid)}.{_safe_fid(f.get("ext") or "mp4")}')
 
 
 def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
@@ -593,7 +618,13 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
     from app import fastdl
     core = bridge._core
     path = _fast_path(info, f, fid, out_dir)
-    if os.path.exists(path):
+    bound = os.path.isfile(os.path.join(out_dir, '.job-owner'))
+    def stamp():
+        s = os.stat(path, follow_symlinks=False)
+        return fastdl.part_identity(path), s.st_size, s.st_mtime_ns
+    if os.path.lexists(path):
+        if bound and (os.path.islink(path) or info.get('_vd_ready', {}).get(path) != stamp()):
+            raise fastdl.ChangedPart()
         size = os.path.getsize(path)
         on_prog(size, size, 0)
         return path, ''
@@ -608,15 +639,36 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
         if len(urls) > 1 and not known:
             say('挑选最快的下载节点')
         urls = fastdl.rank_urls(urls, headers, opener, is_cancelled=callback.is_cancelled, known=known)
+        if f.get('vd_verified_url'):
+            urls = [f['vd_verified_url'], *urls]
         if not known:
             say('正在连接')
         # YouTube 一次要太大一段会被限速：yt-dlp 给的分块大小（http_chunk_size，10MB）就是每次请求最多要多少
         chunk = (f.get('downloader_options') or {}).get('http_chunk_size') or 0
-        fastdl.FastDownloader(urls, headers, part, opener, on_progress=on_prog, is_cancelled=callback.is_cancelled,
-                              connections=bridge._connections, max_request=chunk, state_path=part + '.vdstate', adopt_partial=True,
+        from bridge_resume import resource
+        restored = bool(info.get('_vd_restored'))
+        transfer = fastdl.FastDownloader(urls, headers, part, opener, on_progress=on_prog, is_cancelled=callback.is_cancelled,
+                              resource=resource(info, fid) if bound else None, bind_part=bound, restored=restored,
+                              spread=1 if f.get('vd_verified_url') else 0,
+                              on_verify=lambda: say('正在核对已下载部分，可能额外使用流量'),
+                              expected_size=f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else None,
+                              connections=bridge._connections, max_request=chunk, state_path=part + '.vdstate', adopt_partial=not (bound or restored),
                               on_stall=lambda: say('网络没有反应，正在重新连接'),
-                              total_hint=f.get('filesize') or f.get('filesize_approx') or 0).run()
-    os.replace(part, path)
+                              total_hint=f.get('filesize') or f.get('filesize_approx') or 0)
+        transfer.run()
+    if bound:
+        transfer.check_part()
+        # 私有任务目录内用独占硬链接交付，遇到重名不覆盖。
+        try:
+            os.link(part, path)
+        except FileExistsError:
+            raise fastdl.ChangedPart() from None
+        os.unlink(part)
+        if fastdl.part_identity(path) != transfer.part_id:
+            raise fastdl.ChangedPart()
+        info.setdefault('_vd_ready', {})[path] = stamp()
+    else:
+        os.replace(part, path)
     return path, urlparse(urls[0]).hostname or ''
 
 

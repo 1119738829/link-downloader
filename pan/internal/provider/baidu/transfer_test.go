@@ -427,15 +427,36 @@ func TestFinishOnlyDeletesOurs(t *testing.T) {
 		{TempPath: "/重要.zip", TempFsID: "5"},
 		{TempPath: tempDir + "/../重要.zip", TempFsID: "5"},
 		{TempPath: tempDir + "/a.bin", TempFsID: "999"},
+		{TempPath: tempDir + "/a.bin", TempFsID: "6"},
+		{TempPath: tempDir + "/a.bin"},
 		{},
 	} {
 		raw, _ := json.Marshal(ts)
-		if err := r.Finish(ctx, raw); err != nil {
-			t.Error(ts, err)
-		}
+		_ = r.Finish(ctx, raw)
 	}
 	if len(d.files) != 2 || d.count("filemanager") != 0 {
 		t.Fatal("删了不该删的：", d.files)
+	}
+}
+
+func TestFinishChecksOwnerBeforeDeleting(t *testing.T) {
+	d, r, store := newFakeDrive(t)
+	d.mode = "client"
+	ctx := context.Background()
+	src, err := r.Resolve(ctx, task(d.size, "222"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := temp(t, src.Persist)
+	acc, _ := store.Get(share.Baidu)
+	store.SetExpired(acc)
+	if err := r.Finish(ctx, src.Persist); err == nil || d.count("filemanager") != 0 {
+		t.Error("已失效的登录不应发起清理")
+	}
+	acc.UID = "2"
+	_ = store.Put(acc)
+	if err := r.Finish(ctx, src.Persist); err == nil || d.files[ts.TempPath] == nil || d.count("filemanager") != 0 {
+		t.Fatal("更换账号后不可按同名同编号删除")
 	}
 }
 
@@ -446,11 +467,12 @@ func TestSweep(t *testing.T) {
 		t.Fatal("没有临时文件夹时什么都不用做：", err)
 	}
 	d.dirs[tempDir] = true
-	old := time.Now().Add(-sweepAge - time.Hour).Unix()
+	old := time.Now().Add(-48 * time.Hour).Unix()
 	d.files["/旧的.zip"] = &dfile{1, 1, old}
 	d.files[tempDir+"/在用.bin"] = &dfile{2, 1, old}
 	d.files[tempDir+"/刚存的.bin"] = &dfile{3, 1, time.Now().Unix()}
 	d.files[tempDir+"/残留.bin"] = &dfile{4, 1, old}
+	d.files[tempDir+"/未知.bin"] = &dfile{5, 1, 0}
 	raw, _ := json.Marshal(taskSource{TempPath: tempDir + "/在用.bin", TempFsID: "2"})
 	if err := r.Sweep(ctx, []json.RawMessage{raw}); err != nil {
 		t.Fatal(err)
@@ -460,7 +482,7 @@ func TestSweep(t *testing.T) {
 		left = append(left, strings.TrimPrefix(p, tempDir))
 	}
 	slices.Sort(left)
-	if strings.Join(left, " ") != "/刚存的.bin /在用.bin /旧的.zip" {
+	if strings.Join(left, " ") != "/刚存的.bin /在用.bin /旧的.zip /未知.bin /残留.bin" || d.count("filemanager") != 0 {
 		t.Fatal(left)
 	}
 	_ = store.Delete(share.Baidu)

@@ -25,7 +25,7 @@
     {"request": {"id": 23, "method": "resume", "params": {"id": "t1"}}, "reply": {"id": 23, "result": null}},
     {"request": {"id": 24, "method": "pauseMany", "params": {"ids": ["t1"]}}, "reply": {"id": 24, "result": null}},
     {"request": {"id": 25, "method": "resumeMany", "params": {"ids": ["t1"]}}, "reply": {"id": 25, "result": null}},
-    {"request": {"id": 26, "method": "removeMany", "params": {"deleteFile": false, "ids": ["t1"]}}, "reply": {"id": 26, "result": null}},
+    {"request": {"id": 26, "method": "removeMany", "params": {"deleteFile": false, "ids": ["t1"]}}, "reply": {"id": 26, "result": {"deleted": 0, "kept": 1, "missing": 0, "failed": 0, "items": [{"id": "t1", "kind": "file", "index": 0, "status": "kept", "reason": "requested"}]}}},
     {"request": {"id": 27, "method": "pauseAll", "params": {}}, "reply": {"id": 27, "result": null}},
     {"request": {"id": 28, "method": "resumeAll", "params": {}}, "reply": {"id": 28, "result": null}},
     {"request": {"id": 29, "method": "clearCompleted", "params": {}}, "reply": {"id": 29, "result": null}},
@@ -54,7 +54,7 @@
     {"request": {"id": 52, "method": "tgClose", "params": {"sessionId": "s1"}}, "reply": {"id": 52, "result": null}}
   ],
   "events": [
-    {"event": "ready", "data": {"version": "1.1.0", "settings": {"downloadDir": "test", "maxConcurrent": 3, "connsPerTask": 2, "maxAutoRetries": 0}, "loginWarning": ""}},
+    {"event": "ready", "data": {"version": "1.1.0", "settings": {"downloadDir": "test", "maxConcurrent": 3, "connsPerTask": 2, "maxAutoRetries": 0}, "loginWarning": "", "cleanup": {"pending": 1, "retained": 2}}},
     {"event": "tasks", "data": {"updated": [{"id": "t1", "provider": "quark", "name": "test.mp4", "size": 25, "downloaded": 1, "status": "failed", "error": "登录失效", "code": "login_expired", "needLogin": true}], "removed": ["old"]}},
     {"event": "progress", "data": {"items": [{"id": "t3", "size": 25, "downloaded": 7, "speed": 1, "conns": 1}], "totalSpeed": 1, "running": 1}},
     {"event": "addProgress", "data": {"sessionId": "s1", "folders": 1, "files": 1}},

@@ -9,6 +9,24 @@ import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
+private fun removalItems(result: JSONObject?): List<JSONObject> {
+    val items = result?.optJSONArray("items") ?: return emptyList()
+    return (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+}
+
+internal fun removalMessage(result: JSONObject?): String {
+    val kept = removalItems(result).count { it.optString("status") == "kept" && it.optString("reason") != "requested" }
+    val failed = result?.optInt("failed") ?: 0
+    if (kept == 0 && failed == 0) return ""
+    val deleted = result?.optInt("deleted") ?: 0
+    return "任务已移除。已删除 $deleted 个文件，无法核实归属而保留 $kept 个，未能删除 $failed 个。请检查保存目录。"
+}
+
+internal fun removedPaths(paths: Map<String, String>, result: JSONObject?): List<String> =
+    removalItems(result).filter { it.optString("kind") == "file" }.groupBy { it.optString("id") }
+        .filterValues { rows -> rows.all { it.optString("status") in listOf("deleted", "missing") } }
+        .keys.mapNotNull { paths[it] }
+
 internal class BatchRemoval {
     var waiting by mutableStateOf(false)
         private set
@@ -95,15 +113,19 @@ class PanTransfers(private val app: LinkApplication) {
 
     fun remove(b: PanBatch, deleteFiles: Boolean, after: (List<String>) -> Unit) {
         if (b !in batches || !b.removal.begin()) return
-        val paths = if (deleteFiles) b.tasks().mapNotNull { it.filePath.takeIf(String::isNotEmpty) } else emptyList()
+        val byId = if (deleteFiles) b.tasks().filter { it.filePath.isNotEmpty() }.associate { it.id to it.filePath } else emptyMap()
+        var paths = emptyList<String>()
         PanEngine.call("removeMany", JSONObject().put("ids", JSONArray(b.taskIds)).put("deleteFile", deleteFiles),
-            save = { _, error ->
+            save = { response, error ->
+                val result = response as? JSONObject
                 val confirmed = b.removal.finish(error) {
+                    paths = removedPaths(byId, result)
                     batches.remove(b)
                     app.cloud.forgetBatch(b.id)
                     saveBatches()
                     scan(paths)
                 }
+                if (confirmed) removalMessage(result).takeIf { it.isNotEmpty() }?.let { PanEngine.onMessage?.invoke(it) }
                 if (!confirmed && error.isNotEmpty()) {
                     PanEngine.onMessage?.invoke("未能确认移除，请核对任务和文件后重试：$error")
                 }

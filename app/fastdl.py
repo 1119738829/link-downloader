@@ -40,6 +40,14 @@ class DownloadFailed(Exception):
     pass
 
 
+class ChangedPart(Exception):
+    """临时文件不能安全接管，需保留旧件并由用户决定是否重下。"""
+
+
+class ChangedStream(Exception):
+    """实测档位与下载地址不符，仅可刷新同档链接。"""
+
+
 class Broken(DownloadFailed):
     """连上了，可是数据没给完就断了，一直这样。等一会儿再试可能就好了"""
 
@@ -347,10 +355,16 @@ def park_partial(path, state):
             os.rename(p, p + suffix)
 
 
+def part_identity(path):
+    s = os.fstat(path.fileno()) if hasattr(path, 'fileno') else os.stat(path, follow_symlinks=False)
+    return [s.st_dev, s.st_ino] if s.st_ino and s.st_nlink == 1 else None
+
+
 class FastDownloader:
     def __init__(self, urls, headers, path, urlopen, on_progress=None, is_cancelled=None,
                  connections=4, chunk_size=4 * MB, slow_bps=150 * KB, slow_window=8.0, total_hint=0,
-                 state_path=None, min_split=1 * MB, max_request=0, adopt_partial=False, spread=0, on_stall=None, resource=None, expected_digest=None):
+                 state_path=None, min_split=1 * MB, max_request=0, adopt_partial=False, spread=0, on_stall=None, resource=None, expected_digest=None,
+                 bind_part=False, restored=False, expected_size=None, on_verify=None):
         self.urls = list(dict.fromkeys(u for u in urls if u))
         self.headers = {k: v for k, v in (headers or {}).items() if k.lower() not in ('range', 'cookie')}
         if not any(k.lower() == 'accept-encoding' for k in self.headers):
@@ -371,6 +385,10 @@ class FastDownloader:
         # 地址里的签名会变，不把它写进进度文件。能拿到视频和流编号时优先用它们。
         self.resource = hashlib.sha256(json.dumps(resource, sort_keys=True).encode()).hexdigest() if resource else ''
         self.expected_digest = expected_digest   # 安装包由调用方在完成后核对整个文件
+        self.bind_part, self.restored = bind_part, restored
+        self.part_id = None
+        self.on_verify = on_verify
+        self.expected_size = expected_size  # 只传已由同档实际响应核实的精确大小
         self.etag = ''
         self.adopt_partial = adopt_partial
         # 各连接从前几个候选地址轮流开始（0 = 全部候选地址轮流；1 = 都从第一个开始，适合已经测速排好序的地址）
@@ -398,6 +416,19 @@ class FastDownloader:
         self._run_done = 0
 
     # ---------------------------------------------------------- 公共
+    def check_part(self, file=None, create=False):
+        if not self.bind_part:
+            return
+        try:
+            if create:
+                self.part_id = part_identity(file)
+            if (self.part_id and not os.path.islink(self.path) and self.part_id == part_identity(self.path)
+                    and (file is None or self.part_id == part_identity(file))):
+                return
+        except OSError:
+            pass
+        raise ChangedPart('临时文件已变动，已停止写入')
+
     def run(self):
         if not self.urls:
             raise DownloadFailed('没有可用的下载地址')
@@ -406,8 +437,11 @@ class FastDownloader:
             self.total = info['total']
             self._ranged(info['url'])
         else:
+            if (self.bind_part or self.restored) and os.path.lexists(self.path):
+                raise ChangedPart('服务器暂不支持续传，已保留进度')
             self._single()
         self._report(force=True)
+        self.check_part()
         return self.path
 
     # ---------------------------------------------------------- 探测
@@ -427,6 +461,9 @@ class FastDownloader:
                 cr = _header(resp, 'Content-Range')
                 m = re.search(r'/(\d+)', cr)
                 final = getattr(resp, 'url', None) or url
+                if self.expected_size and (int(m[1]) if m else int(_header(resp, 'Content-Length') or 0)) != self.expected_size:
+                    self._error = ChangedStream('返回的文件大小与所选画质不符')
+                    continue
                 if code == 206 and m and maybe_page(resp) and self._is_page(final):
                     self._error = DownloadFailed(PAGE_TEXT)
                     continue
@@ -491,10 +528,10 @@ class FastDownloader:
                 if start > cursor:
                     length = start - cursor
                     # 电脑端传了资源标识或安装包摘要。没有可靠的共同校验标记时，已写过的全部重读。
-                    if self.resource or self.expected_digest:
+                    if self.expected_digest or (self.resource and (not self.bind_part or self.restored)):
                         window = min(self.max_request or 4 * MB, 4 * MB)
                         ranges = ((p, min(window, start - p)) for p in range(cursor, start, window))
-                    else:  # 手机入口沿用原有抽样，不增加移动数据用量
+                    else:  # 手机同一次运行期间的普通重连仍然只抽样
                         size = length if length <= 384 else 128
                         ranges = [(p, size) for p in sorted({cursor, (cursor + start - size) // 2, start - size})]
                     for offset, size in ranges:
@@ -558,18 +595,29 @@ class FastDownloader:
                 last = s.end
         except (OSError, ValueError, TypeError):
             return None
+        if (self.bind_part or self.restored) and (not st.get('file') or st['file'] != part_identity(self.path)
+                                                or st.get('resource') != self.resource):
+            return None
+        if self.bind_part:
+            self.part_id = st['file']
         if self.expected_digest and st.get('digest') == self.expected_digest:
             return segs
         if st.get('resource') and self.resource and st['resource'] != self.resource:
             return None
         if st.get('etag') and self.etag and st['etag'] != self.etag:
             return None
-        if self.resource and self.resource == st.get('resource') and self.etag and self.etag == st.get('etag'):
+        unchanged = not self.bind_part or os.stat(self.path).st_mtime_ns == st.get('mtime_ns')
+        if self.bind_part and not unchanged and not self.restored:
+            return None
+        if unchanged and self.resource and self.resource == st.get('resource') and self.etag and self.etag == st.get('etag'):
             return segs
+        if self.restored and self.on_verify:
+            self.on_verify()
         return segs if self._matches(segs) else None
 
     def progress_data(self, total, segments):
         return {'version': 1, 'resource': self.resource, 'etag': self.etag, 'digest': self.expected_digest,
+                **({'file': part_identity(self.path), 'mtime_ns': os.stat(self.path).st_mtime_ns} if self.bind_part else {}),
                 'total': total, 'segments': segments}
 
     def _save_state(self, force=False):
@@ -583,6 +631,7 @@ class FastDownloader:
             segs = [[s.start, s.end, s.done] for s in self._segs if s.remaining() > 0]
             total = self.total
         try:
+            self.check_part()
             fsutil.write_json(self.state_path, self.progress_data(total, segs))
         except OSError:
             pass
@@ -614,14 +663,19 @@ class FastDownloader:
                                 or (length and exact != int(span[3]))):
                             raise DownloadFailed('服务器只返回了部分文件，无法顺序下载')
                         exact = int(span[3])
+                    if self.expected_size and exact != self.expected_size:
+                        raise ChangedStream('返回的文件大小与所选画质不符')
                     if exact:
                         self.total = exact
                     block = resp.read(256 * KB)
                     if is_page(block):
                         raise DownloadFailed(PAGE_TEXT)
+                    if self.bind_part and os.path.lexists(self.path):
+                        raise ChangedPart()
                     if self.state_path and (os.path.exists(self.state_path) or (os.path.isfile(self.path) and os.path.getsize(self.path))):
                         park_partial(self.path, self.state_path)
-                    with open(self.path, 'wb') as f:
+                    with open(self.path, 'xb' if self.bind_part else 'wb') as f:
+                        self.check_part(f, create=True)
                         while block:
                             self._check_cancel()
                             f.write(block)
@@ -648,10 +702,13 @@ class FastDownloader:
         total = self.total
         segs = self._load_state()
         if segs is None:
+            if (self.bind_part or self.restored) and (os.path.lexists(self.path) or os.path.lexists(self.state_path)):
+                raise ChangedPart('文件或下载内容发生变化，已保留原来的进度')
             if self.state_path and (os.path.lexists(self.state_path) or
                                     (os.path.lexists(self.path) and (os.path.islink(self.path) or os.path.getsize(self.path)))):
                 park_partial(self.path, self.state_path)
-            with open(self.path, 'wb') as f:
+            with open(self.path, 'xb' if self.bind_part else 'wb') as f:
+                self.check_part(f, create=True)
                 sparse = _set_sparse(f)
                 f.truncate(total)
             n = max(1, min(self.connections, total // self.min_split or 1))
@@ -804,6 +861,7 @@ class FastDownloader:
         me = _Conn(n)
         try:
             with open(self.path, 'r+b', buffering=0) as me.file:    # 不缓冲：写进去的就在系统里了，保存的进度不会比文件超前
+                self.check_part(me.file)
                 self._work(me, seg)
         except Exception as e:  # noqa: BLE001 - 文件打不开之类
             with self._lock:
@@ -840,6 +898,10 @@ class FastDownloader:
                 window = self.slow_window
                 continue
             if isinstance(err, Cancelled) or self._stopping():
+                return
+            if isinstance(err, ChangedStream):
+                with self._lock:
+                    self._fatal = self._fatal or err
                 return
             if isinstance(err, RangeUnsupported):
                 # 这个地址不按分段给：换下一个地址；所有地址都这样就停下，交给调用方改用单连接
@@ -893,6 +955,10 @@ class FastDownloader:
                 if got_page(resp):
                     raise DownloadFailed(PAGE_TEXT)     # 下到一半换到了要登录的 Wi-Fi：不是服务器不支持分段，已经下好的不能丢
                 raise RangeUnsupported(f'服务器没有按分段返回（HTTP {_status(resp)}）')
+            if self.expected_size:
+                span = _CONTENT_RANGE.fullmatch(_header(resp, 'Content-Range').strip())
+                if not span or int(span[1]) != start or span[3] == '*' or int(span[3]) != self.expected_size:
+                    raise ChangedStream('分段与所选画质不符')
             _check_range(resp, start, self.total)
             if self.etag and _strong_tag(resp) and _strong_tag(resp) != self.etag:
                 raise DownloadFailed('服务器上的文件和刚才的不一样')

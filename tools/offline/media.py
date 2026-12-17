@@ -968,6 +968,38 @@ class SameNameTest(unittest.TestCase):
         self.assertEqual(user.read_bytes(), b'neighbor')
         self.assertEqual([o['path'] for o in task.outputs], [task.filepath])
 
+    def test_original_restart(self):
+        from unittest.mock import patch
+        task = self.task(1, 'restart')
+        info = task.video.info
+        info['extractor_key'] = 'DouyinShare'
+        info['webpage_url'] += '?page'
+        info['formats'][0].update(width=3840, height=2160, filesize=520)
+        task.option.streams = [('v', 520)]
+        task.status = core.FAILED
+        task, = self.restart(task)
+        self.assertTrue(task.refresh_source)
+        self.assertNotIn('url', task.video.info.get('formats', [{}])[0])
+        with patch.object(core, 'extract', return_value=info):
+            self.manager._reparse(task, task.video.info, core._Logger())
+        self.assertEqual(task.video.info['formats'][0]['height'], 2160)
+
+
+    def test_refresh_original(self):
+        from unittest.mock import patch
+        task = self.task(1, 'original')
+        info = task.video.info
+        info['extractor_key'] = 'DouyinShare'
+        fid = task.option.format
+        task.option.streams = [(fid, 0)]
+        fmt = dict(format_id=fid, url=info['webpage_url'], width=3840, height=2160, filesize=520)
+        info['formats'] = [fmt]
+        for change in (dict(formats=[dict(fmt, filesize=40)]), dict(id='other'), dict(formats=[dict(fmt, height=1080)])):
+            with patch.object(core, 'extract', return_value=dict(info, **change)), self.assertRaises(core.yt().DownloadError):
+                self.manager._reparse(task, info, core._Logger())
+        self.assertEqual(task.video.info['formats'][0]['height'], 2160)
+
+
     def test_refresh_after_restart(self):
         from pathlib import Path
         from unittest.mock import patch

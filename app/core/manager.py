@@ -542,7 +542,9 @@ class DownloadManager:
             if task.downloaded > mark:
                 idle = 0
             mark = task.downloaded
-            if (isinstance(error, y.DownloadError) or fastdl.PAGE_TEXT in text) and self._EXPIRED_RE.search(text) and info.get('webpage_url'):
+            expired = isinstance(error, fastdl.ChangedStream) or (
+                (isinstance(error, y.DownloadError) or fastdl.PAGE_TEXT in text) and self._EXPIRED_RE.search(text))
+            if expired and info.get('webpage_url'):
                 if _sniffed(info):
                     # 网页里找到的地址：webpage_url 是网页本身，拿它重新解析没有用，要回到网页重新找一次
                     # （只是某几片没有的话，先跳过它们试试：下面的 can_skip）
@@ -715,8 +717,17 @@ class DownloadManager:
         if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
             raise y.DownloadError(f'重新解析 {url} 没有拿到下载地址')
         expected = old.get('vd_source_id') or old.get('id')
-        if task.refresh_source and expected is not None and str(new.get('id')) != str(expected):
+        douyin = old.get('extractor_key') == 'DouyinShare'
+        if (task.refresh_source or douyin) and expected is not None and str(new.get('id')) != str(expected):
             raise y.DownloadError('重新解析得到的作品与原任务不同，已保留旧文件，请重新选择')
+        if douyin:
+            def streams(info):
+                return {f.get('format_id'): tuple(f.get(k) for k in ('width', 'height', 'vcodec', 'acodec', 'filesize'))
+                        for f in info.get('formats') or []}
+            before, after = streams(old), streams(new)
+            if new.get('extractor_key') != 'DouyinShare' or any(
+                    fid not in after or after[fid] != before.get(fid) for fid, _ in task.option.streams):
+                raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
         new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
         new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})
         task.video.info = new

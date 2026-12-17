@@ -26,7 +26,8 @@ import coil3.compose.AsyncImage
 
 @Composable
 private fun taskStatus(task: DownloadTask): Pair<String, Color> =
-    if (task.cancelling && task.active) "正在取消…" to P.text3 else when (task.status) {
+    if (task.cancelling && task.active) "正在取消…" to P.text3
+    else if (task.pausing && task.active) "正在暂停…" to P.text3 else when (task.status) {
     TaskStatus.QUEUED -> "等待中" to P.text3
     TaskStatus.RUNNING -> ("${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.brand
     TaskStatus.MERGING -> "合并音视频…" to P.info
@@ -43,7 +44,7 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
 /** 失败原因、下完以后的说明（如「服务器上缺了 2 小段视频」）：单独占一整行、完整显示，截断了用户就不知道该怎么办 */
 @Composable
 private fun TaskMessage(task: DownloadTask) {
-    val text = when (task.status) { TaskStatus.DONE -> task.note; TaskStatus.FAILED -> task.error; else -> "" }
+    val text = when (task.status) { TaskStatus.DONE, TaskStatus.PAUSED -> task.note; TaskStatus.FAILED -> task.error; else -> "" }
     if (text.isNotEmpty()) Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = if (task.status == TaskStatus.DONE) P.warn else P.text2,
         maxLines = 12, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
     if (task.subHint && task.status == TaskStatus.DONE) Column(Modifier.padding(top = 6.dp)) {
@@ -96,8 +97,9 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
                 if (detail.isNotEmpty()) Text(detail, fontSize = 12.sp, lineHeight = 18.sp, color = P.text3)
             }
             Spacer(Modifier.width(6.dp))
+            if (task.pausable) RoundIcon(LineIcons.Pause, { vm.pauseTask(task) }, size = 32.dp, iconSize = 17.dp)
             when {
-                task.status == TaskStatus.PAUSED -> RoundIcon(LineIcons.Play, { vm.resumeTask(task) }, size = 32.dp, iconSize = 17.dp)
+                task.status == TaskStatus.PAUSED -> ResumeVideo(task, vm, compact = true)
                 task.cancellable -> RoundIcon(LineIcons.X, { vm.cancel(task) }, size = 32.dp, iconSize = 17.dp)
                 task.active -> Spacer(Modifier.size(32.dp))
                 task.status == TaskStatus.DONE -> RoundIcon(LineIcons.PlayCircle, { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
@@ -118,8 +120,8 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
 internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         TopBar("下载", back) {
-            if (vm.tasks.any { !it.active } || vm.pan.batches.any { it.state == TaskStatus.DONE }) TextButton(onClick = {
-                vm.tasks.filter { !it.active }.forEach { vm.removeTask(it) }
+            if (vm.tasks.any { it.clearable } || vm.pan.batches.any { it.state == TaskStatus.DONE }) TextButton(onClick = {
+                vm.tasks.filter { it.clearable }.forEach { vm.removeTask(it) }
                 vm.pan.clearFinished()
             }) {
                 Text("清除已结束", color = P.text2)
@@ -130,6 +132,15 @@ internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
                 EmptyState("还没有下载任务", "在首页粘贴视频、网盘、磁力或 Telegram 链接，点「下载」；下载在后台进行，通知栏显示进度")
             }
             items(vm.pan.batches.reversed(), key = { "b${it.id}" }) { PanBatchCard(it, vm) }
+            val pause = vm.tasks.any { it.pausable }
+            val resume = vm.tasks.any { it.canResume }
+            if (pause || resume) item(key = "videoActions") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("视频任务", Modifier.weight(1f), color = P.text2, fontSize = 14.sp)
+                    if (pause) TextButton(onClick = { vm.pauseVideos() }) { Text("全部暂停", color = P.brand) }
+                    if (resume) TextButton(onClick = { vm.resumeVideos() }) { Text("全部继续", color = P.brand) }
+                }
+            }
             items(vm.tasks.reversed(), key = { "t${it.id}" }) { TaskCard(it, vm) }
         }
     }
@@ -147,6 +158,17 @@ internal fun EmptyState(title: String, sub: String) {
             Text(sub, fontSize = 13.sp, color = P.text3, textAlign = TextAlign.Center, lineHeight = 19.sp)
         }
     }
+}
+
+@Composable
+private fun ResumeVideo(task: DownloadTask, vm: MainViewModel, compact: Boolean = false) {
+    if (task.unsupported) return
+    var confirm by remember(task) { mutableStateOf(false) }
+    val resume = { if (task.needsRestart) confirm = true else vm.resumeTask(task) }
+    if (compact) RoundIcon(LineIcons.Play, resume, size = 32.dp, iconSize = 17.dp)
+    else OutlineButton(if (task.needsRestart) "重新下载" else "继续", icon = LineIcons.Play, onClick = resume)
+    if (confirm) VdAlert("从头重新下载？", "原有缓存无法安全续用，将使用新目录下载。已保存的文件会保留，建议先检查是否已经下载完成。",
+        "重新下载", onConfirm = { confirm = false; vm.restartTask(task) }, onDismiss = { confirm = false })
 }
 
 @Composable
@@ -182,7 +204,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                 val where = task.savedWhere.ifEmpty {
                     if (task.option.kind == "gallery") "相册「${Storage.FOLDER}」" else "「下载/${Storage.FOLDER}」"
                 }
-                Text(status + if (task.status == TaskStatus.DONE) " · 已保存到$where" else "",
+                Text(status + if (task.status == TaskStatus.DONE && task.savedWhere.isNotEmpty()) " · 已保存到$where" else "",
                     color = color, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 val detail = taskDetail(task)
                 if (detail.isNotEmpty() && task.status != TaskStatus.DONE) Text(detail, color = P.text3, fontSize = 12.sp)
@@ -196,8 +218,15 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
             }
             when {
                 task.status == TaskStatus.PAUSED -> {
+                    if (task.unsupported) TextButton(onClick = { vm.removeTask(task) }) { Text("移除", color = P.text3) }
+                    else {
+                        TextButton(onClick = { vm.cancel(task) }) { Text("取消", color = P.text3) }
+                        ResumeVideo(task, vm)
+                    }
+                }
+                task.pausable -> {
                     TextButton(onClick = { vm.cancel(task) }) { Text("取消", color = P.text3) }
-                    OutlineButton("继续", icon = LineIcons.Play) { vm.resumeTask(task) }
+                    OutlineButton("暂停", icon = LineIcons.Pause) { vm.pauseTask(task) }
                 }
                 task.cancellable -> OutlineButton("取消") { vm.cancel(task) }
                 task.active -> {}

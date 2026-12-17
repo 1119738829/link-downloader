@@ -427,11 +427,16 @@ func TestTransferDownloadAndCleanup(t *testing.T) {
 		t.Fatalf("临时文件不在了应重新转存：%v saves=%d", err, f.saves)
 	}
 
-	// 残留扫描：没有任务引用、放了很久的删掉；被引用的和新的保留
+	// 共享目录也可能有另一台设备正在使用的文件、用户旧件、子目录或缺时间项。
 	f.mu.Lock()
 	dir := f.parent[ts.TempFID]
-	f.files["OLD"] = driveItem{FID: "OLD", Name: "残留.zip", UpdatedAt: time.Now().Add(-sweepAge - time.Hour).UnixMilli()}
-	f.parent["OLD"] = dir
+	for _, name := range []string{"OTHER", "OLD", "SUB", "UNKNOWN"} {
+		it := driveItem{FID: name, Name: "游戏.zip", Dir: name == "SUB"}
+		if name != "UNKNOWN" {
+			it.UpdatedAt = time.Now().Add(-48 * time.Hour).UnixMilli()
+		}
+		f.files[name], f.parent[name] = it, dir
+	}
 	f.files["NEW"] = driveItem{FID: "NEW", Name: "刚转存.zip", UpdatedAt: time.Now().UnixMilli()}
 	f.parent["NEW"] = dir
 	f.mu.Unlock()
@@ -446,12 +451,77 @@ func TestTransferDownloadAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
-	_, oldLeft := f.files["OLD"]
-	_, newLeft := f.files["NEW"]
-	_, usedLeft := f.files[ts2.TempFID]
-	f.mu.Unlock()
-	if oldLeft || !newLeft || !usedLeft {
-		t.Fatalf("扫描结果不对：OLD 删除=%v NEW 保留=%v 在用保留=%v", !oldLeft, newLeft, usedLeft)
+	defer f.mu.Unlock()
+	if len(f.deleted) != 1 {
+		t.Errorf("共享目录缺少任务归属，扫描不应额外删除：%v", f.deleted)
+	}
+	for _, id := range []string{"OTHER", "OLD", "SUB", "UNKNOWN", "NEW", ts2.TempFID} {
+		if _, ok := f.files[id]; !ok {
+			t.Errorf("共享目录中的文件丢失：%s", id)
+		}
+	}
+}
+
+func TestFinishRequiresTransferOwnership(t *testing.T) {
+	f := newFakeQuark(t)
+	store, _ := account.Open(filepath.Join(t.TempDir(), "a.dat"), nil)
+	acc := account.Account{Provider: share.Quark, UID: "同名", Cookies: map[string]string{"__pus": "PUS"}}
+	_ = store.Put(acc)
+	ctx := context.Background()
+	r := NewResolver(f.srv.Client(), store)
+	detail := taskSource{PwdID: "PWD", FID: "SF1", Name: "游戏.zip"}
+	raw, _ := json.Marshal(detail)
+	src, err := r.Resolve(ctx, raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved taskSource
+	_ = json.Unmarshal(src.Persist, &saved)
+	id := saved.TempFID
+	acc, _ = store.Get(share.Quark)
+	store.SetExpired(acc)
+	if err := r.Finish(ctx, src.Persist); err == nil || len(f.deleted) != 0 {
+		t.Error("已失效的登录不应发起清理")
+	}
+	_ = store.Put(acc)
+	detail.TempFID = id
+	old, _ := json.Marshal(detail)
+	_ = r.Finish(ctx, old)
+	_ = store.Put(account.Account{Provider: share.Quark, UID: acc.UID, Cookies: map[string]string{"__pus": "another"}})
+	if err := r.Finish(ctx, src.Persist); err == nil {
+		t.Error("换成同昵称的另一个账号，不得视为清理成功")
+	}
+	_ = store.Put(acc)
+	f.parent[id] = "user-folder"
+	_ = r.Finish(ctx, src.Persist)
+	if len(f.deleted) != 0 || f.files[id].FID != id {
+		t.Fatalf("误删旧记录、其他账号或用户移出的文件：%v", f.deleted)
+	}
+}
+
+func TestLoginRenewalOnlyReusesVerifiedCopy(t *testing.T) {
+	f := newFakeQuark(t)
+	original := f.srv.Config.Handler
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		req.Header.Set("Cookie", strings.ReplaceAll(req.Header.Get("Cookie"), "__pus=renewed", "__pus=PUS"))
+		original.ServeHTTP(w, req)
+	})
+	ctx := context.Background()
+	store, _ := account.Open(filepath.Join(t.TempDir(), "a.dat"), nil)
+	_ = store.Put(account.Account{Provider: share.Quark, Cookies: map[string]string{"__pus": "PUS"}})
+	r := NewResolver(f.srv.Client(), store)
+	raw, _ := json.Marshal(taskSource{PwdID: "PWD", FID: "SF1", Name: "游戏.zip"})
+	src, err := r.Resolve(ctx, raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Put(account.Account{Provider: share.Quark, Cookies: map[string]string{"__pus": "renewed"}})
+	if _, err := r.Resolve(ctx, src.Persist, true); err != nil || f.saves != 1 {
+		t.Fatalf("同一账号续签仍应能只读使用原副本：%v", err)
+	}
+	_ = r.Finish(ctx, src.Persist)
+	if len(f.deleted) != 0 {
+		t.Fatal("不能因能读同一文件就恢复删除权限")
 	}
 }
 

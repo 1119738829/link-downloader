@@ -42,18 +42,24 @@ type Finisher interface {
 	Finish(ctx context.Context, source json.RawMessage) error
 }
 
-// Sweeper 由需要定期清理的平台实现：启动时调用，删除没有任何任务引用的残留临时文件。
-// referenced 是该平台所有现存任务的平台信息。
+// Sweeper 在启动时调用。referenced 是本机任务和未完成清理的保护名单，不能据此认领其他文件。
 type Sweeper interface {
 	Sweep(ctx context.Context, referenced []json.RawMessage) error
 }
 
 // Cleanup 是一条还没完成的善后工作（失败后会定期重试）。
 type Cleanup struct {
-	Provider string          `json:"provider"`
-	Source   json.RawMessage `json:"source"`
-	Tries    int             `json:"tries"`
-	LastErr  string          `json:"lastErr,omitempty"`
+	Provider   string          `json:"provider"`
+	Source     json.RawMessage `json:"source"`
+	Tries      int             `json:"tries"`
+	LastErr    string          `json:"lastErr,omitempty"`
+	RetryAfter int64           `json:"retryAfter,omitempty"` // 多次失败后降低定时重试频率
+	Retained   int             `json:"retained,omitempty"`   // 无法确认归属而保留的累计次数，每个平台合并为一条
+}
+
+type CleanupCounts struct {
+	Pending  int `json:"pending"`
+	Retained int `json:"retained"`
 }
 
 // EventSink 接收队列事件（由外壳转发给界面）。实现必须很快返回，且不能回调 Manager。
@@ -67,6 +73,8 @@ type EventSink interface {
 type Task struct {
 	waitSince time.Time
 	Crashes   int          `json:"crashes,omitempty"` // 只有上次异常退出时仍在跑的任务计数
+	Recheck   bool         `json:"recheck,omitempty"` // 异常退出后首次打开普通文件前核实进度，手动继续也保留
+	Notice    string       `json:"notice,omitempty"`
 	Tracking  bool         `json:"tracking,omitempty"`
 	BTPart    bool         `json:"btPart,omitempty"` // 单文件种子仍在 .pandl.part，尚未转为 .pandl
 	Outputs   []OutputFile `json:"outputs,omitempty"`
@@ -100,6 +108,7 @@ type Task struct {
 
 // TaskView 是给界面显示的任务信息。
 type TaskView struct {
+	Notice     string       `json:"notice,omitempty"`
 	Outputs    []OutputFile `json:"outputs,omitempty"`
 	ID         string       `json:"id"`
 	Provider   string       `json:"provider"`

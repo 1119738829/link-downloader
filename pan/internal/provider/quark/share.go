@@ -18,7 +18,7 @@ import (
 	"pandl/internal/share"
 )
 
-const needLoginNote = "夸克网盘需要登录后才能下载（会自动转存到你网盘的临时文件夹，下载完自动删除），请先扫码登录"
+const needLoginNote = "夸克网盘需要登录后才能下载（会自动转存到你网盘的临时文件夹，只清理能核对归属的副本），请先扫码登录"
 
 const expiredNote = "夸克网盘的登录已经失效，重新扫码登录后才能下载"
 

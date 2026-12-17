@@ -7,21 +7,19 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"pandl/internal/account"
 	"pandl/internal/engine"
+	"pandl/internal/provider/staging"
 	"pandl/internal/share"
 )
 
-// tempDirName 是你网盘里存放临时转存文件的文件夹，里面的文件下载完会自动删除。
+// tempDirName 是你网盘里存放临时转存文件的文件夹，只清理能证明属于本任务的副本。
 const tempDirName = "PanDL临时转存（可删除）"
-
-// 残留文件超过多久没被任何任务引用就清理掉。同一个账号的手机版、电脑版共用这个文件夹，互相看不到对方在下什么，
-// 限速的时候一个文件能下大半天，所以给得比较宽。
-const sweepAge = 24 * time.Hour
 
 // codeOwnShare 是“用户禁止转存自己的分享”的错误码。
 const codeOwnShare = 41017
@@ -36,6 +34,8 @@ type taskSource struct {
 	Size       int64  `json:"size"`
 	Name       string `json:"name"`
 	TempFID    string `json:"tempFid,omitempty"` // 转存到自己网盘后的文件 ID（下载完删除）
+	TempDir    string `json:"tempDir,omitempty"`
+	TempOwner  string `json:"tempOwner,omitempty"` // 同名用户不能共用清理权限
 }
 
 // Resolver 实现 queue.Resolver、queue.Finisher、queue.Sweeper。
@@ -54,12 +54,12 @@ func NewResolver(client *http.Client, accounts *account.Store) *Resolver {
 	return &Resolver{client: client, accounts: accounts}
 }
 
-func (r *Resolver) login() (string, string, error) {
+func (r *Resolver) login() (account.Account, error) {
 	acc, ok := r.accounts.Get(share.Quark)
 	if !ok || len(acc.Cookies) == 0 {
-		return "", "", engine.Permanent(account.NeedLogin(errors.New(needLoginNote)))
+		return account.Account{}, engine.Permanent(account.NeedLogin(errors.New(needLoginNote)))
 	}
-	return cookieString(acc.Cookies), acc.UID, nil
+	return acc, nil
 }
 
 func tick() string {
@@ -88,20 +88,30 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 	if err := json.Unmarshal(raw, &ts); err != nil {
 		return nil, engine.Permanent(fmt.Errorf("任务数据损坏：%w", err))
 	}
-	cookie, user, err := r.login()
+	acc, err := r.login()
 	if err != nil {
 		return nil, err
 	}
 	// 先刷新 cookie：下载服务器要校验会定期更换的 __puus。顺便拿到容量信息。
-	acc, _ := r.accounts.Get(share.Quark)
 	used := acc
 	merged, m, ferr := freshCookies(ctx, r.client, acc.Cookies)
 	if ferr == nil && !sameCookies(merged, acc.Cookies) {
 		acc.Cookies = merged
 		_ = r.accounts.Refresh(used, acc) // 这期间用户退出了登录、换了账号的话，不能把旧的存回去
 	}
-	cookie = cookieString(acc.Cookies)
+	// 账号接口只给昵称，不足以区分两个用户。__puus 定期刷新，不能拿它区分登录。
+	user := staging.Owner(acc.Cookies["__pus"])
+	cookie := cookieString(acc.Cookies)
 	if ts.TempFID != "" {
+		if ts.TempOwner != "" && ts.TempOwner != user {
+			// 重新扫码会换登录标记。原目录、文件编号都能复核的仅继续下载，不恢复清理权限。
+			if err := r.checkTemp(ctx, cookie, ts); err != nil {
+				if errors.Is(err, staging.ErrRetained) {
+					return nil, engine.Permanent(staging.ErrAccountChanged)
+				}
+				return nil, err
+			}
+		}
 		link, err := r.downloadURL(ctx, cookie, ts.TempFID)
 		if err == nil {
 			r.space.Hold(ctx, ts.TempFID, ts.Size)
@@ -110,10 +120,10 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 		if !isGone(err) {
 			return nil, err
 		}
-		ts.TempFID = "" // 临时文件被删了（比如手动清空了文件夹）：重新转存
+		ts.TempFID, ts.TempOwner, ts.TempDir = "", "", "" // 临时文件被删了：重新转存
 	}
 
-	const saving = "正在转存到你的夸克网盘（下载完自动删除）"
+	const saving = "正在转存到你的夸克网盘（只清理能核对归属的副本）"
 	engine.ReportPhase(ctx, saving)
 	dir, err := r.tempDir(ctx, cookie, user, true)
 	if err != nil {
@@ -140,7 +150,7 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 					fid, err = r.save(ctx, &ts, cookie, dir)
 				}
 			}
-			ts.TempFID = fid
+			ts.TempFID, ts.TempDir, ts.TempOwner = fid, dir, user
 			return fid, err
 		},
 		func() { engine.ReportPhase(ctx, "你的夸克网盘空间不够，等前面的文件下完再转存") })
@@ -302,8 +312,11 @@ func (r *Resolver) waitSave(ctx context.Context, cookie, taskID string) (string,
 			} `json:"save_as"`
 		}
 		_ = json.Unmarshal(tr.Data, &d)
-		if d.Status == 2 && len(d.SaveAs.TopFIDs) > 0 {
+		if d.Status == 2 && len(d.SaveAs.TopFIDs) == 1 && d.SaveAs.TopFIDs[0] != "" {
 			return d.SaveAs.TopFIDs[0], nil
+		}
+		if d.Status == 2 {
+			return "", errors.New("夸克转存未返回唯一的副本编号")
 		}
 		t := time.NewTimer(time.Duration(300+rand.IntN(500)) * time.Millisecond)
 		select {
@@ -450,9 +463,25 @@ func (r *Resolver) Finish(ctx context.Context, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &ts); err != nil || ts.TempFID == "" {
 		return nil
 	}
-	cookie, _, err := r.login()
+	if ts.TempOwner == "" || ts.TempDir == "" || ts.TempDir == "0" || ts.TempFID == ts.FID || ts.TempFID == ts.TempDir {
+		return staging.ErrRetained
+	}
+	acc, err := r.login()
 	if err != nil {
 		return err // 没登录：留着，登录后再清理
+	}
+	if staging.Owner(acc.Cookies["__pus"]) != ts.TempOwner {
+		return staging.ErrRetained
+	}
+	if r.accounts.Expired(share.Quark) {
+		return staging.ErrAccountChanged
+	}
+	cookie := cookieString(acc.Cookies)
+	if err := r.checkTemp(ctx, cookie, ts); err != nil {
+		return err
+	}
+	if cur, ok := r.accounts.Get(share.Quark); !ok || staging.Owner(cur.Cookies["__pus"]) != ts.TempOwner || r.accounts.Expired(share.Quark) {
+		return staging.ErrAccountChanged
 	}
 	if err := r.delete(ctx, cookie, ts.TempFID); err != nil {
 		return err
@@ -461,38 +490,27 @@ func (r *Resolver) Finish(ctx context.Context, raw json.RawMessage) error {
 	return nil
 }
 
-// Sweep 删除临时文件夹里没有任务引用、而且放了很久（sweepAge）的残留文件。
-func (r *Resolver) Sweep(ctx context.Context, referenced []json.RawMessage) error {
-	cookie, user, err := r.login()
-	if err != nil {
-		return nil // 没登录就不清理
-	}
-	dir, err := r.tempDir(ctx, cookie, user, false)
-	if err != nil || dir == "" {
-		return err
-	}
-	keep := map[string]bool{}
-	for _, raw := range referenced {
-		var ts taskSource
-		if json.Unmarshal(raw, &ts) == nil && ts.TempFID != "" {
-			keep[ts.TempFID] = true
-		}
-	}
-	items, err := r.listDir(ctx, cookie, dir)
+// 不用缓存的文件夹位置。用户可能已经挪走文件，或者把临时目录改成自己的目录。
+func (r *Resolver) checkTemp(ctx context.Context, cookie string, ts taskSource) error {
+	root, err := r.listDir(ctx, cookie, "0")
 	if err != nil {
 		return err
 	}
-	var stale []string
-	for _, it := range items {
-		if !keep[it.FID] && time.Since(time.UnixMilli(it.UpdatedAt)) > sweepAge {
-			stale = append(stale, it.FID)
-		}
+	if !slices.ContainsFunc(root, func(d driveItem) bool { return d.Dir && d.FID == ts.TempDir && d.Name == tempDirName }) {
+		return staging.ErrRetained
 	}
-	if len(stale) == 0 {
-		return nil
+	files, err := r.listDir(ctx, cookie, ts.TempDir)
+	if err != nil {
+		return err
 	}
-	return r.delete(ctx, cookie, stale...)
+	if !slices.ContainsFunc(files, func(f driveItem) bool { return !f.Dir && f.FID == ts.TempFID }) {
+		return staging.ErrRetained
+	}
+	return nil
 }
+
+// Sweep 共享目录里没有任务回执，不能按时间或本机的任务列表删除。只由 Finish 定向清理。
+func (*Resolver) Sweep(context.Context, []json.RawMessage) error { return nil }
 
 // isCapacity：夸克转存接口说网盘空间不够
 func isCapacity(r *apiResp) bool {

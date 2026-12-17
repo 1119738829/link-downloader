@@ -161,6 +161,7 @@ func TestPeersWithoutData(t *testing.T) {
 	mi, _ := seed(t, t.TempDir(), "没人做种.bin", map[string][]byte{"": random(400 << 10)}, 0)
 	cfg := torrent.NewDefaultClientConfig() // 另一个也在等数据的用户
 	cfg.DataDir = t.TempDir()
+	cfg.NoDefaultPortForwarding = true
 	cfg.NoDHT, cfg.DisableTrackers, cfg.DisableIPv6, cfg.ListenPort = true, true, true, 0
 	cfg.ListenHost = func(string) string { return "127.0.0.1" }
 	empty, err := torrent.NewClient(cfg)

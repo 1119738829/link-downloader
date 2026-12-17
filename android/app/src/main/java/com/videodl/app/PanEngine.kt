@@ -31,6 +31,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlin.concurrent.thread
 
+internal fun engineWarning(data: JSONObject): String {
+    val cleanup = data.optJSONObject("cleanup")
+    val pending = cleanup?.optInt("pending") ?: 0
+    val kept = cleanup?.optInt("retained") ?: 0
+    val message = if (pending > 0 || kept > 0) "网盘临时转存待清理 $pending 项，累计保留 $kept 项。请在网盘核对。" else ""
+    return listOf(data.optString("loginWarning"), message).filter { it.isNotBlank() }.joinToString("  ")
+}
+
 /** 网盘引擎里的一个下载任务（一个文件）。status：queued / running / paused / completed / failed */
 /** files：任务里有几个文件（BT 种子把勾选的文件合成一个任务）；0 = 就是一个文件 */
 data class PanTask(val id: String, val provider: String, val name: String, val saveDir: String, val filePath: String,
@@ -38,7 +46,7 @@ data class PanTask(val id: String, val provider: String, val name: String, val s
                    val speed: Long, val eta: Long, val verified: String, val files: Int = 0,
                    val needLogin: Boolean = false,          // 失败是因为没登录、登录失效
                    val outputs: String? = null,             // 完成时引擎给的文件清单
-                   val retryAt: Long = 0, val code: String = "") {                 // 失败了，引擎到这个时间自己再试（0 = 不会再试）
+                   val retryAt: Long = 0, val code: String = "", val notice: String = "") {                 // 失败了，引擎到这个时间自己再试（0 = 不会再试）
     val active get() = status == TaskStatus.RUNNING || status == TaskStatus.QUEUED
 
     companion object {
@@ -47,7 +55,7 @@ data class PanTask(val id: String, val provider: String, val name: String, val s
             o.optString("status"), o.optString("phase"), o.optString("error"), o.optLong("speed"), o.optLong("eta", -1),
             o.optString("verified"), o.optInt("files"),
             EngineError.taskLogin(o.optString("code"), o.optBoolean("needLogin")),
-            o.optJSONArray("outputs")?.toString(), o.optLong("retryAt"), o.optString("code"))
+            o.optJSONArray("outputs")?.toString(), o.optLong("retryAt"), o.optString("code"), o.optString("notice"))
     }
 }
 
@@ -343,7 +351,7 @@ object PanEngine {
                 tasksLoaded = false
                 (data as? JSONObject)?.optJSONObject("settings")?.let { settings = it }
                 requestTasks()
-                (data as? JSONObject)?.optString("loginWarning")?.takeIf { it.isNotBlank() }?.let { loginWarning = it }
+                (data as? JSONObject)?.let { engineWarning(it) }?.takeIf { it.isNotBlank() }?.let { loginWarning = it }
                 onReady?.invoke()
             }
             "tasks" -> {

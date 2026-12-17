@@ -18,6 +18,168 @@ from .support import _Server, _small_buffer, slow_suite
 from . import _TMP
 
 
+@needs('yt_dlp')
+class VideoRestoreTest(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        from app.history import History, video_key
+        self.b = b
+        core.yt()
+        self.h = History(':memory:')
+        self.addCleanup(self.h.conn.close)
+        self.tmp = tempfile.TemporaryDirectory(dir=_TMP)
+        self.addCleanup(self.tmp.cleanup)
+        self.cb = mock.Mock()
+        self.cb.is_cancelled.return_value = False
+        self.net = _FakeNet()
+        self.addCleanup(self.net.srv.close)
+        self.d = self.tmp.name
+        self.fs = self.net.formats('direct')
+        self.fs[0].update(width=3840, height=2160, filesize=self.net.SIZE)
+        self.url = 'https://example.invalid/watch?private=secret'
+        self.i = dict(id='video', title='Test', extractor_key='DouyinShare', webpage_url=self.url, formats=self.fs)
+        self.opts = [core.QualityOption(q, q, q, 'video', res=h, streams=[(q, self.net.SIZE)]) for q, h in [('hi', 2160), ('lo', 720)]]
+        self.choice = b.results._choice(self.opts[0])
+        self.key = b.results.remember((self.i, self.opts))
+        self.addCleanup(b.release_result, self.key)
+        self.rid = self.h.add_parse('video', video_key(self.i), 'Test', '', '', self.url)
+        for p in (mock.patch.object(b, '_history', self.h), mock.patch.object(b, '_core', core),
+                  mock.patch.object(core, 'extract', return_value=self.i),
+                  mock.patch.object(b, '_phone_options', lambda i: (i, self.opts))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def restore(self, token):
+        r = json.loads(self.b.video_resume(token, self.d, self.cb))
+        if 'key' in r:
+            self.addCleanup(self.b.release_result, r['key'])
+        return r
+
+    def test_history(self):
+        n = self.b.history_add(self.key, self.choice, 'content://media/1', 42)
+        self.assertIsInstance(n, int)
+        self.assertEqual(json.loads(self.b.history_item(n))['filepath'], 'content://media/1')
+        self.b.history_delete(n)
+        self.assertFalse(json.loads(self.b.history_item(n)))
+
+    def test_choice_and_identity(self):
+        token = self.b.video_resume_token(self.key, self.choice)
+        self.assertTrue(token)
+        self.assertNotRegex(token, r'secret|127\.0|https?://|watch|\.invalid')
+        self.assertEqual(self.restore(token)['choice'], self.choice)
+        core.extract.return_value = dict(self.i, id='other')
+        self.assertIn('error', self.restore(token))
+        core.extract.return_value = dict(self.i, formats=[dict(self.fs[0], height=1080)])
+        self.assertIn('error', self.restore(token))
+        core.extract.return_value = dict(self.i, formats=[dict(self.fs[0], filesize=40)])
+        self.assertIn('error', self.restore(token))
+        self.assertIn('error', self.restore('broken'))
+        core.extract.reset_mock()
+        self.cb.is_cancelled.return_value = True
+        self.assertTrue(self.restore(token)['cancelled'])
+        self.cb.is_cancelled.return_value = False
+        self.b.parse_delete(self.rid)
+        self.assertIn('error', self.restore(token))
+        core.extract.assert_not_called()
+
+    def test_no_silent_fallback(self):
+        with mock.patch.object(self.b, '_download_option', side_effect=ValueError('bad data')) as fetch:
+            r = json.loads(self.b.download(self.key, self.choice, self.d, self.cb))
+        self.assertIn('error', r)
+        self.assertEqual({c.args[1].res for c in fetch.call_args_list}, {2160})
+
+    def test_refresh_cannot_swap_quality(self):
+        core.extract.return_value = dict(self.i, formats=[dict(self.fs[0], height=1080)])
+        self.assertIsNone(self.b._refresh_info(self.key, self.opts[0], self.cb))
+        self.assertEqual(self.b.results.video(self.key)[0]['formats'][0]['height'], 2160)
+
+    def test_wrong_video_size(self):
+        self.fs[0]['filesize'] += 1
+        result = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertIn('error', result)
+        self.assertFalse(os.listdir(self.d))
+        core.extract.assert_called_once()
+
+    def test_swapped_during_download(self):
+        from pathlib import Path
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        path = root / 'video.hi.mp4.part'
+        def swap(done, *_):
+            if done == self.net.SIZE and path.exists() and not (root / 'old').exists():
+                path.rename(root / 'old')
+                path.write_bytes(b'keep')
+        self.cb.on_progress.side_effect = swap
+        result = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertTrue(result.get('restart'))
+        self.assertEqual(path.read_bytes(), b'keep')
+
+    def test_unknown_finished_stream(self):
+        from pathlib import Path
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        path = root / 'video.hi.mp4'
+        path.write_bytes(b'keep')
+        result = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertTrue(result.get('restart'))
+        self.assertEqual(path.read_bytes(), b'keep')
+
+
+    def test_swapped_part_before_continue(self):
+        from pathlib import Path
+        from app import fastdl
+        from bridge_resume import resource
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        path = root / 'video.hi.mp4.part'
+        state = str(path) + '.vdstate'
+        path.write_bytes(self.net.data['hi'])
+        transfer = fastdl.FastDownloader([], {}, str(path), None, bind_part=True, resource=resource(self.i, 'hi'))
+        transfer.etag = '"original"'
+        with open(state, 'w') as f:
+            json.dump(transfer.progress_data(self.net.SIZE, [[0, self.net.SIZE, 4096]]), f)
+        path.rename(root / 'old')
+        path.write_bytes(b'x' * self.net.SIZE)
+        with mock.patch.object(fastdl, '_strong_tag', return_value=transfer.etag):
+            result = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertTrue(result.get('restart'))
+        self.assertEqual(path.read_bytes(), b'x' * self.net.SIZE)
+
+    def test_restore_partial(self):
+        from pathlib import Path
+        token = self.b.video_resume_token(self.key, self.choice)
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        self.assertFalse(self.b._half_done(self.d))
+        stop = threading.Event()
+        self.cb.on_progress.side_effect = lambda done, *_: stop.set() if done > 0 else None
+        self.cb.is_cancelled.side_effect = stop.is_set
+        with mock.patch.object(self.b, '_connections', 1):
+            self.b.download(self.key, self.choice, self.d, self.cb, False)
+        stop.clear()
+        self.cb.on_progress.side_effect = None
+        part, = root.glob('*.part')
+        other = root / 'user'
+        other.write_bytes(b'keep')
+        self.assertTrue(self.restore(token)['restart'])
+        self.assertEqual(other.read_bytes(), b'keep')
+        other.unlink()
+        r = self.restore(token)
+        self.assertFalse(r['restart'])
+        old = part.rename(root / 'old')
+        part.write_bytes(old.read_bytes())
+        other_dir = Path(self.tmp.name).parent
+        with tempfile.TemporaryDirectory(dir=other_dir) as temp:
+            saved = old.rename(Path(temp) / 'saved')
+            self.assertTrue(self.restore(token)['restart'])
+            part.unlink()
+            saved.rename(part)
+        out = json.loads(self.b.download(r['key'], r['choice'], self.d, self.cb, False))
+        self.assertEqual(Path(out['files'][0]).read_bytes(), self.net.data['hi'])
+        self.assertEqual((root / '.job-owner').read_bytes(), b'our job')
+
+
 class _FakeNet:
     """假的网站和网络：两个清晰度（hi / lo）和单独的声音（a），直链、HLS、DASH 三种给法。能在下到一半时出各种毛病：
     mode：'' 正常 / 'drop' 一连上就断（断网）/ 503、429 服务器忙 / 不管要什么都给登录网页（公共 Wi-Fi）：'page'、

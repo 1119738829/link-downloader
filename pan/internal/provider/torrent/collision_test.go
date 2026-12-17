@@ -230,6 +230,9 @@ func TestTorrentMappedQueueReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := waitSeed(t, reopened, id, queue.StatusCompleted)
+	if got.Verified != "BT 分块哈希" {
+		t.Fatalf("重开后没有保留种子分块校验结果：%q", got.Verified)
+	}
 	_, rel := layout(&info, "")
 	for i := range info.Files {
 		checkSeedFile(t, filepath.Join(got.FilePath, rel(i)), bytes.Repeat([]byte{byte(i + 1)}, fileSize))

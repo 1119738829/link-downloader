@@ -33,7 +33,7 @@ def state_path(tmpfilename):
 
 def candidates(info):
     """下载地址 + 备用地址（B站 的 url_candidates，已经按测速排好序，见 core.pick_fast_urls）"""
-    urls = [info.get('url'), *(info.get('url_candidates') or [])]
+    urls = [info.get('vd_verified_url'), info.get('url'), *(info.get('url_candidates') or [])]
     return list(dict.fromkeys(u for u in urls if u))
 
 
@@ -99,7 +99,8 @@ def fd_class():
             state = state_path(tmp)
             if not self.params.get('continuedl', True):
                 _remove(tmp, state, state + '.tmp')
-            if conns <= 1 and not os.path.exists(state) and not os.path.exists(tmp):
+            douyin = info_dict.get('extractor_key') == 'DouyinShare'
+            if not douyin and conns <= 1 and not os.path.exists(state) and not os.path.exists(tmp):
                 return self._plain(filename, info_dict)
             urls = candidates(info_dict)
             if not urls or not all(hasattr(self, name) for name in _NEEDED):
@@ -157,6 +158,7 @@ def fd_class():
                 dl = fastdl.FastDownloader(
                     urls, headers, tmp, urlopen, on_progress=on_progress, is_cancelled=stopping,
                     connections=conns, total_hint=info_dict.get('filesize') or info_dict.get('filesize_approx') or 0,
+                    expected_size=info_dict.get('filesize') if douyin else None,
                     resource=(info_dict.get('extractor_key'), info_dict.get('vd_source_id', info_dict.get('id')),
                               info_dict.get('format_id')),
                     state_path=state, max_request=chunk, adopt_partial=True, spread=1, on_stall=self.params.get('vd_on_stall'))
@@ -166,6 +168,8 @@ def fd_class():
                 except fastdl.Cancelled:
                     pass
                 except fastdl.RangeUnsupported as e:
+                    if douyin:
+                        raise
                     # 服务器其实不支持分段：删掉多连接的临时文件，交给 yt-dlp 单连接从头下
                     self.report_warning(f'这个地址不支持多连接下载，改用单连接：{e}')
                     _remove(tmp, state, state + '.tmp')

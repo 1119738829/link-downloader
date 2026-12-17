@@ -1249,6 +1249,8 @@ class PanBatchView(Card):
         self.detail.set_full_text('  ·  '.join(p for p in parts if p), b.location(eng))
         if st['failed'] and not st['active']:
             reason = failed_reason(b.tasks(eng))
+        notice = next((t['notice'] for t in b.tasks(eng) if t.get('notice')), '')
+        reason = '\n'.join(filter(None, (reason, notice)))
         if reason != self.reason.text():
             self.reason.setText(reason)
         self.reason.setVisible(bool(reason))
@@ -1332,7 +1334,7 @@ class _FileRow(QWidget):
             text, role = '已暂停', 'text3'
         else:
             text, role = '等待中', 'text3'
-        self.state.set_full_text(text, t.get('error') or text)
+        self.state.set_full_text(text, '\n'.join(filter(None, (t.get('error') or text, t.get('notice')))))
         if not old or old[:4] != shown[:4]:
             self.state.setStyleSheet(f'color: {c(role).name()};')
             if s == FAILED:
@@ -1598,8 +1600,12 @@ class PanMixin:
     def _pan_on_ready(self, data):
         if self.notice._on_click == self._pan_retry_engine:
             self.notice.hide()
-        if data.get('loginWarning'):
-            self.notice.show_notice(data['loginWarning'])
+        warnings = [data.get('loginWarning')]
+        cleanup = data.get('cleanup') or {}
+        if cleanup.get('pending') or cleanup.get('retained'):
+            warnings.append(f'网盘临时转存待清理 {cleanup.get("pending", 0)} 项，累计保留 {cleanup.get("retained", 0)} 项。请在网盘核对。')
+        if any(warnings):
+            self.notice.show_notice('  '.join(filter(None, warnings)))
         self._pan_apply_proxy()
         for b in sorted(self.pan_batches.values(), key=lambda x: x.ts):
             if b.state == 'done' and not getattr(self, '_pan_started', False) and str(b.id) not in self._cloud_flags:
@@ -1827,6 +1833,12 @@ class PanMixin:
             b.state = 'done' if b.record_id else 'cleared'
             self.pan_batches.pop(b.id, None)
             self._pan_drop_views(b.id)
+            report = _result if isinstance(_result, dict) else {}
+            kept = sum(1 for item in report.get('items') or [] if item.get('status') == 'kept' and item.get('reason') != 'requested')
+            failed = report.get('failed', 0)
+            if kept or failed:
+                self.notify(f'任务已移除。已删除 {report.get("deleted", 0)} 个文件，无法核实归属而保留 {kept} 个，未能删除 {failed} 个。请检查保存目录。',
+                            'error' if failed else 'info')
 
         self.pan.call('removeMany', {'ids': list(b.task_ids), 'deleteFile': bool(delete_files)}, finish)
 
