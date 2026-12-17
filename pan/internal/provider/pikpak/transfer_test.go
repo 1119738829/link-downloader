@@ -14,6 +14,7 @@ import (
 
 	"pandl/internal/account"
 	"pandl/internal/engine"
+	"pandl/internal/provider/staging"
 	"pandl/internal/share"
 )
 
@@ -465,6 +466,77 @@ func TestCleanupPersistsEarlyReceipt(t *testing.T) {
 	again := New(&http.Client{}, c.store).Resolver()
 	if err := again.Finish(context.Background(), k.raw); err != nil || !slices.Equal(c.trashed, []string{"copy1-cut2"}) {
 		t.Fatalf("重启后应只清理对应的副本：%v %v", c.trashed, err)
+	}
+}
+
+func TestRemoveWhileBatchWaitingForReceipt(t *testing.T) {
+	for _, mode := range []string{"retry", "restart", "moved"} {
+		t.Run(mode, func(t *testing.T) {
+			c := newCloud(t, true)
+			r := c.p.Resolver()
+			a, b := c.task("cut"), c.task("cut2")
+			c.p.c.plan.add(b.source())
+			c.put("personal", "default", "cut2(1).mkv", time.Now(), nil)
+			var removed bool
+			var first error
+			ctx := engine.WithSourcePersister(context.Background(), func(raw json.RawMessage) error {
+				a.raw = raw
+				// 网盘已接收两项转存，尚未返回各副本 ID，此时移除排队项。
+				if !removed && a.source().Task != "" {
+					removed = true
+					first = r.Finish(b.ctx(), b.raw)
+				}
+				return nil
+			})
+			if _, err := r.Resolve(ctx, a.raw, false); err != nil {
+				t.Fatal(err)
+			}
+			if !removed || fmt.Sprint(c.restores) != "[[cut cut2]]" || len(c.trashed) != 0 {
+				t.Fatalf("未命中等待回执的阶段：%v %v %v", removed, c.restores, c.trashed)
+			}
+			if first == nil || errors.Is(first, staging.ErrRetained) {
+				t.Fatalf("转存还未结束，不能提前结束清理：%v", first)
+			}
+			switch mode {
+			case "restart":
+				r = New(&http.Client{}, c.store).Resolver() // 内存里的批量回执已丢失
+			case "moved":
+				c.files["copy1-cut2"]["parent_id"] = "private"
+			}
+			err := r.Finish(b.ctx(), b.raw)
+			if mode == "retry" {
+				if err != nil || !slices.Equal(c.trashed, []string{"copy1-cut2"}) {
+					t.Fatalf("重试只应回收被移除项的临时副本：%v %v", err, c.trashed)
+				}
+			} else if !errors.Is(err, staging.ErrRetained) || len(c.trashed) != 0 {
+				t.Fatalf("无法证明归属应明确保留：%v %v", err, c.trashed)
+			}
+			if c.files["personal"]["parent_id"] != "default" || c.files["copy1-cut"]["trashed"] != false {
+				t.Fatal("影响了用户原件或同批的其他任务")
+			}
+		})
+	}
+}
+
+func TestRemoveAfterBatchInterruptedWithoutReceipt(t *testing.T) {
+	c := newCloud(t, true)
+	r := c.p.Resolver()
+	a, b := c.task("cut"), c.task("cut2")
+	c.p.c.plan.add(b.source())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx = engine.WithSourcePersister(ctx, func(raw json.RawMessage) error {
+		a.raw = raw
+		if a.source().Task != "" {
+			cancel() // 第一项暂停，网盘已接受批次，尚未拿到副本 ID
+		}
+		return nil
+	})
+	if _, err := r.Resolve(ctx, a.raw, false); err == nil || a.source().Task == "" {
+		t.Fatalf("未命中等待转存回执的阶段：%v", err)
+	}
+	if err := r.Finish(b.ctx(), b.raw); !errors.Is(err, staging.ErrRetained) || len(c.trashed) != 0 {
+		t.Fatalf("批次中断且没有回执应明确保留：%v %v", err, c.trashed)
 	}
 }
 

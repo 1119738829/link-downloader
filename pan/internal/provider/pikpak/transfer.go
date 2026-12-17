@@ -77,12 +77,20 @@ func (f *own) same(ts taskSource) bool {
 // plan 记着这次运行里哪些文件多半要转存、哪些已经存好了。PikPak 的免费账号每天只能转存几次，一次可以存很多个文件，
 // 所以轮到一个文件要转存时，把同一个分享里排在后面的也一起存好。
 type plan struct {
-	mu   sync.Mutex
-	want []taskSource
-	done map[string]earlyCopy // 仅登记一起存好的其他本地任务
+	mu      sync.Mutex
+	want    []taskSource
+	done    map[string]earlyCopy // 仅登记一起存好的其他本地任务
+	pending map[string]copyState // 其他本地任务已被同批转存选中，尚未收到副本 ID
 }
 
 type earlyCopy struct{ id, dir, owner string }
+
+type copyState uint8
+
+const (
+	copyWaiting copyState = iota + 1
+	copyUncertain
+)
 
 // add 记下加进了下载列表、多半要转存的文件。
 func (p *plan) add(ts taskSource) {
@@ -93,7 +101,7 @@ func (p *plan) add(ts taskSource) {
 
 // drop 轮到本任务或清理时调用：不再跟着别的文件一起转存。返回已经存好的那一份，清理掉以后再 forget
 // （先忘掉的话，清理时正好连不上，以后就没人记得它了）。
-func (p *plan) drop(ts taskSource) earlyCopy {
+func (p *plan) drop(ts taskSource) (earlyCopy, copyState) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i, w := range p.want {
@@ -102,7 +110,7 @@ func (p *plan) drop(ts taskSource) earlyCopy {
 			break
 		}
 	}
-	return p.done[ts.LocalID]
+	return p.done[ts.LocalID], p.pending[ts.LocalID]
 }
 
 // forget 忘掉存好的那一份（它没了）。
@@ -110,6 +118,7 @@ func (p *plan) forget(ts taskSource) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.done, ts.LocalID)
+	delete(p.pending, ts.LocalID)
 }
 
 func (p *plan) copy(ts taskSource) earlyCopy {
@@ -128,6 +137,7 @@ func (p *plan) saved(ts taskSource, copies map[string]string) {
 	for file, local := range ts.Batch {
 		if local != "" && copies[file] != "" {
 			p.done[local] = earlyCopy{copies[file], ts.TempDir, ts.TempOwner}
+			delete(p.pending, local)
 		}
 	}
 }
@@ -136,20 +146,36 @@ func (p *plan) saved(ts taskSource, copies map[string]string) {
 func (p *plan) batch(ts *taskSource, free int64) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.pending == nil {
+		p.pending = make(map[string]copyState)
+	}
 	ids := []string{ts.File}
 	ts.Batch = make(map[string]string)
 	free -= ts.Size
 	seen := map[string]bool{ts.File: true}
 	for _, w := range p.want {
 		if w.Share == ts.Share && w.Pwd == ts.Pwd && !seen[w.File] && w.Size <= free && len(ids) < maxBatch &&
-			w.LocalID != "" && p.done[w.LocalID].id == "" {
+			w.LocalID != "" && p.pending[w.LocalID] == 0 && p.done[w.LocalID].id == "" {
 			seen[w.File] = true
 			ts.Batch[w.File] = w.LocalID
+			p.pending[w.LocalID] = copyWaiting
 			ids = append(ids, w.File)
 			free -= w.Size
 		}
 	}
 	return ids
+}
+
+func (p *plan) endBatch(batch map[string]string, uncertain bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, local := range batch {
+		if uncertain && p.pending[local] == copyWaiting {
+			p.pending[local] = copyUncertain
+		} else {
+			delete(p.pending, local)
+		}
+	}
 }
 
 // space 是网盘空间。
@@ -392,6 +418,10 @@ func (r *Resolver) save(ctx context.Context, ts *taskSource, free int64) (string
 		return "", permanentIfGone(err)
 	}
 	ids := r.c.plan.batch(ts, free)
+	defer func(batch map[string]string) {
+		// 明确拒绝或回退到单项时释放名额。请求发出后中断的，不能把没拿到回执当成没转存。
+		r.c.plan.endBatch(batch, ts.Batch != nil && (ts.Task != "" || ts.Asked > 0))
+	}(ts.Batch)
 	for {
 		id, err := r.restore(ctx, ts, o.PassToken, ids)
 		if !refused(err) { // 存好了；或者网络不通、服务器忙，等会儿自动重试时先看看存进去没有
@@ -729,14 +759,30 @@ func (r *Resolver) Finish(ctx context.Context, raw json.RawMessage) error {
 	}
 	ctx = r.c.pinUser(ctx)
 	user := r.c.user(ctx)
-	if early := r.c.plan.drop(ts); ts.Temp == "" && early.id != "" {
-		ts.Temp, ts.TempDir, ts.TempOwner, ts.Confirmed = early.id, early.dir, early.owner, true
+	early, pending := r.c.plan.drop(ts)
+	if ts.Temp == "" && early.id == "" && pending == copyWaiting {
+		// 等待期间让出清理队列。即使重启后没有收到回执，也不能把它当作从未转存。
+		if !ts.AwaitCopy {
+			ts.AwaitCopy = true
+			raw, _ := json.Marshal(ts)
+			if err := engine.PersistSource(ctx, raw); err != nil {
+				return err
+			}
+		}
+		return errors.New("同批转存尚未完成，稍后再核对临时副本")
+	}
+	if ts.Temp == "" && early.id != "" {
+		ts.Temp, ts.TempDir, ts.TempOwner, ts.Confirmed, ts.AwaitCopy = early.id, early.dir, early.owner, true, false
 		raw, _ := json.Marshal(ts)
 		if err := engine.PersistSource(ctx, raw); err != nil {
 			return err
 		}
 	}
 	if ts.Temp == "" && ts.Task == "" && ts.Asked == 0 {
+		if ts.AwaitCopy || pending == copyUncertain {
+			r.c.plan.forget(ts)
+			return staging.ErrRetained
+		}
 		return nil
 	}
 	// 删除任务不触发转存恢复或移动。尚未观察到结果时，文件可能已被用户另作他用。

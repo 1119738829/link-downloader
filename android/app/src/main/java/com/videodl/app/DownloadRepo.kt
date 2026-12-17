@@ -303,8 +303,11 @@ object DownloadRepo {
             val before = task.job ?: return@launch
             var row = before.copy(done = bytes, total = total, state = if (review) VideoJob.REVIEW else status)
             if (clear) {
-                if (!review) runCatching { jobs.clearWork(before) }
-                row = row.copy(work = "", identity = "")
+                val cleared = !review && runCatching { jobs.clearWork(before) }.getOrDefault(false)
+                if (!cleared) scope.launch(Dispatchers.Main) {
+                    onMessage?.invoke("部分下载缓存无法核实或清理，已保留。")
+                }
+                row = row.copy(work = "", identity = "", workFiles = null)
             }
             if (status == TaskStatus.DONE) row = row.copy(history = historyId, mime = mime)
             task.job = if (remove) null else row
@@ -317,6 +320,10 @@ object DownloadRepo {
     }
 
     private class RestoreError(message: String, val restart: Boolean = false) : Exception(message)
+
+    private suspend fun finishAttempt(task: DownloadTask) = withContext(disk) {
+        task.job = task.job?.let { jobs.finishAttempt(it) }
+    }
 
     private suspend fun prepare(task: DownloadTask, cb: DownloadCallback): File {
         val approved = task.restartApproved
@@ -331,7 +338,7 @@ object DownloadRepo {
             if (!approved && saved.done > 0 && (prior == null || !jobs.hasData(prior)))
                 throw RestoreError("原来的缓存已不在，需要从头下载。", true)
             val row = if (prior != null) saved else jobs.fresh(saved).also { task.job = it }
-            jobs.write(row)
+            if (prior == null && task.parseKey.isEmpty()) jobs.write(row)
             row to checkNotNull(jobs.owned(row))
         }
         if (cb.cancelled) throw CancellationException("已取消")
@@ -352,8 +359,8 @@ object DownloadRepo {
                     throw RestoreError("原来的缓存无法安全续用，需要从头下载。", true)
             }
             val work = withContext(disk) {
-                if (jobs.owned(row) != original) throw RestoreError("缓存已变更，不能继续使用。", true)
-                if (key.isNotEmpty()) jobs.verifiedAfterResume(row, original)
+                task.job = jobs.beginAttempt(row, original, checkedByDownload = key.isNotEmpty())
+                    ?: throw RestoreError("缓存已变更，不能继续使用。", true)
                 original
             }
             withContext(Dispatchers.Main) {
@@ -416,6 +423,7 @@ object DownloadRepo {
                         if (r.optBoolean("restart")) throw RestoreError(r.getString("error"), true)
                         if (cb.cancelled || r.optBoolean("cancelled")) throw CancellationException("已取消")
                         keep = true
+                        finishAttempt(task)
                         setStatus(task, TaskStatus.FAILED, r.getString("error"))
                         Notifier.failed(app, task)
                         return@withPermit
@@ -551,6 +559,7 @@ object DownloadRepo {
                     val suffix = (task.section?.let { (a, b) -> "] [片段 ${Clip.label(a)}-${Clip.label(b)}" } ?: "") +      // 和电脑版记的一样
                         if (task.burned) DownloadTask.DANMAKU_SUFFIX else ""
                     task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, uri.toString(), output.length(), outputs, suffix) }.getOrDefault(0L)
+                    finishAttempt(task)
                     withContext(Dispatchers.Main) {
                         task.savedUri = uri
                         task.savedWhere = where
@@ -587,6 +596,7 @@ object DownloadRepo {
                     }
                 } catch (e: CancellationException) {
                     // 刚下完、正在合并时赶上暂停：也记成暂停，继续时文件都在，直接重新合并
+                    finishAttempt(task)
                     withContext(Dispatchers.Main) {
                         // 重试或继续可能在后台清理之前发生，先定下这次的文件要不要留。
                         keep = task.pausing
@@ -595,6 +605,7 @@ object DownloadRepo {
                         task.speed = 0
                     }
                 } catch (e: Exception) {
+                    finishAttempt(task)
                     setStatus(task, TaskStatus.FAILED, e.message ?: e.javaClass.simpleName)
                     Notifier.failed(app, task)
                 } finally {
@@ -640,6 +651,7 @@ object DownloadRepo {
         val first = Uri.parse(outputs.first().uri)
         task.outputs = outputs
         task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total, outputs) }.getOrDefault(0L)
+        finishAttempt(task)
         val count = r.optInt("images", r.optInt("count", files.size))
         val where = Storage.describePictures(app).let { w ->
             if (w.startsWith("相册「")) w.dropLast(1) + (if (folder.isNotEmpty()) "/$folder" else "") + "」"

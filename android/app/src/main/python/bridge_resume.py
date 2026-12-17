@@ -33,7 +33,46 @@ def resource(info, fid):
     return (video_key(info), fid)
 
 
-def _safe_part(path, f, identity):
+def _completed_stamp(path, info, f, fid):
+    """仅供相同工作区续用已完成的直链流。标记里不写标题、地址、作品编号。"""
+    from app import fastdl
+    owner = os.path.join(os.path.dirname(path), '.job-owner')
+    for p in (owner, path):
+        if not os.path.isfile(p) or os.path.islink(p):
+            raise ValueError
+    with open(owner, 'rb') as mark:
+        folder = mark.read(64).hex()
+    st = os.stat(path, follow_symlinks=False)
+    identity = fastdl.part_identity(path)
+    exact = f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else None
+    if not folder or not identity or not st.st_size or exact and st.st_size != exact:
+        raise ValueError
+    return _hash([folder, resource(info, fid), identity, st.st_size, st.st_mtime_ns,
+                  [f.get(k) for k in ('width', 'height', 'vcodec', 'acodec', 'ext', 'language')]])
+
+
+def remember_completed(path, info, f, fid):
+    from app import fastdl
+    try:
+        proof = _completed_stamp(path, info, f, fid)
+        with open(path + '.vdready', 'x', encoding='ascii') as out:
+            out.write(proof)
+    except (ValueError, OSError) as e:
+        raise fastdl.ChangedPart() from e
+
+
+def completed(path, info, f, fid):
+    marker = path + '.vdready'
+    if not os.path.isfile(marker) or os.path.islink(marker):
+        return False
+    try:
+        with open(marker, encoding='ascii') as src:
+            return src.read(65) == _completed_stamp(path, info, f, fid)
+    except (ValueError, OSError):
+        return False
+
+
+def _safe_part(path, exact, identity):
     from app import fastdl
     state = path + '.vdstate'
     if not all(os.path.isfile(p) and not os.path.islink(p) for p in (path, state)) or os.path.getsize(state) > 1024 * 1024:
@@ -44,7 +83,7 @@ def _safe_part(path, f, identity):
         return False
     total = s.get('total')
     if (not total or s.get('file') != fastdl.part_identity(path) or not s.get('file')
-            or total != os.path.getsize(path) or f.get('filesize') and total != f['filesize']):
+            or total != os.path.getsize(path) or exact and total != exact):
         return False
     last = 0
     for a, b, done in sorted(s['segments']):
@@ -65,10 +104,17 @@ def _restart(info, opt, folder):
             f = fmts.get(fid, {})
             if not bridge._is_direct(f):
                 continue
-            path = bridge._fast_path(info, f, fid, folder) + '.part'
+            target = bridge._fast_path(info, f, fid, folder)
+            ready = os.path.basename(target)
+            path = target + '.part'
             name = os.path.basename(path)
-            if name in names:
-                if not _safe_part(path, f, resource(info, fid)):
+            if ready in names:
+                if name in names or not completed(target, info, f, fid):
+                    return True
+                names.difference_update((ready, ready + '.vdready'))
+            elif name in names:
+                exact = f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else None
+                if not _safe_part(path, exact, resource(info, fid)):
                     return True
                 names.difference_update((name, name + '.vdstate'))
         return bool(names)

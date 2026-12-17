@@ -146,6 +146,48 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertTrue(result.get('restart'))
         self.assertEqual(path.read_bytes(), b'x' * self.net.SIZE)
 
+    def test_restart_between_direct_streams(self):
+        from pathlib import Path
+        self.net.data['a'] = self.net.data['lo']
+        self.opts[0].streams.append(('a', self.net.SIZE))
+        self.choice = self.b.results._choice(self.opts[0])
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        token = self.b.video_resume_token(self.key, self.choice)
+        stop = threading.Event()
+        self.cb.on_progress.side_effect = lambda done, *_: stop.set() if done > self.net.SIZE else None
+        self.cb.is_cancelled.side_effect = stop.is_set
+        with mock.patch.object(self.b, '_connections', 1):
+            r = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertTrue(r['cancelled'])
+        stop.clear()
+        self.cb.on_progress.side_effect = None
+        self.b._halfway.pop(self.d, None)
+        video = root / 'video.hi.mp4'
+        self.assertEqual(video.read_bytes(), self.net.data['hi'])
+        self.assertTrue(list(root.glob('*.part')))
+        r = self.restore(token)
+        self.assertFalse(r['restart'])
+        self.net.asked.clear()
+        out = json.loads(self.b.download(r['key'], r['choice'], self.d, self.cb, False))
+        self.assertNotIn('error', out)
+        self.assertEqual([Path(path).read_bytes() for path in out['files']], [self.net.data[q] for q in ('hi', 'a')])
+        self.assertFalse(any(q == 'hi' for q, *_ in self.net.asked))
+        video.write_bytes(b'other')
+        self.assertTrue(self.restore(token)['restart'])
+        self.assertEqual(video.read_bytes(), b'other')
+
+
+    def test_direct_metadata_may_be_estimated(self):
+        from pathlib import Path
+        (Path(self.d) / '.job-owner').write_bytes(b'our job')
+        self.i['extractor_key'] = 'Generic'
+        self.fs[0]['filesize'] += 1
+        result = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertNotIn('error', result)
+        self.assertEqual(Path(result['files'][0]).read_bytes(), self.net.data['hi'])
+
+
     def test_restore_partial(self):
         from pathlib import Path
         token = self.b.video_resume_token(self.key, self.choice)

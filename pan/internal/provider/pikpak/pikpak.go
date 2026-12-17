@@ -293,11 +293,12 @@ type taskSource struct {
 	Size  int64  `json:"size"`
 	Hash  string `json:"hash,omitempty"` // GCID
 
-	Temp      string            `json:"temp,omitempty"`    // 转存到自己网盘后的文件 ID（下完放进回收站）
-	Task      string            `json:"task,omitempty"`    // 还没等到结果的转存任务
-	Asked     int64             `json:"asked,omitempty"`   // 什么时候请求转存的（Unix 秒），还不知道结果时才有
-	LocalID   string            `json:"localId,omitempty"` // 区分同一分享文件的多次添加
-	Batch     map[string]string `json:"batch,omitempty"`   // 本次一起转存的其他文件 ID → 对应的本地任务
+	Temp      string            `json:"temp,omitempty"`      // 转存到自己网盘后的文件 ID（下完放进回收站）
+	Task      string            `json:"task,omitempty"`      // 还没等到结果的转存任务
+	Asked     int64             `json:"asked,omitempty"`     // 什么时候请求转存的（Unix 秒），还不知道结果时才有
+	LocalID   string            `json:"localId,omitempty"`   // 区分同一分享文件的多次添加
+	Batch     map[string]string `json:"batch,omitempty"`     // 本次一起转存的其他文件 ID → 对应的本地任务
+	AwaitCopy bool              `json:"awaitCopy,omitempty"` // 清理时还在等同批转存的回执，不代表已有删除权限
 	TempOwner string            `json:"tempOwner,omitempty"`
 	TempDir   string            `json:"tempDir,omitempty"`
 	OriginDir string            `json:"originDir,omitempty"` // 接受转存请求时网盘给出的初始位置

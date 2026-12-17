@@ -1,5 +1,7 @@
 package com.videodl.app
 
+import android.system.Os
+import android.system.OsConstants
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -10,6 +12,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 internal fun DownloadTask.duplicates(other: DownloadTask): Boolean =
     (active || status == TaskStatus.PAUSED && !unsupported) &&
@@ -69,6 +72,7 @@ internal data class VideoJob(
     val state: String = TaskStatus.PAUSED,
     val work: String = "",
     val identity: String = "",
+    val workFiles: Set<String>? = null,
     val history: Long = 0,
     val mime: String = "",
 ) {
@@ -81,6 +85,7 @@ internal data class VideoJob(
             .put("picked", picked?.let { JSONArray(it) }).put("images", imageCount)
             .put("burn", burn).put("cover", cover).put("done", done).put("total", total)
             .put("state", state).put("work", work).put("identity", identity)
+            .put("workFiles", workFiles?.let { JSONArray(it.toList()) })
     }
 
     companion object {
@@ -108,11 +113,14 @@ internal data class VideoJob(
             }
             val section = if (row.has("from")) row.getDouble("from") to row.getDouble("to") else null
             if (section != null) require(section.first >= 0 && section.second > section.first)
+            val files = row.optJSONArray("workFiles")?.let { list ->
+                List(list.length()) { list.getString(it).also { s -> require(s.length == 64) } }.toSet()
+            }
             return VideoJob(id, created, safeToken(row.optString("token")), row.optString("source"),
                 row.optString("title"), row.optString("platform"), row.getString("kind"), row.optString("tag"),
                 row.optDouble("duration", 0.0), section, picks, row.optInt("images"), row.optBoolean("burn"),
                 row.optBoolean("cover"), row.getLong("done").coerceAtLeast(0), row.getLong("total").coerceAtLeast(0),
-                row.getString("state"), row.optString("work"), row.optString("identity"))
+                row.getString("state"), row.optString("work"), row.optString("identity"), files)
         }
     }
 }
@@ -120,8 +128,8 @@ internal data class VideoJob(
 /** 只有本任务新建并仍能核对目录身份的工作区才允许续写或清理。所有操作在同一后台队列串行执行。 */
 internal class VideoJobs(base: File) {
     private val root = File(base, "video-jobs")
-    // 只在当前进程有效。目录标记只能认出目录，不能证明重启前留下的各个文件仍属于它。
-    private val verified = mutableMapOf<String, String>()
+    // 只有实际交给下载器的这轮执行能登记文件。进度更新、取消和移除不能重新登记。
+    private val active = mutableMapOf<String, String>()
 
     private fun uuid(value: String) = runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
     private fun folder(dir: File) = Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)
@@ -180,8 +188,7 @@ internal class VideoJobs(base: File) {
         val target = File(dir, "work-$work")
         check(target.mkdir())
         File(target, OWNER).writeText(UUID.randomUUID().toString())
-        return job.copy(work = work, identity = identity(target), done = 0, state = TaskStatus.PAUSED)
-            .also { verified[it.id] = it.identity }
+        return job.copy(work = work, identity = identity(target), workFiles = emptySet(), done = 0, state = TaskStatus.PAUSED)
     }
 
     fun owned(job: VideoJob): File? {
@@ -192,30 +199,100 @@ internal class VideoJobs(base: File) {
         return target.takeIf { runCatching { identity(it) == job.identity }.getOrDefault(false) }
     }
 
-    fun verifiedAfterResume(job: VideoJob, work: File) {
-        check(owned(job) == work)
-        verified[job.id] = job.identity
+    /** 摘要绑定相对路径、文件身份、长度和纳秒修改时间。快照里不写文件名或网址。 */
+    private fun stamp(work: File, file: File): String? {
+        var parent = file.parentFile
+        while (parent != work) {
+            if (parent == null || !folder(parent)) return null
+            parent = parent.parentFile
+        }
+        val path = file.toPath()
+        val a = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!a.isDirectory && !a.isRegularFile) return null
+        // Android 上即使 Java 没给 fileKey，也能从 lstat 取得设备号、文件号和链接数。
+        val stat = runCatching { Os.lstat(file.path) }.getOrNull()
+        val key = if (stat != null) {
+            if (stat.st_ino == 0L) return null
+            if (a.isDirectory) {
+                if (!OsConstants.S_ISDIR(stat.st_mode)) return null
+                "${stat.st_dev}/${stat.st_ino}"
+            } else {
+                if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L || a.size() != stat.st_size) return null
+                "${stat.st_dev}/${stat.st_ino}/${stat.st_ctim.tv_sec}/${stat.st_ctim.tv_nsec}"
+            }
+        } else a.fileKey()?.toString() ?: run {
+            // 普通 JVM 也不给文件号时只核对小文件的全文和创建时间，大文件保留。
+            if (a.isDirectory) a.creationTime().toString() else {
+                if (a.size() > 1024 * 1024) return null
+                val data = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
+                "${a.creationTime()}/${MessageDigest.getInstance("SHA-256").digest(data).contentToString()}"
+            }
+        }
+        // 处理子文件会改变父目录的时间。目录只核对身份，最后只能删除空目录。
+        val value = if (a.isDirectory) "d/$key" else "f/$key/${a.size()}/${a.lastModifiedTime().to(TimeUnit.NANOSECONDS)}"
+        return VideoJob.source(file.relativeTo(work).invariantSeparatorsPath, value)
+    }
+
+    private fun members(work: File): List<File> = Files.walk(work.toPath()).use { paths ->
+        paths.iterator().asSequence().map { it.toFile() }.filter { it != work && it != File(work, OWNER) }
+            .take(MAX_MEMBERS + 1).toList().also { require(it.size <= MAX_MEMBERS) }
+    }
+
+    fun beginAttempt(job: VideoJob, work: File, checkedByDownload: Boolean = false): VideoJob? {
+        if (owned(job) != work) return null
+        val known = job.workFiles
+        if (known == null) {
+            // 上次进程在写文件时中断，没有停稳后的清单，必须先经 Python 核对。
+            if (!checkedByDownload && hasData(work)) return null
+        } else if (!runCatching {
+                val files = members(work)
+                files.size == known.size && files.all { stamp(work, it) in known }
+            }.getOrDefault(false)) return null
+        // 交给下载器之前落盘。即使还没上报第一次进度就被系统停止，也不会再使用旧清单。
+        val running = job.copy(workFiles = null, state = TaskStatus.RUNNING)
+        write(running)
+        active[job.id] = job.identity
+        return running
+    }
+
+    /** 必须在下载器停稳、暂停或失败状态对外可见之前调用一次。 */
+    fun finishAttempt(job: VideoJob): VideoJob {
+        if (active[job.id] != job.identity) return job
+        active.remove(job.id)
+        val work = owned(job) ?: return job
+        val files = runCatching { members(work).mapNotNull { stamp(work, it) }.toSet() }.getOrNull()
+        return job.copy(workFiles = files)
     }
 
     /** 下载器又校验了实际内容，发现旧进度不能信。立即断开旧目录，后续取消、重试都不碰它。 */
     fun rejectWork(job: VideoJob): VideoJob {
-        if (verified[job.id] == job.identity) verified.remove(job.id)
-        return job.copy(work = "", identity = "", state = VideoJob.REVIEW)
+        active.remove(job.id)
+        return job.copy(work = "", identity = "", workFiles = null, state = VideoJob.REVIEW)
     }
 
-    fun clearWork(job: VideoJob) {
-        val work = owned(job) ?: return
-        if (verified[job.id] != job.identity && hasData(work)) return
-        verified.remove(job.id)
-        // 不跟随目录内的链接，目录身份丢失也不沿旧路径清理。
-        Files.walk(work.toPath()).use { paths ->
-            paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+    /** 返回 false 表示仍有未确认或无法清理的内容，调用方需提示。 */
+    fun clearWork(job: VideoJob): Boolean {
+        if (job.work.isEmpty()) return true
+        if (active.containsKey(job.id)) return false
+        val work = owned(job) ?: return false
+        val known = job.workFiles.orEmpty()
+        if (known.isNotEmpty()) {
+            for (file in members(work).asReversed()) {
+                if (owned(job) != work) return false
+                runCatching {
+                    if (stamp(work, file) in known) Files.deleteIfExists(file.toPath())
+                }
+            }
         }
+        if (owned(job) != work || hasData(work)) return false
+        Files.delete(File(work, OWNER).toPath())
+        Files.delete(work.toPath())
         work.parentFile?.delete() // 仅空目录，换工作区时留下的旧内容不动
+        return true
     }
 
     fun forget(job: VideoJob) {
-        verified.remove(job.id)
+        active.remove(job.id)
         Files.deleteIfExists(checkedFile(job).toPath())
     }
 
@@ -223,6 +300,7 @@ internal class VideoJobs(base: File) {
 
     private companion object {
         const val MAX_ROW = 65536L
+        const val MAX_MEMBERS = 768 // 为任务基本信息留足空间
         const val OWNER = ".job-owner"
     }
 }

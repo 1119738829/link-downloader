@@ -89,9 +89,11 @@ func (s Stage) Note(sizes []int64, folders int) (text string, warn bool) {
 	if s.Free >= 0 {
 		text += "（网盘剩余 " + engine.HumanSize(s.Free) + "）"
 	}
-	after, again := s.After, "放不下的会停下来，清空回收站后再点「重试」"
+	after, again := s.After, "请腾出空间后再点「重试」"
 	if after == "" {
-		after, again = "下完自动删除", "会下完一个、删掉、再转存下一个"
+		after, again = "只清理能核对归属的副本", "清理成功后再转存下一个"
+	} else if s.Room != "" {
+		again = "请先" + s.Room + "后再点「重试」"
 	}
 	text += "，" + after
 	if s.Free >= 0 && sum > s.Free {

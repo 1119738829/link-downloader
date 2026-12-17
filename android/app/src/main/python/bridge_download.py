@@ -200,7 +200,7 @@ def _half_done(out_dir):
     from app import fastdl
     names = os.listdir(out_dir) if os.path.isdir(out_dir) else []
     for n in names:
-        if n == '.job-owner':
+        if n == '.job-owner' or n.endswith('.vdready'):
             continue
         p = os.path.join(out_dir, n)
         if n + '.vdstate' in names:
@@ -218,7 +218,7 @@ def _on_disk(fid, out_dir):
     size = 0
     for n in names:
         p = os.path.join(out_dir, n)
-        if any(f'.{x}.' in n for x in {str(fid), _safe_fid(fid)}) and not n.endswith(('.vdstate', '.tmp', '.ytdl')):
+        if any(f'.{x}.' in n for x in {str(fid), _safe_fid(fid)}) and not n.endswith(('.vdstate', '.vdready', '.tmp', '.ytdl')):
             size += fastdl.saved_progress(p, p + '.vdstate')[0] if n + '.vdstate' in names else os.path.getsize(p)
     return size
 
@@ -265,8 +265,6 @@ def _refresh_info(key, opt, callback, strict=False):
         if strict:
             raise
         return None
-    if '_vd_ready' in old:
-        new['_vd_ready'] = old['_vd_ready']
     have = {f.get('format_id') for f in new['formats']}
     # 新的里没有的格式留着旧的：界面上的选项还能点，再过期时再解析一次，说不定又有了
     new['formats'] += [f for f in old.get('formats') or [] if f.get('format_id') not in have]
@@ -619,15 +617,15 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
     core = bridge._core
     path = _fast_path(info, f, fid, out_dir)
     bound = os.path.isfile(os.path.join(out_dir, '.job-owner'))
-    def stamp():
-        s = os.stat(path, follow_symlinks=False)
-        return fastdl.part_identity(path), s.st_size, s.st_mtime_ns
+    from bridge_resume import completed, remember_completed, resource
     if os.path.lexists(path):
-        if bound and (os.path.islink(path) or info.get('_vd_ready', {}).get(path) != stamp()):
+        if bound and not completed(path, info, f, fid):
             raise fastdl.ChangedPart()
         size = os.path.getsize(path)
         on_prog(size, size, 0)
         return path, ''
+    if bound and os.path.lexists(path + '.vdready'):
+        raise fastdl.ChangedPart()
     part = path + '.part'
     had, total = fastdl.saved_progress(part, part + '.vdstate')
     if had:
@@ -645,7 +643,6 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
             say('正在连接')
         # YouTube 一次要太大一段会被限速：yt-dlp 给的分块大小（http_chunk_size，10MB）就是每次请求最多要多少
         chunk = (f.get('downloader_options') or {}).get('http_chunk_size') or 0
-        from bridge_resume import resource
         restored = bool(info.get('_vd_restored'))
         transfer = fastdl.FastDownloader(urls, headers, part, opener, on_progress=on_prog, is_cancelled=callback.is_cancelled,
                               resource=resource(info, fid) if bound else None, bind_part=bound, restored=restored,
@@ -666,7 +663,7 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
         os.unlink(part)
         if fastdl.part_identity(path) != transfer.part_id:
             raise fastdl.ChangedPart()
-        info.setdefault('_vd_ready', {})[path] = stamp()
+        remember_completed(path, info, f, fid)
     else:
         os.replace(part, path)
     return path, urlparse(urls[0]).hostname or ''
