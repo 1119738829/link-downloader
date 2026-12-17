@@ -70,6 +70,14 @@ object NetGuard {
     internal fun blocks(mode: String, metered: Boolean, allowed: Boolean) =
         metered && when (mode) { "continue" -> false; "wifi" -> true; else -> !allowed }
 
+    internal fun afterLogin(provider: String, tasks: Collection<PanTask>, known: Boolean = networkKnown,
+                            protect: Boolean = blocked, pause: (List<String>) -> Unit, resume: (List<String>) -> Unit) {
+        val again = tasks.filter { it.provider == provider && it.status == TaskStatus.FAILED && it.needLogin }.map { it.id }
+        if (again.isEmpty()) return
+        // 登录成功不是手动点继续。网络类型尚未确认时也先留在原地。
+        if (!known || protect) pause(again) else resume(again)
+    }
+
     /** 有流量保护暂停着的任务（前台服务据此保持运行：连回 Wi-Fi 时才能自动继续） */
     val holding get() = DownloadRepo.tasks.any { it.status == TaskStatus.PAUSED && it.heldByNet } ||
         heldPan.any { PanEngine.tasks[it]?.status == TaskStatus.PAUSED } || AppUpdate.held || CloudKeepAlive.held
@@ -81,8 +89,14 @@ object NetGuard {
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val first = !networkKnown
                     networkKnown = true
                     onMetered(!free(caps))
+                    if (first) wakeVideos()
+                    if (first && heldPan.isNotEmpty()) {
+                        if (blocked && !told) held()
+                        resumeHeldPan()
+                    }
                 }
                 override fun onLost(network: Network) {
                     networkKnown = false
@@ -110,6 +124,25 @@ object NetGuard {
         mode = m
         syncCloud()
         if (old && !blocked) release() else if (!old && blocked) check()
+        if (!networkKnown && !guardVideo) wakeVideos()
+    }
+
+    private val guardVideo get() = blocks(mode, metered = true, allowed = allowMetered)
+
+    /** 恢复旧视频前若首个回调还没到，主动核对本次默认网络。快照不能当成以后一直有效的回调。 */
+    internal fun claimVideo(task: DownloadTask, cb: DownloadCallback): Boolean {
+        if (networkKnown || task.parseKey.isNotEmpty() || !guardVideo || task.exemptNet)
+            return task.claimVideo(networkKnown, guardVideo, blocked, cb)
+        val caps = runCatching {
+            val cm = appCtx?.getSystemService(ConnectivityManager::class.java) ?: return@runCatching null
+            cm.getNetworkCapabilities(cm.activeNetwork)
+        }.getOrNull()
+        return task.claimVideo(caps != null, true, caps != null && !free(caps), cb)
+    }
+
+    private fun wakeVideos() {
+        // 首次上报的 Wi-Fi 和初始值相同，不能只等计费状态发生变化。
+        DownloadRepo.tasks.filter { it.retryWhenKnown(blocked) }.forEach { DownloadRepo.resume(it) }
     }
 
     private fun onMetered(m: Boolean) {
@@ -179,7 +212,8 @@ object NetGuard {
         if (mode == "ask") asking = true
         told = true
         Notifier.metered(ctx, remaining())
-        DownloadService.start(ctx)
+        // 扫码时人还在网盘 App 里，安卓 12 起可能暂不允许从后台启动服务。
+        runCatching { DownloadService.start(ctx) }
     }
 
     /** 连回不计费的网络，或者用户同意用流量：恢复流量保护暂停的任务 */
@@ -202,13 +236,31 @@ object NetGuard {
      * 停下来后由 [onPanTasks] 接着恢复。返回恢复了几个
      */
     private fun resumeHeldPan(): Int {
+        if (!networkKnown) return 0
         val pan = heldPan.filter { PanEngine.tasks[it]?.status == TaskStatus.PAUSED && (!blocked || it in exemptPan) }
         heldPan -= pan.toSet()
-        // 下完、失败、删掉的不用再管
-        heldPan.retainAll { PanEngine.tasks[it]?.status.let { s -> s == TaskStatus.RUNNING || s == TaskStatus.QUEUED || s == TaskStatus.PAUSED } }
+        // 重新登录后，确认暂停的事件可能比别的任务晚到。
+        heldPan.retainAll { waitingForPause(PanEngine.tasks[it]) }
         saveHeld()
         if (pan.isNotEmpty()) PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(pan)))
         return pan.size
+    }
+
+    private fun waitingForPause(t: PanTask?) = t != null && (t.active || t.status == TaskStatus.PAUSED ||
+        t.status == TaskStatus.FAILED && t.needLogin)
+
+    internal fun holdAfterLogin(provider: String, loginId: String, ids: List<String>) {
+        exemptPan -= ids.toSet()
+        holdForNetwork(ids) { done ->
+            PanEngine.call("pauseMany", JSONObject().put("ids", JSONArray(ids)).put("provider", provider).put("loginId", loginId), save = done)
+        }
+        if (networkKnown && blocked) held()
+    }
+
+    internal fun loggedOut(provider: String) {
+        val ids = PanEngine.tasks.values.filter { it.provider == provider }.map { it.id }.toSet()
+        exemptPan -= ids
+        userPausedPan(ids)
     }
 
     /** 等 Wi-Fi 的网盘任务记在手机里：App 被关掉、更新以后重新打开，连上 Wi-Fi 照样自己接着下，不会变成「已暂停」一直停着 */
@@ -232,7 +284,8 @@ object NetGuard {
 
     /** 视频任务刚停下来：要是这时已经不拦了（暂停到一半连回了 Wi-Fi），马上接着下 */
     fun onVideoStopped(task: DownloadTask) {
-        if (task.status == TaskStatus.PAUSED && task.heldByNet && !blocked) DownloadRepo.resume(task)
+        if (task.status == TaskStatus.PAUSED && task.heldByNet && !blocked &&
+            (task.parseKey.isNotEmpty() || networkKnown || !guardVideo || task.exemptNet)) DownloadRepo.resume(task)
     }
 
     /**
@@ -258,7 +311,7 @@ object NetGuard {
      *  留着的话，点里面的「继续用流量下载」会把以后新加的下载放行 */
     fun tidy() {
         if (!told || AppUpdate.held || CloudKeepAlive.held || DownloadRepo.tasks.any { it.heldByNet && (it.active || it.status == TaskStatus.PAUSED) } ||
-            heldPan.any { id -> PanEngine.tasks[id]?.let { it.active || it.status == TaskStatus.PAUSED } == true }) return
+            heldPan.any { waitingForPause(PanEngine.tasks[it]) }) return
         told = false
         asking = false
         appCtx?.let { Notifier.cancelMetered(it) }

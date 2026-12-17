@@ -167,6 +167,7 @@ type params struct {
 	Entries    []share.Entry    `json:"entries"`
 	SaveDir    string           `json:"saveDir"`
 	Provider   string           `json:"provider"`
+	LoginID    string           `json:"loginId"`
 	QRID       string           `json:"qrId"`
 	Token      string           `json:"token"`
 	ID         string           `json:"id"`
@@ -371,9 +372,15 @@ var methods = map[string]method{
 		return nil, s.core.Queue.Resume(p.ID)
 	}},
 	"pauseMany": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
+		if p.Provider != "" {
+			return nil, s.core.AfterLogin(p.Provider, p.LoginID, p.IDs, true)
+		}
 		return nil, each(p.IDs, s.core.Queue.Pause)
 	}},
 	"resumeMany": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
+		if p.Provider != "" {
+			return nil, s.core.AfterLogin(p.Provider, p.LoginID, p.IDs, false)
+		}
 		return nil, each(p.IDs, s.core.Queue.Resume)
 	}},
 	"removeMany": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {

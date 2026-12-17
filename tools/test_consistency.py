@@ -311,7 +311,8 @@ def engine_side(go):
     return methods, set(events)
 
 
-OPTIONAL = {('refreshAccount', 'force')}            # 可以不给的参数
+OPTIONAL = {('refreshAccount', 'force'), ('pauseMany', 'provider'), ('pauseMany', 'loginId'),
+            ('resumeMany', 'provider'), ('resumeMany', 'loginId')}
 
 
 def python_requests(files):

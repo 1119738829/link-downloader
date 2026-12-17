@@ -56,8 +56,10 @@ type Download struct {
 	refreshCount      int
 	refreshDownloaded int64
 
-	fileMu sync.Mutex
-	file   *os.File
+	fileMu   sync.Mutex
+	file     *os.File
+	flushErr error // 第一次刷盘错误不能被后续一次成功掩盖
+	stopIO   context.CancelFunc
 
 	downloaded atomic.Int64 // 已写入磁盘的字节数
 	active     atomic.Int32 // 正在传输的连接数
@@ -244,7 +246,7 @@ func New(opts Options, getSource SourceFunc, st State) *Download {
 
 // Run 执行下载，直到完成、出错或 ctx 被取消（暂停）。
 // 无论结果如何，之后都可以用 State() 拿到进度用于续传。
-func (d *Download) Run(ctx context.Context) error {
+func (d *Download) Run(ctx context.Context) (runErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -268,10 +270,24 @@ func (d *Download) Run(ctx context.Context) error {
 	d.srcGen++
 	d.mu.Unlock()
 
-	if err := d.prepare(size, ranges); err != nil {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := d.prepare(size, ranges, cancel); err != nil {
 		return err
 	}
-	defer d.closeFile()
+	defer func() {
+		if err := d.closeFile(); err != nil {
+			// 即使临时文件仍是预分配的长度，也无法确认哪些分段真正落盘。
+			d.mu.Lock()
+			d.started, d.segs = false, nil
+			d.downloaded.Store(0)
+			d.mu.Unlock()
+			var disk *DiskWriteError
+			if !errors.As(runErr, &disk) {
+				runErr = WriteError(err)
+			}
+		}
+	}()
 	d.mu.Lock()
 	d.runStart = time.Now()
 	d.runStartDownloaded = d.downloaded.Load()
@@ -290,12 +306,6 @@ func (d *Download) Run(ctx context.Context) error {
 	}
 	if !d.isComplete() {
 		return errors.New("下载意外中断（分段未全部完成）")
-	}
-	d.fileMu.Lock()
-	err = d.file.Sync()
-	d.fileMu.Unlock()
-	if err != nil {
-		return WriteError(err)
 	}
 	return nil
 }
@@ -319,10 +329,15 @@ func (d *Download) State() State {
 func (d *Download) Checkpoint() State {
 	st := d.State()
 	d.fileMu.Lock()
-	if d.file != nil {
-		_ = d.file.Sync()
+	defer d.fileMu.Unlock()
+	if d.file != nil && d.flushErr == nil {
+		if d.flushErr = d.file.Sync(); d.flushErr != nil {
+			d.stopIO()
+		}
 	}
-	d.fileMu.Unlock()
+	if d.flushErr != nil {
+		return State{Size: st.Size}
+	}
 	return st
 }
 
@@ -372,7 +387,7 @@ func (d *Download) countDownloaded() int64 {
 }
 
 // prepare 打开（或新建）临时文件，并决定是续传还是从头开始。
-func (d *Download) prepare(size int64, ranges bool) error {
+func (d *Download) prepare(size int64, ranges bool, stopIO context.CancelFunc) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -419,7 +434,7 @@ func (d *Download) prepare(size int64, ranges bool) error {
 		}
 	}
 	d.fileMu.Lock()
-	d.file = f
+	d.file, d.stopIO, d.flushErr = f, stopIO, nil
 	d.fileMu.Unlock()
 
 	if !d.started {
@@ -477,14 +492,19 @@ func (d *Download) resetToSingle() {
 	d.downloaded.Store(0)
 }
 
-func (d *Download) closeFile() {
+func (d *Download) closeFile() error {
 	d.fileMu.Lock()
 	defer d.fileMu.Unlock()
 	if d.file != nil {
-		_ = d.file.Sync() // 暂停/出错时也先刷盘，保证保存的进度和磁盘上的数据一致
-		d.file.Close()
-		d.file = nil
+		if d.flushErr == nil {
+			d.flushErr = d.file.Sync() // 暂停和断网也要确认写入结果
+		}
+		if err := d.file.Close(); d.flushErr == nil {
+			d.flushErr = err
+		}
+		d.file, d.stopIO = nil, nil
 	}
+	return d.flushErr
 }
 
 func fileSizeIs(path string, size int64) bool {

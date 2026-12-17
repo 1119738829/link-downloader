@@ -303,7 +303,7 @@ private fun PanShareBody(s: PanShare, vm: MainViewModel) {
         Text(if (s.adding) s.addNote else "", fontSize = 12.sp, color = P.brand, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
         Spacer(Modifier.width(6.dp))
-        PrimaryButton("下载", icon = LineIcons.Download, enabled = picked.isNotEmpty() && !s.adding && s.note.isEmpty()) {
+        PrimaryButton("下载", icon = LineIcons.Download, enabled = picked.isNotEmpty() && !s.adding && s.note.isEmpty() && !s.stageBlocked) {
             pan.download(s)
         }
     }
@@ -752,6 +752,11 @@ fun PanAccountRows(vm: MainViewModel) {
             Text(if (ok) "退出" else if (gone) (if (web) "重新登录" else "重新扫码") else if (web) "登录" else "扫码登录",
                 color = if (ok) P.text3 else P.accent, fontSize = 14.sp)
         }
+    }
+    if (PanEngine.alive && vm.pan.accounts.any { it.loggedIn && it.provider in PAN_LOGIN_PROVIDERS }) {
+        val busy = vm.pan.checkingAccounts
+        SettingsRow(LineIcons.Refresh, if (busy) "正在检查网盘登录…" else "重新检查网盘登录",
+            onClick = if (busy) null else vm.pan::recheckAccounts)
     }
     SettingsRow(LineIcons.named("brand_mega"), "Mega", "分享链接不需要登录就能下载（国内要开 VPN）", divider = false)
     confirmLogout?.let { p ->

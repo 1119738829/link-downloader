@@ -178,6 +178,65 @@ class OwnershipTest(Case):
         self.assertEqual((work[0] / 'dm.ass').read_bytes(), b'other')
         self.assertFalse((work[0] / 'out.mp4').exists())
 
+    def test_render_target_before_work_dir(self):
+        """目标检查后、建立转码目录前，同名文件到场或替换掉原件，都不能接管。"""
+        from app import danmaku, ffmpeg_runner, gif
+        from app.core import manager as queue
+
+        def encode(cmd, cwd, *args, **kw):
+            Path(kw.get('render_path') or Path(cwd) / cmd[-1]).write_bytes(b'rendered')
+
+        def source(data):
+            t = pc_task(self.d)
+            t.filepath = t.files.temp(str(self.d / 'same.mp4'))
+            Path(t.filepath).write_bytes(data)
+            t.files.finished(t.filepath)
+            return t
+
+        self.put('ffmpeg.exe', b'')
+        self.swap(queue, ffmpeg_dir=lambda: str(self.d))
+        self.swap(danmaku, _has_cover=lambda *a: False, _encoder_args=lambda *a: [])
+        self.swap(ffmpeg_runner, run_ffmpeg=encode)
+        self.swap(gif, run_ffmpeg=encode)
+        other = source(b'other')
+        for kind, suffix in (('gif', '.gif'), ('burn', core.BURNED_MARK + '.mp4')):
+            neighbor = Path(other.filepath).with_name('same' + suffix)
+            neighbor.write_bytes(b'other output')
+            other.files.finished(str(neighbor))
+            for mode in ('new', 'own', 'arrival', 'replacement'):
+                with self.subTest(kind=kind, mode=mode):
+                    t = source(b'original')
+                    t.overwrite = True
+                    src = Path(t.filepath)
+                    base = os.path.splitext(t.filepath)[0]
+                    out = Path(base + suffix)
+                    if mode in ('own', 'replacement'):
+                        out.write_bytes(b'previous')
+                        t.files.finished(str(out))
+                    conflict = mode in ('arrival', 'replacement')
+
+                    def arrive(*a):
+                        if conflict:
+                            os.replace(self.put('incoming', b'foreign'), out)
+                        return 200, 200, 25, 1
+
+                    if kind == 'gif':
+                        with mock.patch.object(gif, '_probe', arrive):
+                            with self.assertRaises(OSError) if conflict else contextlib.nullcontext():
+                                manager()._make_gif(t)
+                    else:
+                        ass = base + '.danmaku.ass'
+                        Path(ass).write_bytes(b'subtitle')
+                        t.files.finished(ass)
+                        manager(arrive)._burn_danmaku(t, base, config.Settings(keep_original=True))
+                        self.assertEqual(bool(t.burned_path), not conflict)
+                        self.assertEqual(Path(ass).read_bytes(), b'subtitle')
+                    self.assertEqual(out.read_bytes(), b'foreign' if conflict else b'rendered')
+                    if conflict or kind == 'burn':
+                        self.assertEqual(src.read_bytes(), b'original')
+                    self.assertEqual(Path(other.filepath).read_bytes(), b'other')
+                    self.assertEqual(neighbor.read_bytes(), b'other output')
+
     @needs('PySide6')
     def test_batch_remove_acknowledgement(self):
         from app.pan_ui import PanMixin

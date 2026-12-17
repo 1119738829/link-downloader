@@ -132,7 +132,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                 if f.lower().endswith('.mp4'):
                     extractors.fix_mp4_ctts(f)          # X 的文件有一处格式错误，安卓系统整个文件都不认
         subs = bridge._download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want_subs and cand.kind == 'video' else []
-        ext = os.path.splitext(files[0])[1].lstrip('.') if len(files) == 1 else bridge._merged_ext(info, cand)
+        ext = os.path.splitext(files[0].removesuffix('.part'))[1].lstrip('.') if len(files) == 1 else bridge._merged_ext(info, cand)
         return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
                            'fallback': opt.tag if cand is not opt else '',
@@ -615,8 +615,8 @@ def _fast_path(info, f, fid, out_dir):
 
 def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
     """known：各个下载节点的速度（测过的记在里面）；say(话)：还没有数据的时候在卡片上说一声。
-    先下到「文件名.part」，下完再改成正式文件名：暂停（等 Wi-Fi）后再继续时，正式文件在就说明这条流下完了，
-    只有 .part 和进度文件（.part.vdstate，和电脑版 fastfd 一样）就只补没下完的部分。"""
+    私有队列直接读带凭据的 .part，不要求手机允许硬链接，也不再复制一份大文件。
+    兼容旧队列已经改名的文件。没有完成凭据时只能按 .vdstate 核实续传。"""
     from urllib.parse import urlparse
 
     from app import fastdl
@@ -624,15 +624,22 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
     path = _fast_path(info, f, fid, out_dir)
     bound = os.path.isfile(os.path.join(out_dir, '.job-owner'))
     from bridge_resume import completed, remember_completed, resource
+    part = path + '.part'
+    if bound and os.path.lexists(part + '.vdready'):
+        if (os.path.lexists(path) or os.path.lexists(path + '.vdready') or os.path.lexists(part + '.vdstate')
+                or not completed(part, info, f, fid)):
+            raise fastdl.ChangedPart()
+        size = os.path.getsize(part)
+        on_prog(size, size, 0)
+        return part, ''
     if os.path.lexists(path):
-        if bound and not completed(path, info, f, fid):
+        if bound and (os.path.lexists(part) or not completed(path, info, f, fid)):
             raise fastdl.ChangedPart()
         size = os.path.getsize(path)
         on_prog(size, size, 0)
         return path, ''
     if bound and os.path.lexists(path + '.vdready'):
         raise fastdl.ChangedPart()
-    part = path + '.part'
     had, total = fastdl.saved_progress(part, part + '.vdstate')
     if had:
         on_prog(had, total, 0)          # 接着下：还没连上之前，进度也从原来的地方开始显示
@@ -662,15 +669,15 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
         transfer.run()
     if bound:
         transfer.check_part()
-        # 私有任务目录内用独占硬链接交付，遇到重名不覆盖。
-        try:
-            os.link(part, path)
-        except FileExistsError:
-            raise fastdl.ChangedPart() from None
-        os.unlink(part)
-        if fastdl.part_identity(path) != transfer.part_id:
+        if os.path.lexists(path) or os.path.lexists(path + '.vdready'):
             raise fastdl.ChangedPart()
-        remember_completed(path, info, f, fid)
+        if info.get('extractor_key') == 'Twitter' and path.lower().endswith('.mp4'):
+            # 修正容器会改变修改时间，必须在记录完成凭据之前完成。
+            from app import extractors
+            extractors.fix_mp4_ctts(part)
+            transfer.check_part()
+        remember_completed(part, info, f, fid, transfer.part_id)
+        path = part
     else:
         os.replace(part, path)
     return path, urlparse(urls[0]).hostname or ''

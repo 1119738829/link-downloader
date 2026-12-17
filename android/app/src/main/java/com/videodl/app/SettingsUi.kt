@@ -583,9 +583,9 @@ private fun requestUnrestricted(ctx: Context, vm: MainViewModel) {
 private fun CoreRows(vm: MainViewModel) {
     val ctx = LocalContext.current
     val info = vm.coreInfo
-    val ver = info?.version ?: "加载中"
-    SettingsRow(LineIcons.Refresh, "yt-dlp $ver" + if (info?.active == true) "（已在线更新）" else "",
-        vm.coreStatus.ifEmpty { "网站改版导致解析失败时，更新内核通常就能恢复，不用等新的 App" },
+    val subtitle = vm.coreStatus.ifEmpty { info?.warning.orEmpty() }
+    SettingsRow(LineIcons.Refresh, info?.label ?: "yt-dlp 加载中",
+        subtitle.ifEmpty { "网站改版导致解析失败时，更新内核通常就能恢复，不用等新的 App" },
         subtitleColor = if (vm.coreStatus.startsWith("更新失败")) P.err else null,
         onClick = if (vm.coreBusy) null else ({ vm.updateCore() })) {
         if (vm.coreBusy) CircularProgressIndicator(progress = { vm.coreProgress }, modifier = Modifier.size(18.dp),

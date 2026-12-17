@@ -87,7 +87,7 @@ class XGifTest(unittest.TestCase):
 
     @needs_program('ffmpeg')
     def test_make_gif(self):
-        from app import gif, proc_job
+        from app import gif, proc_job, task_files
         ff = PROGRAMS['ffmpeg']
         src, dst = os.path.join(_TMP, 'g.mp4'), os.path.join(_TMP, 'g.gif')
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=size=320x240:rate=24', '-t', '2', '-pix_fmt', 'yuv420p', src],
@@ -95,7 +95,7 @@ class XGifTest(unittest.TestCase):
         w, h, size, text = gif.make(ff, src, dst, 0)
         self.assertEqual((w, h, size, text), (320, 240, os.path.getsize(dst), ''))
         self.assertGreater(size, 1_000_000)
-        w, h, small, text = gif.make(ff, src, dst, 300_000)
+        w, h, small, text = gif.make(ff, src, dst, 300_000, original=task_files.signature(dst))
         self.assertLessEqual(small, 300_000)
         self.assertEqual(small, os.path.getsize(dst))
         self.assertIn(f'从 320×240 缩小到 {w}×{h}', text)

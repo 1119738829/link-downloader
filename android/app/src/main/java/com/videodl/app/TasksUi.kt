@@ -37,7 +37,11 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
     TaskStatus.FINISHING -> (if (task.canSkipExtras) "主文件已保存，正在处理附件…" else "正在收尾…") to P.info
     TaskStatus.DONE -> "已完成" to P.ok
     TaskStatus.CANCELLED -> "已取消" to P.text3
-    TaskStatus.PAUSED -> (if (task.heldByNet) "已暂停 · 等连上 Wi-Fi" else "已暂停") to P.warn
+    TaskStatus.PAUSED -> when {
+        task.waitingForNetwork -> "等待确认网络 · 可点继续重试"
+        task.heldByNet -> "已暂停 · 等连上 Wi-Fi"
+        else -> "已暂停"
+    } to P.warn
     else -> "下载失败" to P.err
 }
 

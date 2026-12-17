@@ -104,7 +104,15 @@ func TestWorkerBackoffKeepsLastError(t *testing.T) {
 				if reason == "cancel" && !errors.Is(err, context.Canceled) || reason == "write" && !errors.As(err, &writeErr) {
 					t.Fatalf("没有保留原来的错误：%v", err)
 				}
-				if calls.Load() != 3 || d.Downloaded() != opts.MinSplit || len(d.State().Segments) != 1 {
+				wantBytes, wantSegments := opts.MinSplit, 1
+				if reason == "write" {
+					// 句柄已经失效，连前一段也没有刷盘凭据，不能留下可续传进度。
+					wantBytes, wantSegments = 0, 0
+					if d.State().Started {
+						t.Fatal("无法刷盘却记为可续传")
+					}
+				}
+				if calls.Load() != 3 || d.Downloaded() != wantBytes || len(d.State().Segments) != wantSegments {
 					t.Fatalf("最后一段失败后进度不对：%+v，请求 %d 次", d.State(), calls.Load())
 				}
 			})

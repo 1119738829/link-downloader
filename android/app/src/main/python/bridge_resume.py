@@ -33,7 +33,7 @@ def resource(info, fid):
     return (video_key(info), fid)
 
 
-def _completed_stamp(path, info, f, fid):
+def _completed_stamp(path, info, f, fid, expected=None):
     """仅供相同工作区续用已完成的直链流。标记里不写标题、地址、作品编号。"""
     from app import fastdl
     owner = os.path.join(os.path.dirname(path), '.job-owner')
@@ -45,16 +45,16 @@ def _completed_stamp(path, info, f, fid):
     st = os.stat(path, follow_symlinks=False)
     identity = fastdl.part_identity(path)
     exact = f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else None
-    if not folder or not identity or not st.st_size or exact and st.st_size != exact:
+    if not folder or not identity or expected and identity != expected or not st.st_size or exact and st.st_size != exact:
         raise ValueError
     return _hash([folder, resource(info, fid), identity, st.st_size, st.st_mtime_ns,
                   [f.get(k) for k in ('width', 'height', 'vcodec', 'acodec', 'ext', 'language')]])
 
 
-def remember_completed(path, info, f, fid):
+def remember_completed(path, info, f, fid, expected=None):
     from app import fastdl
     try:
-        proof = _completed_stamp(path, info, f, fid)
+        proof = _completed_stamp(path, info, f, fid, expected)
         with open(path + '.vdready', 'x', encoding='ascii') as out:
             out.write(proof)
     except (ValueError, OSError) as e:
@@ -112,6 +112,10 @@ def _restart(info, opt, folder):
                 if name in names or not completed(target, info, f, fid):
                     return True
                 names.difference_update((ready, ready + '.vdready'))
+            elif name + '.vdready' in names:
+                if not completed(path, info, f, fid):
+                    return True
+                names.difference_update((name, name + '.vdready'))
             elif name in names:
                 exact = f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else None
                 if not _safe_part(path, exact, resource(info, fid)):

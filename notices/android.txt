@@ -3,6 +3,15 @@
 Chaquopy 17.1.0 使用 CPython 3.13.16（target 3.13.16-0，arm64-v8a）。来源 https://github.com/chaquo/chaquopy/tree/17.1.0 。原生依赖还包括 SQLite、OpenSSL 3.5.9 和 AndroidX graphics path。
 运行时依赖按 Gradle 坐标列出。AndroidX 来自 Google Maven，其他可按组名、模块与版本在 Maven Central 查找。除另注项目外，依赖声明采用 Apache License 2.0，全文见下方。Checker Framework qualifiers 使用随包 MIT 声明。OkHttp 的公共后缀清单另有 MPL 声明。JSR-305 的 Maven 声明和 FindBugs 旧说明不同，另列上游信息，未据此判定。
 
+━━ JSR-305 3.0.2 · javax.annotation.concurrent ━━
+GuardedBy、Immutable、NotThreadSafe、ThreadSafe
+Copyright (c) 2005 Brian Goetz
+Released under the Creative Commons Attribution License
+  (http://creativecommons.org/licenses/by/2.5)
+Official home: http://www.jcip.net
+原始文件见 com.google.code.findbugs:jsr305:3.0.2 的 sources.jar 中 javax/annotation/concurrent 目录。
+许可原文 https://creativecommons.org/licenses/by/2.5/legalcode
+
 运行时依赖
 androidx.activity:activity-compose:1.13.0
 androidx.activity:activity-ktx:1.13.0

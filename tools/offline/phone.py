@@ -19,6 +19,117 @@ from . import _TMP
 
 
 @needs('yt_dlp')
+class PhoneCoreInfoTest(unittest.TestCase):
+    """第一次导入必须在独立进程。使用本机依赖的副本或自制坏包，测试目录与登录资料隔离。"""
+    def setUp(self):
+        import importlib.util
+        from pathlib import Path
+        from app import core_update as cu
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory(dir=_TMP)))
+        self.root = self.data / 'VideoDownloader'
+        self.root.mkdir()
+        (self.root / 'config.json').write_bytes(b'{}')
+        self.neighbor = self.root / 'core_update.mine'
+        self.neighbor.write_bytes(b'keep')
+        self.source = Path(importlib.util.find_spec('yt_dlp').origin).parent
+        self.bundled = cu._read_version(self.source / 'version.py')
+        self.assertTrue(self.bundled)
+
+    def stage(self, good=False, corrupt=True):
+        from app import core_update as cu
+        pkg = self.root / 'core_update.next' / 'yt_dlp'
+        if good:
+            shutil.copytree(self.source, pkg, ignore=shutil.ignore_patterns('__pycache__'))
+        else:
+            pkg.mkdir(parents=True)
+            (pkg / '__init__.py').write_bytes(b'raise RuntimeError("bad")')
+        version = pkg / 'version.py'
+        content = version.read_text(encoding='utf8').replace(self.bundled, '2099.01.01') if good else "__version__ = '2099.01.01'\n"
+        version.write_text(content, encoding='utf8')
+        cu._write_manifest(str(pkg.parent))
+        if not good and corrupt:
+            (pkg / '__init__.py').write_bytes(
+                b'from pathlib import Path\n(Path(__file__).parents[2] / "executed").touch()\n'
+                b'raise RuntimeError("corrupt fixture")')
+
+    def launch(self, mode=''):
+        import subprocess
+        from testkit import ROOT
+        code = """
+import json, os, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import android_bridge as bridge
+from app import core_update as cu
+cu.bundled_version = lambda: sys.argv[2]
+mode = sys.argv[3]
+if mode == 'locked':
+    patch.object(cu, '_retire', side_effect=PermissionError('locked')).start()
+bridge.init(os.environ['APPDATA'], os.environ['APPDATA'])
+if mode != 'info-first':
+    # PyBridge.init 设置这三项之后才允许页面查版本、后台预加载。
+    bridge.set_media_caps(object())
+    bridge.set_js_engine(object())
+    bridge.set_page_fetcher(object())
+    import bridge_js
+    assert bridge_js._V8_REGISTERED
+before = json.loads(bridge.core_info())
+bridge._core.yt()
+after = json.loads(bridge.core_info())
+if mode == 'reset':
+    bridge.core_reset()
+print(json.dumps([before, after, json.loads(bridge.core_info()), cu.override_active(), cu.current_version()]))
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', code, BRIDGE, self.bundled, mode],
+                                cwd=ROOT, timeout=60, env=dict(os.environ, APPDATA=str(self.data)), capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-900:])
+        self.assertFalse((self.root / 'executed').exists(), '自检前已执行损坏的更新包')
+        self.assertEqual(self.neighbor.read_bytes(), b'keep')
+        before, after, last, active, version = json.loads(result.stdout)
+        self.assertEqual((after['version'], after['active']), (version, active))
+        self.assertEqual(before, after)  # 启动时设置页刷新与后台预加载可能先后到达
+        return after, last
+
+    def test_bad_update_then_restart(self):
+        self.stage()
+        failed, _ = self.launch()
+        self.assertEqual((failed['active'], failed['version'], failed['downloaded']), (False, self.bundled, ''))
+        self.assertIn('内置', failed['error'])
+        fresh, _ = self.launch()
+        self.assertEqual((fresh['active'], fresh['version'], fresh['downloaded'], fresh['error']),
+                         (False, self.bundled, '', ''))
+
+    def test_failed_update_left_on_disk_is_not_pending(self):
+        self.stage()
+        failed, _ = self.launch('locked')
+        self.assertTrue((self.root / 'core_update' / 'versions.json').is_file())
+        self.assertEqual((failed['active'], failed['version'], failed['downloaded']), (False, self.bundled, ''))
+        self.assertIn('内置', failed['error'])
+
+    def test_info_before_js_registration(self):
+        self.stage()
+        failed, _ = self.launch('info-first')
+        self.assertFalse(failed['active'])
+        self.assertIn('内置', failed['error'])
+
+    def test_js_registration_after_failed_smoke_test(self):
+        self.stage(corrupt=False)
+        failed, _ = self.launch()
+        self.assertEqual((failed['active'], failed['version']), (False, self.bundled))
+        self.assertIn('内置', failed['error'])
+
+    def test_good_update_and_deliberate_reset(self):
+        self.stage(good=True)
+        active, reset = self.launch('reset')
+        self.assertEqual((active['active'], active['version'], active['downloaded'], active['error']),
+                         (True, '2099.01.01', '2099.01.01', ''))
+        self.assertEqual((reset['active'], reset['downloaded'], reset['error']), (True, '', ''))
+        fresh, _ = self.launch()
+        self.assertEqual((fresh['active'], fresh['version'], fresh['downloaded'], fresh['error']),
+                         (False, self.bundled, '', ''))
+
+
+@needs('yt_dlp')
 class PhoneFinishTest(unittest.TestCase):
     """卡在普通流末尾或附件网络读取。只让假响应等待，文件仍由原下载线程处理。"""
     def setUp(self):
@@ -318,9 +429,9 @@ class VideoRestoreTest(unittest.TestCase):
         stop.clear()
         self.cb.on_progress.side_effect = None
         self.b._halfway.pop(self.d, None)
-        video = root / 'video.hi.mp4'
+        video = root / 'video.hi.mp4.part'
         self.assertEqual(video.read_bytes(), self.net.data['hi'])
-        self.assertTrue(list(root.glob('*.part')))
+        self.assertTrue((root / 'video.a.mp4.part').is_file())
         r = self.restore(token)
         self.assertFalse(r['restart'])
         self.net.asked.clear()
@@ -332,6 +443,68 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertTrue(self.restore(token)['restart'])
         self.assertEqual(video.read_bytes(), b'other')
 
+
+    def test_phone_without_hard_links(self):
+        from pathlib import Path
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        other = root.parent / (root.name + '.other')
+        other.write_bytes(b'other task')
+        self.addCleanup(other.unlink)
+        token = self.b.video_resume_token(self.key, self.choice)
+        with mock.patch.object(os, 'link', side_effect=PermissionError('blocked by device')):
+            out = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertNotIn('error', out)
+        self.assertEqual(out['ext'], 'mp4')
+        saved = Path(out['files'][0])
+        self.assertEqual(saved.read_bytes(), self.net.data['hi'])
+        self.assertFalse(self.restore(token)['restart'])
+        self.net.asked.clear()
+        out = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertEqual(Path(out['files'][0]), saved)
+        self.assertFalse(self.net.asked)
+        clash = root / 'video.hi.mp4'
+        clash.write_bytes(b'foreign')
+        self.assertTrue(self.restore(token)['restart'])
+        self.assertTrue(json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))['restart'])
+        self.assertEqual(clash.read_bytes(), b'foreign')
+        self.assertEqual(saved.read_bytes(), self.net.data['hi'])
+        self.assertEqual(other.read_bytes(), b'other task')
+
+    def test_ctts_before_completion_stamp(self):
+        from pathlib import Path
+        from app import extractors
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        self.i['extractor_key'] = 'Twitter'
+        self.net.data['hi'] = b'\0\0\0\x10ctts\0\0\0\1\0\0\0\0' + self.net.data['hi'][16:]
+        real_fix = extractors.fix_mp4_ctts
+
+        def fix(path):
+            if real_fix(path):
+                os.utime(path, (1700000000, 1700000000))
+
+        with mock.patch.object(extractors, 'fix_mp4_ctts', side_effect=fix):
+            out = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertEqual(Path(out['files'][0]).read_bytes()[8:12], bytes(4))
+        from bridge_resume import completed
+        self.assertTrue(completed(out['files'][0], self.i, self.fs[0], 'hi'))
+
+    def test_legacy_completed_stream(self):
+        from pathlib import Path
+        from bridge_resume import remember_completed
+        root = Path(self.d)
+        (root / '.job-owner').write_bytes(b'our job')
+        original = root / 'video.hi.mp4'
+        original.write_bytes(self.net.data['hi'])
+        remember_completed(str(original), self.i, self.fs[0], 'hi')
+        token = self.b.video_resume_token(self.key, self.choice)
+        self.assertFalse(self.restore(token)['restart'])
+        out = json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))
+        self.assertEqual(out['ext'], 'mp4')
+        self.assertEqual(Path(out['files'][0]), original)
+        self.assertFalse(self.net.asked)
+        self.assertEqual(original.read_bytes(), self.net.data['hi'])
 
     def test_direct_metadata_may_be_estimated(self):
         from pathlib import Path

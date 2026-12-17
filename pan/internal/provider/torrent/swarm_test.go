@@ -239,6 +239,7 @@ func TestPrivateTorrentTrackers(t *testing.T) {
 			info.Private = &private
 			mi.InfoBytes, _ = bencode.Marshal(info)
 			seeder = seedInfo(t, parent, mi, 0)
+			mi.Announce = "http://127.0.0.1:1/announce" // 自带地址，测试关闭 Tracker
 		}
 		m := testManager(t, nil)
 		m.noTrackers = false
@@ -270,14 +271,14 @@ func TestPrivateTorrentTrackers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := 1 + len(extraTrackers); private && count != 0 || !private && count != want {
+		if want := 1 + len(extraTrackers); private && count != 1 || !private && count != want {
 			t.Fatalf("私有=%v：加了 %d 个 Tracker", private, count)
 		}
 	}
 }
 
 // 用磁力链接打开的私有种子：拿到种子信息之前分不出来，会先加上公开 Tracker；拿到以后要去掉，记下来的只能是磁力链接自己带的。
-// 链接自己没带的照旧（去掉就没法下了）。
+// 确认私有但自己没带 Tracker 的，不能继续用程序补入的公开地址。
 func TestPrivateMagnetTrackers(t *testing.T) {
 	const own = "udp://pt.example:1/announce"
 	for _, c := range []struct {
@@ -287,7 +288,7 @@ func TestPrivateMagnetTrackers(t *testing.T) {
 	}{
 		{false, own, 2 + len(extraTrackers)},
 		{true, own, 1},
-		{true, "", 1 + len(extraTrackers)},
+		{true, "", 0},
 	} {
 		parent := t.TempDir()
 		mi, seeder := seed(t, parent, "pt.bin", map[string][]byte{"": random(100 << 10)}, 0)
@@ -314,10 +315,18 @@ func TestPrivateMagnetTrackers(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		s, err := NewProvider(m).Open(ctx, share.Link{Provider: ProviderID, URL: uri, Extra: map[string]string{"kind": "magnet"}}, "")
 		cancel()
-		if err != nil {
+		if c.private && c.tr == "" {
+			if err == nil || !strings.Contains(err.Error(), "原始种子") {
+				t.Errorf("没有自带地址时应提示重新打开原始种子，实际为 %v", err)
+			}
+			again, stop := context.WithTimeout(context.Background(), time.Second)
+			defer stop()
+			if _, err := m.magnetInfo(again, uri); err == nil || !strings.Contains(err.Error(), "原始种子") {
+				t.Error("再次打开不应自动使用公开地址")
+			}
+		} else if err != nil {
 			t.Fatal(err)
-		}
-		if s.Title() != "pt.bin" {
+		} else if s.Title() != "pt.bin" {
 			t.Fatalf("标题 %q", s.Title())
 		}
 		saved, err := m.loadCached(mi.HashInfoBytes())
@@ -416,10 +425,14 @@ func TestKeyedNeverMeetsPublic(t *testing.T) {
 			t.Fatalf("%s，打开时：自己的 %d 次，公开的 %d 次", c.name, own.Load(), public.Load())
 		}
 		for _, stage := range []string{"下载", "下载旧版本留下的任务"} {
-			if stage != "下载" {
-				got.AnnounceList = append(got.AnnounceList, []string{publicURL})
-			}
 			s := open(t, m, got)
+			if stage != "下载" {
+				old := *got
+				old.AnnounceList = append(old.AnnounceList.Clone(), []string{publicURL})
+				if err := m.saveCached(&old, old.HashInfoBytes()); err != nil {
+					t.Fatal(err)
+				}
+			}
 			root, _ := s.List(ctx, "")
 			_, _, raw, _ := s.Bundle(root)
 			src, err := NewResolver(m).Resolve(ctx, raw, false)
@@ -431,7 +444,7 @@ func TestKeyedNeverMeetsPublic(t *testing.T) {
 			if err := src.Fetch(ctx, filepath.Join(t.TempDir(), "pt.pandl"), func(engine.FetchProgress) {}); err != nil {
 				t.Fatalf("%s，%s：%v", c.name, stage, err)
 			}
-			if want := c.public && stage != "下载"; own.Load() == 0 || (public.Load() > 0) != want {
+			if own.Load() == 0 || public.Load() > 0 {
 				t.Fatalf("%s，%s：自己的 %d 次，公开的 %d 次", c.name, stage, own.Load(), public.Load())
 			}
 		}

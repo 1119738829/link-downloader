@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,13 +78,15 @@ type Manager struct {
 
 	mu      sync.Mutex
 	client  *torrent.Client
-	started time.Time // client 是什么时候启动的
+	private *torrent.Client // 与公开任务隔离，未拿到私有标记时也不能加入 DHT 或交换节点
+	started time.Time       // client 是什么时候启动的
 	closed  bool
 	running map[metainfo.Hash]bool // 正在下载的种子（同一个种子同时只能有一个任务）
 
 	limit *rate.Limiter // 下载限速，所有种子共用
 
-	fetching atomic.Bool // 正在取公开 Tracker 列表
+	fetching  atomic.Bool // 正在取公开 Tracker 列表
+	trackerMu sync.Mutex  // 公开清单晚到时，不能把已撤下的地址加回私有任务
 
 	// 测试用：改客户端设置（关掉 DHT、Tracker）、种子加进客户端后（加上本地做种的节点）
 	testConfig func(*torrent.ClientConfig)
@@ -104,13 +107,23 @@ func New(dataDir string, httpClient *http.Client) *Manager {
 // Close 关掉 BT 客户端（退出时调用）。
 func (m *Manager) Close() {
 	m.mu.Lock()
-	cl := m.client
-	m.client = nil
+	public, private := m.client, m.private
+	m.client, m.private = nil, nil
 	m.closed = true
 	m.mu.Unlock()
-	if cl != nil {
+	if public != nil || private != nil {
 		done := make(chan struct{})
-		go func() { m.saveNodes(cl); cl.Close(); close(done) }()
+		go func() {
+			var wg sync.WaitGroup
+			if public != nil {
+				wg.Go(func() { m.saveNodes(public); public.Close() })
+			}
+			if private != nil {
+				wg.Go(func() { private.Close() })
+			}
+			wg.Wait()
+			close(done)
+		}()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second): // 关闭时要向 Tracker 告别，网络不通时不等太久
@@ -119,25 +132,43 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) getClient() (*torrent.Client, error) {
+	return m.clientFor(false)
+}
+
+func (m *Manager) clientFor(private bool) (*torrent.Client, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return nil, errors.New("程序正在退出")
 	}
-	if m.client != nil {
-		return m.client, nil
+	target := &m.client
+	if private {
+		target = &m.private
+	}
+	if *target != nil {
+		return *target, nil
 	}
 	if err := os.MkdirAll(m.dir, 0o755); err != nil {
 		return nil, fmt.Errorf("无法创建 BT 数据目录：%w", err)
 	}
 	cfg := torrent.NewDefaultClientConfig()
-	cfg.DataDir = filepath.Join(m.dir, "data") // 只是兜底：每个任务都会给自己的存储位置
-	cfg.Seed = false                           // 下完不做种
-	cfg.ListenPort = m.lastPort()              // 上次的端口；第一次用是 0 = 随机，和别的 BT 软件不冲突
+	cfg.Seed = false // 下完不做种
+	if private {
+		cfg.DataDir = filepath.Join(m.dir, "private-data")
+		cfg.ListenPort = 0
+		cfg.NoDefaultPortForwarding = true
+		cfg.NoDHT = true
+		cfg.PeriodicallyAnnounceTorrentsToDht = false
+		cfg.DisablePEX = true
+		cfg.LocalServiceDiscovery = nil
+	} else {
+		cfg.DataDir = filepath.Join(m.dir, "data") // 只是兜底：每个任务都会给自己的存储位置
+		cfg.ListenPort = m.lastPort()              // 上次的端口；第一次用是 0 = 随机
+		cfg.DhtStartingNodes = func(string) dht.StartingNodesGetter { return m.dhtStart }
+	}
 	cfg.Logger = alog.Default.FilterLevel(alog.Error)
 	cfg.Slogger = quietLogger()
 	cfg.HTTPProxy = engine.AbroadProxy // 很多公开 Tracker 在国内连不上：设了代理就走代理（下载的数据不走）
-	cfg.DhtStartingNodes = func(string) dht.StartingNodesGetter { return m.dhtStart }
 	// 默认每秒只试 10 个人、同时只试 25 个：公开的种子里大半是连不上的，要多试才快
 	cfg.DialRateLimiter = rate.NewLimiter(40, 40)
 	cfg.DownloadRateLimiter = m.limit
@@ -158,8 +189,9 @@ func (m *Manager) getClient() (*torrent.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BT 组件启动失败：%w", err)
 	}
-	m.client, m.started = cl, time.Now()
+	*target = cl
 	if !cfg.NoDHT {
+		m.started = time.Now()
 		m.savePort(cl.LocalPort())
 		go m.keepNodes(cl)
 	}
@@ -180,6 +212,18 @@ func infoKey(mi *metainfo.MetaInfo, info *metainfo.Info) metainfo.Hash {
 	}
 	h := infohash_v2.HashBytes(mi.InfoBytes)
 	return *h.ToShort()
+}
+
+// 兼容旧版对纯 v2 使用的 SHA-1 编号，以及 v2 和混合种子的截短编号。
+func matchesInfoHash(ih metainfo.Hash, mi *metainfo.MetaInfo, info *metainfo.Info) bool {
+	if mi.HashInfoBytes() == ih {
+		return true
+	}
+	if !info.HasV2() {
+		return false
+	}
+	h := infohash_v2.HashBytes(mi.InfoBytes)
+	return *h.ToShort() == ih
 }
 
 func (m *Manager) loadCached(ih metainfo.Hash) (*metainfo.MetaInfo, error) {
@@ -236,8 +280,19 @@ func (m *Manager) remember(mi *metainfo.MetaInfo) error {
 	if err != nil {
 		return fmt.Errorf("这不是有效的种子文件：%w", err)
 	}
+	if isPrivate(&info) {
+		mi.AnnounceList = m.privateTrackers(mi.UpvertedAnnounceList())
+		mi.Announce, mi.Nodes = "", nil
+	}
 	if err := m.saveCached(mi, infoKey(mi, &info)); err != nil {
 		return fmt.Errorf("保存种子信息失败：%w", err)
+	}
+	return nil
+}
+
+func privateSourceError(mi *metainfo.MetaInfo) error {
+	if len(mi.AnnounceList) == 0 && len(mi.UrlList) == 0 {
+		return engine.Permanent(errors.New("这是私有种子，缺少站点自己的下载地址，请从原站点重新打开原始种子"))
 	}
 	return nil
 }
@@ -254,10 +309,39 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 		}
 		key = *spec.InfoHashV2.Value.ToShort()
 	}
+	keys := keyed(spec.Trackers)
 	if mi, err := m.loadCached(key); err == nil {
+		if info, err := mi.UnmarshalInfo(); err == nil && isPrivate(&info) {
+			if !matchesInfoHash(key, mi, &info) {
+				return nil, engine.Permanent(errors.New("种子缓存和磁力链接不符，请重新打开原始种子"))
+			}
+			// 优先本次明确给的密钥。旧缓存没有站点地址时，也允许用户补上。
+			own := m.privateTrackers(mi.UpvertedAnnounceList())
+			if keys != nil {
+				own = keys
+			} else if len(own) == 0 {
+				own = m.privateTrackers(spec.Trackers)
+			}
+			if mi.Announce != "" || len(mi.Nodes) > 0 || keys != nil && len(mi.UrlList) > 0 ||
+				!slices.EqualFunc(mi.AnnounceList, own, slices.Equal[[]string]) {
+				mi.Announce, mi.AnnounceList, mi.Nodes = "", own, nil
+				if keys != nil {
+					mi.UrlList = nil
+				}
+				if err := m.saveCached(mi, key); err != nil {
+					return nil, err
+				}
+			}
+			return mi, privateSourceError(mi)
+		}
 		return mi, nil
 	}
-	cl, err := m.getClient()
+	if keys != nil {
+		// AddTorrentSpec 一调用就会开始联络。先去掉混入的公开地址和直接指定的其他来源。
+		spec.Trackers = keys
+		spec.Sources, spec.PeerAddrs, spec.Webseeds = nil, nil, nil
+	}
+	cl, err := m.clientFor(keys != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +360,7 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 	}
 	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
-	if keyed(own) == nil { // 带着个人密钥的是 PT 站的：从一开始就只找它自己的
+	if keys == nil { // 带着个人密钥的是 PT 站的：从一开始就只找它自己的
 		m.addTrackers(context.WithoutCancel(ctx), t)
 	}
 	select {
@@ -290,7 +374,18 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 		}
 		return nil, ctx.Err()
 	}
-	mi := ownTrackers(t, own)
+	mi := t.Metainfo()
+	if info := t.Info(); info != nil && isPrivate(info) {
+		// 即使原链接没有 Tracker，也要撤掉程序临时补入的公开地址。
+		mi.AnnounceList = m.privateTrackers(own)
+		m.trackerMu.Lock()
+		t.ModifyTrackers(mi.AnnounceList)
+		m.trackerMu.Unlock()
+		if err := m.saveCached(&mi, infoKey(&mi, info)); err != nil {
+			return nil, err
+		}
+		return &mi, privateSourceError(&mi)
+	}
 	return &mi, m.remember(&mi)
 }
 
@@ -486,12 +581,15 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 	if err != nil {
 		return nil, engine.Permanent(fmt.Errorf("种子信息损坏：%w", err))
 	}
-	// 缓存里的同名文件可能已被换掉。2.7.0 连纯 v2 的本地种子也用 SHA-1 编号，
-	// v2 和混合种子还可以使用 v2 哈希的前 20 字节。只核对原始 info，保留旧版的附加信息。
-	if mi.HashInfoBytes() != ih {
-		h := infohash_v2.HashBytes(mi.InfoBytes)
-		if !info.HasV2() || *h.ToShort() != ih {
-			return nil, engine.Permanent(errors.New("种子缓存和下载任务不符，已停止下载，请重新打开原种子"))
+	// 缓存里的同名文件可能已被换掉。只核对原始 info，保留旧版的附加信息。
+	if !matchesInfoHash(ih, mi, &info) {
+		return nil, engine.Permanent(errors.New("种子缓存和下载任务不符，已停止下载，请重新打开原种子"))
+	}
+	if isPrivate(&info) {
+		mi.AnnounceList = r.m.privateTrackers(mi.UpvertedAnnounceList())
+		mi.Announce, mi.Nodes = "", nil
+		if err := privateSourceError(mi); err != nil {
+			return nil, err
 		}
 	}
 	files := info.UpvertedFiles()
@@ -563,7 +661,7 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 	if err != nil {
 		return err
 	}
-	cl, err := m.getClient()
+	cl, err := m.clientFor(isPrivate(info))
 	if err != nil {
 		return err
 	}
@@ -602,10 +700,6 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 	spec.Storage = st
 	if work.guard = engine.FetchGuard(ctx); work.guard != nil {
 		spec.Storage = guardedStorage{ClientImpl: st, work: work}
-	}
-	// 2.8.0 和更早的版本用磁力链接打开时，会把公开 Tracker 也记进私有种子的信息里
-	if own := keyed(spec.Trackers); own != nil && isPrivate(info) {
-		spec.Trackers = own
 	}
 	t, _, err := cl.AddTorrentSpec(spec)
 	if err != nil {

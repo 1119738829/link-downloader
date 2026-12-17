@@ -6,7 +6,12 @@ import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
 /** 解析内核（yt-dlp）：version 正在用的版本；downloaded 已下载的新版本（重启 App 后生效）；active 这次用的是在线更新的版本 */
-data class CoreInfo(val version: String, val bundled: String, val downloaded: String, val active: Boolean)
+data class CoreInfo(val version: String, val bundled: String, val downloaded: String, val active: Boolean,
+                    val warning: String = "") {
+    val label get() = "yt-dlp $version" + if (active) "（已在线更新）" else ""
+    // 下载了新版本，或用户已要求下次启动时停用仍在运行的在线版。
+    val pending get() = if (downloaded.isNotEmpty()) downloaded != version else active
+}
 
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,

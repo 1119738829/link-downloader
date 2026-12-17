@@ -13,6 +13,16 @@ from unittest.mock import patch
 import build_release as pack
 
 
+class AndroidNoticeTest(unittest.TestCase):
+    def test_jsr305_concurrent_credit(self):
+        data = pack.notices.check_sources()
+        if 'com.google.code.findbugs:jsr305:3.0.2' in data['android']['runtime']:
+            text = (pack.notices.ROOT / 'notices/android.txt').read_text(encoding='utf-8')
+            for item in ('GuardedBy', 'Immutable', 'NotThreadSafe', 'ThreadSafe',
+                         'Copyright (c) 2005 Brian Goetz', 'creativecommons.org/licenses/by/2.5'):
+                self.assertTrue(item in text, item)
+
+
 class BuildReleaseTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

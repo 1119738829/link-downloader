@@ -53,6 +53,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var status by mutableStateOf(TaskStatus.QUEUED)
     /** 是流量保护（NetGuard）暂停的：连回 Wi-Fi 自动继续 */
     var heldByNet by mutableStateOf(false)
+    internal var waitingForNetwork by mutableStateOf(false)
     /** 用户在移动数据下自己点了「继续」：流量保护不再拦它 */
     @Volatile var exemptNet = false
     /** 正在暂停：下载停下来以后记成 paused（而不是 cancelled），临时文件夹留着 */
@@ -94,6 +95,20 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
         scheduled = true
         return true
     }
+
+    internal fun claimVideo(known: Boolean, guard: Boolean, blocked: Boolean, cb: DownloadCallback): Boolean {
+        if (!scheduled || status != TaskStatus.QUEUED || callback != null) return false
+        waitingForNetwork = parseKey.isEmpty() && !known && guard && !exemptNet
+        if (waitingForNetwork) {
+            heldByNet = false
+            status = TaskStatus.PAUSED
+            return false
+        }
+        return claim(blocked, cb)
+    }
+
+    internal fun retryWhenKnown(blocked: Boolean) = status == TaskStatus.PAUSED &&
+        (waitingForNetwork || heldByNet && !blocked)
 
     internal fun claim(blocked: Boolean, cb: DownloadCallback): Boolean {
         if (!scheduled || status != TaskStatus.QUEUED || callback != null) return false
@@ -322,6 +337,7 @@ object DownloadRepo {
         if (tasks.any { it !== task && it.duplicates(task) }) return
         if (restart) task.restartApproved = true
         if (byUser && NetGuard.blocked) task.exemptNet = true
+        task.waitingForNetwork = false
         task.heldByNet = false
         task.pausing = false
         task.status = TaskStatus.QUEUED
@@ -443,7 +459,7 @@ object DownloadRepo {
                 }
                 val claimed = withContext(Dispatchers.Main) {
                     val queued = task.status == TaskStatus.QUEUED
-                    val ok = task.claim(NetGuard.blocked, cb)
+                    val ok = NetGuard.claimVideo(task, cb)
                     if (queued && !ok && task.heldByNet) NetGuard.held()
                     ok
                 }

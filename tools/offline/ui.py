@@ -315,6 +315,66 @@ class SettingsPanelTest(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_pan_only_recheck(self):
+        import shiboken6
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QVBoxLayout, QWidget, QPushButton
+        from app import browser, site_login
+        from app.settings_dialog import SettingsPanel
+        host = QWidget()
+        self.addCleanup(shiboken6.delete, host)
+        calls = []
+        eng = types.SimpleNamespace(alive=True, call=lambda m, p, cb: calls.append((m, p, cb)))
+        panel = self._pan_panel(eng, {'quark': None})
+        panel.sites_box = QVBoxLayout(host)
+        panel.site_other, panel.site_other_btn, panel.site_other_desc = Mock(), Mock(), Mock()
+        for name in ('_row', 'refresh_sites', '_recheck_logins'):
+            setattr(panel, name, types.MethodType(getattr(SettingsPanel, name), panel))
+        panel._check_sites = Mock()
+        with patch.object(site_login, 'status', return_value={}), patch.object(site_login, 'listed', return_value=[]), \
+                patch.object(browser, 'available', return_value=False), patch.object(browser, 'find_browser', return_value=('', '')):
+            # 打开设置时网站先画好，网盘账号是随后才回来的。
+            panel.refresh_sites(check=False)
+            self.assertTrue(panel._login_check.isHidden())
+            SettingsPanel.refresh_pan_accounts(panel)
+            calls.pop()[2]([dict(provider='quark', loggedIn=True)], '')
+            self.assertFalse(panel._login_check.isHidden())
+            buttons = [b for b in host.findChildren(QPushButton) if b.text() == '重新检查' and b.isEnabled()]
+            self.assertEqual(len(buttons), 1)
+            buttons[0].click()
+            self.assertEqual([(m, p) for m, p, _ in calls], [('refreshAccount', dict(provider='quark', force=True))])
+            panel._check_sites.assert_not_called()
+            old = calls.pop()[2]
+            # 正在重读账号时，设置页又按旧清单发出一次检查。退出后的结果应当优先。
+            SettingsPanel.refresh_pan_accounts(panel)
+            panel._check_pans()
+            calls[0][2]([dict(provider='quark', loggedIn=False)], '')
+            for callback in (old, calls[1][2]):
+                callback(dict(provider='quark', loggedIn=True, expired=True), '')
+            self.assertFalse(panel.pan_accounts['quark']['loggedIn'])
+            self.assertTrue(panel._login_check.isHidden())
+            self.assertEqual(panel.win.rechecked, [])
+
+    def test_stage_login_gate(self):
+        import shiboken6
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QWidget, QPushButton, QLabel
+        from app.pan_ui import PanCard
+        for provider in ('baidu', 'quark', 'pikpak'):
+            with self.subTest(provider=provider):
+                host = QWidget()
+                self.addCleanup(shiboken6.delete, host)
+                card = types.SimpleNamespace(provider=provider, stage_row=host, stage_btn=QPushButton(host),
+                                             stage_icon=QLabel(host), stage_label=QLabel(host), dl_btn=QPushButton(host),
+                                             _stage_blocked=False, adding=False, tree=Mock(), result={},
+                                             win=types.SimpleNamespace(settings_panel=None))
+                PanCard._show_stage(card, dict(text='登录已失效', warn=True, login=True))
+                self.assertFalse(card.stage_btn.isHidden())
+                self.assertEqual(card.dl_btn.isEnabled(), provider == 'pikpak')
+                PanCard._show_stage(card, dict(text='已重新检查', warn=False, login=False))
+                self.assertTrue(card.stage_btn.isHidden())
+                self.assertTrue(card.dl_btn.isEnabled())
+
     def test_pan_rows_refreshed_twice(self):
         """在设置里登录网盘，登录完会连着刷新两次：每一行还是只有一份按钮（#31：以前变成两份）"""
         import shiboken6
@@ -361,11 +421,13 @@ class SettingsPanelTest(unittest.TestCase):
         from app.settings_dialog import SettingsPanel
         rechecked = []
         panel = types.SimpleNamespace(win=types.SimpleNamespace(pan=eng, rechecked=rechecked, pan_recheck_cards=rechecked.append),
+                                      _login_check=None, _pan_check_seq=0, _pan_list_seq=0,
                                       pan_rows=rows, pan_accounts={}, pan_busy=False,
                                       pages={'network': '网络与登录'}, stack=types.SimpleNamespace(currentWidget=lambda: page))
         panel._pan_login = panel._pan_logout = lambda p: None
         panel._show_pan_account = lambda a, offline=False: SettingsPanel._show_pan_account(panel, a, offline)
         panel._check_pans = lambda force=False: SettingsPanel._check_pans(panel, force)
+        panel._sync_login_check = lambda: SettingsPanel._sync_login_check(panel)
         return panel
 
     def test_pan_login_checked(self):
@@ -422,6 +484,14 @@ class SettingsPanelTest(unittest.TestCase):
         panel._show_pan_account(panel.pan_accounts['pan123'])
         self.assertEqual(rows['pan123'][0].text(), '登录有效：甲')
         self.assertEqual(buttons('pan123'), [('重新扫码', ''), ('退出登录', 'danger')])
+        # 正在浏览的分享也要看到新确认的失效。回复不完整，不能清掉之前的账号或断定失效。
+        asked.clear()
+        SettingsPanel._check_pans(panel, True)
+        next(cb for _, p, cb in asked if p['provider'] == 'baidu')(dict(provider='baidu'), None)
+        self.assertTrue(panel.pan_accounts['baidu']['loggedIn'])
+        self.assertIn('没连上', rows['baidu'][0].text())
+        next(cb for _, p, cb in asked if p['provider'] == 'pikpak')(acc('pikpak', expired=True), None)
+        self.assertEqual(panel.win.rechecked, ['pan123', 'pikpak'])
         # 问的时候退出了登录：结果回来不能又写成「登录有效」
         asked.clear()
         SettingsPanel._check_pans(panel)
@@ -459,7 +529,7 @@ class SettingsPanelTest(unittest.TestCase):
         replies, messages = [], []
         engine = types.SimpleNamespace(list_progress=types.SimpleNamespace(connect=lambda cb: None),
                                        call=lambda method, params, cb: replies.append(cb))
-        card = types.SimpleNamespace(engine=engine, session='test', adding=False,
+        card = types.SimpleNamespace(engine=engine, session='test', adding=False, _stage_blocked=False,
                                      win=types.SimpleNamespace(notify=lambda msg, role: messages.append(msg)))
         tree = card.tree = pan_ui.PanTree(card)
         self.addCleanup(shiboken6.delete, tree)
@@ -844,6 +914,15 @@ class LogSafeTest(unittest.TestCase):
 class HelpGuideTest(unittest.TestCase):
     """新手帮助（长期要求：每次改功能都要同步帮助，使用文档/新手帮助.md 里有同样一份）"""
 
+    def test_current_folder_and_install_guidance(self):
+        from app.config import SUBFOLDER_MODES
+        doc = help_guide.markdown()
+        self.assertFalse('「按平台分文件夹」' in doc, '旧设置名')
+        self.assertIn('「自动分文件夹」', doc)
+        self.assertIn('「' + SUBFOLDER_MODES['platform'].split('（')[0] + '」', doc)
+        for unsafe in ('加入信任', '选继续安装就行', '仍要运行', '先卸载它再装'):
+            self.assertFalse(unsafe in doc, unsafe)
+
     def test_doc_is_in_sync(self):
         import gen_help
         self.assertEqual(gen_help.read_doc(), help_guide.markdown(),
@@ -1056,6 +1135,7 @@ class PanSubmissionTest(unittest.TestCase):
                 card.win, card.engine = self.window(), Mock()
                 card.session, card.provider, card.save_dir = 's', 'quark', 'out'
                 card.adding, card.result, card.tree = False, {}, Mock()
+                card._stage_blocked = False
                 card.dl_btn, card.add_label, card._update_summary = Mock(), Mock(), Mock()
                 card.picked = card.tree.picked = Mock(return_value=[dict(id='1', name='sample')])
                 card.file_state = Mock(return_value='')

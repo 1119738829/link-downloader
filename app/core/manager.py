@@ -1050,10 +1050,9 @@ class DownloadManager:
         t0 = time.monotonic()
         try:
             task.files.check(src)
-            if os.path.lexists(out):
-                task.files.check(out)
+            original = task.files.check(out) if os.path.lexists(out) else None
             w, h, size, task.note = gif.make(os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe'), src, out, task.option.limit,
-                                             should_stop=lambda: bool(task._stop))
+                                             should_stop=lambda: bool(task._stop), original=original)
         except InterruptedError:
             if task._stop == 'cancel':
                 task.files.check(src)
@@ -1072,9 +1071,9 @@ class DownloadManager:
     def _burn_danmaku(self, task, base, s):
         """生成「弹幕版」：弹幕画进视频并升到 60/120 帧，VLC 等任何播放器里都和网页版一样顺滑。"""
         out = f'{base}{core.BURNED_MARK}.mp4'
-        if os.path.lexists(out):
+        original = task.files.check(out) if os.path.lexists(out) else None
+        if original and not task.overwrite and os.path.getmtime(out) >= os.path.getmtime(task.filepath):
             task.files.check(out)
-        if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(task.filepath) and not task.overwrite:
             task.burned_path = out
             task.extras.append('burned')
             return
@@ -1107,7 +1106,7 @@ class DownloadManager:
             task.files.check(base + '.danmaku.ass')
             danmaku.burn(ff, task.filepath, base + '.danmaku.ass', out, fps=fps,
                          duration=dur, on_progress=progress,
-                         should_stop=lambda: bool(task._stop))
+                         should_stop=lambda: bool(task._stop), original=original)
             task.burned_path = out
             task.files.finished(out, changed=True)
             task.extras.append('burned')

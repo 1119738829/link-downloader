@@ -3,7 +3,8 @@ package com.videodl.app
 import org.json.JSONObject
 
 internal fun coreInfoOf(o: JSONObject) =
-    CoreInfo(o.optString("version"), o.optString("bundled"), o.optString("downloaded"), o.optBoolean("active"))
+    CoreInfo(o.optString("version"), o.optString("bundled"), o.optString("downloaded"), o.optBoolean("active"),
+        o.optString("error"))
 
 internal fun parseCookies(st: JSONObject): List<CookieSite> {
     val arr = st.optJSONArray("sites") ?: return emptyList()

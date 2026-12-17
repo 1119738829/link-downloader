@@ -142,6 +142,9 @@ func (v *visit) quota(ctx context.Context) (free, total int64, err error) {
 	if err := v.api(ctx, http.MethodGet, "/api/quota?checkexpire=1&checkfree=1", nil, &r); err != nil {
 		return -1, 0, err
 	}
+	if r.Errno == -6 {
+		return -1, 0, engine.Permanent(fmt.Errorf("百度网盘%w", account.ErrExpired))
+	}
 	if r.Errno != 0 || r.Total <= 0 {
 		return -1, 0, fmt.Errorf("查询网盘空间失败（错误码 %d）", r.Errno)
 	}

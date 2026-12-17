@@ -530,6 +530,7 @@ class PanCard(Card):
         # 夸克、百度非会员的大文件要先临时转存到自己网盘：下载前就说清楚还放不放得下（见 _ask_stage）
         self.stage_row = None
         self._stage_seq = 0
+        self._stage_blocked = False
         self._stage_timer = QTimer(self)
         self._stage_timer.setSingleShot(True)
         self._stage_timer.setInterval(250)
@@ -563,6 +564,8 @@ class PanCard(Card):
 
     # ---- 打开分享
     def open(self, pwd=None):
+        self._stage_seq += 1
+        self._stage_blocked = False
         if pwd is not None:
             self.pwd = pwd
         self.state, self.error = 'opening', ''
@@ -867,7 +870,7 @@ class PanCard(Card):
         self.sum_label.setText(('已选 ' + '、'.join(parts)) if parts else '还没有选择')
         self.all_box.setChecked(self.tree.all_checked())
         note = (self.result or {}).get('downloadNote')
-        self.dl_btn.setEnabled(bool(picked) and not self.adding and not note)
+        self.dl_btn.setEnabled(bool(picked) and not self.adding and not note and not self._stage_blocked)
         if self.provider in STAGE_PROVIDERS and not note:
             self._stage_timer.start()       # 连着勾好几个时只问最后一次
 
@@ -881,7 +884,8 @@ class PanCard(Card):
         def done(res, err, seq=self._stage_seq):
             if err:
                 log.info('查不了转存空间：%s', err)
-            if shiboken6.isValid(self) and seq == self._stage_seq:
+                return
+            if shiboken6.isValid(self) and seq == self._stage_seq and self.state == 'list':
                 self._show_stage(res or {})
         self.engine.call('stageNote', {'sessionId': self.session, 'sizes': sizes, 'folders': folders}, done)
 
@@ -892,8 +896,20 @@ class PanCard(Card):
         warn = bool(note.get('warn'))
         self.stage_icon.setPixmap(icons.pixmap('alert' if warn else 'info', c('warn' if warn else 'text3'), 15))
         self.stage_label.setText(note.get('text') or '')
-        self.stage_btn.setVisible(bool(note.get('login')))       # PikPak：登录以后才下得全
+        login = bool(note.get('login'))
+        self.stage_btn.setVisible(login)
         row.setVisible(bool(note.get('text')))
+        # PikPak 只有部分文件需要登录，仍可勾选其余文件。
+        blocked = login and self.provider in ('baidu', 'quark')
+        if self._stage_blocked != blocked:
+            self._stage_blocked = blocked
+            self.dl_btn.setEnabled(not blocked and bool(self.tree.picked()) and not self.adding
+                                   and not (self.result or {}).get('downloadNote'))
+        if login and self.win.settings_panel is not None:
+            panel = self.win.settings_panel
+            account = panel.pan_accounts.get(self.provider) or {}
+            if account.get('loggedIn') and not account.get('expired'):
+                panel.refresh_pan_accounts()
 
     def _update_folder_btn(self):
         d = self.save_dir
@@ -947,7 +963,7 @@ class PanCard(Card):
 
     # ---- 下载
     def download(self, *, repeat=''):
-        if self.tree is None or self.adding:
+        if self.tree is None or self.adding or self._stage_blocked:
             return
         picked = self.tree.picked()
         if not picked:

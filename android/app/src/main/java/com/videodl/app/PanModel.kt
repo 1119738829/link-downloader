@@ -104,6 +104,13 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : R
     var stage by mutableStateOf("")
     var stageWarn by mutableStateOf(false)
     var stageLogin by mutableStateOf(false)
+    // PikPak 的免登录文件仍能下载。
+    val stageBlocked get() = stageLogin && (provider == "baidu" || provider == "quark")
+    internal fun setStage(note: JSONObject?) {
+        stage = note?.optString("text").orEmpty()
+        stageWarn = note?.optBoolean("warn") == true
+        stageLogin = note?.optBoolean("login") == true
+    }
     var stageSeq = 0
     /** 登录以后加一：提醒要重新问 */
     var stageAgain by mutableStateOf(0)
@@ -200,6 +207,13 @@ data class BatchStats(val total: Int, val done: Int, val failed: Int, val runnin
 data class PanAccount(val provider: String, val name: String, val loggedIn: Boolean, val nickname: String, val vip: String,
                       val note: String, val expiresAt: Long, val checked: Boolean = false, val expired: Boolean = false,
                       val offline: Boolean = false) {
+    internal fun afterCheck(result: JSONObject?): PanAccount {
+        // 没问到、答非所问都不能清掉原登录，也不能据此判断已经失效。
+        if (result == null || result.optString("provider") != provider || !result.optBoolean("loggedIn"))
+            return copy(offline = true)
+        return from(result)
+    }
+
     companion object {
         fun from(o: JSONObject) = PanAccount(o.optString("provider"), o.optString("providerName"), o.optBoolean("loggedIn"),
             o.optString("nickname"), o.optString("vip"), o.optString("note"), o.optLong("expiresAt"),
@@ -231,6 +245,10 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     val batches = transfers.batches
     private val token = Any()
     var accounts by mutableStateOf(listOf<PanAccount>())
+        private set
+    private var accountReadSeq = 0
+    private var checkSeq = 0
+    var checkingAccounts by mutableStateOf(false)
         private set
     private var signing by mutableStateOf<PanLogin?>(null)
     var login: PanLogin?
@@ -322,6 +340,8 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: PanShare, pwd: String = s.pwd) {
+        s.stageSeq++
+        s.setStage(null)
         s.repeatBatch = ""
         PanEngine.retryIfNeeded()
         s.pwd = pwd
@@ -626,12 +646,10 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     /** 问引擎：勾选的这些要不要先转存到自己网盘、空间够不够（文字由引擎写，电脑和手机用同一份） */
     fun askStage(s: PanShare, sizes: List<Long>, folders: Int) {
         val seq = ++s.stageSeq
-        PanEngine.call("stageNote", JSONObject().put("sessionId", s.session).put("sizes", JSONArray(sizes)).put("folders", folders)) { r, _ ->
-            if (seq != s.stageSeq) return@call
-            val o = r as? JSONObject
-            s.stage = o?.optString("text").orEmpty()
-            s.stageWarn = o?.optBoolean("warn") == true
-            s.stageLogin = o?.optBoolean("login") == true
+        PanEngine.call("stageNote", JSONObject().put("sessionId", s.session).put("sizes", JSONArray(sizes)).put("folders", folders)) { r, e ->
+            if (e.isNotEmpty() || seq != s.stageSeq || s !in shares || s.state != "list") return@call
+            s.setStage(r as? JSONObject ?: return@call)
+            if (s.stageLogin && accounts.any { it.provider == s.provider && it.loggedIn && !it.expired }) refreshAccounts()
         }
     }
 
@@ -647,6 +665,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         val picked = picked(s)
         if (picked.isEmpty()) { vm.toast("还没有勾选要下载的文件"); return }
         if (s.note.isNotEmpty()) { vm.toast(s.note); return }
+        if (s.stageBlocked) { vm.toast(s.stage); return }
         val dir = File(saveDir(s.provider))
         if (!dir.isDirectory && !dir.mkdirs()) {
             vm.toast("没法写入「下载/${Storage.FOLDER}/网盘」：请在系统设置里允许本应用使用存储空间")
@@ -721,29 +740,51 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     // ---------------------------------------------------------------- 账号 / 扫码登录
     /** check：再去问每个登录过的网盘，登录还有没有效（打开设置页时）。以前只看本机存没存，早就失效了也写着「已登录」 */
     fun refreshAccounts(check: Boolean = false) {
+        val seq = ++accountReadSeq
         PanEngine.call("accounts") { r, _ ->
+            if (seq != accountReadSeq) return@call
             val arr = r as? JSONArray ?: return@call
+            checkSeq++
+            checkingAccounts = false
             accounts = List(arr.length()) { PanAccount.from(arr.getJSONObject(it)) }
-            if (check) accounts.filter { it.loggedIn }.forEach { checkAccount(it.provider) }
+            if (check) checkAccounts(force = false)
         }
     }
 
-    /** 10 分钟内问过的引擎不再问，直接给结果（上次说失效了的，隔半分钟就再问） */
-    private fun checkAccount(provider: String) {
-        PanEngine.call("refreshAccount", JSONObject().put("provider", provider)) { r, e ->
-            val got = (r as? JSONObject)?.takeIf { e.isEmpty() }?.let { PanAccount.from(it) }
-            val was = accounts.firstOrNull { it.provider == provider && it.loggedIn }
-            // 问的时候退出了登录：不能又写成登录着
-            accounts = accounts.map { if (it.provider != provider || !it.loggedIn) it else got ?: it.copy(offline = true) }
-            if (got != null && was != null && was.expired != got.expired) recheckShares(provider)
+    fun recheckAccounts() {
+        if (!checkingAccounts) checkAccounts(force = true)
+    }
+
+    /** 打开设置沿用引擎缓存，点「重新检查网盘登录」才强制再问。 */
+    private fun checkAccounts(force: Boolean) {
+        val seq = ++checkSeq
+        val saved = accounts.filter { it.loggedIn && it.provider in PAN_LOGIN_PROVIDERS }
+        var pending = saved.size
+        checkingAccounts = pending > 0
+        for (was in saved) {
+            val provider = was.provider
+            PanEngine.call("refreshAccount", JSONObject().put("provider", provider).put("force", force)) { r, e ->
+                if (seq != checkSeq) return@call // 换过账号，不能让上一次检查的回信覆盖它。
+                checkingAccounts = --pending > 0
+                val got = was.afterCheck((r as? JSONObject)?.takeIf { e.isEmpty() })
+                accounts = accounts.map { if (it === was) got else it }
+                if (was.expired != got.expired) recheckShares(provider)
+            }
         }
     }
 
     /** 登录状态变了：已经打开的分享重新看一下能不能下 */
     private fun recheckShares(provider: String) = shares.filter { it.provider == provider && it.state == "list" }.forEach { s ->
-        s.stageAgain++
-        PanEngine.call("downloadNote", JSONObject().put("sessionId", s.session)) { r, e ->
-            if (e.isNotEmpty()) open(s) else s.note = (r as? String).orEmpty()
+        val session = s.session
+        s.stageSeq++
+        PanEngine.call("downloadNote", JSONObject().put("sessionId", session)) { r, e ->
+            if (s.session != session || s !in shares) return@call
+            if (e.isNotEmpty()) open(s) else {
+                s.stageSeq++
+                s.setStage(null)
+                s.note = (r as? String).orEmpty()
+                s.stageAgain++
+            }
         }
     }
 
@@ -823,14 +864,17 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         refreshAccounts()
         recheckShares(provider)
         // 之前因为没登录、登录失效而失败的：登录好了接着下，不用一个个点重试。不是用户自己点的继续：正在用流量的话，流量保护照样先拦下来问
-        val again = PanEngine.tasks.values.filter { it.provider == provider && it.status == TaskStatus.FAILED && it.needLogin }.map { it.id }
-        if (again.isNotEmpty()) {
-            PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(again)))
+        val loginId = acc?.optString("loginId")?.takeIf { it.isNotEmpty() } ?: return
+        NetGuard.afterLogin(provider, PanEngine.tasks.values, pause = { ids ->
+            NetGuard.holdAfterLogin(provider, loginId, ids)
+        }) { again ->
+            PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(again)).put("provider", provider).put("loginId", loginId))
             runCatching { DownloadService.start(app) }      // 人还在网盘 App 里扫码时，安卓 12 起可能不让从后台启动
         }
     }
 
     fun logout(provider: String) {
+        NetGuard.loggedOut(provider)
         PanEngine.call("logout", JSONObject().put("provider", provider)) { _, _ -> refreshAccounts() }
     }
 
