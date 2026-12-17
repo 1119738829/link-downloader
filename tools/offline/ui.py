@@ -55,6 +55,56 @@ class DetailsTest(unittest.TestCase):
         self.assertIn('作者：作者\n平台：B站', self.d.as_text('标题', old))
         self.assertEqual([self.d.codec_name(x) for x in ('avc1.64', 'x-vnd', 'none', None, 'dvh1.08')], ['H.264', 'x-vnd', '', '', '杜比视界'])
 
+    def test_generic_history_after_downgrade(self):
+        from app.history import History, video_key
+        box = self.enterContext(tempfile.TemporaryDirectory())
+        path = os.path.join(box, 'roundtrip.db')
+        a = dict(extractor_key='Generic', id='same', webpage_url='https://media.example/a/same.mp4')
+        b = dict(a, webpage_url='https://media.example/b/same.mp4')
+        h = History(path)
+        original = h.add_record(video_key(a), 'a', '网页', '', a['webpage_url'], 'HD', 'first', 4)
+        h.rename(original, '保留原名')
+        old = h.add_parse('video', video_key(a), 'a', '网页', '', a['webpage_url'])
+        h.rename_parse(old, '最初解析')
+        # 旧程序看见更高的库版本仍可写入。先有新版记录，再写两条旧格式记录。
+        second = h.add_record('Generic:same', 'b', '网页', '', b['webpage_url'], 'HD', 'second', 5)
+        h.move([second], 7)
+        new = h.add_parse('video', 'Generic:same', 'b', '网页', '', b['webpage_url'])
+        h.rename_parse(new, '保留分组')
+        h.add_record('generic:empty', 'no url', '网页', '', '', 'HD', 'third', 6)
+        h.conn.close()
+        for _ in range(2):
+            h = History(path)
+            try:
+                self.assertEqual([r['filepath'] for r in h.lookup(b)], ['second'])
+                self.assertEqual([r['filepath'] for r in h.lookup(a)], ['first'])
+                self.assertEqual(h.record(original)['title'], '保留原名')
+                self.assertEqual(h.record(second)['section_id'], 7)
+                self.assertEqual(h.lookup_key('generic:empty')[0]['filepath'], 'third')
+                self.assertEqual(h.add_parse('video', video_key(b), 'b', '网页', '', b['webpage_url']), new)
+                self.assertEqual(h.parse_count(), 2)
+                self.assertEqual({r['title'] for r in h.parses()}, {'最初解析', '保留分组'})
+            finally:
+                h.conn.close()
+
+    def test_reopened_generic_collision(self):
+        from app.history import History, video_key
+        box = self.enterContext(tempfile.TemporaryDirectory())
+        path = os.path.join(box, 'collision.db')
+        a = dict(extractor='generic', id='same', webpage_url='https://media.example/a.mp4')
+        h = History(path)
+        first = h.add_parse('video', video_key(a), 'first', '网页', '', a['webpage_url'])
+        other = h.add_parse('video', 'generic:same', 'second', '网页', '', a['webpage_url'])
+        h.rename_parse(other, '旧版改名')
+        h.conn.close()
+        h = History(path)
+        self.addCleanup(h.conn.close)
+        self.assertEqual(h.add_parse('video', video_key(a), 'current', '网页', '', a['webpage_url']), first)
+        self.assertEqual({p['id']: p['title'] for p in h.parses()}, {first: 'current', other: '旧版改名'})
+        # 旧版第三次写同名不同来源，不能再占用已经核实来源的旧行。
+        next_id = h.add_parse('video', 'generic:same', 'third', '网页', '', 'https://media.example/b.mp4')
+        self.assertNotIn(next_id, {first, other})
+
     def test_generic_history_upgrade(self):
         from app.history import History, video_key
         box = self.enterContext(tempfile.TemporaryDirectory())

@@ -81,6 +81,9 @@ class History:
     def _migrate(self):
         ver = self.conn.execute('PRAGMA user_version').fetchone()[0]
         if ver >= SCHEMA:
+            # 回退到旧版后再升级，旧程序仍可能在版本 10 的库里写入 Generic 键。
+            if ver == SCHEMA:
+                self._upgrade_web_keys()
             return
         cols = {r[1] for r in self.conn.execute('PRAGMA table_info(downloads)')}
         for col, typ in (('section_id', 'INTEGER'), ('custom_title', 'TEXT'), ('kind', "TEXT DEFAULT 'video'"),
@@ -121,17 +124,23 @@ class History:
                                   'size, ts, custom_title, section_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                                   (PAN, vkey, title, plat, '', url, '', count or 0, size or 0, ts, custom, sec))
             self.conn.execute("DELETE FROM downloads WHERE kind='pan'")
-        if ver < 10:
-            # 只改有明确来源的网页记录的键。保留原行、分区、改名、成品和附件。
-            for table, col in (('downloads', 'vkey'), ('parses', 'pkey')):
-                rows = self.conn.execute(
-                    f"SELECT id, {col}, url FROM {table} WHERE {col} LIKE 'Generic:%' AND url <> ''").fetchall()
-                self.conn.executemany(f'UPDATE OR IGNORE {table} SET {col}=? WHERE id=?',
-                                      [(_web_key(key, url), rid) for rid, key, url in rows
-                                       if key.startswith(('Generic:', 'generic:'))])
+        self._upgrade_web_keys()
         self.conn.execute(f'PRAGMA user_version={SCHEMA}')
 
-    # ------------------------------------------------------------ 记录
+    def _upgrade_web_keys(self):
+        """用两个前缀走索引，只处理有明确来源的旧记录，保留原行、改名和分区。"""
+        for table, col in (('downloads', 'vkey'), ('parses', 'pkey')):
+            rows = self.conn.execute(
+                f"SELECT id, {col}, url FROM {table} WHERE ({col} GLOB 'Generic:*' OR {col} GLOB 'generic:*') "
+                "AND url <> ''").fetchall()
+            for rid, key, url in rows:
+                new = _web_key(key, url)
+                update = f'UPDATE OR IGNORE {table} SET {col}=? WHERE id=? AND {col}=? AND url=?'
+                changed = self.conn.execute(update, (new, rid, key, url)).rowcount
+                if not changed and table == 'parses':
+                    # 同一来源已被新旧两版分别改名或分区。两行都留，释放旧键给旧版的下一条。
+                    self.conn.execute(update, (f'{new}:legacy:{rid}', rid, key, url))
+
     def add(self, task):
         v = task.video
         size = 0
