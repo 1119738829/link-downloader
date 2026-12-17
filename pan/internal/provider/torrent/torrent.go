@@ -355,16 +355,16 @@ func (s *session) build() {
 			continue
 		}
 		parent := ""
-		for _, d := range parts[:len(parts)-1] {
-			id := "d:" + strings.TrimPrefix(parent+"/"+d, "/")
+		for level, d := range parts[:len(parts)-1] {
+			id := dirKey(parent, d)
 			if !dirs[id] {
 				dirs[id] = true
-				s.tree[dirKey(parent)] = append(s.tree[dirKey(parent)], share.Entry{ID: id, Name: d, IsDir: true, Size: -1,
-					Path: strings.TrimPrefix(parent+"/"+d, "/")})
+				s.tree[parent] = append(s.tree[parent], share.Entry{ID: id, Name: d, IsDir: true, Size: -1,
+					Path: strings.Join(parts[:level+1], "/")})
 			}
-			parent = strings.TrimPrefix(parent+"/"+d, "/")
+			parent = id
 		}
-		s.tree[dirKey(parent)] = append(s.tree[dirKey(parent)], share.Entry{ID: fileID(i), Name: parts[len(parts)-1],
+		s.tree[parent] = append(s.tree[parent], share.Entry{ID: fileID(i), Name: parts[len(parts)-1],
 			Size: f.Length, Path: strings.Join(parts, "/")})
 	}
 	for _, list := range s.tree {
@@ -377,11 +377,19 @@ func (s *session) build() {
 	}
 }
 
-func dirKey(path string) string {
-	if path == "" {
-		return ""
+// 正常目录沿用原 ID。分量含斜杠、为空或不能通过 JSON 原样传递时，
+// 把这一层及其后代逐级编码，避免单层 "a/b" 与两级 "a"、"b" 展开同一份文件。
+func dirKey(parent, name string) string {
+	if strings.HasPrefix(parent, "dx:") {
+		return fmt.Sprintf("%s/%x", parent, name)
 	}
-	return "d:" + path
+	if name == "" || strings.Contains(name, "/") || strings.ToValidUTF8(name, "") != name {
+		return fmt.Sprintf("dx:%x/%x", parent, name)
+	}
+	if parent == "" {
+		return "d:" + name
+	}
+	return parent + "/" + name
 }
 
 func (s *session) Title() string { return s.info.BestName() }
@@ -477,19 +485,39 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 	if err != nil {
 		return nil, engine.Permanent(fmt.Errorf("种子信息损坏：%w", err))
 	}
+	// 缓存里的同名文件可能已被换掉。2.7.0 连纯 v2 的本地种子也用 SHA-1 编号，
+	// v2 和混合种子还可以使用 v2 哈希的前 20 字节。只核对原始 info，保留旧版的附加信息。
+	if mi.HashInfoBytes() != ih {
+		h := infohash_v2.HashBytes(mi.InfoBytes)
+		if !info.HasV2() || *h.ToShort() != ih {
+			return nil, engine.Permanent(errors.New("种子缓存和下载任务不符，已停止下载，请重新打开原种子"))
+		}
+	}
 	files := info.UpvertedFiles()
+	// 旧任务的选择清单也要核对。空列表不能当成单文件，重复编号不能占用两份输出。
+	if len(src.Files) == 0 || len(src.Files) > len(files) {
+		return nil, engine.Permanent(errors.New("任务里的文件列表不对，请重新选择种子文件"))
+	}
+	picked := make([]bool, len(files))
 	var size int64
 	for _, i := range src.Files {
-		if i < 0 || i >= len(files) {
+		if i < 0 || i >= len(files) || picked[i] {
 			return nil, engine.Permanent(errors.New("任务里的文件编号不对"))
 		}
+		picked[i] = true
 		size += files[i].Length
 	}
 	var selected []string
 	if !single(&info) {
-		_, rel := layout(&info, "")
+		if _, err := indexFiles(files); err != nil {
+			return nil, err
+		}
+		paths := mappedPaths(files)
 		for _, i := range src.Files {
-			selected = append(selected, rel(i))
+			if paths[i] == "" {
+				return nil, engine.Permanent(errors.New("种子里有文件缺少路径，无法安全保存"))
+			}
+			selected = append(selected, paths[i])
 		}
 	}
 	return &engine.Source{
@@ -505,21 +533,13 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 	}, nil
 }
 
-// layout 算出种子里每个文件写到哪里：单文件种子就是 path 本身；多文件种子在文件夹 path 里按种子的目录结构放
-// （每一级名字都清理掉 Windows 不允许的字符）。
+// layout 使用和队列输出清单一致的映射，单文件种子直接使用队列分配的路径。
 func layout(info *metainfo.Info, path string) (baseDir string, rel func(i int) string) {
 	if single(info) {
 		return filepath.Dir(path), func(int) string { return filepath.Base(path) }
 	}
-	files := info.UpvertedFiles()
-	return path, func(i int) string {
-		parts := files[i].BestPath()
-		clean := make([]string, 0, len(parts))
-		for _, p := range parts {
-			clean = append(clean, fsutil.SanitizeName(p))
-		}
-		return filepath.Join(clean...)
-	}
+	paths := mappedPaths(info.UpvertedFiles())
+	return path, func(i int) string { return paths[i] }
 }
 
 func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metainfo.Info, sel []int, size int64,
@@ -538,6 +558,10 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		m.mu.Unlock()
 	}()
 
+	index, err := indexFiles(info.UpvertedFiles())
+	if err != nil {
+		return err
+	}
 	cl, err := m.getClient()
 	if err != nil {
 		return err
@@ -546,20 +570,23 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		return engine.Permanent(fmt.Errorf("无法创建下载目录：%w", err))
 	}
-	index := map[string]int{} // 种子里的文件路径 → 编号（FilePathMaker 只给文件信息，按路径找回编号）
-	for i, f := range info.UpvertedFiles() {
-		index[strings.Join(f.BestPath(), "/")] = i
+	work, err := planWork(baseDir, info, sel, rel)
+	if err != nil {
+		return err
 	}
-	st := storage.NewFileOpts(storage.NewFileClientOpts{
-		ClientBaseDir:   baseDir,
+	defer work.cleanup()
+	opts := storage.NewFileClientOpts{
+		ClientBaseDir:   work.root,
 		TorrentDirMaker: func(base string, _ *metainfo.Info, _ metainfo.Hash) string { return base },
-		FilePathMaker: func(o storage.FilePathMakerOpts) string {
-			return rel(index[strings.Join(o.File.BestPath(), "/")])
-		},
-		DisableMmap:   true, // 下完要改名 / 删除：不用内存映射，关掉种子后文件马上能动
-		KeepFileModes: true, // 下好的文件不要设成只读
-		Logger:        quietLogger(),
-	})
+		FilePathMaker:   filePathMaker(index, func(i int) string { return work.names[i] }),
+		PieceCompletion: storage.NewMapPieceCompletion(),
+		DisableMmap:     true, // 下完要改名 / 删除：不用内存映射，关掉种子后文件马上能动
+		KeepFileModes:   true, // 下好的文件不要设成只读
+		Logger:          quietLogger(),
+	}
+	// 已由队列隔离临时路径。恢复时重新核对分块，不能只凭文件名和长度认定完整。
+	opts.UsePartFiles.Set(false)
+	st := storage.NewFileOpts(opts)
 	defer st.Close()
 
 	// 打开分享时取元数据加进去的同一个种子（或者上次没关干净的）：先去掉，换上这个任务的存储位置
@@ -572,6 +599,9 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		return engine.Permanent(fmt.Errorf("种子信息损坏：%w", err))
 	}
 	spec.Storage = st
+	if work.guard = engine.FetchGuard(ctx); work.guard != nil {
+		spec.Storage = guardedStorage{ClientImpl: st, work: work}
+	}
 	// 2.8.0 和更早的版本用磁力链接打开时，会把公开 Tracker 也记进私有种子的信息里
 	if own := keyed(spec.Trackers); own != nil && isPrivate(info) {
 		spec.Trackers = own
@@ -614,11 +644,11 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 	var lastRecv int64
 	lastData, lastLook := time.Now(), time.Time{}
 	for {
-		var done int64
-		for _, i := range sel {
-			done += files[i].BytesCompleted()
-		}
 		stats := t.Stats()
+		done, complete, err := verifiedSelection(ctx, t, sel, size, stats.TorrentGauges)
+		if err != nil {
+			return err
+		}
 		recv := stats.BytesReadUsefulData.Int64() // 包括网页源（ws=）收到的数据
 		if recv > lastRecv {
 			lastRecv, lastData = recv, time.Now()
@@ -627,10 +657,11 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		// 「找用户」只在一阵子没收到数据时才显示：ActivePeers 不算网页源，
 		// 只靠网页源下载的种子（例如 Sintel）用户数一直是 0，但数据在正常流进来
 		idle := recv == 0 || time.Since(lastData) > 5*time.Second
+		checking := stats.PiecesQueuedForHash + stats.PiecesHashing
 		p := ""
 		switch {
-		case done >= size:
-		case stats.PiecesQueuedForHash+stats.PiecesHashing > 0 && recv == 0:
+		case complete:
+		case checking > 0 && (idle || stats.PiecesComplete+checking >= t.NumPieces()):
 			p = "正在核对已经下载的部分"
 		case !idle:
 		default:
@@ -644,7 +675,15 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 			phase = p
 			engine.ReportPhase(ctx, p)
 		}
-		if done >= size {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if complete {
+			select {
+			case err := <-writeErr:
+				return engine.WriteError(err)
+			default:
+			}
 			break
 		}
 		select {
@@ -656,31 +695,10 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		}
 	}
 
-	// 下完：关掉种子（释放文件），删掉没勾选的文件被边界分块顺带写出来的部分
+	// 关掉种子并释放写入句柄后，再核对所选文件。
 	t.Drop()
 	waitClosed(t)
-	wanted := map[int]bool{}
-	for _, i := range sel {
-		wanted[i] = true
-	}
-	for i := range info.UpvertedFiles() {
-		p := filepath.Join(baseDir, rel(i))
-		if wanted[i] {
-			// 一般 BT 库已经把 xxx.part 改成了正式名字；万一没改，这里补上
-			if _, err := os.Stat(p); err != nil {
-				if err := os.Rename(p+".part", p); err != nil {
-					return fmt.Errorf("整理下载好的文件失败：%w", err)
-				}
-			}
-			continue
-		}
-		_ = os.Remove(p + ".part")
-		_ = os.Remove(p)
-	}
-	if !single(info) {
-		removeEmptyDirs(path)
-	}
-	return nil
+	return work.finish(info, sel, path)
 }
 
 // quietLogger：BT 库的日志只留错误（写进引擎日志），警告很多而且大多无害（例如两块同时下完、重复整理文件）。
@@ -692,19 +710,5 @@ func waitClosed(t *torrent.Torrent) {
 	select {
 	case <-t.Closed():
 	case <-time.After(10 * time.Second):
-	}
-}
-
-// removeEmptyDirs 删掉 root 下面的空文件夹（没勾选的文件所在的目录），root 本身留着。
-func removeEmptyDirs(root string) {
-	var dirs []string
-	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() && p != root {
-			dirs = append(dirs, p)
-		}
-		return nil
-	})
-	for i := len(dirs) - 1; i >= 0; i-- { // 深的先删
-		_ = os.Remove(dirs[i]) // 不是空的会失败，正好
 	}
 }

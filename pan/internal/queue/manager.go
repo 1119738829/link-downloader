@@ -23,6 +23,7 @@ import (
 	"pandl/internal/engine"
 	"pandl/internal/fsutil"
 	"pandl/internal/problem"
+	"pandl/internal/share"
 )
 
 var (
@@ -771,6 +772,25 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 	if err := m.preparePath(t, src); err != nil {
 		return err
 	}
+	bt := t.Provider == share.Torrent && src.Fetch != nil
+	if bt {
+		if err := m.prepareTorrent(ctx, t, src.RelativeFiles); err != nil {
+			return err
+		}
+		ids := make(map[string]string, len(t.Outputs))
+		guard := &engine.OutputGuard{}
+		for _, f := range t.Outputs {
+			ids[f.Relative] = f.ID
+			if t.Crashes == 0 {
+				guard.Reserve(f.Relative, f.Size, f.Modified)
+			}
+		}
+		guard.Accept = func(rel string, h *os.File) bool {
+			st, err := h.Stat()
+			return err == nil && ids[rel] != "" && fileID(h, st) == ids[rel] && guard.Unchanged(rel, st.Size(), st.ModTime().UnixNano())
+		}
+		ctx = engine.WithFetchGuard(ctx, guard)
+	}
 	m.mu.Lock()
 	partial := t.FilePath + partialExt
 	if src.Size >= 0 {
@@ -817,7 +837,11 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 		t.Downloaded = dl.Downloaded()
 		m.mu.Unlock()
 	}
-	if t.Tracking {
+	if bt {
+		if err := m.recordTorrent(t, runErr == nil, engine.FetchGuard(ctx)); err != nil {
+			return err
+		}
+	} else if t.Tracking {
 		// 文件句柄已关闭。成功时下一步只改根路径的名字，文件身份不变。
 		outputs := recordOutputs(partial, src.RelativeFiles, runErr != nil && src.Fetch != nil)
 		m.mu.Lock()
@@ -827,12 +851,13 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 	if runErr != nil {
 		return runErr
 	}
+	var verified string
 	if src.Verify != nil {
 		m.mu.Lock()
 		j.phase = "正在校验"
 		m.events.TaskUpdated(m.viewLocked(t))
 		m.mu.Unlock()
-		verified := src.VerifyName
+		verified = src.VerifyName
 		vctx := engine.WithVerifyReporter(ctx, func(name string) { verified = name })
 		if err := src.Verify(vctx, partial); err != nil {
 			if ctx.Err() != nil {
@@ -846,11 +871,19 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 			m.mu.Unlock()
 			return engine.ErrCorrupted
 		}
-		m.mu.Lock()
-		t.Verified = verified
-		m.mu.Unlock()
 	}
-	return m.finalize(t)
+	if bt {
+		if err := checkTorrentTree(partial, t.Outputs); err != nil {
+			return err
+		}
+	}
+	if err := m.finalize(t); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	t.Verified = verified
+	m.mu.Unlock()
+	return nil
 }
 
 // fetch 让平台自己下载（engine.Source.Fetch，BT 种子用）：进度由平台汇报，速度按已下好的字节数的增长算。
@@ -1019,8 +1052,14 @@ func (m *Manager) preparePath(t *Task, src *engine.Source) error {
 		// 临时文件（正式文件名 + .pandl）也不能撞上：新任务会截断打开它，目录里遗留的同名 .pandl 会被覆盖
 		taken := m.pathTaken(t.ID)
 		p, err := fsutil.UniquePath(t.SaveDir, name, func(p string) bool {
-			if taken(p) {
+			if taken(p) || taken(p+partialExt) {
 				return true
+			}
+			if t.Provider == share.Torrent && len(src.RelativeFiles) == 0 {
+				part := p + partialExt + ".part"
+				if _, err := os.Lstat(part); !os.IsNotExist(err) || taken(part) {
+					return true
+				}
 			}
 			_, err := os.Lstat(p + partialExt)
 			return err == nil
@@ -1036,10 +1075,13 @@ func (m *Manager) preparePath(t *Task, src *engine.Source) error {
 		t.Name = filepath.Base(t.FilePath)
 		m.mu.Unlock()
 	}
-	partial := t.FilePath + partialExt
+	partial := t.workingPath()
 	// 暂停期间同名文件可能已被换掉。打开写入前核对，不让失败后的收尾重新登记替换件。
 	for _, before := range t.Outputs {
-		if now, ok := identify(partial, before.Relative, false); !ok || now != before {
+		now, ok := identify(partial, before.Relative, false)
+		// BT 异常退出时，任务记录仍是启动时的大小。仅同一个文件允许重新核对分块。
+		recheck := t.Provider == share.Torrent && t.Crashes > 0 && now.ID == before.ID
+		if !ok || now != before && !recheck {
 			return engine.Permanent(errors.New("下载临时文件已变动，已停止下载，请检查保存目录"))
 		}
 	}
@@ -1060,7 +1102,14 @@ func (m *Manager) finalize(t *Task) error {
 		final = p
 	}
 
-	if err := os.Rename(partial, final); err != nil {
+	if t.Provider == share.Torrent {
+		for _, f := range t.Outputs {
+			if now, ok := identify(partial, f.Relative, false); !ok || now != f {
+				return torrentChanged()
+			}
+		}
+	}
+	if err := fsutil.RenameNew(partial, final); err != nil {
 		return engine.Permanent(fmt.Errorf("下载完成但重命名文件失败：%w", err))
 	}
 	m.mu.Lock()
@@ -1193,7 +1242,7 @@ func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) {
 	if t.Tracking && t.FilePath != "" && (!completed || deleteFile) {
 		path := t.FilePath
 		if !completed {
-			path += partialExt
+			path = t.workingPath()
 		}
 		removeOutputs(path, t.Outputs)
 		for _, p := range t.Parents {
@@ -1208,7 +1257,12 @@ func (m *Manager) pathTaken(self string) func(string) bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		for id, t := range m.tasks {
-			if id != self && t.FilePath != "" && strings.EqualFold(t.FilePath, p) {
+			if id == self || t.FilePath == "" {
+				continue
+			}
+			if strings.EqualFold(t.FilePath, p) || t.Status != StatusCompleted &&
+				(strings.EqualFold(t.FilePath+partialExt, p) ||
+					t.Provider == share.Torrent && strings.EqualFold(t.FilePath+partialExt+".part", p)) {
 				return true
 			}
 		}

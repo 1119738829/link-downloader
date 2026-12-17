@@ -68,6 +68,7 @@ type Task struct {
 	waitSince time.Time
 	Crashes   int          `json:"crashes,omitempty"` // 只有上次异常退出时仍在跑的任务计数
 	Tracking  bool         `json:"tracking,omitempty"`
+	BTPart    bool         `json:"btPart,omitempty"` // 单文件种子仍在 .pandl.part，尚未转为 .pandl
 	Outputs   []OutputFile `json:"outputs,omitempty"`
 	Root      string       `json:"root,omitempty"`
 	Parents   []OutputFile `json:"parents,omitempty"`

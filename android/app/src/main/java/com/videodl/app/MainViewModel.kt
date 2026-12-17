@@ -3,6 +3,7 @@ package com.videodl.app
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -10,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -17,6 +19,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -431,21 +434,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openTorrentFile(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
-            val dir = java.io.File(app.cacheDir, "torrents").apply { mkdirs() }
+            val resolver = app.contentResolver
+            var size: Long? = null
             val name = runCatching {
-                app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
+                if (uri.scheme == "file") {
+                    size = uri.path?.let { File(it).length() }
+                    return@runCatching uri.lastPathSegment
+                }
+                val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+                resolver.query(uri, columns, null, null, null)?.use {
+                    if (!it.moveToFirst()) return@use null
+                    val bytes = it.getColumnIndex(OpenableColumns.SIZE)
+                    if (bytes >= 0 && !it.isNull(bytes)) size = it.getLong(bytes)
+                    val title = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (title >= 0) it.getString(title) else null
                 }
             }.getOrNull()?.substringBeforeLast('.')?.let { Storage.safeName(it, 60) } ?: "torrent"
-            val file = java.io.File(dir, "$name-${System.currentTimeMillis() % 100000}.torrent")
-            val ok = runCatching {
-                app.contentResolver.openInputStream(uri)!!.use { input ->
-                    file.outputStream().use { out -> input.copyTo(out) }
+            try {
+                importTorrent(File(app.cacheDir, "torrents"), name, size, { resolver.openInputStream(uri)!! }, submit = ::submit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    toast(if (e is TorrentTooLarge) "种子文件不能超过 $TORRENT_LIMIT_MIB MiB" else "没能读取这个种子文件")
                 }
-                file.length() in 1..(32L shl 20)
-            }.getOrDefault(false)
-            withContext(Dispatchers.Main) {
-                if (ok) submit(file.path) else { file.delete(); toast("没能读取这个种子文件") }
             }
         }
     }
