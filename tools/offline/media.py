@@ -849,6 +849,33 @@ class SameNameTest(unittest.TestCase):
                 if template == 'title_quality':
                     self.assertEqual([os.path.basename(t.filepath) for t in tasks], ['同名 [120p].mp4', '同名 [120p] (2).mp4'])
 
+    def test_generic_same_filename(self):
+        """网页直链可能把同名文件都解析成 id=same。卡片、队列、历史都不能串。"""
+        from pathlib import Path
+        from app.history import History, video_key
+        from app.task_files import output_paths
+
+        first, second = self.task(1), self.task(2)
+        hist = History(':memory:')
+        self.addCleanup(hist.conn.close)
+        for i, t in enumerate((first, second), 1):
+            path = f'/{i}/same.mp4'
+            self.data[path] = self.data[f'/{i}.mp4']
+            url = f'http://127.0.0.1:{self.srv.port}{path}'
+            t.video.url = t.video.info['webpage_url'] = t.video.info['formats'][0]['url'] = url
+            t.video.info['id'] = 'same'
+            hist.add_parse('video', video_key(t.video.info), '同名', '网页', '', url)
+            self.assertEqual(hist.lookup(t.video.info), [])
+            self.manager._download(t)
+            self.assertEqual(t.status, core.DONE, t.error)
+            hist.add(t)
+        self.assertEqual((hist.parse_count(), hist.count()), (2, 2))
+        for i, t in enumerate((first, second), 1):
+            record, = hist.lookup(t.video.info)
+            self.assertEqual(record['filepath'], t.filepath)
+            self.assertEqual(Path(t.filepath).read_bytes(), self.data[f'/{i}.mp4'])
+            self.assertEqual(output_paths(t.outputs, ''), [(t.filepath, t.outputs[0]['stamp'])])
+
     def test_paused_first_finishes_last(self):
         from unittest import mock
         from app import task_store

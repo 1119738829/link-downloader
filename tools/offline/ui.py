@@ -55,6 +55,37 @@ class DetailsTest(unittest.TestCase):
         self.assertIn('作者：作者\n平台：B站', self.d.as_text('标题', old))
         self.assertEqual([self.d.codec_name(x) for x in ('avc1.64', 'x-vnd', 'none', None, 'dvh1.08')], ['H.264', 'x-vnd', '', '', '杜比视界'])
 
+    def test_generic_history_upgrade(self):
+        from app.history import History, video_key
+        box = self.enterContext(tempfile.TemporaryDirectory())
+        path = os.path.join(box, 'old.db')
+        a = dict(extractor_key='Generic', id='same', webpage_url='https://media.example/play.mp4?id=a')
+        b = dict(a, webpage_url='https://media.example/play.mp4?id=b')
+        h = History(path)
+        rec = h.add_record('Generic:same', 't', '网页', '', a['webpage_url'], 'mp4', 'A', 10)
+        h.rename(rec, '原有名称')
+        h.move([rec], 3)
+        row = h.add_parse('video', 'Generic:same', 't', '网页', '', a['webpage_url'])
+        h.rename_parse(row, '解析过的条目')
+        h.add_record('Generic:unknown', 'old', '网页', '', '', 'mp4', 'unknown', 5)
+        h.conn.execute('PRAGMA user_version=9')
+        h.conn.commit()
+        h.conn.close()
+
+        h = History(path)
+        self.addCleanup(h.conn.close)
+        self.assertEqual(h.lookup(b), [])
+        self.assertEqual(h.lookup(a)[0]['filepath'], 'A')
+        self.assertEqual(h.add_parse('video', video_key(a), 't', '网页', '', a['webpage_url']), row)
+        self.assertEqual(h.parses()[0]['title'], '解析过的条目')
+        h.add_record(video_key(b), 't', '网页', '', b['webpage_url'], 'mp4', 'B', 20)
+        self.assertEqual(h.count(), 3)
+        self.assertEqual((h.record(rec)['title'], h.record(rec)['section_id']), ('原有名称', 3))
+        self.assertEqual(h.lookup_key('Generic:unknown')[0]['filepath'], 'unknown')
+        self.assertNotIn('id=a', video_key(a))
+        self.assertNotEqual(video_key(a), video_key(dict(a, id='other')))
+        self.assertEqual(video_key(self.INFO), video_key(dict(self.INFO, webpage_url='https://b.example/short')))
+
     def test_history(self):
         """存进数据库再读出来；旧版本的数据库升级后照样能用"""
         from app.history import History
