@@ -971,7 +971,7 @@ class VersionTest(unittest.TestCase):
             top = app_update.parse_notes(read(path), platform)[0]
             self.assertEqual('', top['title'], '「## 更新内容」下面先写署名和镜像地址，再分「### 新功能」这些组')
             self.assertEqual(2, len(top['items']), top['items'])
-            self.assertRegex(top['items'][0], r'^本次更新由.+完成$')
+            self.assertRegex(top['items'][0], r'^本次更新(?:主要)?由.+完成$')
             self.assertTrue(top['items'][1].endswith(f'：{app_update.MIRROR}LinkDownloader-{self.version}-{tail}'), top['items'][1])
 
 
