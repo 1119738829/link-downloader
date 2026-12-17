@@ -5,7 +5,8 @@ import shutil
 import tempfile
 import uuid
 
-from .task_files import _move_new, signature
+from . import task_files
+from .task_files import signature
 
 
 def work_dir(dst, prefix):
@@ -50,7 +51,7 @@ class RenderFiles:
 
     def _move(self, src):
         if not self.original:
-            _move_new(src, self.dst)
+            task_files._move_new(src, self.dst)
         elif signature(self.dst) == self.original:
             os.replace(src, self.dst)
         else:

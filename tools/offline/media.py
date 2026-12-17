@@ -1290,9 +1290,18 @@ class SameNameTest(unittest.TestCase):
                 task.video.info.update(thumbnail=url + '/1.jpg', duration=1,
                                        subtitles={'danmaku': [{'url': url + '/dm.xml', 'ext': 'xml'}]})
                 if restart:
-                    with patch('app.task_files._move_new', side_effect=OSError('暂时不能移出')):
+                    # 只让最后移到下载目录这一步失败，不干扰工作目录内的弹幕、字幕安全改名。
+                    from app import task_files
+                    move = task_files._move_new
+
+                    def block_publish(src, dst):
+                        if Path(dst).parent == self.dest:
+                            raise OSError('暂时不能移出')
+                        move(src, dst)
+                    with patch('app.task_files._move_new', side_effect=block_publish):
                         self.manager._download(task)
                     self.assertEqual(task.status, core.FAILED)
+                    self.assertEqual(Path(task.danmaku_xml).stem, Path(task.burned_path).stem)
                     self.assertIn('暂时不能移出', task.error_raw)
                     hits = self.srv.count
                     task, = self.restart(task)
