@@ -970,7 +970,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onDownloaded(task: DownloadTask) {
         val uri = task.savedUri?.toString() ?: return
-        if (task.cloud) cloud.uploadTask(task)
         val q = showTag(task.savedTag) + if (task.burned) DownloadTask.DANMAKU_SUFFIX else ""
         // 第一次下到字幕：说一下怎么显示，以后不再提（每次都提醒会烦人）
         if (task.subCount > 0 && !prefs.getBoolean("sub_hint_shown", false)) {

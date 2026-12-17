@@ -14,6 +14,7 @@
 import base64
 import copy
 import ctypes
+from dataclasses import dataclass
 import hashlib
 import http.server
 import json
@@ -645,6 +646,26 @@ def _load_queue():
     return jobs
 
 
+PARTIAL = 'partial'
+
+
+@dataclass
+class UploadReport:
+    """统计入队前被筛掉的文件。入队数为零不能证明已经备份。"""
+    skipped: int = 0
+    pending: int = 0
+    known: int = 0
+
+    def empty_message(self):
+        if self.skipped:
+            return '有文件未上传，请检查本地文件是否完整、可读且未被替换'
+        if self.pending:
+            return '文件已经在上传队列中'
+        if self.known:
+            return '本机有这些文件的上传记录，请在云盘核对'
+        return '未上传，请检查云盘连接和本地文件'
+
+
 class Uploader:
     """后台上传队列：同时传 2 个文件，没传完的加密记在 queue.json.bin 里，下次打开软件接着传。
 
@@ -659,7 +680,7 @@ class Uploader:
         self.on_change = on_change
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
-        self._writer, self._dirty = None, False
+        self._writer, self._dirty, self._saved = None, False, True
         self.jobs = {}
         self.uploaded = _load_json(UPLOADED_PATH, {})
         self._next = 1
@@ -698,12 +719,14 @@ class Uploader:
             self.flush()    # 保留单个加入的存盘时机
             return added[0]
 
-    def add_many(self, items, title='', group='', keep_local=True, force=False, *, owner=None):
+    def add_many(self, items, title='', group='', keep_local=True, force=False, *, owner=None, report=None):
         """同一批只扫一遍活动队列、发一次通知。读文件和写队列时不占用队列锁。"""
         # 手机在点下载时就选定账号。换号后仍然只排进原账号的队列，等它重新登录。
         account = self._account() if owner is None else owner
         if not account:
             return []
+        if report is None:
+            report = UploadReport()
         candidates = {}
         for path, folder, *expected in items:
             key = self._key(path)
@@ -715,20 +738,30 @@ class Uploader:
                 if isinstance(original, list) and len(original) == 6:
                     original, digest = original[:5], original[5]
                     if not digest:
+                        report.skipped += 1
                         continue
                 if identity and (not expected or identity[:4] == original or identity == original):
                     # 同一批里可能混有临时副本，传完只清副本。
                     keep = expected[1] if len(expected) > 1 else keep_local
                     candidates[key] = (path, folder, identity, keep, digest)
+                else:
+                    report.skipped += 1
         added = []
         with self._lock:
             if owner is None and account != self._account():
                 return []
-            active = {self._key(j['path']) for j in self.jobs.values()
+            active = {self._key(j['path']): j for j in self.jobs.values()
                       if j.get('account') == account and j['state'] in (QUEUED, RUNNING)}
+            other_pending = 0
             for key, (path, folder, identity, keep, digest) in candidates.items():
                 rec = self.uploaded.get(account + ':' + key)
-                if not identity or key in active or (not force and rec and rec.get('identity') == identity):
+                if key in active:
+                    report.pending += 1
+                    # 另一组尚未完成，本组不能替它宣布成功。
+                    other_pending += active[key]['group'] != group
+                    continue
+                if not force and rec and rec.get('identity') == identity:
+                    report.known += 1
                     continue
                 j = {'id': self._next, 'account': account, 'path': path, 'folder': list(folder),
                      'title': title or os.path.basename(path), 'group': group, 'keep_local': bool(keep),
@@ -739,6 +772,11 @@ class Uploader:
                 self._next += 1
                 self.jobs[j['id']] = j
                 added.append(j)
+            # 和任务一起存，进程重启后也不能把只传了封面报成整组成功。
+            missing = report.skipped + other_pending
+            for j in added:
+                if missing:
+                    j['omitted'] = missing
             if added:
                 self._persist()
                 self._cv.notify_all()
@@ -798,8 +836,11 @@ class Uploader:
         states = {j['state'] for j in js}
         state = RUNNING if RUNNING in states else QUEUED if QUEUED in states else FAILED if FAILED in states else DONE
         err = next((j['error'] for j in js if j['state'] == FAILED), '')
+        omitted = js[-1].get('omitted', 0)
+        if state == DONE and omitted:
+            state, err = PARTIAL, '有文件未上传，请核对原文件和云盘内容'
         return (state, sum(j['done'] for j in js), sum(j['size'] for j in js),
-                sum(1 for j in js if j['state'] == DONE), len(js), err)
+                sum(1 for j in js if j['state'] == DONE), len(js) + omitted, err)
 
     def pending(self):
         with self._lock:
@@ -820,9 +861,12 @@ class Uploader:
                 self._dirty = False
             try:
                 _save_queue(pending)
+                saved = True
             except OSError as e:
+                saved = False
                 logging.getLogger(__name__).warning('保存云盘队列失败：%s', e)
             with self._lock:
+                self._saved = saved
                 if not self._dirty:
                     self._writer = None
                     return
@@ -832,6 +876,15 @@ class Uploader:
             writer = self._writer
         if writer:
             writer.join()
+
+    def checkpoint(self):
+        """后台确认入队。上次写失败、此次全部去重时也要再写一次。"""
+        with self._lock:
+            if not self._saved and self._writer is None:
+                self._persist()
+        self.flush()
+        with self._lock:
+            return self._saved
 
     def _worker(self):
         while True:

@@ -93,33 +93,44 @@ def logout():
         _uploader.wake()
 
 
-def add_video(paths_json, platform, ts, title, group, keep_local, owner):
+def add_video(paths_json, platform, ts, title, group, keep_local, owner, expected=None):
     """自动和手动都用同一份已保存清单，不按名字猜字幕或相册里的其他照片。"""
     if not _uploader:
         return 0
     folder = _gd().video_folder(platform, ts or time.time())
     files = []
-    for item in json.loads(paths_json):
+    rows = json.loads(paths_json)
+    for item in rows:
         identity = item.get('identity')
         if isinstance(identity, str):
             identity = json.loads(identity)
         if isinstance(identity, list) and len(identity) in (5, 6):
             files.append((item['path'], folder, identity, bool(keep_local) and not item.get('cache')))
-    return len(_uploader.add_many(files, title, group, owner=owner))
+    report = _gd().UploadReport(skipped=max(0, (len(rows) if expected is None else expected) - len(files)))
+    n = len(_uploader.add_many(files, title, group, owner=owner, report=report))
+    return n if expected is None else _receipt(n, report)
 
 
-def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local, owner):
+def _receipt(n, report):
+    return json.dumps(dict(added=n, skipped=report.skipped, confirmed=_uploader.checkpoint(),
+                           message='' if n else report.empty_message()), ensure_ascii=False)
+
+
+def add_files(paths_json, provider_name, ts, save_dir, title, group, keep_local, owner, receipt=False):
     """引擎给的本次成品清单；旧版只认明确的单文件，不递归上传目录。"""
     if not _uploader:
         return 0
-    from app.task_files import batch_paths
+    from app.task_files import batch_file_count, batch_paths
     g = _gd()
     files = []
-    for p, stamp in batch_paths(json.loads(paths_json)):
+    rows = json.loads(paths_json)
+    for p, stamp in batch_paths(rows):
         rel = os.path.relpath(os.path.dirname(p), save_dir) if save_dir else ''
         folder = g.pan_folder(provider_name, ts or time.time(), '' if rel.startswith('..') else rel)
         files.append((p, folder, stamp))
-    return len(_uploader.add_many(files, title, group, bool(keep_local), owner=owner))
+    report = g.UploadReport(skipped=max(0, batch_file_count(rows) - len(files)))
+    n = len(_uploader.add_many(files, title, group, bool(keep_local), owner=owner, report=report))
+    return _receipt(n, report) if receipt else n
 
 
 def summary():

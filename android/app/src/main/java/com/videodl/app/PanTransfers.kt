@@ -100,6 +100,13 @@ class PanTransfers(private val app: LinkApplication) {
         if (fresh.isNotEmpty()) PanEngine.onTasks?.invoke(fresh)
         var changed = false
         for (b in batches.toList()) {
+            // 已经写下「完成」后进程可能在云盘队列落盘前退出。任务完整才补交，不能重复发下载通知。
+            if (b.state == TaskStatus.DONE && app.cloud.needsBackup(b.id)) {
+                val ts = b.tasks()
+                if (ts.isNotEmpty() && ts.size == b.taskIds.size && ts.all { it.status == TaskStatus.COMPLETED }) {
+                    app.cloud.batchFinished(b)
+                }
+            }
             if (b.state != "active") continue
             val st = stats(b)
             if (st.total == 0) { batches.remove(b); changed = true; continue }      // 任务都被删了
@@ -110,7 +117,7 @@ class PanTransfers(private val app: LinkApplication) {
                 val what = when (b.provider) { "telegram" -> "Telegram"; "torrent" -> "BT "; else -> "网盘" }
                 PanEngine.onMessage?.invoke("✓ ${what}下载完成：${b.title}")
                 Notifier.panDone(app, b.title, st.files, b.saveDir, what)
-                app.cloud.batchFinished(b)
+                if (st.total == b.taskIds.size) app.cloud.batchFinished(b)
             } else if (st.failed > 0 && warned[b.id] != st.failed) {
                 warned[b.id] = st.failed
                 PanEngine.onMessage?.invoke("${b.title}：" + (if (st.total > 1) "${st.failed} 个文件下载失败" else "下载失败") + "，可以在「下载」页重试")

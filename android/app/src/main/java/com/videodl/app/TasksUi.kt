@@ -186,7 +186,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                     color = color, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 val detail = taskDetail(task)
                 if (detail.isNotEmpty() && task.status != TaskStatus.DONE) Text(detail, color = P.text3, fontSize = 12.sp)
-                val cloud = vm.cloud.status("task:${task.id}")
+                val cloud = vm.cloud.status(task.cloudGroup)
                     ?: if (task.cloud && task.active) "下完后上传云盘" to P.text3 else null
                 cloud?.let { (t, col) -> Text(t, color = col, fontSize = 12.sp) }
                 if (task.diag.isNotEmpty() && !task.active) Text("弹幕版详情", color = P.accent, fontSize = 12.sp,

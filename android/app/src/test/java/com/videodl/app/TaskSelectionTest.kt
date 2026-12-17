@@ -29,6 +29,45 @@ class QueueOrderTest {
         return DownloadTask(1, card, 0, false, false)
     }
 
+    @Test fun backupSurvivesClosedScreen() {
+        val t = task()
+        val sent = mutableListOf<String>()
+        t.deliver({ sent.add(it.cloudAccount) }, null)
+        t.cloudAccount = "A"
+        t.deliver({ sent.add(it.cloudAccount) }, null)
+        assertEquals(listOf("A"), sent)
+        var screens = 0
+        val other = task().apply { cloudAccount = "B" }
+        other.deliver({ sent.add(it.cloudAccount) }) { screens++ }
+        assertEquals(listOf("A", "B"), sent)
+        assertEquals(1, screens)
+    }
+
+    @Test fun sameNumberAfterRestartHasItsOwnGroup() {
+        val first = task()
+        val next = task()
+        assertEquals(first.id, next.id)
+        assertNotEquals(first.cloudGroup, next.cloudGroup)
+        assertEquals(first.cloudGroup, first.cloudGroup)
+    }
+
+    @Test fun batchRequiresQueueConfirmation() {
+        val owners = mutableMapOf(3L to "a", 4L to "b")
+        var saved = owners.toMap()
+        val first = PendingBackups(owners) { saved = owners.toMap() }
+        var callback: ((Boolean) -> Unit)? = null
+        first.send(3) { owner, ack -> assertEquals("a", owner); callback = ack }
+        assertEquals("a", saved[3L])
+        first.send(3) { _, _ -> error("重复提交") }
+        callback!!(false)
+        assertEquals("a", saved[3L])
+        val after = saved.toMutableMap()
+        val restored = PendingBackups(after) { saved = after.toMap() }
+        restored.send(3) { owner, ack -> assertEquals("a", owner); ack(true) }
+        restored.send(3) { _, _ -> error("已交给队列") }
+        assertEquals(mapOf(4L to "b"), saved)
+    }
+
     private fun callback() = DownloadCallback { _, _, _, _ -> }
 
     @Test fun cancelWhileWaitingForEncoder() = runBlocking {

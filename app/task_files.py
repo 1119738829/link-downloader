@@ -55,6 +55,11 @@ def output_paths(outputs, fallback):
             and isinstance(f.get('path'), str) and signature(f['path']) == f['stamp']]
 
 
+def batch_file_count(tasks):
+    """文件变动、丢失或没有可用清单时，仍然统计本来应传的文件。"""
+    return sum(max(1, len(t.get('outputs') or [])) for t in tasks if t.get('status') == 'completed')
+
+
 def batch_paths(tasks):
     """引擎只交回选中的成品，文件编号同 queue.OutputFile。"""
     for task in tasks:

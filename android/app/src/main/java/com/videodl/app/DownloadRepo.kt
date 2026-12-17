@@ -63,6 +63,12 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     /** 第一次下到字幕：在这个任务下面说明怎么显示（只出现这一次） */
     var subHint by mutableStateOf(false)
     var coverSaved by mutableStateOf(false)
+    val cloudGroup = "task:${java.util.UUID.randomUUID()}"
+    internal fun deliver(upload: (DownloadTask) -> Unit, screen: ((DownloadTask) -> Unit)?) {
+        // 备份由下载进程接手，页面可能已划掉。
+        if (cloud) upload(this)
+        screen?.invoke(this)
+    }
     var cloudAccount = ""
     val cloud get() = cloudAccount.isNotEmpty()
     var burned by mutableStateOf(false)
@@ -405,7 +411,7 @@ object DownloadRepo {
                         )
                         onMessage?.invoke("✓ 已保存到$where" +
                             if (extras.isNotEmpty()) "（${extras.joinToString("、")}）" else "")
-                        onDone?.invoke(task)
+                        task.deliver({ (app as LinkApplication).cloud.uploadTask(it) }, onDone)
                     }
                     Notifier.done(app, task)
                 } catch (e: CancellationException) {
@@ -478,7 +484,7 @@ object DownloadRepo {
             PyBridge.release(task.parseKey)
             task.status = TaskStatus.DONE
             onMessage?.invoke("✓ 已保存 $count 张图片到$where")
-            onDone?.invoke(task)
+            task.deliver({ (app as LinkApplication).cloud.uploadTask(it) }, onDone)
         }
         Notifier.done(app, task)
     }

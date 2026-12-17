@@ -226,7 +226,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         if (!started) {
             started = true
             // 上次就已经全部下完的批次：和视频一样，重新打开 App 后不再列在「下载」页
-            batches.filter { it.state == TaskStatus.DONE }.forEach {
+            batches.filter { it.state == TaskStatus.DONE && !(app as LinkApplication).cloud.needsBackup(it.id) }.forEach {
                 PanEngine.call("removeMany", JSONObject().put("ids", JSONArray(it.taskIds)).put("deleteFile", false))
                 batches.remove(it)
             }

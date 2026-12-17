@@ -253,7 +253,7 @@ class OwnershipTest(Case):
 
         class Win(CloudMixin):
             cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
-            cloud = SimpleNamespace(add_many=lambda items, *a: [queued.append(Path(p).name) for p, _, _stamp in items])
+            cloud = SimpleNamespace(add_many=lambda items, *a, **kw: [queued.append(Path(p).name) for p, _, _stamp in items])
             task_views, task_lines = {}, {}
 
         Win().cloud_upload_task(t)
@@ -283,7 +283,7 @@ class OwnershipTest(Case):
 
         class Win(CloudMixin):
             cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=False), set()
-            cloud = SimpleNamespace(add_many=lambda items, *a: [sent.append(Path(p).name) for p, _, _stamp in items])
+            cloud = SimpleNamespace(add_many=lambda items, *a, **kw: [sent.append(Path(p).name) for p, _, _stamp in items])
             task_views, task_lines = {}, {}
             notify = _cloud_refresh_rec = lambda *a: None
 
@@ -371,10 +371,10 @@ class OwnershipTest(Case):
         w.cloud = up
         add = up.add_many
 
-        def swapped(items, *a):
+        def swapped(items, *a, **kw):
             checked = list(items)
             second.write_bytes(b'replaced')
-            return add(checked, *a)
+            return add(checked, *a, **kw)
         self.swap(up, add_many=swapped)
         w.cloud_upload_task(again)
         self.drain(up)
@@ -602,6 +602,101 @@ class OwnershipTest(Case):
         self.assertFalse(phone_cloud.uploaded(str(f)))
         self.assertEqual((other.read_bytes(), f.read_bytes()), (b'unrelated', b'demo'))
 
+    @needs('PySide6')
+    def test_cloud_changed_record_notice(self):
+        from app.cloud_ui import CloudMixin
+        messages, sent = [], []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        video, neighbor = self.put('v.mp4'), self.put('v.srt', b'user')
+        outputs = [dict(path=str(video), stamp=gdrive._stamp(video))]
+
+        class Win(CloudMixin):
+            cloud_ready, cloud, settings, _cloud_announced = True, up, SimpleNamespace(cloud_keep_local=True), set()
+            history = SimpleNamespace(details=lambda ids: {1: dict(outputs=outputs)})
+            notify = lambda self, text, *args: messages.append(text)
+            _cloud_refresh_rec = lambda *args: None
+
+        record = dict(id=1, title='v', platform='demo', filepath=str(video), ts=1)
+        video.write_bytes(b'replacement')
+        Win().cloud_upload_record(record)
+        self.drain(up)
+        self.assertEqual((sent, video.read_bytes(), neighbor.read_bytes()), ([], b'replacement', b'user'))
+        self.assertIn('未上传', messages[-1])
+        self.assertNotIn('已在云盘', messages[-1])
+        outputs[0]['stamp'] = gdrive._stamp(video)
+        Win().cloud_upload_record(record)
+        self.assertIn('开始上传', messages[-1])
+        self.drain(up)
+        self.assertEqual(sent, [str(video)])
+
+    def test_cloud_partial_outputs(self):
+        sent, recycled = [], []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        self.swap(gdrive, to_recycle_bin=recycled.append)
+        video, cover, other = self.put('v.mp4'), self.put('v.jpg'), self.put('v.mp4.part', b'other')
+        rows = [dict(path=str(p), identity=gdrive._identity(p)) for p in (video, cover)]
+        video.write_bytes(b'replacement')
+        owner = gdrive.account_key(up.drive.auth)
+        self.assertEqual(phone_cloud.add_video(json.dumps(rows), 'demo', 1, 'v', 'g', False, owner), 1)
+        up.flush()
+        # 队列重开也不能把只有封面的上传报成全部成功。
+        resumed = gdrive.Uploader(up.drive, workers=0)
+        self.swap(phone_cloud, _uploader=resumed)
+        self.drain(resumed)
+        self.assertEqual((sent, recycled), ([str(cover)], [str(cover)]))
+        self.assertEqual((video.read_bytes(), other.read_bytes()), (b'replacement', b'other'))
+        group = json.loads(phone_cloud.summary())['groups']['g']
+        self.assertEqual((group['state'], group['ndone'], group['n']), ('partial', 1, 2))
+        self.assertFalse(phone_cloud.uploaded(str(video)))
+
+    def test_phone_backup_checkpoint(self):
+        sent = []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        owner = gdrive.account_key(up.drive.auth)
+        a = self.put('a')
+        rows = json.dumps([dict(filePath=str(a), status='completed')])
+        args = (rows, 'demo', 1, str(self.d), 'batch', 'b', True, owner, True)
+        with mock.patch.object(gdrive, '_save_queue', side_effect=OSError('full')):
+            reply = json.loads(phone_cloud.add_files(*args))
+            up.flush()
+            self.assertIs(reply.get('confirmed'), False)
+        reply = json.loads(phone_cloud.add_files(*args))
+        self.assertIs(reply.get('confirmed'), True)
+        self.assertEqual(reply['added'], 0)
+        restored = gdrive.Uploader(up.drive, workers=0)
+        self.drain(restored)
+        self.assertEqual(sent, [str(a)])
+        self.assertTrue(a.exists())
+
+    def test_phone_backup_missing_before_enqueue(self):
+        up = self.phone_queue(lambda p: self.fail(p))
+        reply = json.loads(phone_cloud.add_video('[]', 'demo', 1, 'title', 'g', True, gdrive.account_key(up.drive.auth), 2))
+        self.assertEqual((reply['added'], reply['skipped']), (0, 2))
+        self.assertNotIn('已经在', reply['message'])
+
+    def test_cloud_partial_batch(self):
+        sent = []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        a, b, other = self.put('a'), self.put('b'), self.put('b.part', b'other')
+        rows = [dict(filePath=str(p), status='completed') for p in (a, b)]
+        b.unlink()
+        phone_cloud.add_files(json.dumps(rows), 'demo', 1, str(self.d), 'batch', 'b', True, gdrive.account_key(up.drive.auth))
+        self.drain(up)
+        self.assertEqual((sent, other.read_bytes()), ([str(a)], b'other'))
+        self.assertEqual(up.group_state('b')[0], 'partial')
+
+    def test_cloud_existing_and_pending(self):
+        sent = []
+        up = self.phone_queue(lambda p: sent.append(p) or 'id')
+        a, b = self.put('a'), self.put('b')
+        files = [(str(p), ['folder']) for p in (a, b)]
+        up.add_many(files[:1], group='g')
+        up.add_many(files * 2, group='g')
+        self.drain(up)
+        self.assertEqual(up.group_state('g')[0], 'done')
+        self.assertEqual(sent, [str(a), str(b)])
+        self.assertFalse(up.add_many(files, group='again'))
+
     def test_phone_gallery_outputs(self):
         sent, recycled = [], []
         up = self.phone_queue(lambda p: sent.append(Path(p).name) or 'ok')
@@ -723,6 +818,78 @@ class OwnershipTest(Case):
         self.assertEqual(real.ensure_folder(['same']), 'B-folder')
 
     @needs('PySide6')
+    def test_pc_gallery_menu(self):
+        from app import cloud_ui
+        self.swap(cloud_ui.icons, icon=lambda *a: None)
+        self.swap(cloud_ui, c=lambda *a: None)
+        self.own_queue()
+        folder = self.d / 'photos'
+        folder.mkdir()
+        photo, other = self.put('photos/1.jpg'), self.put('photos/2.jpg', b'user')
+        t = pc_task(self.d)
+        t.filepath = str(folder)
+        t.outputs = [dict(path=str(photo), stamp=gdrive._stamp(photo))]
+        enabled, sent = [], []
+        class Win(cloud_ui.CloudMixin):
+            cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=True), set()
+            task_views, task_lines = {}, {}
+            notify = lambda *args: None
+
+        menu = SimpleNamespace(addSeparator=lambda: None, addAction=lambda *a: SimpleNamespace(setEnabled=enabled.append))
+        w = Win()
+        w.cloud = gdrive.Uploader(self.drive(lambda p: sent.append(p) or 'id'), workers=0)
+        w.cloud_task_menu(menu, t)
+        self.assertEqual(enabled, [True])
+        w.cloud_upload_task(t, manual=True)
+        self.drain(w.cloud)
+        self.assertEqual(sent, [str(photo)])
+        self.assertEqual(other.read_bytes(), b'user')
+
+    @needs('PySide6')
+    def test_pc_backup_group_restart(self):
+        from app.cloud_ui import CloudMixin
+        self.own_queue()
+        self.swap(core.DownloadTask, _next_id=1)
+        drive = self.drive(lambda path: 'id')
+
+        class Win(CloudMixin):
+            cloud_ready, settings, _cloud_announced = True, SimpleNamespace(cloud_keep_local=True), set()
+            task_views, task_lines = {}, {}
+
+        w = Win()
+        for name in ('old', 'new'):
+            w.cloud = gdrive.Uploader(drive, workers=0)
+            core.DownloadTask._next_id = 1
+            t = pc_task(self.d)
+            t.filepath = str(self.put(name))
+            t.outputs = None
+            w.cloud_upload_task(t)
+            w.cloud.flush()
+        groups = w.cloud.group_states()[1]
+        self.assertEqual(len(groups), 2)
+        self.assertEqual([state[4] for _, state in groups.values()], [1, 1])
+
+    @needs('PySide6')
+    def test_pc_batch_crash_before_enqueue(self):
+        from app import cloud_ui
+        self.swap(cloud_ui, _FLAGS_PATH=str(self.d / 'flags.json'))
+        self.swap(gdrive, DIR=str(self.d))
+        class Win(cloud_ui.CloudMixin):
+            def _cloud_activate(win):
+                win.cloud, win.cloud_drive = SimpleNamespace(checkpoint=lambda: True), self.drive(None)
+
+            def cloud_upload_batch(self, b):
+                raise OSError('full')
+
+        w = Win()
+        w._cloud_init()
+        w.cloud_flag_batch(12)
+        with contextlib.suppress(OSError):
+            w.cloud_batch_finished(SimpleNamespace(id=12))
+        w._cloud_init()
+        self.assertEqual(w._cloud_flags.get('12'), w.cloud_account())
+
+    @needs('PySide6')
     def test_batch_account(self):
         from app import cloud_ui
         self.swap(cloud_ui, _FLAGS_PATH=str(self.d / Path(cloud_ui._FLAGS_PATH).name))
@@ -731,7 +898,10 @@ class OwnershipTest(Case):
         sent = []
         class Win(cloud_ui.CloudMixin):
             def _cloud_activate(win):
-                win.cloud, win.cloud_drive = True, self.drive(None)
+                win.cloud, win.cloud_drive = SimpleNamespace(checkpoint=lambda: True), self.drive(None)
+
+            def _bg(self, work, done, what):
+                done(work())
 
             def cloud_upload_batch(self, b):
                 sent.append(b.id)
@@ -748,6 +918,8 @@ class OwnershipTest(Case):
         w.cloud_drive.auth.email = 'A'
         w.cloud_batch_finished(b)
         self.assertEqual(sent, ['42'])
+        w._cloud_init()
+        self.assertFalse(w._cloud_flags)
 
     def test_C2_account(self):
         """账号 A 排队的文件，换成账号 B 以后不能传进 B 的云盘；换回 A，接着传 A 的"""

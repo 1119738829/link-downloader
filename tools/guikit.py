@@ -1270,13 +1270,16 @@ class FakeCloud:
     def uploaded_info(self, _path):
         return None
 
-    def add_many(self, items, *a):
+    def add_many(self, items, *a, **kw):
         batch = [(*item, *a) for item in items]
         self.added.extend(batch)
         return batch
 
     def flush(self):
         pass
+
+    def checkpoint(self):
+        return True
 
     def group_jobs(self, _group):
         return [{'id': 1, 'state': self.state}]

@@ -1283,7 +1283,7 @@ class CardTest(kit.Smoke):
                 ENGINE.event('tasks', {'updated': list(ENGINE.known.values()), 'removed': []})
                 kit.spin(lambda: len(cloud.added) > n, why='下完自动上传')
                 with kit.expect('谷歌云盘上传失败') if state == 'failed' else contextlib.nullcontext():
-                    for group in (f'task:{t.id}', f'batch:{b.id}', f'rec:{old.here["id"]}'):
+                    for group in (t.cloud_group, f'batch:{b.id}', f'rec:{old.here["id"]}'):
                         WIN._cloud_on_change({'group': group, 'title': '标题'})
                 WIN.cloud_open_root()
                 kit.look(WIN, f'cloud-{state}')

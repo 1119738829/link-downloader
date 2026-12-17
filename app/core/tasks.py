@@ -1,6 +1,7 @@
 """下载任务与状态。保留原构造顺序、按对象区分任务的语义和不展开私有内容的显示方式。"""
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from .. import clip, fragfix
 from .parser import ParsedVideo
@@ -65,6 +66,7 @@ class DownloadTask:
     outputs: list | None
     attachments: dict
     cloud: bool
+    cloud_group: str
     cloud_account: str
     # 只在实际开始下载、创建图文目录或第一次报告进度时写入。
     _slot: bool
@@ -74,6 +76,7 @@ class DownloadTask:
 
     def __init__(self, video: ParsedVideo, option: QualityOption, out_dir, save_cover=False):
         self.id = DownloadTask._next_id
+        self.cloud_group = f'task:{self.id}:{uuid.uuid4().hex}'
         DownloadTask._next_id += 1
         self.video = video
         self.option = option

@@ -48,7 +48,7 @@ class HistoryPage:
         m.addAction(ic('copy'), '复制原链接', lambda: QGuiApplication.clipboard().setText(h['url']))
         if comments.supported(h['url']):
             m.addAction(ic('chat'), '抓取评论…', lambda: self.open_comments(h['url'], h.get('title') or ''))
-        self.cloud_menu(m, [h['filepath']], lambda: self.cloud_upload_record(h))
+        self.cloud_record_menu(m, h)
         m.addSeparator()
         m.addAction(ic('trash'), '从历史中删除', lambda: self._delete_history(h['id']))
         m.exec(pos)

@@ -1598,7 +1598,7 @@ class PanMixin:
             self.notice.show_notice(data['loginWarning'])
         self._pan_apply_proxy()
         for b in sorted(self.pan_batches.values(), key=lambda x: x.ts):
-            if b.state == 'done' and not getattr(self, '_pan_started', False):
+            if b.state == 'done' and not getattr(self, '_pan_started', False) and str(b.id) not in self._cloud_flags:
                 # 上次就已经全部下完的批次：和视频一样，重新打开软件后不再列在「下载」页（下载历史里还有）
                 self.pan.call('removeMany', {'ids': list(b.task_ids), 'deleteFile': False})
                 if self.history and b.id > 0:
@@ -1745,6 +1745,10 @@ class PanMixin:
         if not self.pan.alive or not self.pan.tasks_loaded:
             return
         for b in list(self.pan_batches.values()):
+            if b.state == 'done' and str(b.id) in self._cloud_flags:
+                tasks = b.tasks(self.pan)
+                if tasks and len(tasks) == len(b.task_ids) and all(t.get('status') == COMPLETED for t in tasks):
+                    self.cloud_batch_finished(b)
             if b.state != 'active':
                 continue
             st = b.stats(self.pan)
@@ -1763,7 +1767,8 @@ class PanMixin:
                     self.history.update_batch(b.id, state='done')
                 what = {'telegram': 'Telegram', 'torrent': 'BT '}.get(b.provider, '网盘')
                 self.notify(f'{what}下载完成：{b.title}', 'ok')
-                self.cloud_batch_finished(b)
+                if st['total'] == len(b.task_ids):
+                    self.cloud_batch_finished(b)
                 if self.settings.notify_done and not self.isActiveWindow():
                     self._tray_message(f'{what}下载完成', f'{b.title}（{st["files"]} 个文件）')
                 if self.settings.notify_sound:
@@ -1835,7 +1840,7 @@ class PanMixin:
         m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(b.url))
         m.addAction(ic('refresh'), '重新解析这个分享', lambda: self._submit_text(b.url))
         if st['done']:
-            self.cloud_menu(m, b.done_paths(self.pan), lambda: self.cloud_upload_batch(b, manual=True))
+            self.cloud_batch_menu(m, b)
             if self.cloud and (self.cloud.group_state(f'batch:{b.id}') or ('',))[0] == 'failed':
                 m.addAction(ic('refresh'), '重试上传到云盘', lambda: self.cloud_retry(f'batch:{b.id}'))
         m.addSeparator()

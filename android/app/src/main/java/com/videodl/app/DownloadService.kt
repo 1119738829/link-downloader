@@ -307,7 +307,8 @@ object Notifier {
         val pi = PendingIntent.getActivity(ctx, g.title.hashCode(), view, PendingIntent.FLAG_IMMUTABLE)
         notify(ctx, 7000 + (g.title.hashCode() and 0xfff), NotificationCompat.Builder(ctx, CH_RESULT)
             .setSmallIcon(R.drawable.ic_stat_download)
-            .setContentTitle(if (ok) "已上传到谷歌云盘" + if (g.n > 1) " · ${g.n} 个文件" else "" else "上传到谷歌云盘失败")
+            .setContentTitle(if (ok) "已上传到谷歌云盘" + if (g.n > 1) " · ${g.n} 个文件" else ""
+                else if (g.state == "partial") g.partialText() else "上传到谷歌云盘失败")
             .setContentText(if (ok) g.title else "${g.title}：${g.error}")
             .setContentIntent(pi)
             .setAutoCancel(true))

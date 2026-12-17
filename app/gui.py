@@ -199,6 +199,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.chip_cloud: Chip | None
         self._cloud_sig: QObject
         self._cloud_flags: dict
+        self._cloud_attempted: set
         self._cloud_announced: set
         self._cloud_rec_views: dict
         self.sniff_cards: list
@@ -981,9 +982,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if task.error_raw:
             m.addAction(ic('copy'), '复制错误信息', lambda: QGuiApplication.clipboard().setText(logsafe.redact(task.error_raw)))
         if task.status in (core.DONE, core.EXISTS):
-            self.cloud_menu(m, [self._task_path(task)], lambda: self.cloud_upload_task(task, manual=True))
-            if self.cloud and (self.cloud.group_state(f'task:{task.id}') or ('',))[0] == 'failed':
-                m.addAction(ic('refresh'), '重试上传到云盘', lambda: self.cloud_retry(f'task:{task.id}'))
+            self.cloud_task_menu(m, task)
+            if self.cloud and (self.cloud.group_state(task.cloud_group) or ('',))[0] == 'failed':
+                m.addAction(ic('refresh'), '重试上传到云盘', lambda: self.cloud_retry(task.cloud_group))
         if task.status not in (core.RUNNING, core.MERGING, core.QUEUED, core.PAUSED):
             m.addSeparator()
             m.addAction(ic('trash'), '从列表移除', lambda: self._remove_task(task))
