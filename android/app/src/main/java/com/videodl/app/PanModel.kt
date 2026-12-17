@@ -47,6 +47,45 @@ class PanNode(val entry: JSONObject, val depth: Int, val parent: PanNode?) {
     /** 名字一行放不下（被省略了）/ 点开显示了完整的名字 */
     var nameCut by mutableStateOf(false)
     var nameOpen by mutableStateOf(false)
+
+    internal fun listingFailed() {
+        if (children.isEmpty()) expanded = false
+        else loadNote = "未读完，重新展开重试"
+    }
+
+    internal fun child(o: JSONObject) =
+        PanNode(o, depth + 1, this).also { it.state = restState; it.restState = restState }
+
+    /** 只在第一页仍然匹配时保留勾选和展开。重试时目录可能已变化，不能凭 ID 沿用旧文件。 */
+    internal fun finishListing(entries: JSONArray): Boolean {
+        val changed = children.indices.any { i ->
+            val row = entries.optJSONObject(i)
+            val old = children[i]
+            row == null || old.id != row.optString("id") || old.name != row.optString("name") ||
+                old.size != row.optLong("size", -1) || old.isDir != row.optBoolean("isDir") ||
+                old.entry.optString("path") != row.optString("path") || old.entry.optLong("modTime") != row.optLong("modTime")
+        }
+        if (changed) {
+            children.clear()
+            state = ToggleableState.Off
+            restState = ToggleableState.Off
+        }
+        loaded = true
+        val start = children.size
+        children.addAll(List(entries.length() - start) { child(entries.getJSONObject(start + it)) })
+        return changed
+    }
+}
+
+/** 搜索或收起上级目录会隐藏预览，但不能绕过下载前检查。 */
+internal fun incompleteSelection(nodes: List<PanNode>): String? {
+    for (n in nodes) {
+        if (!n.isDir || n.state == ToggleableState.Off) continue
+        if (n.loading && n.state == ToggleableState.Indeterminate) return "文件夹还在读取，读完再点下载"
+        if (!n.loading && !n.loaded && n.children.isNotEmpty()) return "选中的文件夹未读完，请重新展开重试，或取消勾选该文件夹"
+        incompleteSelection(n.children)?.let { return it }
+    }
+    return null
 }
 
 /** 首页里的一个网盘分享。state：opening 打开中 / password 要提取码 / error 出错 / list 文件列表 */
@@ -121,8 +160,16 @@ class PanBatch(val id: Long, val provider: String, val title: String, val url: S
 /** total / done 数的是任务；files 数的是文件（BT 种子一个任务里有好几个文件） */
 data class BatchStats(val total: Int, val done: Int, val failed: Int, val running: Int, val queued: Int, val paused: Int,
                       val size: Long, val downloaded: Long, val speed: Long, val verified: Int, val phase: String,
-                      val files: Int = total, val heldByNet: Int = 0, val error: String = "", val needLogin: Boolean = false) {
+                      val files: Int = total, val heldByNet: Int = 0, val error: String = "", val needLogin: Boolean = false,
+                      val listFailed: Boolean = false) {
     val active get() = running + queued
+    internal fun waitingForList(expected: Int, alive: Boolean, loaded: Boolean) =
+        !alive || (!loaded && total < expected)
+    /** 重连时可能只收到几条进度更新，不能用它们代表整批，也不能据此操作整批。 */
+    internal fun forDisplay(expected: Int, alive: Boolean, loaded: Boolean, failed: Boolean): BatchStats =
+        if (waitingForList(expected, alive, loaded))
+            BatchStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "", listFailed = alive && failed)
+        else this
     val progress get() = if (size > 0) (downloaded.toFloat() / size).coerceIn(0f, 1f) else if (total > 0 && done == total) 1f else 0f
     val eta get() = if (speed > 0 && size > downloaded) (size - downloaded) / speed else 0L
 }
@@ -218,7 +265,8 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun keepRunning() = transfers.keepRunning()
-    fun stats(b: PanBatch) = transfers.stats(b)
+    fun stats(b: PanBatch) = transfers.stats(b).forDisplay(b.taskIds.size, PanEngine.alive,
+        PanEngine.tasksLoaded, PanEngine.listFailed)
 
     private fun onReady() {
         PanEngine.takeLoginWarning().takeIf { it.isNotEmpty() }?.let { vm.toast(it) }
@@ -324,29 +372,17 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
             n.loading = false
             n.loadNote = ""
             if (e.isNotEmpty()) {
-                n.expanded = false
-                n.children.clear()
-                if (n.state == ToggleableState.Indeterminate) n.state = n.restState
-                vm.toast("读取文件夹失败：$e")
+                n.listingFailed()
+                vm.toast(if (n.children.isEmpty() || e.expired) "读取文件夹失败：$e" else "文件夹未读完，重新展开可重试：$e")
                 if (e.expired) open(s)
                 return@call
             }
-            n.loaded = true
-            // 大文件夹先显示了第一页（见 onListProgress）：那些行原样留着（勾选、展开都不变），后面的接上
-            val arr = r as? JSONArray ?: JSONArray()
-            val old = n.children.associateBy { it.id }
-            val all = List(arr.length()) { i ->
-                val o = arr.getJSONObject(i)
-                old[o.optString("id")] ?: child(n, o)
+            if (n.finishListing(r as? JSONArray ?: JSONArray())) {
+                vm.toast("文件夹内容有变化，请重新勾选这个文件夹里的文件")
             }
-            n.children.clear()
-            n.children.addAll(all)
-            if (old.isNotEmpty()) updateUp(n)
+            updateUp(if (n.children.isEmpty()) n.parent else n)
         }
     }
-
-    private fun child(parent: PanNode, o: JSONObject) =
-        PanNode(o, parent.depth + 1, parent).also { it.state = parent.restState; it.restState = parent.restState }
 
     /** 大文件夹（几千个文件）要分很多页读：第一页一到就先显示出来，之后在文件夹那一行显示读到了多少 */
     private fun onListProgress(p: JSONObject) {
@@ -359,7 +395,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         n.loadNote = if (total > 0) "读取中 $loaded/$total" else "读取中 $loaded 项"
         val arr = p.optJSONArray("entries") ?: return
         if (n.children.isNotEmpty()) return
-        for (i in 0 until arr.length()) n.children.add(child(n, arr.getJSONObject(i)))
+        for (i in 0 until arr.length()) n.children.add(n.child(arr.getJSONObject(i)))
     }
 
     private fun findNode(list: List<PanNode>, id: String): PanNode? {
@@ -434,7 +470,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
 
     private fun unloadedDirs(list: List<PanNode>, out: MutableList<String>): List<String> {
         for (n in list) if (n.isDir) {
-            if (n.loaded || n.loading) unloadedDirs(n.children, out) else out.add(n.id)
+            if (n.loaded || n.loading || n.children.isNotEmpty()) unloadedDirs(n.children, out) else out.add(n.id)
         }
         return out
     }
@@ -443,11 +479,10 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     private fun fill(list: List<PanNode>, dirs: JSONObject) {
         for (n in list) {
             if (!n.isDir) continue
-            if (!n.loaded && !n.loading) {
+            if (!n.loaded && !n.loading && n.children.isEmpty()) {
                 val arr = dirs.optJSONArray(n.id) ?: continue
                 n.loaded = true
-                n.children.clear()
-                for (i in 0 until arr.length()) n.children.add(child(n, arr.getJSONObject(i)))
+                for (i in 0 until arr.length()) n.children.add(n.child(arr.getJSONObject(i)))
             }
             fill(n.children, dirs)
         }
@@ -584,10 +619,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
 
     fun download(s: PanShare) {
         if (s.adding || s.state != "list") return
-        // 文件夹还没读完、又只勾了里面的一部分：要等读完才知道勾了哪些
-        if (visible(s).any { it.loading && it.state == ToggleableState.Indeterminate }) {
-            vm.toast("文件夹还在读取，读完再点下载"); return
-        }
+        incompleteSelection(s.roots)?.let { vm.toast(it); return }
         val picked = picked(s)
         if (picked.isEmpty()) { vm.toast("还没有勾选要下载的文件"); return }
         if (s.note.isNotEmpty()) { vm.toast(s.note); return }

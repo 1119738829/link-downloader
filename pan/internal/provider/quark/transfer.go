@@ -29,8 +29,9 @@ type taskSource struct {
 	PwdID      string `json:"pwdId"`
 	Passcode   string `json:"passcode,omitempty"`
 	FID        string `json:"fid"`
-	ShareToken string `json:"shareToken"`
+	ShareToken string `json:"-"`                 // 令牌绑定当前分享和登录，仅供本次请求，不读写旧任务中的旧令牌
 	PdirFID    string `json:"pdirFid,omitempty"` // 文件在分享里所在文件夹（根目录为 "0"）
+	Page       int    `json:"page,omitempty"`    // 解析时所在页。旧任务没有，页码也可能已经变动
 	Size       int64  `json:"size"`
 	Name       string `json:"name"`
 	TempFID    string `json:"tempFid,omitempty"` // 转存到自己网盘后的文件 ID（下载完删除）
@@ -77,12 +78,9 @@ func apiErr(r *apiResp, what string) error {
 	return fmt.Errorf("夸克%s失败：%s（%d）", what, r.Message, r.Code)
 }
 
-func isGone(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "not exist") ||
-		strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "已删除"))
-}
+var errFileGone = errors.New("夸克网盘中的文件已不存在")
 
-// Resolve：已经转存过就直接取下载地址；否则先转存到临时文件夹。
+// Resolve 复用已有转存回执。新任务先尝试免转存，只有不支持时才创建临时副本。
 func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh bool) (*engine.Source, error) {
 	var ts taskSource
 	if err := json.Unmarshal(raw, &ts); err != nil {
@@ -102,6 +100,7 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 	// 账号接口只给昵称，不足以区分两个用户。__puus 定期刷新，不能拿它区分登录。
 	user := staging.Owner(acc.Cookies["__pus"])
 	cookie := cookieString(acc.Cookies)
+	var cleared json.RawMessage
 	if ts.TempFID != "" {
 		if ts.TempOwner != "" && ts.TempOwner != user {
 			// 重新扫码会换登录标记。原目录、文件编号都能复核的仅继续下载，不恢复清理权限。
@@ -112,17 +111,38 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 				return nil, err
 			}
 		}
-		link, err := r.downloadURL(ctx, cookie, ts.TempFID)
+		link, err := r.downloadURL(ctx, cookie, ts.TempFID, ts.Size)
 		if err == nil {
 			r.space.Hold(ctx, ts.TempFID, ts.Size)
 			return r.source(ctx, ts, link, cookie, nil), nil
 		}
-		if !isGone(err) {
+		if !errors.Is(err, errFileGone) {
 			return nil, err
 		}
-		ts.TempFID, ts.TempOwner, ts.TempDir = "", "", "" // 临时文件被删了：重新转存
+		// 仅明确确认旧副本已删除时清掉回执，避免后续直连任务仍按旧编号清理。
+		r.space.Release(ts.TempFID)
+		ts.TempFID, ts.TempOwner, ts.TempDir = "", "", ""
+		cleared, _ = json.Marshal(ts)
+		if err := engine.PersistSource(ctx, cleared); err != nil {
+			return &engine.Source{Persist: cleared}, err
+		}
 	}
 
+	// 不持有转存回执的任务优先直接下载。需要转存时，立即复用刚核对过的本次令牌。
+	engine.ReportPhase(ctx, "正在核对夸克分享文件")
+	stoken, err := r.prepareShare(ctx, &ts, cookie)
+	if err != nil {
+		return nil, err
+	}
+	checkedAt := time.Now()
+	direct, err := r.directShare(ctx, ts, cookie, stoken)
+	if err != nil {
+		return nil, err
+	}
+	if direct != "" {
+		engine.ReportPhase(ctx, "直接下载夸克分享文件")
+		return r.source(ctx, ts, direct, cookie, cleared), nil
+	}
 	const saving = "正在转存到你的夸克网盘（只清理能核对归属的副本）"
 	engine.ReportPhase(ctx, saving)
 	dir, err := r.tempDir(ctx, cookie, user, true)
@@ -142,7 +162,14 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 		},
 		func(ctx context.Context) (string, error) {
 			engine.ReportPhase(ctx, saving)
-			fid, err := r.save(ctx, &ts, cookie, dir)
+			var fid string
+			var err error
+			if time.Since(checkedAt) > 30*time.Second {
+				// 等待其他任务释放空间时令牌可能失效，重新核对。
+				fid, err = r.save(ctx, &ts, cookie, dir)
+			} else {
+				fid, err = r.savePrepared(ctx, &ts, cookie, dir, stoken)
+			}
 			if err != nil && !errors.Is(err, engine.ErrFull) && !errors.Is(err, errOwnShare) && !account.NeedsLogin(err) && ctx.Err() == nil {
 				// 软件开着的时候用户把临时文件夹删了（名字里就写着可删除）：重新建一个再试一次
 				if now := r.newDir(ctx, cookie, user, dir); now != "" {
@@ -159,11 +186,11 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 		// 注意不设置 TempFID，这样下载完不会去删除你自己的原文件。
 		ts.TempFID = ""
 		engine.ReportPhase(ctx, "这是你自己的分享，直接下载网盘里的原文件")
-		link, err := r.downloadURL(ctx, cookie, ts.FID)
+		link, err := r.downloadURL(ctx, cookie, ts.FID, ts.Size)
 		if err != nil {
 			return nil, err
 		}
-		return r.source(ctx, ts, link, cookie, nil), nil
+		return r.source(ctx, ts, link, cookie, cleared), nil
 	}
 	var full *engine.FullError
 	if errors.As(err, &full) {
@@ -178,7 +205,7 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 	}
 
 	engine.ReportPhase(ctx, "正在获取下载地址")
-	link, err := r.downloadURL(ctx, cookie, ts.TempFID)
+	link, err := r.downloadURL(ctx, cookie, ts.TempFID, ts.Size)
 	if err != nil {
 		// 由队列持有临时文件，重试复用，删除任务时清理；不能尽力删除后丢弃 ID。
 		return &engine.Source{Persist: persist}, err
@@ -189,13 +216,13 @@ func (r *Resolver) Resolve(ctx context.Context, raw json.RawMessage, refresh boo
 // StagedBytes：正在下载的临时文件占了多少空间（下完就删，会腾出来）。
 func (r *Resolver) StagedBytes() int64 { return r.space.Busy() }
 
-// Stage 说明下载前要先转存、网盘还剩多少（实现 share.Stager，界面用它提前提醒）。
+// Stage 说明可能需要转存以及网盘剩余空间（实现 share.Stager，界面用它提前提醒）。
 func (s *session) Stage(ctx context.Context) (share.Stage, error) {
 	acc, ok := s.p.accounts.Get(share.Quark)
 	if !ok || len(acc.Cookies) == 0 {
 		return share.Stage{}, nil
 	}
-	st := share.Stage{Drive: "夸克网盘", Need: true, Why: "会先临时转存到你的夸克网盘", Free: -1}
+	st := share.Stage{Drive: "夸克网盘", Need: true, Optional: true, Why: "优先直接下载，必要时临时转存到你的夸克网盘", Free: -1}
 	_, m, err := freshCookies(ctx, s.p.client, acc.Cookies)
 	if err == nil && m.TotalCapacity <= 0 {
 		err = errors.New("夸克没有返回容量")
@@ -212,6 +239,14 @@ var errOwnShare = errors.New("这是你自己的分享")
 
 // save 把分享里的文件转存到临时文件夹 dir，返回转存后的文件 ID。
 func (r *Resolver) save(ctx context.Context, ts *taskSource, cookie, dir string) (string, error) {
+	stoken, err := r.prepareShare(ctx, ts, cookie)
+	if err != nil {
+		return "", err
+	}
+	return r.savePrepared(ctx, ts, cookie, dir, stoken)
+}
+
+func (r *Resolver) prepareShare(ctx context.Context, ts *taskSource, cookie string) (string, error) {
 	// 用登录状态重新取分享令牌，并重新列一次文件所在的文件夹拿到新的文件令牌：
 	// 文件令牌和取到它时的分享令牌、登录状态绑定，混用解析时（未登录）拿到的旧令牌会报 41020（token 校验异常）
 	stoken, _, err := getStoken(ctx, r.client, cookie, ts.PwdID, ts.Passcode)
@@ -226,8 +261,16 @@ func (r *Resolver) save(ctx context.Context, ts *taskSource, cookie, dir string)
 	if pdir == "" {
 		pdir = "0"
 	}
-	if ts.ShareToken, err = r.shareToken(ctx, cookie, ts.PwdID, stoken, pdir, ts.FID); err != nil {
+	if ts.ShareToken, err = r.shareToken(ctx, cookie, stoken, pdir, ts); err != nil {
 		return "", err
+	}
+	return stoken, nil
+}
+
+func (r *Resolver) savePrepared(ctx context.Context, ts *taskSource, cookie, dir, stoken string) (string, error) {
+	pdir := ts.PdirFID
+	if pdir == "" {
+		pdir = "0"
 	}
 	var sr apiResp
 	if err := doJSON(ctx, r.client, http.MethodPost, apiBase+"/share/sharepage/save?"+common+tick(), map[string]any{
@@ -272,20 +315,60 @@ func (r *Resolver) source(ctx context.Context, ts taskSource, link, cookie strin
 	return src
 }
 
-// shareToken 用登录状态和新的分享令牌重新列出文件所在文件夹，取到这个文件最新的文件令牌。
-func (r *Resolver) shareToken(ctx context.Context, cookie, pwdID, stoken, pdir, fid string) (string, error) {
-	for page := 1; page < 100; page++ {
-		list, total, err := listSharePage(ctx, r.client, cookie, pwdID, stoken, pdir, page)
+// shareToken 每个任务只用本次登录和本次分享令牌查询，不复用其它请求取得的文件令牌。
+func (r *Resolver) shareToken(ctx context.Context, cookie, stoken, pdir string, ts *taskSource) (string, error) {
+	if ts.FID == "" {
+		return "", engine.Permanent(errDirectoryChanged)
+	}
+	// 先查解析时的那一页。目录排序有变化时仍按原父目录、原编号从头找，不能拿同名文件代替。
+	seen := make(map[string]struct{})
+	limit := maxExtraPages
+	for scan := 0; ; scan++ {
+		page := scan
+		if scan == 0 { // 第 0 轮只试页码提示，不计入后面的顺序查找
+			if ts.Page <= 1 {
+				continue
+			}
+			page = ts.Page
+		}
+		list, total, err := listSharePage(ctx, r.client, cookie, ts.PwdID, stoken, pdir, page)
 		if err != nil {
+			if scan == 0 && ctx.Err() == nil {
+				continue // 目录缩短，原来的页码可能已经无效
+			}
 			return "", err
 		}
+		before := len(seen)
 		for _, it := range list {
-			if it.FID == fid {
+			if it.FID == ts.FID {
+				if it.Dir || (ts.Size > 0 && it.Size != ts.Size) ||
+					(ts.Name != "" && it.Name != ts.Name) {
+					return "", engine.Permanent(errDirectoryChanged)
+				}
+				if strings.TrimSpace(it.ShareToken) == "" {
+					return "", errors.New("夸克没有返回文件令牌，请重新解析分享")
+				}
+				ts.Page = page
 				return it.ShareToken, nil
 			}
+			if scan > 0 {
+				seen[it.FID] = struct{}{}
+			}
 		}
-		if len(list) < 100 || (total > 0 && page*100 >= total) {
+		if scan == 0 {
+			continue
+		}
+		if len(list) < pageSize || (total > 0 && len(seen) >= total) {
 			break
+		}
+		if len(seen) == before {
+			return "", errDirectoryChanged
+		}
+		if limit == maxExtraPages && total > 0 {
+			limit += reportedPages(total)
+		}
+		if page >= limit {
+			return "", engine.Permanent(errTooManyPages)
 		}
 	}
 	return "", engine.Permanent(errors.New("分享里已经找不到这个文件（可能被分享者删除了）"))
@@ -330,22 +413,22 @@ func (r *Resolver) waitSave(ctx context.Context, cookie, taskID string) (string,
 }
 
 // downloadURL 获取自己网盘里文件的下载地址（用电脑客户端身份，避免网页版的大文件限制）。
-func (r *Resolver) downloadURL(ctx context.Context, cookie, fid string) (string, error) {
+func (r *Resolver) downloadURL(ctx context.Context, cookie, fid string, size int64) (string, error) {
 	var dr apiResp
-	if err := doJSON(ctx, r.client, http.MethodPost, apiBase+"/file/download?"+common+"&sys=win32&ve=2.5.56",
+	if err := doJSON(ctx, r.client, http.MethodPost, downloadEndpoint(),
 		map[string]any{"fids": []string{fid}}, cookie, pcUA, &dr); err != nil {
 		return "", err
+	}
+	if err := dr.checkDownloadStatus(); err != nil {
+		return "", err
+	}
+	if dr.fileNotFound() {
+		return "", errFileGone
 	}
 	if err := apiErr(&dr, "获取下载地址"); err != nil {
 		return "", err
 	}
-	var list []struct {
-		URL string `json:"download_url"`
-	}
-	if err := json.Unmarshal(dr.Data, &list); err != nil || len(list) == 0 || list[0].URL == "" {
-		return "", errors.New("夸克没有返回下载地址（文件可能不存在）")
-	}
-	return list[0].URL, nil
+	return dr.checkedLink(fid, size, nil)
 }
 
 // tempDir 找到（或创建）临时文件夹，返回它的 fid。
@@ -449,7 +532,7 @@ func (r *Resolver) delete(ctx context.Context, cookie string, fids ...string) er
 		return err
 	}
 	if err := apiErr(&dr, "删除临时文件"); err != nil {
-		if isGone(err) {
+		if dr.fileNotFound() {
 			return nil // 已经不在了
 		}
 		return err

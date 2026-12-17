@@ -79,7 +79,7 @@ object PanEngine {
     var settings by mutableStateOf(JSONObject())
         private set
     /** 已经拿到完整的任务列表（启动后最早的零星变化不算） */
-    var tasksLoaded = false
+    var tasksLoaded by mutableStateOf(false)
         private set
 
     var onTasks: ((List<String>) -> Unit)? = null
@@ -134,7 +134,8 @@ object PanEngine {
         (appCtx as? LinkApplication)?.transfers?.onTasks()
     }
 
-    private var listFailed = false
+    internal var listFailed by mutableStateOf(false)
+        private set
     private var proc: Process? = null
     @Volatile private var writer: EnginePipe? = null
     private var appCtx: Application? = null

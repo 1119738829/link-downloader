@@ -450,6 +450,66 @@ class SettingsPanelTest(unittest.TestCase):
         row.action.click()
         self.assertEqual(sent, [('resume', {'id': 'b'})])
 
+    def test_pan_folder_preview_retry(self):
+        """后页断线，不能让已显示的条目消失，也不能把取消的文件变成整夹下载。"""
+        import shiboken6
+        from app import pan_ui
+        from PySide6.QtCore import Qt
+
+        replies, messages = [], []
+        engine = types.SimpleNamespace(list_progress=types.SimpleNamespace(connect=lambda cb: None),
+                                       call=lambda method, params, cb: replies.append(cb))
+        card = types.SimpleNamespace(engine=engine, session='test', adding=False,
+                                     win=types.SimpleNamespace(notify=lambda msg, role: messages.append(msg)))
+        tree = card.tree = pan_ui.PanTree(card)
+        self.addCleanup(shiboken6.delete, tree)
+        tree.add_entries(None, [dict(id='dir', name='文件夹', isDir=True), dict(id='other', name='旁边')])
+        folder = tree.topLevelItem(0)
+        entries = [dict(id=str(i), name=f'文件{i}', size=i) for i in range(1, 1001)]
+        preview = dict(sessionId='test', dirId='dir', loaded=100, total=1000, entries=entries[:100])
+        folder.setExpanded(True)
+        tree._on_list_progress(preview)
+        folder.child(1).setCheckState(0, Qt.Unchecked)
+        self.assertTrue(tree.loading_partly_picked())
+        replies.pop()(None, '断线')
+        self.assertEqual((folder.isExpanded(), folder.childCount(), folder.checkState(0)),
+                         (True, 100, Qt.PartiallyChecked))
+        self.assertIn('重试', folder.text(1))
+        self.assertIn('断线', messages[-1])
+        folder.setExpanded(False)
+        tree.apply_filter('旁边')
+        pan_ui.PanCard.download(card)
+        self.assertIn('重试', messages[-1])
+        self.assertFalse(card.adding)
+        tree.clear_filter()
+        folder.setExpanded(True)
+        tree._on_list_progress(preview)
+        replies.pop()(entries, '')
+        self.assertEqual(folder.childCount(), 1000)
+        self.assertFalse(tree.loading_partly_picked())
+        self.assertEqual([e['id'] for e in tree.picked()], [e['id'] for e in entries if e['id'] != '2'] + ['other'])
+
+    def test_pan_changed_preview(self):
+        """完整结果中同一个 ID 已换了文件，不能再交出旧文件名或把新件自动加入。"""
+        import shiboken6
+        from app import pan_ui
+        replies, messages = [], []
+        engine = types.SimpleNamespace(list_progress=types.SimpleNamespace(connect=lambda cb: None),
+                                       call=lambda method, params, cb: replies.append(cb))
+        card = types.SimpleNamespace(engine=engine, session='test', adding=False,
+                                     win=types.SimpleNamespace(notify=lambda msg, role: messages.append(msg)))
+        tree = card.tree = pan_ui.PanTree(card)
+        self.addCleanup(shiboken6.delete, tree)
+        tree.add_entries(None, [dict(id='dir', name='文件夹', isDir=True), dict(id='other', name='旁边')])
+        folder = tree.topLevelItem(0)
+        folder.setExpanded(True)
+        first = dict(id='1', name='原文件', size=10)
+        tree._on_list_progress(dict(sessionId='test', dirId='dir', entries=[first]))
+        replies.pop()([dict(first, name='新文件'), dict(id='2', name='第二项')], '')
+        self.assertEqual(folder.child(0).text(0), '新文件')
+        self.assertEqual([e['id'] for e in tree.picked()], ['other'])
+        self.assertIn('重新勾选', messages[-1])
+
     def test_batch_pages(self):
         from . import _TMP
         import shiboken6
@@ -514,6 +574,72 @@ class SettingsPanelTest(unittest.TestCase):
                 self.assertIs(last, rows()[-1])
                 self.assertTrue(last.action.isHidden())
                 area.close()
+
+    def test_pan_batch_refresh_and_reconnect(self):
+        """用引擎实际事件刷新，千项批次的末页不能被重连时的空列表重置。"""
+        from . import _TMP
+        import shiboken6
+        from app import pan, pan_ui
+        from PySide6.QtCore import Qt
+        eng = pan.Engine()
+        self.addCleanup(shiboken6.delete, eng)
+        eng.alive = True
+        tasks = [dict(id=str(i), name=f'文件{i}', size=10000000, status=pan.PAUSED) for i in range(1, 1001)]
+        tasks[-1]['status'] = pan.RUNNING
+        eng._on_task_list(tasks, '', 0)
+        batch = pan.Batch(dict(id=1, provider='quark', share_id='', title='文件夹', url='', save_dir=_TMP,
+                               task_ids=[t['id'] for t in tasks], ts=0, state='active', record_id=0))
+        view = pan_ui.PanBatchView(types.SimpleNamespace(pan=eng, cloud_status=lambda g: ('', None)), batch, False)
+        self.addCleanup(shiboken6.delete, view)
+        eng.tasks_changed.connect(lambda *_: view.refresh())
+        eng.progress.connect(lambda *_: view.refresh())
+        view.more_btn.click()
+        view.last_page.click()
+        for speed in (8000000, 100000, 0, 2000000):
+            eng._dispatch(dict(event='progress', data=dict(items=[dict(id='1000', speed=speed, downloaded=3000000)])))
+            self.assertEqual(batch.stats(eng)['speed'], speed)
+            self.assertEqual('/s' in view.detail.accessibleName(), bool(speed))
+            self.assertEqual((view.expanded, view.page, view.file_rows[-1].task_id), (True, 19, '1000'))
+        failed = dict(tasks[-1], status=pan.FAILED, error='EOF')
+        eng._dispatch(dict(event='tasks', data=dict(updated=[failed])))
+        self.assertIn('EOF', view.reason.text())
+        self.assertTrue(view.login_btn.isHidden())
+        eng._dispatch(dict(event='tasks', data=dict(updated=[dict(failed, notice='保留原有文件')])))
+        with self.subTest('明细中新增提示'):
+            self.assertIn('保留原有文件', view.file_rows[-1].state.toolTip())
+        eng._clear_progress()
+        eng.alive = True
+        view.refresh()
+        with self.subTest('重连中不能误报删除'):
+            self.assertNotIn('删除', view.status.text())
+        eng._dispatch(dict(event='tasks', data=dict(updated=tasks[:2])))
+        self.assertTrue(all(row.isHidden() for row in view.file_rows))
+        self.assertEqual(view.status.text(), '等待中')
+        self.assertTrue(view.more_btn.isHidden())
+        self.assertFalse(view.b1.isEnabled())
+        removals = []
+        view.win.pan_delete_batch = lambda b: removals.append(len(b.task_ids))
+        view.b2.click()
+        self.assertEqual(removals, [])
+        self.assertNotEqual(view.contextMenuPolicy(), Qt.CustomContextMenu)
+        eng._on_task_list(tasks, '', 0)
+        self.assertEqual((view.expanded, view.page, view.file_rows[-1].task_id), (True, 19, '1000'))
+        self.assertFalse(view.file_rows[-1].isHidden())
+        # 重连失败可以重试；完整列表确认只剩一项时正常显示这一项。
+        eng._clear_progress()
+        eng.alive = True
+        eng._dispatch(dict(event='tasks', data=dict(updated=tasks[:2])))
+        eng._on_task_list(None, '失败', 0)
+        view.refresh()
+        self.assertIn('读取失败', view.status.text())
+        with patch.object(view.win, '_pan_retry_engine', create=True) as retry:
+            view.b1.click()
+            retry.assert_called_once()
+        eng._on_task_list(tasks[:1], '', 0)
+        self.assertEqual(view.status.text(), '已暂停')
+        self.assertTrue(view.b1.isEnabled())
+        self.assertTrue(view.b2.isEnabled())
+        self.assertEqual(view.contextMenuPolicy(), Qt.CustomContextMenu)
 
     def test_batch_login_button(self):
         """没登录、登录失效造成的失败：卡片上直接给登录按钮；登录好了只重试这些，别的原因失败的、别的网盘的不动"""

@@ -955,7 +955,7 @@ func (d *Download) request(ctx context.Context, src *Source, pos, end, limit int
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, min(end, limit)-1))
 		}
 	}
-	resp, err := d.opts.Client.Do(req)
+	resp, err := doDownloadRequest(d.opts.Client, req)
 	if err != nil {
 		return nil, err
 	}

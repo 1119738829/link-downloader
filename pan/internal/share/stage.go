@@ -15,10 +15,11 @@ type Stager interface {
 
 // Stage 说明下载前要不要先转存、网盘还放得下多少。界面据此提前提醒，不用等下载失败了才知道空间不够。
 type Stage struct {
-	Drive string // 网盘名，如「百度网盘」
-	Need  bool   // 要转存（没登录、会员、自己的分享都不用）
-	Why   string // 为什么要转存（放在最前面的一句，不带标点）
-	Min   int64  // 多大以上的文件才要转存，0 = 都要
+	Optional bool   // 可能可以直接下载，此时不能因为转存空间不足提前判失败
+	Drive    string // 网盘名，如「百度网盘」
+	Need     bool   // 要转存（没登录、会员、自己的分享都不用）
+	Why      string // 为什么要转存（放在最前面的一句，不带标点）
+	Min      int64  // 多大以上的文件才要转存，0 = 都要
 	// Affects 不为 nil 时按它判断某个大小的文件要不要转存（PikPak 看的是视频有多长，不是文件多大）
 	Affects func(size int64) bool
 	Free    int64  // 网盘剩余空间，查不到为 -1
@@ -73,6 +74,16 @@ func (s Stage) Note(sizes []int64, folders int) (text string, warn bool) {
 	}
 	if !s.Need {
 		return s.Slow, false
+	}
+	if s.Optional {
+		note := s.Why
+		if s.Free >= 0 {
+			note += "（网盘剩余 " + engine.HumanSize(s.Free) + "）"
+		}
+		if tooBig > 0 {
+			note += "。如需转存，网盘剩余空间可能不足"
+		}
+		return note + "。只清理能核对归属的副本", false
 	}
 	if tooBig > 0 {
 		if s.Total > 0 && biggest > s.Total {

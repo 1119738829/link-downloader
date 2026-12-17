@@ -1122,7 +1122,7 @@ class ResultsPage:
             if idx is None:
                 idx = next((i for i, o in enumerate(opts) if o.kind == 'audio'), 0)
         elif isinstance(preset, int):
-            videos = [(i, o) for i, o in enumerate(opts) if o.kind == 'video']
+            videos = [(i, o) for i, o in enumerate(opts) if o.kind == 'video' and not o.preview]
             fit = [(i, o) for i, o in videos if o.res and o.res <= preset]
             if fit:
                 idx = fit[0][0]

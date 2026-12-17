@@ -1611,12 +1611,13 @@ class PanClientTest(Case):
         from app import gui, pan
         client = pan.Engine()
         client.start = mock.Mock()
+        sent, refreshes = [], []
         win = SimpleNamespace(pan=client, settings=SimpleNamespace(download_dir='test'),
-                              notice=mock.Mock(), _append_log=mock.Mock())
+                              notice=mock.Mock(), _append_log=mock.Mock(),
+                              _pan_refresh_views=lambda: refreshes.append((client._list_failed, len(sent))))
         for name in ('_pan_failed', '_pan_retry_engine'):
             setattr(win, name, getattr(gui.MainWindow, name).__get__(win))
         client.failed.connect(win._pan_failed)
-        sent = []
         client._send = lambda msg: sent.append(msg['method']) or True
         client._dispatch({'event': 'ready', 'data': {}})
         for rid, result in enumerate([None, {}, [{'id': 'a'}, None]], 1):
@@ -1627,8 +1628,10 @@ class PanClientTest(Case):
         msg, button, retry = win.notice.show_notice.call_args.args
         self.assertIn('列表', msg)
         self.assertEqual(button, '重试')
+        self.assertEqual(refreshes, [(True, 3)])
         retry()
         retry()
+        self.assertEqual(refreshes, [(True, 3), (False, 4), (False, 4)])
         self.assertEqual(sent, ['listTasks'] * 4)
         client.start.assert_not_called()
         client._dispatch({'id': 4, 'result': []})
@@ -1680,8 +1683,10 @@ class PanClientTest(Case):
         from app import gui, pan
         client = pan.Engine()
         client.start = mock.Mock()
+        refreshes = []
         win = SimpleNamespace(pan=client, settings=SimpleNamespace(download_dir='test'),
-                              notice=mock.Mock(), _append_log=mock.Mock())
+                              notice=mock.Mock(), _append_log=mock.Mock(),
+                              _pan_refresh_views=lambda: refreshes.append(client.start.call_count))
         for name in ('_pan_failed', '_pan_retry_engine'):
             self.assertTrue(hasattr(gui.MainWindow, name))
             setattr(win, name, getattr(gui.MainWindow, name).__get__(win))
@@ -1690,11 +1695,13 @@ class PanClientTest(Case):
         msg, button, retry = win.notice.show_notice.call_args.args
         self.assertTrue(msg)
         self.assertEqual(button, '重试')
+        self.assertEqual(refreshes, [0])
         retry()
         client.start.assert_called_once_with('test')
         client.proc = SimpleNamespace(poll=lambda: None)
         retry()
         self.assertEqual(client.start.call_count, 1)
+        self.assertEqual(refreshes, [0, 1, 1])
 
     def test_dead_engine_clears_progress(self):
         from app import pan

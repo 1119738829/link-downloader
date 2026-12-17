@@ -79,7 +79,7 @@ def _phone_options(info):
             elif o.res >= 1440:
                 options.insert(same[-1] + 1, o)
         else:
-            pos = next((i for i, x in enumerate(options) if x.kind != 'video' or (x.res or 0) < o.res), len(options))
+            pos = next((i for i, x in enumerate(options) if x.kind != 'video' or x.video_order < o.video_order), len(options))
             options.insert(pos, o)
     opus = [f for f in info.get('formats') or [] if _is_opus(f) and f.get('vcodec') == 'none']
     # 和电脑版选音频的规则一致：原声音轨优先，不要动态范围压缩（drc）的，码率高的优先

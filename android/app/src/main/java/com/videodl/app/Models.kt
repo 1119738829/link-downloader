@@ -10,7 +10,7 @@ data class CoreInfo(val version: String, val bundled: String, val downloaded: St
 
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
-                      val save: String = "", val choice: String = "", val direct: Boolean = false) {
+                      val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false) {
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }
@@ -18,7 +18,7 @@ data class QualityOpt(val label: String, val tag: String, val kind: String, val 
 /** 0 = 最高；否则选不超过该清晰度里最高的一个 */
 internal fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
     if (res <= 0 || opts.firstOrNull()?.kind == "image") return 0       // X 的动图：默认就是存成 GIF
-    val videos = opts.withIndex().filter { it.value.kind == "video" }
+    val videos = opts.withIndex().filter { it.value.kind == "video" && !it.value.preview }
     return videos.firstOrNull { it.value.res in 1..res }?.index ?: videos.lastOrNull()?.index ?: 0
 }
 

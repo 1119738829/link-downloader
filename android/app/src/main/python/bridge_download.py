@@ -409,6 +409,10 @@ def _join_motion(jobs, files, numbers=None):
 
 def _fallback_options(options, opt, limit=2):
     """备选格式：同类型（视频/音频）；同清晰度的其他下载方式优先，其次比它低的清晰度从高到低。"""
+    # 预览可能只是一段短片。正片和预览即使分辨率相同或都未知，也不能互换。
+    if opt.preview:
+        return []
+    options = [o for o in options if not o.preview]
     same = [o for o in options if o is not opt and o.kind == opt.kind and o.res == opt.res]
     lower = sorted((o for o in options if o is not opt and o.kind == opt.kind and 0 < o.res < (opt.res or 1 << 30)),
                    key=lambda o: -o.res)

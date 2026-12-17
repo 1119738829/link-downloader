@@ -327,6 +327,7 @@ private fun PanTreeRow(s: PanShare, n: PanNode, vm: MainViewModel) {
         Spacer(Modifier.width(6.dp))
         val info = when {         // 右边那一列：文件大小 / 文件夹的读取进度
             n.loading -> n.loadNote.ifEmpty { "读取中…" }
+            n.loadNote.isNotEmpty() -> n.loadNote
             n.isDir && n.loaded && n.children.isEmpty() -> "空文件夹"
             n.isDir -> ""
             else -> fmtSize(n.size)
@@ -349,8 +350,10 @@ private fun PanTreeRow(s: PanShare, n: PanNode, vm: MainViewModel) {
 @Composable
 private fun batchStatus(b: PanBatch, st: BatchStats): Pair<String, Color> = when {
     b.removal.waiting -> "正在移除" to P.text3
+    st.listFailed -> "任务列表读取失败" to P.err
     b.removal.failed && st.total == 0 -> "未确认移除，请重试" to P.err
-    st.total == 0 -> (if (PanEngine.alive) "任务已删除" else "等待中") to P.text3
+    st.waitingForList(b.taskIds.size, PanEngine.alive, PanEngine.tasksLoaded) -> "等待中" to P.text3
+    st.total == 0 -> "任务已删除" to P.text3
     st.active > 0 -> ("${(st.progress * 100).toInt()}%" + if (st.phase.isNotEmpty() && !longPhase(st)) " · ${st.phase}" else "") to P.brand
     st.failed > 0 -> (if (st.total > 1) "${st.failed} 个文件失败" else "下载失败") to P.err
     st.paused > 0 && st.heldByNet > 0 -> "已暂停 · 等连上 Wi-Fi" to P.warn
@@ -417,6 +420,7 @@ private fun BatchReason(b: PanBatch, st: BatchStats, vm: MainViewModel) {
 @Composable
 private fun BatchPrimaryButton(b: PanBatch, st: BatchStats, vm: MainViewModel, ctx: Context) {
     when {
+        st.listFailed -> RoundIcon(LineIcons.Refresh, { PanEngine.retryIfNeeded() }, size = 32.dp, iconSize = 17.dp)
         st.active > 0 -> RoundIcon(LineIcons.Pause, { vm.pan.pause(b) }, size = 32.dp, iconSize = 17.dp)
         st.failed > 0 -> RoundIcon(LineIcons.Refresh, { vm.pan.resume(b) }, size = 32.dp, iconSize = 17.dp)
         st.paused > 0 -> RoundIcon(LineIcons.Play, { vm.pan.resume(b) }, size = 32.dp, iconSize = 17.dp)
@@ -438,7 +442,9 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
     var showFiles by rememberSaveable(b.id) { mutableStateOf(false) }
     var page by rememberSaveable(b.id) { mutableIntStateOf(0) }
     val filesState = key(b.id, page) { rememberLazyListState() }
-    var confirm by remember(b.id) { mutableStateOf(false) }
+    // 移除会提交整批任务，重连期间不能按零星更新的文件数量确认。
+    val waiting = st.waitingForList(b.taskIds.size, PanEngine.alive, PanEngine.tasksLoaded)
+    var confirm by remember(b.id, waiting) { mutableStateOf(false) }
     CardBox(padding = 12.dp) {
         Row {
             ProviderTile(b.provider, 96.dp, 54.dp)
@@ -473,8 +479,11 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
                         .clickable(onClick = go).padding(vertical = 4.dp))
                 }
             }
-            TextButton(onClick = { confirm = true }) { Text(if (st.active > 0) "删除" else "移除", color = P.text3) }
+            TextButton(onClick = { confirm = true }, enabled = !waiting) {
+                Text(if (st.active > 0) "删除" else "移除", color = if (waiting) P.text4 else P.text3)
+            }
             when {
+                st.listFailed -> OutlineButton("重试", icon = LineIcons.Refresh) { PanEngine.retryIfNeeded() }
                 st.active > 0 -> OutlineButton("暂停") { vm.pan.pause(b) }
                 st.failed > 0 -> OutlineButton("重试", icon = LineIcons.Refresh) { vm.pan.resume(b) }
                 st.paused > 0 -> OutlineButton("继续", icon = LineIcons.Play) { vm.pan.resume(b) }
@@ -482,12 +491,13 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
             }
         }
         BatchReason(b, st, vm)
-        if (st.total > 1) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { showFiles = !showFiles }
+        val many = st.total > 1
+        if (many) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { showFiles = !showFiles }
             .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (showFiles) "收起" else "查看每个文件", fontSize = 13.sp, color = P.text2)
             LIcon(if (showFiles) LineIcons.ChevronUp else LineIcons.ChevronDown, P.text3, 15.dp)
         }
-        if (showFiles && st.total > 1) {
+        if (showFiles && many) {
             // 按入队顺序固定行，更新进度或重试时不跳到别的文件。
             val tasks = b.tasks()
             val last = tasks.lastIndex / PAN_PAGE_SIZE

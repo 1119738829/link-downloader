@@ -27,11 +27,12 @@ const pcUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
 const common = "pr=ucpro&fr=pc&uc_param_str="
 
 type apiResp struct {
-	Status  int             `json:"status"`
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
-	Meta    struct {
+	httpStatus int             // 传输状态可能和业务状态不同，涉及转存需同时检查
+	Status     int             `json:"status"`
+	Code       int             `json:"code"`
+	Message    string          `json:"message"`
+	Data       json.RawMessage `json:"data"`
+	Meta       struct {
 		Total int `json:"_total"`
 	} `json:"metadata"`
 }
@@ -74,6 +75,7 @@ func doJSON(ctx context.Context, client *http.Client, method, u string, body any
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("夸克返回了无法识别的数据（HTTP %d）", resp.StatusCode)
 	}
+	out.httpStatus = resp.StatusCode
 	return nil
 }
 

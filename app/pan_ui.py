@@ -165,13 +165,13 @@ class PanTree(QTreeWidget):
         hd.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.itemExpanded.connect(self._expand)
         self.itemChanged.connect(self._on_changed)
-        self._loading = {}          # 正在读取的文件夹 ID → 那一行
+        self._loading = {}          # 还没读完的文件夹 ID → 那一行（含后页失败、保留预览的）
         self.filter_text = ''       # 搜索中：只显示名字里有这几个字（小写）的
         self._auto_open = []        # 搜索时自动展开的文件夹（清空搜索时收回去）
         card.engine.list_progress.connect(self._on_list_progress)
 
     def _on_changed(self, item, col):
-        if col == 0 and item.data(0, self.LOADING):
+        if col == 0 and (item.data(0, self.LOADING) or (item.childCount() and not item.data(0, self.LOADED))):
             st = item.checkState(0)
             if st != Qt.PartiallyChecked and item.data(0, self.REST) != st:
                 self.blockSignals(True)
@@ -215,32 +215,43 @@ class PanTree(QTreeWidget):
         self._loading[e['id']] = item
 
         def done(res, err, it=item):
-            if not shiboken6.isValid(self) or not shiboken6.isValid(it):
+            if not shiboken6.isValid(self) or not shiboken6.isValid(it) or it.treeWidget() is not self:
                 return
-            self._loading.pop(e['id'], None)
             rest = it.data(0, self.REST)
             if rest is None:
                 rest = Qt.Checked if it.checkState(0) == Qt.Checked else Qt.Unchecked
             self.blockSignals(True)
             it.setData(0, self.LOADING, False)
+            if err and it.childCount():
+                # 后页失败也保留用户已看见和取消勾选的条目，重试前不能当成整夹下载。
+                it.setText(1, '未读完，重新展开重试')
+                self.blockSignals(False)
+                self.selection_changed.emit()
+                self.card.win.notify(f'文件夹未读完，重新展开可重试：{err}', 'error')
+                return
+            self._loading.pop(e['id'], None)
             it.setText(1, '')
             self.blockSignals(False)
             if err:
-                # 先显示出来的第一页也拿掉：文件夹回到没读过的样子，下次点开重新读
-                self.blockSignals(True)
-                it.takeChildren()
-                it.setCheckState(0, rest)
-                it.setData(0, self.REST, None)
-                self.blockSignals(False)
                 it.setExpanded(False)
                 self.fit_height()
                 self.selection_changed.emit()
                 self.card.win.notify(f'读取文件夹失败：{err}', 'error')
                 return
             it.setData(0, self.LOADED, True)
-            # 大文件夹先显示了第一页（见 _on_list_progress）：那些行原样留着（勾选、展开都不变），后面的接上
-            have = {(it.child(i).data(0, self.ENTRY) or {}).get('id') for i in range(it.childCount())}
-            more = [x for x in res or [] if x.get('id') not in have]
+            # 只有完整结果仍以原来的第一页开头，才可沿用预览行和勾选。
+            entries = res or []
+            first = [it.child(i).data(0, self.ENTRY) for i in range(it.childCount())]
+            if first != entries[:len(first)]:
+                self.blockSignals(True)
+                it.takeChildren()
+                it.setCheckState(0, Qt.Unchecked)
+                rest = Qt.Unchecked
+                self.blockSignals(False)
+                self._loading = {k: v for k, v in self._loading.items()
+                                 if shiboken6.isValid(v) and v.treeWidget() is self}
+                self.card.win.notify('文件夹内容有变化，请重新勾选这个文件夹里的文件', 'error')
+            more = entries[it.childCount():]
             if more:
                 self.add_entries(it, more, rest)
             elif not it.childCount():
@@ -274,6 +285,10 @@ class PanTree(QTreeWidget):
     def loading_partly_picked(self):
         """有还没读完、又只勾了里面一部分的文件夹：要等读完才知道勾了哪些"""
         return any(shiboken6.isValid(it) and it.checkState(0) == Qt.PartiallyChecked for it in self._loading.values())
+
+    def failed_preview_picked(self):
+        return any(shiboken6.isValid(it) and not it.data(0, self.LOADING) and it.checkState(0) != Qt.Unchecked
+                   for it in self._loading.values())
 
     def picked(self):
         """勾选的条目（文件夹整个勾上时只返回文件夹本身，由引擎展开）。"""
@@ -353,7 +368,7 @@ class PanTree(QTreeWidget):
                 e = it.data(0, self.ENTRY) or {}
                 if not e.get('isDir'):
                     continue
-                if it.data(0, self.LOADED) or it.data(0, self.LOADING):
+                if it.data(0, self.LOADED) or it.data(0, self.LOADING) or it.childCount():
                     walk(it)
                 else:
                     out.append(e['id'])
@@ -368,7 +383,7 @@ class PanTree(QTreeWidget):
                 e = it.data(0, self.ENTRY) or {}
                 if not e.get('isDir'):
                     continue
-                if not it.data(0, self.LOADED) and not it.data(0, self.LOADING):
+                if not it.data(0, self.LOADED) and not it.data(0, self.LOADING) and not it.childCount():
                     kids = dirs.get(e.get('id'))
                     if kids is None:
                         continue
@@ -926,6 +941,9 @@ class PanCard(Card):
         if not picked:
             self.win.notify('还没有勾选要下载的文件', 'error')
             return
+        if self.tree.failed_preview_picked():
+            self.win.notify('选中的文件夹未读完，请重新展开重试，或取消勾选该文件夹', 'error')
+            return
         if self.tree.loading_partly_picked():
             self.win.notify('文件夹还在读取，读完再点下载（只勾了里面一部分时，要读完才知道勾了哪些）', 'error')
             return
@@ -1112,6 +1130,10 @@ class PanBatchView(Card):
 
     def _primary(self):
         st = self.batch.stats(self.win.pan)
+        if self._waiting_for_list(st['total']):
+            if self._list_failed():
+                self.win._pan_retry_engine()
+            return
         if st['active']:
             self.win.pan_pause_batch(self.batch)
         elif st['paused'] or st['failed']:
@@ -1140,11 +1162,25 @@ class PanBatchView(Card):
         self.page = page
         self._render_files()
 
+    def _waiting_for_list(self, total):
+        eng = self.win.pan
+        return not eng.alive or (not getattr(eng, 'tasks_loaded', True) and total < len(self.batch.task_ids))
+
+    def _list_failed(self):
+        eng = self.win.pan
+        return eng.alive and getattr(eng, '_list_failed', False)
+
     def _render_files(self):
         if self.compact:
             return
         # 按入队顺序固定位置，不能每次状态变化都把失败项搬到前面。
         tasks = self.batch.tasks(self.win.pan)
+        if self._waiting_for_list(len(tasks)):
+            # 引擎重连会先清空旧任务，再零星发几条更新。等全表到齐再核对页码和绑定操作。
+            self.pager.hide()
+            for row in self.file_rows:
+                row.hide()
+            return
         last = max(0, (len(tasks) - 1) // self.PAGE_SIZE)
         self.page = min(last, max(0, self.page))
         show = self.expanded and len(tasks) > 1
@@ -1173,13 +1209,19 @@ class PanBatchView(Card):
         b = self.batch
         st = b.stats(eng)
         total = st['total']
+        waiting = self._waiting_for_list(total)
+        # 移除按整批 ID 提交，不允许对着重连时的几条更新误操作。
+        self.b2.setEnabled(not waiting)
+        self.setContextMenuPolicy(Qt.NoContextMenu if waiting else Qt.CustomContextMenu)
+        if waiting:
+            total = 0      # 部分列表不能代表整批的状态、数量和操作
         many = total > 1        # 好几个任务时才说「已完成 3/10 个文件」；BT 种子是一个任务（里面有多个文件）
         if self.compact:
             self.tag.setText(f'{st["files"]} 个文件' if total else '网盘下载')
         else:
             self.more_btn.setVisible(many)
             bits = [f'{st["files"]} 个文件' if total else '']
-            if st['size'] and not st['unknown_size']:
+            if total and st['size'] and not st['unknown_size']:
                 bits.append(fmt_bytes(st['size']))
             cloud_text, _ = self.win.cloud_status(f'batch:{b.id}')
             if not cloud_text and getattr(self.win, '_cloud_flags', None) and self.win._cloud_flags.get(str(b.id)) == self.win.cloud_account():
@@ -1187,9 +1229,14 @@ class PanBatchView(Card):
             bits.append(cloud_text)
             self.tag.set_full_text(' · '.join(x for x in bits if x), b.save_dir)
         if b.removing or not total:
-            role, text = 'text3', '等待中' if not eng.alive else '任务已删除'
+            role, text = 'text3', '等待中' if waiting else '任务已删除'
+            retry_list = waiting and self._list_failed() and not b.removing
             if b.removing:
                 text = '正在移除'
+            elif retry_list:
+                role, text = 'err', '任务列表读取失败'
+                self.b1.set_icon('refresh', '重新读取任务列表')
+                self.b1.color_role = None
             elif b.remove_failed:
                 role, text = 'err', '未确认移除，请重试'
             self.bar.set_state(0, 'text4')
@@ -1197,7 +1244,7 @@ class PanBatchView(Card):
             self.detail.set_full_text('')
             self.reason.hide()
             self.login_btn.hide()
-            self.b1.setEnabled(False)
+            self.b1.setEnabled(retry_list)
             self._render_files()
             self._style_status(role)
             return
@@ -1310,7 +1357,7 @@ class _FileRow(QWidget):
 
     def bind(self, t):
         # 进度事件会原地改字典，要比对值的快照。
-        shown = tuple(t.get(k) for k in ('id', 'status', 'name', 'filePath', 'saveDir', 'size', 'downloaded', 'phase', 'error'))
+        shown = tuple(t.get(k) for k in ('id', 'status', 'name', 'filePath', 'saveDir', 'size', 'downloaded', 'phase', 'error', 'notice'))
         if shown == self._shown:
             return
         old, self._shown = self._shown, shown
@@ -1593,9 +1640,11 @@ class PanMixin:
     def _pan_failed(self, msg):
         self._append_log('error', f'网盘：{msg}')
         self.notice.show_notice(msg if self.pan.alive else '网盘解析组件未运行', '重试', self._pan_retry_engine)
+        self._pan_refresh_views()
 
     def _pan_retry_engine(self):
         self.pan.retry(self.settings.download_dir)
+        self._pan_refresh_views()
 
     def _pan_on_ready(self, data):
         if self.notice._on_click == self._pan_retry_engine:

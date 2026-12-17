@@ -13,6 +13,193 @@ from .support import core_settings
 from . import _TMP
 
 
+class IwaraQualityTest(unittest.TestCase):
+    """Source 与 preview 都没写分辨率，顺序和大小都不能决定哪条是原画。"""
+
+    def setUp(self):
+        from unittest import mock
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as b
+        self.b = b
+        self.enterContext(mock.patch.multiple(b, _core=core, _codec_pref='compat', _show_hdr=True, _history=mock.Mock(lookup=lambda _: [])))
+
+    @staticmethod
+    def info(*ids):
+        levels = ['preview', '360', '540', 'Source']
+        return dict(id='test', title='t', extractor_key='Iwara', formats=[
+            dict(format_id=fid, height=int(fid) if fid.isdigit() else None, quality=levels.index(fid),
+                 ext='mp4', url=f'https://media.example.invalid/{fid}.mp4') for fid in ids or levels])
+
+    def both(self, info):
+        return core.build_options(info), self.b._phone_options(info)[1]
+
+    def test_order(self):
+        from itertools import permutations
+        # 覆盖两组实测顺序 360、540、Source、preview 和 Source、540、360、preview。
+        want = [('Source', '原画', 0), ('540', '540p', 540), ('360', '360p', 360), ('preview', '预览', 0)]
+        failures = []
+        for order in permutations(['preview', '360', '540', 'Source']):
+            info = self.info(*order)
+            for platform, opts in zip(('pc', 'phone'), self.both(info)):
+                videos = [(o.format, o.tag, o.res) for o in opts if o.kind == 'video']
+                summary = core.short_summary(info, opts)
+                if videos != want or summary != '最高 原画':
+                    failures.append((platform, order, videos, summary))
+        self.assertFalse(failures, f'{len(failures)}/48 选项或摘要有误：{failures[:1]}')
+
+    def test_without_source(self):
+        for info in (self.info('preview', '540', '360'), self.info('360', '540', 'preview')):
+            for height in (None, 540):
+                next(f for f in info['formats'] if f['format_id'] == 'preview').update(height=height, tbr=9999)
+                for opts in self.both(info):
+                    self.assertEqual([o.format for o in opts if o.kind == 'video'], ['540', '360', 'preview'])
+                    self.assertEqual(core.short_summary(info, opts), '最高 540p')
+
+    def test_webm_and_audio(self):
+        from unittest.mock import patch
+        self.enterContext(patch.object(self.b, '_media_caps', types.SimpleNamespace(container_for=lambda *args: 'webm')))
+        for fid in ('Source', '540', 'preview'):
+            info = self.info()
+            next(f for f in info['formats'] if f['format_id'] == fid).update(vcodec='vp09', acodec='none', ext='webm')
+            info['formats'].append(dict(format_id='opus', vcodec='none', acodec='opus', ext='webm'))
+            for opts in self.both(info):
+                self.assertEqual([o.streams[0][0] for o in opts if o.kind == 'video'], ['Source', '540', '360', 'preview'])
+                self.assertIn(fid + '+opus', [o.format for o in opts])
+
+    def test_source_tied_with_webm(self):
+        from unittest.mock import patch
+        self.enterContext(patch.object(self.b, '_media_caps', types.SimpleNamespace(container_for=lambda *args: 'webm')))
+        for webm in ('Source', '540'):
+            for height, want in [(540, ['Source', '540', '360', 'preview']),
+                                 (360, ['540', 'Source', '360', 'preview'])]:
+                with self.subTest(webm=webm, height=height):
+                    info = self.info()
+                    info['formats'][-1]['height'] = height
+                    next(f for f in info['formats'] if f['format_id'] == webm).update(vcodec='vp09', acodec='none', ext='webm')
+                    info['formats'].append(dict(format_id='opus', vcodec='none', acodec='opus', ext='webm'))
+                    for opts in self.both(info):
+                        self.assertEqual([o.streams[0][0] for o in opts if o.kind == 'video'], want)
+
+    def test_hdr(self):
+        info = self.info()
+        info['formats'][-1]['dynamic_range'] = 'HDR10'
+        for opts in self.both(info):
+            self.assertEqual(opts[0].label.split(' · ')[0], '原画 HDR')
+        self.b._show_hdr = False
+        for opts in (core.build_options(info, hdr=False), self.b._phone_options(info)[1]):
+            self.assertEqual([o.format for o in opts if o.kind == 'video'], ['540', '360', 'preview'])
+
+    @needs('PySide6')
+    def test_presets(self):
+        from app.results_page import ResultsPage
+        for info, preset, want in [(self.info(), 'best', 'Source'), (self.info(), 540, '540'), (self.info(), 480, '360'),
+                                   (self.info('Source', '540', 'preview'), 360, '540'),
+                                   (self.info('Source', 'preview'), 720, 'Source')]:
+            opts = core.build_options(info)
+            picked = []
+            combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
+            ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: preset), types.SimpleNamespace(combo=combo))
+            self.assertEqual(opts[picked[0]].format, want, preset)
+
+    def test_audio(self):
+        info = self.info()
+        for i, f in enumerate(info['formats']):
+            f.update(filesize=i+1, acodec='aac')
+        for opts in self.both(info):
+            self.assertEqual({o.format for o in opts if o.kind == 'audio'}, {'360'})
+
+    def test_phone_retry(self):
+        info = self.info()
+        for f in info['formats']:
+            f['format_note'] = f['format_id']
+        opts = self.b._phone_options(info)[1]
+        by_id = {o.format: o for o in opts if o.kind == 'video'}
+        self.assertNotIn(by_id['preview'], self.b._fallback_options(opts, by_id['Source']))
+        self.assertFalse(self.b._fallback_options(opts, by_id['preview']))
+
+    def test_requests_and_reopen(self):
+        from unittest import mock
+        from app.core import direct_media
+        from bridge_resume import _signature
+        info = self.info()
+        other = self.info('Source', '540', '360', 'preview')
+        b = self.b
+        result = b._video_result(info, 'unused', None, core._Logger(), probe=False)
+        self.addCleanup(b.release_result, result['key'])
+        desktop = core.build_options(info)
+        fresh = b._phone_options(other)[1]
+        cb = mock.Mock(is_cancelled=lambda: False)
+        for index, fid in enumerate(['Source', '540', '360', 'preview']):
+            item = result['options'][index]
+            self.assertEqual(item.get('preview', False), fid == 'preview')
+            self.assertEqual(direct_media._format(info, desktop[index])['format_id'], fid)
+            old = core.QualityOption(fid, fid, fid, 'video', res=int(fid) if fid.isdigit() else 0, streams=[(fid, 0)])
+            self.assertEqual(b._choice(old), item['choice'])
+            self.assertEqual(_signature(info, old), _signature(other, fresh[index]))
+            with tempfile.TemporaryDirectory(dir=_TMP) as dest, mock.patch.object(
+                    b, '_download_option', return_value=(['video.mp4'], [])) as request:
+                reply = json.loads(b.download(result['key'], item['choice'], dest, cb, want_subs=False))
+                self.assertEqual(request.call_args.args[1].streams[0][0], fid)
+                self.assertEqual(reply['choice'], item['choice'])
+
+    @needs('yt_dlp')
+    def test_old_tasks(self):
+        from unittest import mock
+        from app import task_store
+        from app.history import History, video_key
+        b = self.b
+        history = History(':memory:')
+        self.addCleanup(history.conn.close)
+        self.enterContext(mock.patch.object(b, '_history', history))
+        url = 'https://media.example.invalid/test'
+        info = dict(self.info('360', '540', 'Source', 'preview'), webpage_url=url)
+        other = dict(self.info('Source', '540', '360', 'preview'), webpage_url=url)
+        history.add_parse('video', video_key(info), 't', '', '', url)
+        parsed = self.enterContext(mock.patch.object(core, 'extract', return_value=other))
+        cb = mock.Mock(is_cancelled=lambda: False)
+        dest = self.enterContext(tempfile.TemporaryDirectory(dir=_TMP))
+        work = self.enterContext(tempfile.TemporaryDirectory(dir=_TMP))
+        self.enterContext(mock.patch.object(task_store, 'PATH', os.path.join(dest, 'tasks.json')))
+        core.yt()
+        for fid in ('Source', '540', 'preview'):
+            opt = core.QualityOption(fid, fid, fid, 'video', res=540 if fid == '540' else 0, streams=[(fid, 0)])
+            video = core.ParsedVideo(url=url, info=info, title='t', platform='Iwara', duration=1, uploader='', options=[opt])
+            task = core.DownloadTask(video, opt, dest)
+            task.status = core.PAUSED
+            saved = task_store._snapshot([task])
+            saved[0]['option'].pop('variant', None)
+            with open(task_store.PATH, 'w', encoding='utf8') as out:
+                json.dump(saved, out)
+            restored, = task_store.load()
+            params = core.DownloadManager(core_settings, None, None)._build_opts(restored, core._Logger())
+            with core.new_ydl(dict(params, quiet=True, check_formats=False)) as ydl:
+                selected = ydl.process_video_result(dict(other, formats=[dict(f) for f in other['formats']]), download=False)
+            self.assertEqual(selected['format_id'], fid)
+            key = b.results.remember((info, [opt]))
+            self.addCleanup(b.release_result, key)
+            token = b.video_resume_token(key, b._choice(opt))
+            parsed.return_value = other
+            back = json.loads(b.video_resume(token, work, cb))
+            self.assertIn('key', back)
+            self.addCleanup(b.release_result, back['key'])
+            self.assertEqual(back['choice'], b._choice(opt))
+            self.assertFalse(back['restart'])
+            parsed.return_value = dict(other, formats=[f for f in other['formats'] if f['format_id'] != fid])
+            self.assertIn('error', json.loads(b.video_resume(token, work, cb)))
+
+    def test_official_tiers_and_hdr(self):
+        def video(fid, q, title, dr):
+            return dict(format_id=fid, quality=q, format=title, ext='mp4', height=1080, vcodec='avc1', dynamic_range=dr)
+        info = dict(extractor_key='BiliBili', formats=[video('Source', 80, '1080P', 'SDR'),
+                    video('hd', 112, '1080P 高码率', 'SDR'), video('hdr', 125, 'HDR 真彩', 'HDR10')])
+        for opts in self.both(info):
+            self.assertEqual([o.format for o in opts if o.kind == 'video'], ['hdr', 'hd', 'Source'])
+            self.assertEqual(opts[2].tag, '1080P')
+        self.b._show_hdr = False
+        for opts in (core.build_options(info, hdr=False), self.b._phone_options(info)[1]):
+            self.assertEqual([o.format for o in opts if o.kind == 'video'], ['hd', 'Source'])
+
+
 class CodecPreferenceTest(unittest.TestCase):
     """同一清晰度有几种编码时选哪个：兼容 / 体积 / 画质 / 指定编码，电脑版和手机版一致（2-8）"""
 

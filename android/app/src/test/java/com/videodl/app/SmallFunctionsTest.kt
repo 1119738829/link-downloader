@@ -126,6 +126,18 @@ class NetGuardTest {
 class PickByResTest {
     private fun opts(vararg o: Pair<String, Int>) = o.map { (kind, res) -> QualityOpt("", "", kind, 0, res, 1) }
 
+    @Test
+    fun previewIsNotAnAutomaticAlternative() {
+        val options = qualityOptions(org.json.JSONObject("""{"options":[
+            {"label":"原画","tag":"原画","kind":"video","choice":"Source"},
+            {"label":"540p","tag":"540p","kind":"video","choice":"540","res":540},
+            {"label":"预览","tag":"预览","kind":"video","choice":"preview","preview":true}
+        ]}"""))
+        table(0 to 0, 720 to 1, 540 to 1, 360 to 1) { pickByRes(options, it) }
+        assertEquals(0, pickByRes(listOf(options[0], options[2]), 720))
+        assertEquals(0, pickByRes(listOf(options[2]), 720))
+    }
+
     /** 批量下载「统一选 1080P」时，每个视频选列表里的第几个：不超过它的里面最高的 */
     @Test
     fun picks() {

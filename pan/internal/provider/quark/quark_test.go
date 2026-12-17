@@ -184,7 +184,8 @@ func newFakeQuark(t *testing.T) *fakeQuark {
 	})
 	mux.HandleFunc("/1/clouddrive/file/download", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			Fids []string `json:"fids"`
+			Fids  []string `json:"fids"`
+			Share string   `json:"pwd_id"`
 		}
 		json.NewDecoder(r.Body).Decode(&b)
 		f.mu.Lock()
@@ -193,10 +194,10 @@ func newFakeQuark(t *testing.T) *fakeQuark {
 		switch {
 		case !strings.Contains(r.UserAgent(), "quark-cloud-drive"):
 			js(w, map[string]any{"status": 400, "code": 23018, "message": "download file size limit"})
-		case !exists:
+		case !exists || b.Share != "": // 模拟不支持分享直连，走旧转存流程
 			js(w, map[string]any{"status": 404, "code": 41011, "message": "file not exist"})
 		default:
-			ok(w, []map[string]any{{"download_url": f.srv.URL + "/dl/" + b.Fids[0]}})
+			ok(w, []map[string]any{{"download_url": "https://dl-test.quark.cn/dl/" + b.Fids[0]}})
 		}
 	})
 	mux.HandleFunc("/1/clouddrive/file/delete", func(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +223,19 @@ func newFakeQuark(t *testing.T) *fakeQuark {
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.content))
 	})
 	f.srv = httptest.NewServer(mux)
+	// 生产代码只接收 HTTPS 夸克地址。测试传输层只访问本次专用回环服务。
+	client := f.srv.Client()
+	transport := client.Transport
+	client.Transport = testDirectTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme == "https" && req.URL.Host == "dl-test.quark.cn" {
+			req = req.Clone(req.Context())
+			req.URL.Scheme, req.URL.Host = "http", f.srv.Listener.Addr().String()
+		}
+		if req.URL.Scheme != "http" || req.URL.Host != f.srv.Listener.Addr().String() {
+			return nil, errors.New("测试只能访问本机模拟服务")
+		}
+		return transport.RoundTrip(req)
+	})
 	apiBase, panBase, uopBase = f.srv.URL+"/1/clouddrive", f.srv.URL, f.srv.URL
 	t.Cleanup(f.srv.Close)
 	return f
@@ -390,7 +404,7 @@ func TestTransferDownloadAndCleanup(t *testing.T) {
 	if f.parent[ts.TempFID] == "0" || f.files[f.parent[ts.TempFID]].Name != tempDirName {
 		t.Fatalf("应该转存到专用临时文件夹：%+v", f.files)
 	}
-	dl, _ := engine.NewHTTPClient("")
+	dl := f.srv.Client()
 	out := filepath.Join(t.TempDir(), "x.pandl")
 	d := engine.New(engine.Options{Path: out, Conns: 4, MinSplit: 256 << 10, Client: dl},
 		func(context.Context, bool) (*engine.Source, error) { return src, nil }, engine.State{})
