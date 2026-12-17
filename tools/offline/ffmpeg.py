@@ -15,6 +15,176 @@ from .support import _Server, core_settings
 from . import _TMP
 
 
+class MergeQueueTest(unittest.TestCase):
+    def setUp(self):
+        self.settings = core_settings()
+        self.settings.max_concurrent = 3
+        self.manager = core.DownloadManager(lambda: self.settings, lambda t: None, lambda *a: None)
+        self.go = threading.Event()
+        self.release = threading.Event()
+        self.tasks = []
+        self.started = []
+        self.entered = []
+        for _ in range(7):
+            opt = core.QualityOption('视频', 'HD', 'v+a', 'video', streams=[('v', 16), ('a', 8)])
+            vid = core.ParsedVideo(url='u', info={'id': 'one'}, title='x', platform='test',
+                                   duration=None, uploader='', options=[opt])
+            self.tasks.append(core.DownloadTask(vid, opt, _TMP))
+            self.started.append(threading.Event())
+            self.entered.append(threading.Event())
+
+    def tearDown(self):
+        self.go.set()
+        self.release.set()
+        for t in self.manager.tasks:
+            for _ in range(200):
+                if t.status != core.QUEUED and t._settled.wait(0.02):
+                    break
+                time.sleep(0.01)
+            self.assertTrue(t._settled.is_set())
+            self.assertNotEqual(t.status, core.QUEUED)
+        self.assertEqual(self.manager._running, 0)
+
+    def run_queue(self, n, work):
+        def download(t):
+            i = self.tasks.index(t)
+            self.started[i].set()
+            self.go.wait(5)
+            work(i, t)
+            if t._stop:
+                self.manager._stopped(t)
+            else:
+                t.status = core.DONE
+        self.manager._download = download
+        for task in self.tasks[:n]:
+            self.manager.add(task)
+        self.go.set()
+
+    def merge(self, t):
+        self.manager._on_postprocess(t, {'status': 'started', 'postprocessor': 'Merger'})
+
+    def test_three_local_merges_allow_three_more_downloads(self):
+        def work(i, t):
+            if i < 3:
+                self.merge(t)
+                self.merge(t)  # 重复通知不能重复归还
+                self.entered[i].set()
+            self.release.wait(6)
+        self.run_queue(7, work)
+        self.assertTrue(all(e.wait(2) for e in self.entered[:3]))
+        self.assertTrue(self.started[5].wait(2), '三项在合并时，后面三项没有补满')
+        self.assertEqual((self.manager._running, self.manager.running_count()), (3, 6))
+        self.assertFalse(self.started[6].is_set())
+        self.assertFalse(self.manager.remove(self.tasks[0]))
+
+    def test_merge_backlog_bounded(self):
+        self.settings.max_concurrent = 1
+        def work(i, t):
+            self.merge(t)
+            self.entered[i].set()
+            self.release.wait(6)
+        self.run_queue(4, work)
+        self.assertTrue(self.entered[0].wait(2))
+        self.assertTrue(self.started[1].wait(2))
+        self.assertFalse(self.entered[1].wait(0.15))
+        self.assertFalse(self.started[2].is_set())
+
+    def test_stream_finished_and_early_postprocessors_keep_slot(self):
+        self.settings.max_concurrent = 1
+        def work(i, t):
+            self.manager._on_progress(t, {'status': 'finished', 'info_dict': {'format_id': 'v'}})
+            for pp in ('ThumbnailsConvertor', 'MoveFiles', 'Unknown'):
+                self.manager._on_postprocess(t, {'status': 'started', 'postprocessor': pp})
+            self.entered[i].set()
+            self.release.wait(6)
+        self.run_queue(2, work)
+        self.assertTrue(self.entered[0].wait(2))
+        self.assertFalse(self.started[1].wait(0.15))
+        self.assertEqual(self.manager._running, 1)
+
+    def test_subtitles_wait_and_take_priority(self):
+        self.settings.max_concurrent = 1
+        extra = threading.Event()
+        ready = threading.Event()
+        order = []
+        def work(i, t):
+            if i == 0:
+                self.merge(t)
+                ready.set()
+                t.filepath = os.path.join(_TMP, 'queue-extra.mp4')
+                t.save_subs = True
+                self.manager._download_extras(t, None)
+            elif i == 1:
+                self.release.wait(5)
+            else:
+                order.append('next')
+        self.settings.save_subs = True
+        fake = mock.MagicMock()
+        def fetch(*a, **kw):
+            order.append('subs')
+            extra.set()
+            return {}
+        fake.__enter__.return_value.process_ie_result.side_effect = fetch
+        with mock.patch.object(core, 'pick_subtitles', return_value=(['zh'], [])), \
+                mock.patch.object(core, 'base_options', return_value={}), mock.patch.object(core, 'new_ydl', return_value=fake), \
+                mock.patch.object(core, 'fix_hls_subs', return_value={}):
+            self.run_queue(3, work)
+            self.assertTrue(self.started[1].wait(2))
+            self.assertTrue(ready.wait(2))
+            self.assertFalse(extra.wait(0.15))
+            self.release.set()
+            self.assertTrue(extra.wait(2))
+            self.assertTrue(self.started[2].wait(2))
+            self.assertTrue(self.tasks[2]._settled.wait(2))
+            self.assertTrue(self.tasks[0]._settled.wait(2))
+        self.assertEqual(order, ['subs', 'next'])
+        self.assertEqual(self.tasks[0].status, core.DONE)
+
+    def test_cancel_returning_worker_and_failure_do_not_leak_slots(self):
+        self.settings.max_concurrent = 1
+        waiting = threading.Event()
+        self.manager.on_update = lambda t: waiting.set() if t.stage == '等待下载' else None
+        def work(i, t):
+            if i == 0:
+                self.merge(t)
+                if not self.manager._network_again(t):
+                    self.entered[i].set()
+            elif i == 1:
+                self.release.wait(5)
+                self.merge(t)
+                raise RuntimeError('合并失败')
+        self.run_queue(3, work)
+        self.assertTrue(waiting.wait(2))
+        self.manager.cancel(self.tasks[0])
+        self.assertTrue(self.entered[0].wait(2))
+        self.assertTrue(self.tasks[0]._settled.wait(2))
+        self.assertEqual(self.tasks[0].status, core.CANCELED)
+        self.assertFalse(self.started[2].is_set())
+        self.release.set()
+        self.assertTrue(self.started[2].wait(2))
+        self.assertTrue(self.tasks[1]._settled.wait(2))
+        self.assertEqual(self.tasks[1].status, core.FAILED)
+
+    def test_change_limit_wakes_waiting_merge(self):
+        self.settings.max_concurrent = 1
+        waiting = threading.Event()
+        self.manager.on_update = lambda t: waiting.set() if t.stage == '等待合并' else None
+        def work(i, t):
+            if i < 2:
+                self.merge(t)
+                self.entered[i].set()
+            self.release.wait(5)
+        self.run_queue(5, work)
+        self.assertTrue(waiting.wait(2))
+        self.assertFalse(self.entered[1].is_set())
+        self.settings.max_concurrent = 2
+        self.manager._schedule()
+        self.assertTrue(self.entered[1].wait(2))
+        self.assertTrue(self.started[3].wait(2))
+        self.assertEqual(self.manager._running, 2)
+        self.assertFalse(self.started[4].is_set())
+
+
 class LiveTest(unittest.TestCase):
     """直播：清晰度按档位列出来（GitHub #25），录的时候文件名不重复、不和别的下载抢名额"""
     @staticmethod

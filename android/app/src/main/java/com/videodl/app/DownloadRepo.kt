@@ -11,10 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -141,7 +139,7 @@ object DownloadRepo {
     @Volatile var danmakuPreferFps = false   // 分辨率和 120 帧不能兼得时：保持 120 帧（降低分辨率）；否则保持分辨率（降为 60 帧）
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val slots = Semaphore(2)
+    private val slots = VideoSlots(2)
     // 弹幕版一次只生成一个：硬件编码器同时开两路 4K 高帧率很容易超出手机的能力（第二路直接失败，退回原帧率）
     private val burnLock = Mutex()
     private val ids = AtomicLong(1)
@@ -282,7 +280,14 @@ object DownloadRepo {
                         setStatus(task, TaskStatus.MERGING)
                         val webm = ext == "webm"          // YouTube 2K/4K 的 VP9 只能合并成 WebM
                         File(work, if (webm) "merged.webm" else "merged.mp4").also {
-                            mergeNote = Muxer.merge(files[0], files[1], it, webm, isCancelled = stop)
+                            // 只有音视频都下完、进入本地合并才让出下载位。弹幕、封面和第三方目录可能还要联网。
+                            val moreNetwork = task.burn || task.saveCover || Storage.location(app) == "tree"
+                            mergeNote = merge(stop, moreNetwork) {
+                                Muxer.merge(files[0], files[1], it, webm, isCancelled = stop)
+                            }
+                            // 等下载位时网络可能变了。合并中的任务不会被 NetGuard.check 主动暂停。
+                            if (moreNetwork) withContext(Dispatchers.Main) { allowVideoRequest(task) }
+                            if (stop()) throw CancellationException("已取消")
                             ext = if (webm) "webm" else "mp4"
                         }
                     } else files[0]
@@ -385,7 +390,8 @@ object DownloadRepo {
                             subCount++
                         }
                     }
-                    val cover = if (task.saveCover) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work) else null
+                    val cover = if (task.saveCover && withContext(Dispatchers.Main) { allowVideoRequest(task, saved = true) })
+                        saveCover(task.parseKey, Storage.safeName(r.getString("title")), work) else null
                     if (cover != null) outputs += SavedOutput.capture(app, cover, "cover", "jpg")
                     val coverOk = cover != null
                     task.outputs = outputs
@@ -498,9 +504,29 @@ object DownloadRepo {
         }
     }
 
+    // 主线程调用。等待合并、编码器或写入文件期间，流量保护可能已经生效。
+    private fun allowVideoRequest(task: DownloadTask, saved: Boolean = false): Boolean {
+        if (task.isCancelled) return false
+        if (!NetGuard.blocked || task.exemptNet) return true
+        if (saved) {
+            // 视频已经入库，只跳过封面，不能让整条任务暂停后重下。
+            task.note = listOf(task.note, "流量保护已跳过封面").filter { it.isNotEmpty() }.joinToString("；")
+        } else {
+            task.heldByNet = true
+            task.pausing = true
+            task.callback?.cancelled = true
+            NetGuard.held()
+        }
+        return false
+    }
+
     private suspend fun burnDanmakuNow(task: DownloadTask, work: File, video: File, videoStreamBytes: Long,
                                        start: Double, end: Double): Pair<File, File> {
-        withContext(Dispatchers.Main) { task.stage = "获取弹幕"; task.progress = 0f }
+        withContext(Dispatchers.Main) {
+            if (!allowVideoRequest(task)) throw CancellationException("已取消")
+            task.stage = "获取弹幕"
+            task.progress = 0f
+        }
         val dm = PyBridge.danmakuPrepare(task.parseKey, task.option.choice, File(work, "dm").absolutePath, start, end, danmakuArea)
         if (dm.has("error")) error(dm.getString("error"))
         val layout = DanmakuBurner.loadLayout(File(dm.getString("layout")))

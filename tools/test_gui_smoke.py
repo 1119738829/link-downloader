@@ -1296,6 +1296,17 @@ class CardTest(kit.Smoke):
 
 @needs('PySide6')
 class WindowTest(kit.Smoke):
+    def test_merge_count(self):
+        tasks = [types.SimpleNamespace(status=s, speed=0) for s in [core.RUNNING] * 3 + [core.MERGING]]
+        with mock.patch.object(WIN.manager, 'tasks', tasks), mock.patch.object(WIN, 'tray') as tray, \
+                mock.patch.object(WIN.nav_tasks, 'set_badge') as badge, mock.patch.object(WIN, 'isVisible', return_value=True):
+            WIN._refresh_status()
+            tip = tray.setToolTip.call_args.args[0]
+            self.assertIn('下载中 3 个', tip)
+            self.assertIn('处理中 1 个', tip)
+            self.assertIn('处理中 1 个', WIN.parse_status.text())
+            badge.assert_called_with('4')
+
     def test_look(self):
         """深浅色、纯黑、收起侧边栏、最小的窗口：每一页都画一遍"""
         kit.seed()

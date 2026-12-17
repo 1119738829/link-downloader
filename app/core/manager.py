@@ -62,6 +62,10 @@ class DownloadManager:
         self.tasks = []
         self._lock = threading.RLock()
         self._running = 0
+        self._slots = threading.Condition(self._lock)
+        self._local = set()       # 已让出下载名额，仍是活动任务
+        self._merging = set()     # 正在本地合并，另设上限
+        self._returning = {}      # 合并后需再联网，按顺序优先于新任务
 
     # 队列控制 ----------------------------------------------------------
     def add(self, task):
@@ -105,6 +109,7 @@ class DownloadManager:
                     self._transition(task, core.PAUSED)
                 elif task.status in (core.RUNNING, core.MERGING) and not task._stop:
                     self._transition(task, _stop='pause')
+            self._slots.notify_all()
 
     def resume(self, task):
         with self._lock:
@@ -122,6 +127,7 @@ class DownloadManager:
                 task._settled.clear()
             elif task.status in (core.RUNNING, core.MERGING):
                 self._transition(task, _stop='cancel')
+                self._slots.notify_all()
             else:
                 return
         if cleanup:
@@ -142,9 +148,12 @@ class DownloadManager:
         limit = self.get_settings().max_concurrent
         started = []
         with self._lock:
+            self._slots.notify_all()  # 设置里的并发数也可能刚发生变化
             while True:
+                # 最多多留一批在本地处理，不能因合并慢无限堆积线程和临时文件。
+                room = self._running + len(self._returning) < limit and self._running + len(self._local) < 2 * limit
                 # 录直播的马上开始、不占名额：等别的下完再录就错过了，而它一录可能好几个小时，别的也不能干等着
-                task = next((t for t in self.tasks if t.status == core.QUEUED and (t.live or self._running < limit)), None)
+                task = next((t for t in self.tasks if t.status == core.QUEUED and (t.live or room)), None)
                 if not task:
                     break
                 self._transition(task, core.RUNNING)
@@ -155,6 +164,58 @@ class DownloadManager:
         for task in started:
             self.on_update(task)
             threading.Thread(target=self._worker, args=(task,), daemon=True, name=f'dl-{task.id}').start()
+
+    def _local_merge(self, task):
+        # 只对单个普通视频的分离音视频流让位。单流 finished 和下载前的处理器都太早。
+        ids = [fid for fid, _ in task.option.streams]
+        if (not getattr(task, '_slot', False) or task.section or task.live or task.option.kind != 'video'
+                or 'entries' in task.video.info or len(ids) != 2 or task.option.format != f'{ids[0]}+{ids[1]}'
+                or ',' in task.option.format):
+            return
+        with self._slots:
+            task._slot = False
+            self._running -= 1
+            self._local.add(task)
+            wait = len(self._merging) >= self.get_settings().max_concurrent
+            if wait:
+                task.stage = '等待合并'
+            else:
+                self._merging.add(task)
+        if wait:
+            self.on_update(task)
+        self._schedule()
+        with self._slots:
+            if wait:
+                self._slots.wait_for(lambda: task._stop or len(self._merging) < self.get_settings().max_concurrent)
+                self._merging.add(task)
+            if task._stop:
+                raise core.yt().DownloadCancelled()
+            task.stage = '合并音视频'
+
+    def _network_again(self, task):
+        """合并后要取附件、探测或重试时，先腾出合并位置，再等下载名额，避免互相等。"""
+        if getattr(task, '_slot', None) is not False:  # 已有下载名额，或者是没有经过调度的独立附件任务
+            return True
+        with self._slots:
+            if task not in self._local:
+                return True
+            self._merging.discard(task)
+            self._returning[task] = None
+            task.stage = '等待下载'
+            self._slots.notify_all()
+        self.on_update(task)
+        with self._slots:
+            self._slots.wait_for(lambda: task._stop or (next(iter(self._returning)) is task
+                                 and self._running < self.get_settings().max_concurrent))
+            del self._returning[task]
+            self._slots.notify_all()
+            if task._stop:
+                return False
+            self._local.remove(task)
+            task._slot = True
+            self._running += 1
+            self._transition(task, core.RUNNING, stage='正在连接')
+            return True
 
     def _fail_task(self, task, *, error, error_raw, trace='', **changes):
         error, error_raw, trace = redact(error), redact(error_raw), redact(trace)
@@ -172,6 +233,11 @@ class DownloadManager:
         finally:
             with self._lock:
                 self._running -= task._slot
+                task._slot = False
+                self._local.discard(task)
+                self._merging.discard(task)
+                self._returning.pop(task, None)
+                self._slots.notify_all()
                 task._settled.set()
             try:
                 self.on_update(task)
@@ -362,6 +428,8 @@ class DownloadManager:
                 self.on_update(task)
         logger.on_retry = on_retry
         while True:
+            if not self._network_again(task):
+                break
             t0 = time.monotonic()
             staged = False
             task.filepath = task.burned_path = task.danmaku_xml = ''
@@ -446,6 +514,8 @@ class DownloadManager:
                     self._finish(task)
                     return
             if task._frag.offline and task._frag.reconnect and not task.live:
+                if not self._network_again(task):
+                    break
                 # 分片请求和之前成功的地址都没连上。等待原地址恢复，不推进缺片或重新解析计数。
                 task.retry, task.speed, task.eta = '网络没有反应，正在重新连接', 0, None
                 self.on_update(task)
@@ -481,6 +551,8 @@ class DownloadManager:
                                          error_raw=text, speed=0, eta=None)
                         return
                 elif idle < self.REPARSE_IDLE and reparsed < self.REPARSE_MAX:
+                    if not self._network_again(task):
+                        break
                     idle += 1
                     reparsed += 1
                     self.log('warning', f'[任务{task.id}] 下载地址可能已过期，重新解析后接着下'
@@ -682,6 +754,8 @@ class DownloadManager:
         want_dm = s.save_danmaku and task.save_danmaku and core.has_danmaku(info)
         if not (human or autos or want_dm):
             return
+        if not self._network_again(task):
+            raise core.yt().DownloadCancelled()
         self._transition(task, core.MERGING, stage='下载字幕/弹幕')
         self.on_update(task)
         base = os.path.splitext(task.filepath)[0]
@@ -1052,6 +1126,8 @@ class DownloadManager:
             return
         if d.get('status') == 'started':
             self._transition(task, core.MERGING, stage=self._PP_NAMES.get(pp, '处理中'), speed=0, eta=None)
+            if pp == 'Merger':
+                self._local_merge(task)
             self.on_update(task)
         elif d.get('status') == 'finished':
             path = (d.get('info_dict') or {}).get('filepath')
