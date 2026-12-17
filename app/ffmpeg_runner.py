@@ -41,15 +41,24 @@ def progress_fields(pipe):
 
 def read_render(proc, duration, on_progress, should_stop):
     errors = []
-    start_readers((errors.extend, proc.stderr))
-    for key, value in progress_fields(proc.stdout):
-        _check_stop(proc, should_stop)
-        if key == 'out_time_us' and duration and on_progress:
-            try:
-                on_progress(min(1.0, int(value) / 1e6 / duration))
-            except ValueError:
-                pass
-    proc.wait()
+    reader, = start_readers((errors.extend, proc.stderr))
+    try:
+        for key, value in progress_fields(proc.stdout):
+            _check_stop(proc, should_stop)
+            if key == 'out_time_us' and duration and on_progress:
+                try:
+                    on_progress(min(1.0, int(value) / 1e6 / duration))
+                except ValueError:
+                    pass
+        proc.wait()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            proc.wait()
+        reader.join()
+        for pipe in (proc.stdout, proc.stderr):
+            if hasattr(pipe, 'close'):
+                pipe.close()
     return ''.join(errors[-5:]).strip()
 
 

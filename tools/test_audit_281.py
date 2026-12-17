@@ -79,6 +79,105 @@ class Case(unittest.TestCase):
 # ---------------------------------------------------------------- 文件和数据是谁的
 
 class OwnershipTest(Case):
+    def test_render_directory_ownership(self):
+        from app import danmaku
+        for name in ('danmaku_tmp_family', 'danmaku_tmp_' + '1' * 32):
+            folder = self.d / name
+            folder.mkdir()
+            (folder / 'family.txt').write_bytes(b'user')
+            old = time.time() - 8 * 3600
+            os.utime(folder, (old, old))
+        work = Path(danmaku._work_dir(str(self.d / 'movie.mp4')))
+        self.assertTrue(work.is_dir())
+        self.assertEqual([p.read_bytes() for p in self.d.glob('*/family.txt')], [b'user', b'user'])
+
+    def test_render_clean_only_own_files(self):
+        from app import danmaku, ffmpeg_runner, gif
+        src, ass = self.put('video.mp4'), self.put('title.ass')
+        self.swap(danmaku, _has_cover=lambda *a: False, _encoder_args=lambda *a: [])
+        self.swap(gif, _probe=lambda *a: (200, 200, 25, 1))
+
+        def fake(cmd, cwd, *args, **kw):
+            path = Path(kw.get('render_path') or Path(cwd) / cmd[-1])
+            path.write_bytes(b'output')
+            (Path(cwd) / 'other').write_bytes(b'user')
+            if cancel and path.name != 'pal.png':
+                raise InterruptedError
+
+        self.swap(ffmpeg_runner, run_ffmpeg=fake)
+        self.swap(gif, run_ffmpeg=fake)
+        for cancel in (True, False):
+            for kind in ('gif', 'mp4'):
+                with self.subTest(cancel=cancel, kind=kind):
+                    out = self.d / ('copy.' + kind)
+                    before = set(self.d.iterdir())
+                    with self.assertRaises(InterruptedError) if cancel else contextlib.nullcontext():
+                        if kind == 'mp4':
+                            danmaku.burn('ff', src, ass, out)
+                        else:
+                            gif.make('ff', src, out)
+                    if not cancel:
+                        self.assertEqual(out.read_bytes(), b'output')
+                    else:
+                        self.assertFalse(out.exists())
+                    dirs = [p for p in self.d.iterdir() if p.is_dir() and p not in before]
+                    self.assertEqual(len(dirs), 1)
+                    self.assertEqual([(p.name, p.read_bytes()) for p in dirs[0].iterdir()], [('other', b'user')])
+
+    def test_burned_only_own_subtitles(self):
+        for staged in (True, False):
+            with self.subTest(staged=staged):
+                t = pc_task(self.d)
+                base = str(self.d / ('stage' if staged else 'plain'))
+                if staged:
+                    base = os.path.splitext(t.files.temp(base + '.mp4'))[0]
+                t.filepath = base + '.mp4'
+                out = base + ' burned.mp4'
+                for p in (t.filepath, base + '.danmaku.ass', base + '.zh.srt', out):
+                    Path(p).write_bytes(b'mine')
+                    t.files.finished(p)
+                t.attachments = {base + '.zh.srt': 'subtitle', base + '.danmaku.ass': 'danmaku'}
+                for ext in ('.en.srt', '.cc.vtt'):
+                    Path(base + ext).write_bytes(b'user')
+                manager()._keep_only_burned(t, base, out)
+                self.assertEqual(Path(base + ' burned.zh.srt').read_bytes(), b'mine')
+                self.assertFalse(Path(base + '.danmaku.ass').exists())
+                self.assertFalse(Path(base + '.mp4').exists())
+                self.assertEqual(Path(out).read_bytes(), b'mine')
+                for ext in ('.en.srt', '.cc.vtt'):
+                    self.assertTrue(Path(base + ext).exists())
+                    self.assertEqual(Path(base + ext).read_bytes(), b'user')
+
+    def test_render_closes_pipes(self):
+        from app import ffmpeg_runner
+        for stop in (False, True):
+            proc = SimpleNamespace(stdout=io.StringIO('out_time_us=1\n'), stderr=io.StringIO(''),
+                                   returncode=0, wait=lambda: None, kill=lambda: None)
+            with contextlib.suppress(InterruptedError):
+                ffmpeg_runner.read_render(proc, 1, None, lambda: stop)
+            self.assertTrue(proc.stdout.closed and proc.stderr.closed)
+
+    def test_render_interrupted_by_replacement(self):
+        from app import danmaku, ffmpeg_runner
+        src, ass = self.put('src.mp4'), self.put('input.ass')
+        self.swap(danmaku, _has_cover=lambda *a: False, _encoder_args=lambda *a: [])
+        out = self.d / 'copy.mp4'
+        work = []
+
+        def fake(cmd, cwd, *args, **kw):
+            work.append(Path(cwd))
+            Path(kw['render_path']).write_bytes(b'output')
+            out.write_bytes(b'user')
+            other = self.put('incoming', b'other')
+            os.replace(other, Path(cwd) / 'dm.ass')
+
+        self.swap(ffmpeg_runner, run_ffmpeg=fake)
+        with contextlib.suppress(OSError):
+            danmaku.burn('ff', src, ass, out)
+        self.assertEqual(out.read_bytes(), b'user')
+        self.assertEqual((work[0] / 'dm.ass').read_bytes(), b'other')
+        self.assertFalse((work[0] / 'out.mp4').exists())
+
     def test_D1_cancel(self):
         """取消一个任务：它自己的临时文件删干净，名字开头一样的别的任务、已经下好的成品都留着"""
         t = pc_task(self.d)

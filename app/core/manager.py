@@ -856,6 +856,8 @@ class DownloadManager:
         t0 = time.monotonic()
         try:
             task.files.check(src)
+            if os.path.lexists(out):
+                task.files.check(out)
             w, h, size, task.note = gif.make(os.path.join(ffmpeg_dir() or '', 'ffmpeg.exe'), src, out, task.option.limit,
                                              should_stop=lambda: bool(task._stop))
         except InterruptedError:
@@ -943,20 +945,23 @@ class DownloadManager:
     def _keep_only_burned(self, task, base, out):
         """只保留弹幕版：删掉原视频和外挂弹幕，字幕改名配给弹幕版（播放器才会自动加载）。"""
         new_base = os.path.splitext(out)[0]
-        for path in (task.filepath, base + '.danmaku.ass'):
+        from ..task_files import _move_new
+        ass = base + '.danmaku.ass'
+        for path in [task.filepath] + ([ass] if task.attachments.get(ass) == 'danmaku' else []):
             try:
                 task.files.check(path)
                 os.remove(path)
             except OSError:
                 pass
-        for sub in glob.glob(glob.escape(base) + '.*.srt') + glob.glob(glob.escape(base) + '.*.vtt'):
+        for sub, kind in list(task.attachments.items()):
+            if kind != 'subtitle' or not sub.startswith(base + '.') or not sub.endswith(('.srt', '.vtt')):
+                continue
             try:
                 task.files.check(sub)
                 renamed = new_base + sub[len(base):]
-                os.rename(sub, renamed)
+                _move_new(sub, renamed)
                 task.files.finished(renamed, changed=True)
-                if sub in task.attachments:
-                    task.attachments[renamed] = task.attachments.pop(sub)
+                task.attachments[renamed] = task.attachments.pop(sub)
             except OSError:
                 pass
         if task.danmaku_xml and os.path.exists(task.danmaku_xml):
@@ -964,7 +969,7 @@ class DownloadManager:
             new_xml = os.path.join(os.path.dirname(task.danmaku_xml), os.path.basename(new_base) + '.xml')
             try:
                 task.files.check(task.danmaku_xml)
-                os.rename(task.danmaku_xml, new_xml)
+                _move_new(task.danmaku_xml, new_xml)
                 task.files.finished(new_xml, changed=True)
                 task.danmaku_xml = new_xml
             except OSError:

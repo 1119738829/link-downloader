@@ -1,8 +1,11 @@
 """电脑版转码时的工作目录和成品。Windows 同盘改名会保留临时文件的权限。"""
+import contextlib
 import os
 import shutil
 import tempfile
 import uuid
+
+from .task_files import _move_new, signature
 
 
 def work_dir(dst, prefix):
@@ -15,19 +18,66 @@ def work_dir(dst, prefix):
         return tempfile.mkdtemp(prefix='vd_fallback_')
 
 
-def publish(src, dst):
-    folder = os.path.dirname(os.path.abspath(dst))
-    if not os.path.basename(os.path.dirname(src)).startswith('vd_fallback_'):
-        os.replace(src, dst)
-        return
-    # 退回系统临时目录时，先在目标目录新建文件，哪怕同盘也不能直接改名。
-    tmp = os.path.join(folder, uuid.uuid4().hex + '.tmp')
-    with open(src, 'rb') as incoming:
-        output = open(tmp, 'xb')
-        try:
-            with output:
-                shutil.copyfileobj(incoming, output)
-            os.replace(tmp, dst)
-        except BaseException:
-            os.remove(tmp)
-            raise
+class RenderFiles:
+    """只操作自己新建的文件。转码会改变长度，用文件编号识别临时输出。"""
+
+    def __init__(self, folder, dst):
+        self.folder, self.dst = folder, dst
+        self.directory = signature(folder, True)
+        self.original = signature(dst)
+        self.owned = {}
+
+    def reserve(self, name):
+        path = os.path.join(self.folder, name)
+        with open(path, 'xb') as f:
+            info = os.fstat(f.fileno())
+            self.owned[path] = [info.st_dev, info.st_ino]
+        return path
+
+    def check(self, path):
+        if (not self.directory or self.directory != signature(self.folder, True)
+                or not self.owned.get(path) or (signature(path) or [])[:2] != self.owned[path]):
+            raise OSError('转码文件已变动，已保留原文件')
+
+    def close(self):
+        for path in self.owned:
+            with contextlib.suppress(OSError):
+                self.check(path)
+                os.remove(path)
+        if self.directory and self.directory == signature(self.folder, True):
+            with contextlib.suppress(OSError):
+                os.rmdir(self.folder)  # 有其他文件就保留
+
+    def _move(self, src):
+        if not self.original:
+            _move_new(src, self.dst)
+        elif signature(self.dst) == self.original:
+            os.replace(src, self.dst)
+        else:
+            raise OSError('保存位置的文件已变动，已保留现有文件')
+
+    def publish(self, src):
+        self.check(src)
+        if not os.path.getsize(src):
+            raise OSError('转码未生成有效文件')
+        if not os.path.basename(self.folder).startswith('vd_fallback_'):
+            self._move(src)
+            return
+        # 回退到系统临时目录时，同盘也要让成品继承目标目录的权限。
+        parent = os.path.dirname(os.path.abspath(self.dst))
+        with tempfile.NamedTemporaryFile(dir=parent, delete=False) as output:
+            tmp = output.name
+            info = os.fstat(output.fileno())
+            identity = [info.st_dev, info.st_ino]
+            try:
+                with open(src, 'rb') as incoming:
+                    shutil.copyfileobj(incoming, output)
+                output.close()
+                if (signature(tmp) or [])[:2] != identity:
+                    raise OSError('临时文件已变动')
+                self._move(tmp)
+            finally:
+                output.close()
+                if (signature(tmp) or [])[:2] == identity:
+                    with contextlib.suppress(OSError):
+                        os.remove(tmp)
