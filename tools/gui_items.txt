@@ -352,13 +352,13 @@ MainWindow	文字	受版权保护（DRM），无法下载 · a
 MainWindow	文字	怎么办
 MainWindow	文字	找到 N 个视频 · 网页标题
 MainWindow	文字	最高 Np · N:N:N · N.N MB · a
+MainWindow	文字	正在后台打开这个网页并自动播放，等播放器加载正片（不会弹出窗口，最多半分钟）…
 MainWindow	文字	正在查找 · 网页标题
 MainWindow	文字	正在查找（已找到 N 个）· 网页标题
 MainWindow	文字	正在读取网页 · 网页标题
 MainWindow	文字	正在读取网页源码，找里面写着的视频地址…
 MainWindow	文字	没有找到视频
 MainWindow	文字	网页嗅探
-MainWindow	文字	正在后台打开这个网页并自动播放，等播放器加载正片（不会弹出窗口，最多半分钟）…
 MainWindow	文字	这个页面的视频加了密（DRM 版权保护），下不了。
 
 [CardTest.test_sniff_prompt]
@@ -386,6 +386,7 @@ MainWindow	文字	N.N MB
 MainWindow	文字	N.N MB / N.N MB · N.N MB/s · 剩余 N:N
 MainWindow	文字	N.N MB · 已存 字幕 <路径>
 MainWindow	文字	下到的是弹幕版：弹幕已经画进视频里了，没有另外留原视频。不想要弹幕的话，可以在这里改：
+MainWindow	文字	下载中 N · 处理中 N · 等待 N · 完成 N 保存到 <路径>
 MainWindow	文字	下载中 N · 等待 N · 完成 N · 失败 N 保存到 <路径>
 MainWindow	文字	下载中 N · 等待 N · 完成 N · 暂停 N 保存到 <路径>
 MainWindow	文字	失败：没有网络
@@ -1091,8 +1092,8 @@ MainWindow	文字	剪贴板里有新链接：https://example.com/video
 MainWindow	按钮	展开侧边栏
 MainWindow	按钮	还原
 MainWindow	文字	N / N 个视频 · N 个网盘分享 · N 个 Telegram 对话
-MainWindow	文字	下载中 N · 等待 N · 完成 N · 暂停 N · 失败 N · N.N MB/s 保存到 <路径>
-MainWindow	文字	下载中 N 个 · N.N MB/s
+MainWindow	文字	下载中 N · 处理中 N · 等待 N · 完成 N · 暂停 N · 失败 N · N.N MB/s 保存到 <路径…
+MainWindow	文字	下载中 N 个 · 处理中 N 个 · N.N MB/s
 MainWindow	文字	网盘分享 · N 个文件夹 · N 个文件 · N MB · 刚刚
 MainWindow	文字	网盘分享 · 视频 N · 音频 N · 文件 N · 刚刚
 MainWindow	文字	视频 · N 张图片 · 刚刚
