@@ -530,6 +530,7 @@ class Batch:
         self.task_ids = list(row['task_ids'])
         self.ts = row['ts']
         self.state = row['state']
+        self.removing = self.remove_failed = False
         self.record_id = row['record_id']
         self.errors = []
 

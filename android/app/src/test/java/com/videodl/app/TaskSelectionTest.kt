@@ -68,6 +68,31 @@ class QueueOrderTest {
         assertEquals(mapOf(4L to "b"), saved)
     }
 
+    @Test fun removalNeedsEngineConfirmation() {
+        val rows = mutableListOf(1, 2)
+        val removal = BatchRemoval()
+        val commit: () -> Unit = { rows.remove(1) }
+        assertTrue(removal.begin())
+        assertEquals(listOf(1, 2), rows)
+        assertFalse(removal.begin())
+        assertFalse(removal.finish("timeout", commit))
+        assertEquals(listOf(1, 2), rows)
+        assertTrue(removal.begin())
+        val reply = EngineReply({ _, e -> removal.finish(e, commit) }) { _, _ -> error("页面已关闭") }
+        reply.detach()
+        reply.deliver(null, "")
+        assertEquals(listOf(2), rows)
+        assertFalse(removal.finish("", commit))
+    }
+
+    @Test fun sameFilenameInOtherChatStaysMarked() {
+        val folder = java.io.File("first")
+        val deleted = setOf(java.io.File(folder, "same.mp4").path)
+        assertTrue(telegramFileMatches(folder.path, "same.mp4", deleted))
+        assertFalse(telegramFileMatches("second", "same.mp4", deleted))
+        assertFalse(telegramFileMatches("", "same.mp4", deleted))
+    }
+
     private fun callback() = DownloadCallback { _, _, _, _ -> }
 
     @Test fun cancelWhileWaitingForEncoder() = runBlocking {

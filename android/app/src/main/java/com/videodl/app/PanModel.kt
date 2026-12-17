@@ -102,6 +102,7 @@ internal fun panFilePage(tasks: List<PanTask>, page: Int): List<PanTask> {
 /** 一次「下载」= 一个批次（网盘引擎里的一批任务）。 */
 class PanBatch(val id: Long, val provider: String, val title: String, val url: String, val saveDir: String,
                val taskIds: List<String>, val ts: Long, state: String) {
+    internal val removal = BatchRemoval()
     var state by mutableStateOf(state)          // active / done
     val name get() = PAN_PROVIDERS[provider] ?: provider
 
@@ -226,11 +227,8 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         if (!started) {
             started = true
             // 上次就已经全部下完的批次：和视频一样，重新打开 App 后不再列在「下载」页
-            batches.filter { it.state == TaskStatus.DONE && !(app as LinkApplication).cloud.needsBackup(it.id) }.forEach {
-                PanEngine.call("removeMany", JSONObject().put("ids", JSONArray(it.taskIds)).put("deleteFile", false))
-                batches.remove(it)
-            }
-            transfers.saveBatches()
+            batches.filter { it.state == TaskStatus.DONE && !(app as LinkApplication).cloud.needsBackup(it.id) }
+                .forEach { delete(it, false) }
         }
     }
 
@@ -651,15 +649,10 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
 
     /** 删除这一批任务；deleteFiles：连同已下载的文件一起删 */
     fun delete(b: PanBatch, deleteFiles: Boolean) {
-        val paths = if (deleteFiles) b.tasks().mapNotNull { it.filePath.takeIf { p -> p.isNotEmpty() } } else emptyList()
-        val store = transfers
-        PanEngine.call("removeMany", JSONObject().put("ids", JSONArray(b.taskIds)).put("deleteFile", deleteFiles),
-            save = { _, _ -> store.scan(paths) }) { _, _ ->
-            if (paths.isNotEmpty()) vm.tg.onFilesDeleted(paths)
+        transfers.remove(b, deleteFiles) { paths ->
+            shares.forEach { it.batchIds.remove(b.id) }
+            if (b.provider == TG_PROVIDER && paths.isNotEmpty()) vm.tg.onFilesDeleted(paths)
         }
-        batches.remove(b)
-        shares.forEach { it.batchIds.remove(b.id) }
-        transfers.saveBatches()
     }
 
     /** 「清除已结束」：全部下完的批次从列表移除（文件保留） */

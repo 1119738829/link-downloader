@@ -79,3 +79,57 @@ func TestSaverRetries(t *testing.T) {
 	}
 	t.Error("恢复可写后仍没保存")
 }
+
+func TestRemoveManyRequiresSavedQueue(t *testing.T) {
+	dir := t.TempDir()
+	m := newManager(t, t.TempDir(), dir, newRecorder(), nil)
+	defer m.Close()
+	path := filepath.Join(dir, "mine")
+	if err := os.WriteFile(path, []byte("user"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.tasks["gone"] = &Task{ID: "gone", Status: StatusCompleted, FilePath: path}
+	m.tasks["other"] = &Task{ID: "other", Status: StatusPaused}
+	m.order = []string{"gone", "other"}
+	m.mu.Unlock()
+	if err := os.Mkdir(m.tasksPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveMany(context.Background(), []string{"gone"}, false); err == nil {
+		t.Error("保存失败却返回成功")
+	}
+	if err := os.Remove(m.tasksPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveMany(context.Background(), []string{"gone"}, true); err != nil {
+		t.Fatal(err)
+	}
+	var saved struct{ Tasks []Task }
+	if err := fsutil.ReadJSON(m.tasksPath(), &saved); err != nil || len(saved.Tasks) != 1 || saved.Tasks[0].ID != "other" {
+		t.Fatalf("重试没有保存剩余任务：%v %+v", err, saved.Tasks)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "user" {
+		t.Fatal("保留的文件被删除")
+	}
+}
+
+func TestRemoveManyDoesNotConfirmBlockedJob(t *testing.T) {
+	m := newManager(t, t.TempDir(), t.TempDir(), newRecorder(), nil)
+	defer m.Close()
+	_, cancel := context.WithCancelCause(context.Background())
+	m.mu.Lock()
+	m.tasks["busy"] = &Task{ID: "busy", Status: StatusRunning}
+	m.jobs["busy"] = &job{cancel: cancel, done: make(chan struct{})}
+	m.mu.Unlock()
+	ctx, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer stop()
+	err := m.RemoveMany(ctx, []string{"busy"}, false)
+	m.mu.Lock()
+	delete(m.tasks, "busy")
+	delete(m.jobs, "busy")
+	m.mu.Unlock()
+	if err == nil {
+		t.Fatal("下载还没停止就回复移除成功")
+	}
+}

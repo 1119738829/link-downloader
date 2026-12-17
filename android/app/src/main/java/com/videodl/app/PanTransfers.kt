@@ -2,9 +2,34 @@ package com.videodl.app
 
 import android.content.Context
 import android.media.MediaScannerConnection
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal class BatchRemoval {
+    var waiting by mutableStateOf(false)
+        private set
+    var failed by mutableStateOf(false)
+        private set
+
+    fun begin(): Boolean {
+        if (waiting) return false
+        waiting = true
+        failed = false
+        return true
+    }
+
+    fun finish(error: String, commit: () -> Unit): Boolean {
+        if (!waiting) return false
+        waiting = false
+        failed = error.isNotEmpty()
+        if (!failed) commit()
+        return !failed
+    }
+}
 
 /** 页面划掉后，批次登记、流量保护、系统通知、媒体库和前台服务仍需跟进任务。 */
 class PanTransfers(private val app: LinkApplication) {
@@ -68,6 +93,25 @@ class PanTransfers(private val app: LinkApplication) {
         prefs.edit().putString("batches", JSONArray(batches.map { it.toJson() }).toString()).apply()
     }
 
+    fun remove(b: PanBatch, deleteFiles: Boolean, after: (List<String>) -> Unit) {
+        if (b !in batches || !b.removal.begin()) return
+        val paths = if (deleteFiles) b.tasks().mapNotNull { it.filePath.takeIf(String::isNotEmpty) } else emptyList()
+        PanEngine.call("removeMany", JSONObject().put("ids", JSONArray(b.taskIds)).put("deleteFile", deleteFiles),
+            save = { _, error ->
+                val confirmed = b.removal.finish(error) {
+                    batches.remove(b)
+                    app.cloud.forgetBatch(b.id)
+                    saveBatches()
+                    scan(paths)
+                }
+                if (!confirmed && error.isNotEmpty()) {
+                    PanEngine.onMessage?.invoke("未能确认移除，请核对任务和文件后重试：$error")
+                }
+            }) { _, error ->
+            if (error.isEmpty()) after(paths)
+        }
+    }
+
     fun stats(b: PanBatch): BatchStats {
         val ts = b.tasks()
         var size = 0L; var dl = 0L; var speed = 0L
@@ -100,6 +144,7 @@ class PanTransfers(private val app: LinkApplication) {
         if (fresh.isNotEmpty()) PanEngine.onTasks?.invoke(fresh)
         var changed = false
         for (b in batches.toList()) {
+            if (b.removal.waiting || (b.removal.failed && b.tasks().isEmpty())) continue
             // 已经写下「完成」后进程可能在云盘队列落盘前退出。任务完整才补交，不能重复发下载通知。
             if (b.state == TaskStatus.DONE && app.cloud.needsBackup(b.id)) {
                 val ts = b.tasks()

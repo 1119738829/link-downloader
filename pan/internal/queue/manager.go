@@ -93,6 +93,7 @@ type Manager struct {
 }
 
 type job struct {
+	done          chan struct{} // 等待下载退出和文件清理结束
 	cancel        context.CancelCauseFunc
 	dl            *engine.Download
 	received      atomic.Int64
@@ -434,6 +435,11 @@ func (m *Manager) resumeLocked(t *Task) bool {
 
 // Remove 删除任务。未完成的临时文件总是会删除；deleteFile 为 true 时连已下载完成的文件也删除。
 func (m *Manager) Remove(id string, deleteFile bool) error {
+	m.remove(id, deleteFile)
+	return nil
+}
+
+func (m *Manager) remove(id string, deleteFile bool) <-chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t := m.tasks[id]
@@ -443,11 +449,44 @@ func (m *Manager) Remove(id string, deleteFile bool) error {
 	if j := m.jobs[id]; j != nil {
 		j.phase = "正在删除"
 		j.cancel(removeCause{deleteFile: deleteFile}) // 下载协程退出后再删文件
-		return nil
+		return j.done
 	}
 	m.stopTimerLocked(id)
 	m.removeLocked(t, t.Status == StatusCompleted, deleteFile)
 	m.scheduleLocked()
+	return nil
+}
+
+// RemoveMany 先通知所有下载停止。等退出和保存都完成，界面才能移除批次。
+func (m *Manager) RemoveMany(ctx context.Context, ids []string, deleteFile bool) error {
+	var waiting []<-chan struct{}
+	for _, id := range ids {
+		if done := m.remove(id, deleteFile); done != nil {
+			waiting = append(waiting, done)
+		}
+	}
+	for _, done := range waiting {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+		}
+	}
+	m.mu.Lock()
+	ready := !m.closed
+	for _, id := range ids {
+		if m.tasks[id] != nil {
+			ready = false
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !ready {
+		return errors.New("任务还没停止，请稍后重试")
+	}
+	if err := m.flush(); err != nil {
+		return errors.New("未能保存任务列表，请检查剩余空间后重试")
+	}
 	return nil
 }
 
@@ -615,7 +654,7 @@ func (m *Manager) scheduleLocked() {
 
 func (m *Manager) startLocked(t *Task) {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	j := &job{cancel: cancel, phase: "正在解析"}
+	j := &job{cancel: cancel, phase: "正在解析", done: make(chan struct{})}
 	m.jobs[t.ID] = j
 	t.Status = StatusRunning
 	t.Error, t.NeedLogin, t.Code = "", false, ""
@@ -625,6 +664,7 @@ func (m *Manager) startLocked(t *Task) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer close(j.done)
 		err := engine.Guard("下载任务", func() error {
 			// 先记下“正在运行”，否则首次解析立刻崩溃时一直只能读回“排队中”。
 			// 普通任务沿用原来的存盘失败处理；上次已崩过的任务，无法留记录时先停。

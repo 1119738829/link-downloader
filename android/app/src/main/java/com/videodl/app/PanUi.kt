@@ -347,7 +347,9 @@ private fun PanTreeRow(s: PanShare, n: PanNode, vm: MainViewModel) {
 // ================================================================ 下载进度
 
 @Composable
-private fun batchStatus(st: BatchStats): Pair<String, Color> = when {
+private fun batchStatus(b: PanBatch, st: BatchStats): Pair<String, Color> = when {
+    b.removal.waiting -> "正在移除" to P.text3
+    b.removal.failed && st.total == 0 -> "未确认移除，请重试" to P.err
     st.total == 0 -> (if (PanEngine.alive) "任务已删除" else "等待中") to P.text3
     st.active > 0 -> ("${(st.progress * 100).toInt()}%" + if (st.phase.isNotEmpty() && !longPhase(st)) " · ${st.phase}" else "") to P.brand
     st.failed > 0 -> (if (st.total > 1) "${st.failed} 个文件失败" else "下载失败") to P.err
@@ -384,7 +386,7 @@ fun PanBatchLine(b: PanBatch, vm: MainViewModel) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(P.border))
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val (status, color) = batchStatus(st)
+            val (status, color) = batchStatus(b, st)
             // 一行放得下就一行；放不下时（字体大、状态文字长）大小和速度换到下一行，状态文字完整显示
             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(status, fontSize = 13.sp, lineHeight = 18.sp, color = color)
@@ -446,7 +448,7 @@ fun PanBatchCard(b: PanBatch, vm: MainViewModel) {
         }
         Spacer(Modifier.height(10.dp))
         ProgressLine(st.progress, batchColor(st), height = 6.dp)
-        val (status, color) = batchStatus(st)
+        val (status, color) = batchStatus(b, st)
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(status, color = color, fontSize = 13.sp, lineHeight = 18.sp)

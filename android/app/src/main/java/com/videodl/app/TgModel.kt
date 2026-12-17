@@ -32,6 +32,9 @@ fun dataUriBitmap(uri: String): ImageBitmap? = if (uri.isEmpty()) null else runC
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }.getOrNull()
 
+internal fun telegramFileMatches(folder: String, name: String, paths: Set<String>): Boolean =
+    folder.isNotEmpty() && File(folder, name).path in paths
+
 /** 频道里的一个文件（扫描结果的一行）。 */
 class TgItem(o: JSONObject) {
     val id: String = o.optString("id")
@@ -423,14 +426,18 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
 
     /** 系统相册的扫描归进程，这里只更新还开着的卡片。 */
     fun onTasks(fresh: List<String>) {
-        val names = fresh.map { File(it).name }.toHashSet()
-        shares.forEach { s -> s.byId.values.forEach { if (it.name in names) it.state = TaskStatus.DONE } }
+        val completed = fresh.toHashSet()
+        shares.forEach { s -> s.byId.values.forEach {
+            if (telegramFileMatches(s.saveDir, it.name, completed)) it.state = TaskStatus.DONE
+        } }
     }
 
     /** 下载页里连同文件删掉了：卡片里不再标「已下载」 */
     fun onFilesDeleted(paths: List<String>) {
-        val names = paths.map { File(it).name }.toHashSet()
-        shares.forEach { s -> s.byId.values.forEach { if (it.name in names && it.state == TaskStatus.DONE) it.state = "" } }
+        val deleted = paths.filterNot { File(it).exists() }.toSet()
+        shares.forEach { s -> s.byId.values.forEach {
+            if (telegramFileMatches(s.saveDir, it.name, deleted) && it.state == TaskStatus.DONE) it.state = ""
+        } }
     }
 
     // ---------------------------------------------------------------- 登录

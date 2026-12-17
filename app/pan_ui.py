@@ -1186,8 +1186,12 @@ class PanBatchView(Card):
                 cloud_text = '下完后上传云盘'
             bits.append(cloud_text)
             self.tag.set_full_text(' · '.join(x for x in bits if x), b.save_dir)
-        if not total:
+        if b.removing or not total:
             role, text = 'text3', '等待中' if not eng.alive else '任务已删除'
+            if b.removing:
+                text = '正在移除'
+            elif b.remove_failed:
+                role, text = 'err', '未确认移除，请重试'
             self.bar.set_state(0, 'text4')
             self.status.setText(text)
             self.detail.set_full_text('')
@@ -1600,10 +1604,7 @@ class PanMixin:
         for b in sorted(self.pan_batches.values(), key=lambda x: x.ts):
             if b.state == 'done' and not getattr(self, '_pan_started', False) and str(b.id) not in self._cloud_flags:
                 # 上次就已经全部下完的批次：和视频一样，重新打开软件后不再列在「下载」页（下载历史里还有）
-                self.pan.call('removeMany', {'ids': list(b.task_ids), 'deleteFile': False})
-                if self.history and b.id > 0:
-                    self.history.update_batch(b.id, state='cleared')
-                self.pan_batches.pop(b.id, None)
+                self.pan_clear_batch(b)
                 continue
             self._pan_add_view(b)
         self._pan_started = True
@@ -1745,6 +1746,8 @@ class PanMixin:
         if not self.pan.alive or not self.pan.tasks_loaded:
             return
         for b in list(self.pan_batches.values()):
+            if b.removing or (b.remove_failed and not b.tasks(self.pan)):
+                continue
             if b.state == 'done' and str(b.id) in self._cloud_flags:
                 tasks = b.tasks(self.pan)
                 if tasks and len(tasks) == len(b.task_ids) and all(t.get('status') == COMPLETED for t in tasks):
@@ -1799,13 +1802,33 @@ class PanMixin:
 
     def pan_clear_batch(self, b):
         """从下载列表里移除（文件保留）。"""
-        ids = list(b.task_ids)
-        self.pan.call('removeMany', {'ids': ids, 'deleteFile': False})
-        b.state = 'done' if b.record_id else 'cleared'
-        if self.history and b.id > 0:
-            self.history.update_batch(b.id, state='cleared')
-        self.pan_batches.pop(b.id, None)
-        self._pan_drop_views(b.id)
+        self._pan_remove_batch(b, False)
+
+    def _pan_remove_batch(self, b, delete_files):
+        if b.removing or self.pan_batches.get(b.id) is not b:
+            return
+        b.removing, b.remove_failed = True, False
+        self._pan_refresh_views()
+
+        def finish(_result, error):
+            if not b.removing or self.pan_batches.get(b.id) is not b:
+                return
+            b.removing = False
+            if error:
+                b.remove_failed = True
+                self._pan_add_view(b)
+                self._pan_refresh_views()
+                self.notify(f'未能确认移除，请核对任务和文件后重试：{error}', 'error')
+                return
+            if self.history and b.id > 0:
+                self.history.update_batch(b.id, state='cleared')
+            if str(b.id) in self._cloud_flags:
+                self.cloud_flag_batch(b.id, False)
+            b.state = 'done' if b.record_id else 'cleared'
+            self.pan_batches.pop(b.id, None)
+            self._pan_drop_views(b.id)
+
+        self.pan.call('removeMany', {'ids': list(b.task_ids), 'deleteFile': bool(delete_files)}, finish)
 
     def pan_delete_batch(self, b, delete_files=None):
         st = b.stats(self.pan)
@@ -1817,11 +1840,7 @@ class PanMixin:
             if choice not in ('keep', 'drop'):
                 return
             delete_files = choice == 'drop'
-        self.pan.call('removeMany', {'ids': list(b.task_ids), 'deleteFile': bool(delete_files)})
-        if self.history and b.id > 0:
-            self.history.update_batch(b.id, state='cleared')
-        self.pan_batches.pop(b.id, None)
-        self._pan_drop_views(b.id)
+        self._pan_remove_batch(b, delete_files)
 
     def pan_batch_menu(self, b, pos):
         m = ui.popup_menu(self)

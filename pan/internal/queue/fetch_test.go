@@ -92,10 +92,15 @@ func TestFetchFolderRemovedWhileRunning(t *testing.T) {
 	if st, err := os.Stat(partial); err != nil || !st.IsDir() {
 		t.Fatalf("下载中应该有临时文件夹：%v", err)
 	}
-	if err := m.Remove(v.ID, false); err != nil {
+	if err := m.RemoveMany(context.Background(), []string{v.ID}, false); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "任务被删除", func() bool { rec.mu.Lock(); defer rec.mu.Unlock(); return rec.gone[v.ID] })
+	rec.mu.Lock()
+	gone := rec.gone[v.ID]
+	rec.mu.Unlock()
+	if !gone {
+		t.Fatal("移除成功时任务仍在")
+	}
 	if _, err := os.Stat(partial); !os.IsNotExist(err) {
 		t.Fatal("临时文件夹应该连里面的文件一起删掉")
 	}

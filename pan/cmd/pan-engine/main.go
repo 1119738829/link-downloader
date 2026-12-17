@@ -359,7 +359,7 @@ var methods = map[string]method{
 		return nil, each(p.IDs, s.core.Queue.Resume)
 	}},
 	"removeMany": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
-		return nil, each(p.IDs, func(id string) error { return s.core.Queue.Remove(id, p.DeleteFile) })
+		return nil, s.core.Queue.RemoveMany(ctx, p.IDs, p.DeleteFile)
 	}},
 	"pauseAll": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
 		s.core.Queue.PauseAll()

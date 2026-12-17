@@ -178,6 +178,47 @@ class OwnershipTest(Case):
         self.assertEqual((work[0] / 'dm.ass').read_bytes(), b'other')
         self.assertFalse((work[0] / 'out.mp4').exists())
 
+    @needs('PySide6')
+    def test_batch_remove_acknowledgement(self):
+        from app.pan_ui import PanMixin
+        for delete in (None, False, True):
+            with self.subTest(delete=delete):
+                calls, dropped, events, changes = [], [], [], []
+                def send(method, args=None, callback=None):
+                    if method == 'removeMany':
+                        calls.append((args, callback))
+
+                class Win(PanMixin):
+                    pan = SimpleNamespace(call=send, alive=True, tasks_loaded=True)
+                    history = SimpleNamespace(update_batch=lambda i, **kw: changes.append((i, kw['state'])))
+                    _cloud_flags = {}
+                    _pan_add_view = lambda self, b: None
+                    _pan_refresh_views = lambda self: None
+                    _pan_drop_views = lambda self, i: dropped.append(i)
+                    notify = lambda self, text, *a: events.append(text)
+
+                w = Win()
+                b = SimpleNamespace(id=1, title='batch', task_ids=['one'], state='active', record_id=0,
+                                    stats=lambda pan: dict(total=0), removing=False, remove_failed=False, tasks=lambda pan: [])
+                w.pan_batches = {1: b, 2: SimpleNamespace(id=2, state='done', removing=False, remove_failed=False)}
+                remove = lambda: w.pan_clear_batch(b) if delete is None else w.pan_delete_batch(b, delete)
+                remove()
+                self.assertIn(1, w.pan_batches)
+                remove()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], dict(ids=['one'], deleteFile=bool(delete)))
+                w._pan_check_batches()  # 删除通知可能比回复先到
+                self.assertFalse(dropped or changes)
+                calls[0][1](None, 'busy')
+                self.assertTrue(events)
+                self.assertIn(1, w.pan_batches)
+                self.assertFalse(dropped or changes)
+                remove()
+                calls[1][1](None, '')
+                self.assertEqual(dropped, [1])
+                self.assertEqual(changes, [(1, 'cleared')])
+                self.assertEqual(list(w.pan_batches), [2])
+
     def test_D1_cancel(self):
         """取消一个任务：它自己的临时文件删干净，名字开头一样的别的任务、已经下好的成品都留着"""
         t = pc_task(self.d)
