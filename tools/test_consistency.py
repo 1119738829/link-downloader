@@ -648,6 +648,18 @@ def kotlin_rule(src, name):
     return text(name)
 
 
+class PrivateLinkTest(unittest.TestCase):
+    def test_public_repo_is_not_a_share_id(self):
+        from no_leak import link_ids
+        repo = 'https://github.com/OpenListTeam/OpenList'
+        self.assertFalse(link_ids(repo))
+        self.assertFalse(link_ids(repo + '/'))
+        # 仓库名碰巧也是别的链接的编号时，仍要拦住，不能把这个词整体放行。
+        self.assertIn('OpenList', link_ids(repo + '\nhttps://example.org/s/OpenList'))
+        self.assertIn('TestId123', link_ids(repo + '?id=TestId123'))
+        self.assertIn('OpenListTeam', link_ids('https://example.org/OpenListTeam/OpenList'))
+
+
 class LinkRuleTest(unittest.TestCase):
     """哪些链接交给网盘引擎、交给 Telegram，两端各有一份正则，要一字不差。只改了一边，同一条链接在另一边会被当成网页去解析"""
     RULES = [('pan.py', '_PAN_URL_RE', 'PanModel.kt', 'PAN_URL'), ('pan.py', '_PAN_TEXT_RE', 'PanModel.kt', 'PAN_TEXT'),

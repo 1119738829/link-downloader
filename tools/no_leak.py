@@ -71,6 +71,9 @@ def link_ids(text):
     """一段文字里，链接带着的编号：分享编号，还有路径、参数里别的看着像编号的（7 位以上，有数字，或者大小写混着）"""
     out = set(re.findall(SHARE, text))
     for url in re.findall(URL, text):
+        # 样本里引用的公开仓库首页。只跳过这个网址，否则安卓的 createDragToOpenListener 也会被当成私人编号。
+        if url in ('https://github.com/OpenListTeam/OpenList', 'https://github.com/OpenListTeam/OpenList/'):
+            continue
         for x in re.findall(r'[A-Za-z0-9_-]{7,}', re.sub(r'^https?://[^/]*', '', url)):
             words = re.fullmatch(r'(?:[A-Za-z]?[a-z]+|\d{1,4})(?:[-_](?:[A-Za-z]?[a-z]+|\d{1,4}))*', x)        # debian-13、Big-Buck-Bunny、20261211
             if not words and (re.search(r'\d', x) or re.search('[a-z]', x) and re.search('[A-Z]', x)):
