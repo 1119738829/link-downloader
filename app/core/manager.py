@@ -805,9 +805,15 @@ class DownloadManager:
         human, autos = core.pick_subtitles(info, s.sub_langs) if s.save_subs and task.save_subs and not task.section \
             else ([], [])
         want_dm = s.save_danmaku and task.save_danmaku and core.has_danmaku(info)
+        if not (human or autos or want_dm):
+            return
+        if not self._network_again(task):
+            raise core.yt().DownloadCancelled()
+        self._transition(task, core.MERGING, stage='下载字幕/弹幕')
+        self.on_update(task)
         base = os.path.splitext(task.filepath)[0]
         if task.recovery:
-            # 恢复附件下载前先核对，避免下载器续写、改名或覆盖暂停期间放进来的同名文件。
+            # 等下载位时目录可能变化。拿到名额后先按语言跳过有冲突的附件。
             def available(lang):
                 try:
                     for path in glob.glob(glob.escape(f'{base}.{lang}.') + '*'):
@@ -819,12 +825,8 @@ class DownloadManager:
             human = [lang for lang in human if available(lang)]
             autos = [lang for lang in autos if available(lang)]
             want_dm = want_dm and available('danmaku')
-        if not (human or autos or want_dm):
-            return
-        if not self._network_again(task):
-            raise core.yt().DownloadCancelled()
-        self._transition(task, core.MERGING, stage='下载字幕/弹幕')
-        self.on_update(task)
+            if not (human or autos or want_dm):
+                return
         last_data = time.monotonic()
         partials = {}
         langs = human + autos + (['danmaku'] if want_dm else [])
@@ -863,6 +865,20 @@ class DownloadManager:
         })
         try:
             with core.new_ydl(opts) as ydl:
+                if task.recovery:
+                    # 拼清单或下载前一条字幕也可能耗时。yt-dlp 每条写入前会在这里删除已有文件。
+                    existing = ydl.existing_file
+
+                    def checked_existing(filepaths, **kwargs):
+                        task.files.check(task.filepath)
+                        paths = tuple(filepaths)
+                        for path in set(paths):
+                            if path and os.path.splitext(path)[0] in stems:
+                                for candidate in (path, path + '.part'):
+                                    if os.path.lexists(candidate):
+                                        task.files.check(candidate)
+                        return existing(paths, **kwargs)
+                    ydl.existing_file = checked_existing
                 result = ydl.process_ie_result(copy.deepcopy(core.fix_hls_subs(ydl, info, human, task.option)), download=True) or {}
                 for item in [result, *(result.get('requested_downloads') or [])]:
                     for lang, sub in (item.get('requested_subtitles') or {}).items():
@@ -887,6 +903,9 @@ class DownloadManager:
             fmt = next((f for f in info.get('formats') or [] if f.get('format_id') == task.option.streams[0][0]),
                        info) if task.option.streams else info
             try:
+                task.files.check(xml)
+                if task.recovery and os.path.lexists(base + '.danmaku.ass'):
+                    task.files.check(base + '.danmaku.ass')
                 n = danmaku.convert_file(xml, base + '.danmaku.ass', fmt.get('width'), fmt.get('height'),
                                          section=task.section, area=s.danmaku_area)
                 task.files.finished(base + '.danmaku.ass', changed=True)

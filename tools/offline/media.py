@@ -1486,6 +1486,15 @@ class SameNameTest(unittest.TestCase):
         self.assertFalse(task.attachments)
 
     def test_resume_does_not_claim_unrelated_subtitle(self):
+        self._resume_with_neighbor('before', '.zh.srt.part')
+
+    def test_resume_preserves_subtitle_added_while_waiting_for_slot(self):
+        self._resume_with_neighbor('slot', '.zh.srt.part')
+
+    def test_resume_preserves_subtitle_added_during_playlist_read(self):
+        self._resume_with_neighbor('manifest', '.zh.srt')
+
+    def _resume_with_neighbor(self, when, suffix):
         from pathlib import Path
         from unittest.mock import patch
         task = self.task(1)
@@ -1500,10 +1509,23 @@ class SameNameTest(unittest.TestCase):
         with patch.object(self.manager, '_download_extras', pause):
             self.manager._download(task)
         self.assertEqual(task.status, core.PAUSED)
-        neighbor = Path(task.filepath).with_suffix('.zh.srt.part')
-        neighbor.write_bytes(b'mine')
+        neighbor = Path(task.filepath).with_suffix(suffix)
+
+        def place(fn):
+            def wrapped(*args, **kwargs):
+                value = fn(*args, **kwargs)
+                neighbor.write_bytes(b'mine')
+                return value
+            return wrapped
+
         task._stop = None
-        self.manager._download(task)
+        if when == 'before':
+            neighbor.write_bytes(b'mine')
+            self.manager._download(task)
+        else:
+            target, name = (self.manager, '_network_again') if when == 'slot' else (core, 'fix_hls_subs')
+            with patch.object(target, name, place(getattr(target, name))):
+                self.manager._download(task)
         self.assertEqual(task.status, core.DONE, task.error)
         self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
         self.assertTrue(neighbor.exists())

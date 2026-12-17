@@ -134,10 +134,17 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
         callback?.cancelled = true
     }
 
-    internal fun finishExtras(missing: Boolean) {
+    internal fun allowExtraWrite(tree: Boolean, blocked: Boolean): Boolean =
+        !isCancelled && (!tree || !blocked || exemptNet)
+
+    internal fun finishExtras(missing: Boolean, blocked: Boolean = false) {
         canSkipExtras = false
         if (missing) {
-            val message = if (isCancelled) "已跳过剩余附件，主文件已保留" else "部分附件未保存，主文件已保留"
+            val message = when {
+                blocked -> "流量保护已跳过部分附件，主文件已保留"
+                isCancelled -> "已跳过剩余附件，主文件已保留"
+                else -> "部分附件未保存，主文件已保留"
+            }
             note = listOf(note, message).filter { it.isNotEmpty() }.joinToString("；")
         }
     }
@@ -571,10 +578,17 @@ object DownloadRepo {
                                 else "「${Storage.describe(app)}」"
                     val savedBase = name.substringBeforeLast('.')
                     val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
+                    // 自选目录可能是云盘。每次写附件前都重查，不沿用保存主文件时的网络状态。
+                    var skippedByNet = false
+                    val allowWrite = { tree: Boolean ->
+                        val allowed = task.allowExtraWrite(tree, NetGuard.blocked)
+                        if (!allowed && !stop()) skippedByNet = true
+                        allowed
+                    }
                     // 原始弹幕存进「弹幕数据」文件夹（和电脑版一样，留给以后的播放器用）
                     danmakuXml?.takeUnless { stop() }?.let { xml ->
                         runCatching {
-                            val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER, stop)
+                            val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER, stop, allowWrite)
                             outputs += SavedOutput.capture(app, saved, "danmaku", "xml")
                         }
                     }
@@ -586,17 +600,18 @@ object DownloadRepo {
                             val sub = subs!!.getJSONObject(i)
                             val saved = Storage.saveExtra(app, File(sub.getString("path")),
                                 "$savedBase.${sub.getString("lang")}.${sub.optString("ext", "srt")}", "application/x-subrip",
-                                Storage.SUBS_FOLDER, stop)
+                                Storage.SUBS_FOLDER, stop, allowWrite)
                             outputs += SavedOutput.capture(app, saved, "subtitle", sub.optString("ext", "srt"))
                             subCount++
                         }
                     }
-                    val cover = if (task.saveCover && beforeCover(stop) &&
-                        withContext(Dispatchers.Main) { allowVideoRequest(task, saved = true) })
-                        saveCover(task.parseKey, Storage.safeName(r.getString("title")), work, cb) else null
+                    val cover = if (task.saveCover && beforeCover(stop) && withContext(Dispatchers.Main) {
+                        // 下载封面需要网络，即使最终写的是本机相册。
+                        allowWrite(true)
+                    }) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work, cb, allowWrite) else null
                     if (cover != null) outputs += SavedOutput.capture(app, cover, "cover", "jpg")
                     release()
-                    withContext(Dispatchers.Main) { task.finishExtras(outputs.size - 1 < expected) }
+                    withContext(Dispatchers.Main) { task.finishExtras(outputs.size - 1 < expected, skippedByNet) }
                     val coverOk = cover != null
                     task.outputs = outputs
                     val suffix = (task.section?.let { (a, b) -> "] [片段 ${Clip.label(a)}-${Clip.label(b)}" } ?: "") +      // 和电脑版记的一样
@@ -724,18 +739,13 @@ object DownloadRepo {
     }
 
     // 主线程调用。等待合并、编码器或写入文件期间，流量保护可能已经生效。
-    private fun allowVideoRequest(task: DownloadTask, saved: Boolean = false): Boolean {
+    private fun allowVideoRequest(task: DownloadTask): Boolean {
         if (task.isCancelled) return false
         if (!NetGuard.blocked || task.exemptNet) return true
-        if (saved) {
-            // 视频已经入库，只跳过封面，不能让整条任务暂停后重下。
-            task.note = listOf(task.note, "流量保护已跳过封面").filter { it.isNotEmpty() }.joinToString("；")
-        } else {
-            task.heldByNet = true
-            task.pausing = true
-            task.callback?.cancelled = true
-            NetGuard.held()
-        }
+        task.heldByNet = true
+        task.pausing = true
+        task.callback?.cancelled = true
+        NetGuard.held()
         return false
     }
 
@@ -773,10 +783,11 @@ object DownloadRepo {
     }
 
     /** 下载封面并存到相册；失败不影响视频。 */
-    fun saveCover(key: String, safeTitle: String, work: File, cb: DownloadCallback? = null): Storage.Written? = runCatching {
+    fun saveCover(key: String, safeTitle: String, work: File, cb: DownloadCallback? = null,
+                  allowWrite: (Boolean) -> Boolean = { true }): Storage.Written? = runCatching {
         val r = PyBridge.cover(key, File(work, "cover").absolutePath, cb)
         if (r.has("error")) error(r.getString("error"))
-        Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]") { cb?.cancelled == true }
+        Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]", allowWrite) { cb?.cancelled == true }
     }.getOrNull()
 
     private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =

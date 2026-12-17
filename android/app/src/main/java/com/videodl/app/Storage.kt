@@ -140,10 +140,17 @@ object Storage {
         return Written(saveToDownloads(ctx, src, displayName, mime, isCancelled = isCancelled))
     }
 
+    // 写入前才判断实际目标。未获授权而回落到本机的文件不需要访问云端。
+    private fun extraTree(ctx: Context, allowWrite: (Boolean) -> Boolean): Uri? {
+        val target = tree(ctx)
+        if (!allowWrite(target != null)) throw java.util.concurrent.CancellationException("已跳过附件")
+        return target
+    }
+
     /** 字幕、弹幕数据这些附属文件：自选文件夹时放在它里面的子文件夹，否则在「下载/链接解析下载器/<子文件夹>」 */
     fun saveExtra(ctx: Context, src: File, displayName: String, mime: String, subfolder: String,
-                  isCancelled: () -> Boolean): Written {
-        tree(ctx)?.let { return writeToTree(ctx, it, subfolder, displayName, mime) { out -> copy(src, out, isCancelled) } }
+                  isCancelled: () -> Boolean, allowWrite: (Boolean) -> Boolean): Written {
+        extraTree(ctx, allowWrite)?.let { return writeToTree(ctx, it, subfolder, displayName, mime) { out -> copy(src, out, isCancelled) } }
         return Written(saveToDownloads(ctx, src, displayName, mime, subfolder, isCancelled))
     }
 
@@ -282,7 +289,8 @@ object Storage {
     }
 
     /** 封面存到相册（「图片/链接解析下载器」），统一转成 JPG，相册和各种 App 都能直接看。 */
-    fun saveCover(ctx: Context, src: File, displayName: String, isCancelled: () -> Boolean): Written {
+    fun saveCover(ctx: Context, src: File, displayName: String, allowWrite: (Boolean) -> Boolean,
+                  isCancelled: () -> Boolean): Written {
         if (isCancelled()) throw java.util.concurrent.CancellationException("已跳过封面")
         val dir = "${Environment.DIRECTORY_PICTURES}/$FOLDER"
         val isJpeg = src.extension.lowercase() in setOf("jpg", "jpeg")
@@ -297,7 +305,7 @@ object Storage {
             }
         }
         try {
-            tree(ctx)?.let { return writeToTree(ctx, it, "", "$displayName.jpg", "image/jpeg", write) }
+            extraTree(ctx, allowWrite)?.let { return writeToTree(ctx, it, "", "$displayName.jpg", "image/jpeg", write) }
             return Written(save(ctx, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, dir, "$displayName.jpg", "image/jpeg", write))
         } finally {
             bmp?.recycle()

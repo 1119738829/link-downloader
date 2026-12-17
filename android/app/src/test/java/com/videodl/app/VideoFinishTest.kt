@@ -94,6 +94,44 @@ class VideoFinishTest {
         assertTrue(t.note.isEmpty())
     }
 
+    @Test fun recheckNetworkBeforeEachAttachmentWithoutUndoingFinishedWrites() {
+        val t = task(1)
+        val saved = folder.newFile("published.mp4").apply { writeText("main") }
+        val neighbor = folder.newFile("neighbor.mp4").apply { writeText("other") }
+        t.beginFinishing(true)
+        var blocked = true // 主文件保存时已经切到受保护网络。
+        val writes = mutableListOf<String>()
+        fun save(name: String, tree: Boolean = true) {
+            if (t.allowExtraWrite(tree, blocked)) writes += name
+        }
+        save("dm.xml")
+        blocked = false
+        save("zh.srt")
+        blocked = true
+        save("en.srt")
+        save("local.srt", tree = false)
+        blocked = false // 开始获取封面时允许联网，封面取回后网络变化。
+        assertTrue(t.allowExtraWrite(true, blocked))
+        blocked = true
+        save("cover.jpg")
+        assertEquals(listOf("zh.srt", "local.srt"), writes)
+        assertFalse(t.isCancelled)
+        assertFalse(t.pausing)
+        assertEquals(TaskStatus.FINISHING, t.status)
+        assertEquals("main", saved.readText())
+        assertEquals("other", neighbor.readText())
+        t.exemptNet = true
+        save("approved.jpg")
+        assertEquals("approved.jpg", writes.last())
+        t.finishExtras(missing = true, blocked = true)
+        assertTrue("流量保护" in t.note)
+        assertFalse(t.isCancelled)
+        val other = task(2).apply { exemptNet = true; beginFinishing(true) }
+        DownloadRepo.cancel(other)
+        assertFalse(other.allowExtraWrite(true, blocked))
+        assertFalse(other.allowExtraWrite(false, blocked))
+    }
+
     @Test fun skippingOneOfTwoCoversUnblocksDownloadWithoutStoppingTheOther() = runBlocking {
         val slots = VideoSlots(2)
         val items = listOf(task(1), task(2))
