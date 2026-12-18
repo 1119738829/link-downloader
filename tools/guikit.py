@@ -1450,6 +1450,8 @@ def reset():
     BILI_QR[0] = 'waiting'
     WIN.settings.close_to_tray = False          # 前面的测试可能留下一个有托盘的窗口：点关闭只会缩进去，窗口就一直看不见了
     WIN.show()
+    # 重置直接切换类别，不走正式界面的刷新入口，也要使上次遍历的后台读取失效。
+    WIN._hist_gen += 1
     WIN.hist_mode, WIN.hist_kind, WIN.hist_section = 'parses', None, None
     WIN.settings.library_view = 'list'
     WIN.expanded_sections.clear()

@@ -660,6 +660,15 @@ class PageTest(kit.Smoke):
                     apply.assert_called_once_with(replies[-1][1])
                 self.assertEqual(WIN.hist_mode, mode)
                 replies.clear()
+            # 点击遍历每次都重置窗口。上次的下载记录可能在重置后才送到。
+            WIN._show_downloads_here()
+            done, result = replies[-1]
+            self.assertTrue(result['recs'])
+            kit.reset()
+            self.assertEqual(WIN.hist_mode, 'parses')
+            with mock.patch.object(WIN, '_apply_history') as apply:
+                done(result)
+                apply.assert_not_called()
         kit.settle()
 
     def test_history_views(self):
