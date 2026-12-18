@@ -108,4 +108,4 @@
 - 本软件不附带任何担保。
 
 用到的第三方组件各自遵循自己的许可证：yt-dlp（Unlicense）、PySide6 / Qt（LGPL-3.0）、anacrolix/torrent（MPL-2.0）、
-FFmpeg（LGPL / GPL）、Chaquopy（MIT）等。
+FFmpeg（GPL-3.0，仅电脑版随包）、Chaquopy（MIT）等。
