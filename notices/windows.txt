@@ -10,7 +10,7 @@ Windows x64 版来自 yt-dlp/FFmpeg-Builds。随附的两个程序、七个动�
 当时的构建镜像为 ghcr.io/yt-dlp/ffmpeg-builds/win64-gpl-shared@sha256:35ead84def5d9d3c0c05f5803bd84c0072720158a4881752f8d5324e38b1133d ，上游已不再保留该镜像。
 以上是来源索引。下方列出实际配置参数。
 Windows 运行库文件的版权归 Microsoft 及相应权利人所有。安装器和运行库不因本项目采用 GPL 而改变授权。
-Microsoft Visual C++ Runtime（x64）随 CPython 提供 VCRUNTIME 14.51.36247.0，PySide6 和 shiboken6 提供 MSVCP、VCRUNTIME 14.44.35211.0，zxing_cpp 提供文件名带摘要的 MSVCP 14.40.33810.0。具体文件见下方。适用条款见 https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files 。
+Microsoft Visual C++ Runtime（x64）随 CPython 提供 VCRUNTIME 14.51.36247.0，PySide6 和 shiboken6 提供 MSVCP、VCRUNTIME 14.44.35211.0，zxing_cpp 提供文件名带摘要的 MSVCP 14.40.33810.0。具体文件见下方。适用条款见 https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files 。这些文件属于 Microsoft，不适用 GPL、LGPL 或其他开源许可，本项目不提供其源码，也没有修改其内容。随 CPython 和 zxing_cpp 提供的文件带 Microsoft 的数字签名，后者只是文件名由打包工具 delvewheel 加了摘要后缀。随 PySide6、shiboken6 提供的文件由 The Qt Company 重新签名。上文关于 Qt 库可替换、可为调试而逆向的说明不适用于这些文件。
 Qt 组件包括 qtbase、qtsvg 和 qtimageformats，使用 6.12.0 对应源码中的第三方说明。图像插件中的 JPEG 实现为 libjpeg-turbo 3.2.0。This software is based in part on the work of the Independent JPEG Group.
 PySide6 的软件渲染库 opengl32sw.dll 含 Mesa 11.2.2 及 LLVM 3.6.2。Mesa 上游见 https://archive.mesa3d.org/older-versions/11.x/11.2.2/ 。对应 Qt 预编译库见 https://download.qt.io/development_releases/prebuilt/llvmpipe/windows/ ，LLVM 源码见 https://releases.llvm.org/3.6.2/llvm-3.6.2.src.tar.xz 。
 curl_cffi 0.16.3 使用 curl-impersonate 2.2.2 的 x86_64-win32 动态库，源码及补丁见 https://github.com/lexiforest/curl-impersonate/tree/v2.2.2 。其构建清单列出 curl 8.21.0、BoringSSL 156c7b75ae9b8c3b3f847acf264f17594c3859fb、Brotli 1.2.0、nghttp2 1.63.0、ngtcp2 1.20.0、nghttp3 1.15.0、zlib 1.3.1、Zstandard 1.5.7。
