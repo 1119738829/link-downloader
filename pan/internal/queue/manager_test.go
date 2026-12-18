@@ -301,10 +301,35 @@ func TestRemoveDeletesPartialFile(t *testing.T) {
 	if _, err := os.Stat(partial); err != nil {
 		t.Fatalf("下载中应该有临时文件：%v", err)
 	}
-	if err := m.Remove(v.ID, false); err != nil {
-		t.Fatal(err)
+	// TaskRemoved 只表示已从队列摘下。卡住文件操作，保证这次通知一定早于实际清理。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	var report RemovalReport
+	var removeErr error
+	func() {
+		m.filesMu.Lock()
+		defer m.filesMu.Unlock()
+		go func() {
+			defer close(done)
+			report, removeErr = m.RemoveManyWithReport(ctx, []string{v.ID}, false)
+		}()
+		waitFor(t, "任务被删除", func() bool { rec.mu.Lock(); defer rec.mu.Unlock(); return rec.gone[v.ID] })
+		select {
+		case <-done:
+			t.Fatal("临时文件清理前不应返回移除结果")
+		default:
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		t.Fatal("未等到临时文件清理结果")
+	case <-done:
 	}
-	waitFor(t, "任务被删除", func() bool { rec.mu.Lock(); defer rec.mu.Unlock(); return rec.gone[v.ID] })
+	if removeErr != nil || report.Deleted != 1 || len(report.Items) != 1 ||
+		report.Items[0].ID != v.ID || report.Items[0].Kind != "partial" || report.Items[0].Status != "deleted" {
+		t.Fatalf("临时文件清理回执不符：%+v %v", report, removeErr)
+	}
 	if _, err := os.Stat(partial); !os.IsNotExist(err) {
 		t.Fatal("临时文件应该被删除")
 	}
