@@ -679,17 +679,16 @@ def _plain(text):
         # 详情页在斜杠、下划线、长单词等位置加断行机会，评论窗口会从中间缩短路径。
         if '…' in text:
             def restore(match):
-                before, after = match.groups()
-                prefix = before.replace('/', '\\').casefold()
-                tail = after.replace('/', '\\').casefold()
+                prefix = match[1].replace('/', '\\').casefold()
                 root = BOX.replace('/', '\\').casefold()
                 if root.startswith(prefix):
-                    # 只有省略号两边都能对回测试目录才恢复，不把别的提示当路径隐去。
-                    for end in range(len(tail), 0, -1):
-                        if (end == len(tail) or tail[end] == '\\') and root.endswith(tail[:end]):
-                            return BOX + after[end:]
+                    # 省略号后也可能有空格。只补回两端都能对上测试目录的缺口。
+                    tail = match.string[match.end():].replace('/', '\\').casefold()
+                    for start in range(len(prefix) + 1, len(root)):
+                        if tail.startswith(root[start:]):
+                            return BOX[:start]
                 return match.group()
-            text = re.sub(r'\b([A-Za-z]:[\\/][^…\r\n]*?)…(\S+)', restore, text)
+            text = re.sub(r'\b([A-Za-z]:[\\/][^…\r\n]*?)…', restore, text)
         box = r'\u200b?'.join(r'[\\/]' if ch in '\\/' else re.escape(ch) for ch in BOX) + r'\u200b?'
         stop = r'\s，。；：！？、（）'
         text = re.sub(box + rf'(?:[\\/][^{stop}]*)?(?=$|[{stop}])', '<路径>', text, flags=re.I)

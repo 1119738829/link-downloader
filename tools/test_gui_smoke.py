@@ -485,6 +485,7 @@ class SnapshotTextTest(unittest.TestCase):
         box = r'C:\测试 Temp [QA]\vd-test-a_b'
         with mock.patch.object(kit, 'BOX', box):
             self.assertEqual(kit._plain(r'C:\测试 T…A]\vd-test-a_b\下载\评论'), '<路径>')
+            self.assertEqual(kit._plain(r'C:\测… Temp [QA]\vd-test-a_b\下载 [灰]'), '<路径> [灰]')
             details = box.replace('_', '_\u200b')
             self.assertEqual(kit._plain(f'{details} 下一步'), '<路径> 下一步')
             with mock.patch.object(kit, 'BOX', box + '_'):
