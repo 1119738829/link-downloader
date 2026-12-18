@@ -3,12 +3,12 @@
 Qt / PySide6 / shiboken6 6.12.0 · Copyright The Qt Company Ltd. and contributors · 本程序通过独立 DLL 动态使用 Qt，所列 Qt 库采用 LGPL-3.0。使用者可用接口兼容的修改版本替换这些库，可为调试相关修改而逆向工程。源码见 https://download.qt.io/archive/qt/6.12/6.12.0/ 和 https://code.qt.io/cgit/pyside/pyside-setup.git/ ，对应标记 v6.12.0。Qt 附带的第三方组件见 https://doc.qt.io/qt-6/licenses-used-in-qt.html 。
 FFmpeg 与 ffprobe 作为外部程序运行，使用共享库。本构建启用 GPL 和 version3。ffmpeg/LICENSE.txt 与 FFmpeg 源码中的 COPYING.GPLv3 相同。
 主项目源码见 https://github.com/FFmpeg/FFmpeg/tree/5993347a1b84a88892ac66a8ef981f7f18e9997c 。该次构建没有给 FFmpeg 主项目另加补丁。
-Windows x64 版来自 yt-dlp/FFmpeg-Builds。随附的两个程序、七个动态库及许可文本均与上游文件的 SHA-256 一致，构建记录见 https://github.com/yt-dlp/FFmpeg-Builds/actions/runs/39311218581 。
+Windows x64 版来自 yt-dlp/FFmpeg-Builds。随附的两个程序、七个动态库及许可文本均与上游文件的 SHA-256 一致，构建记录见 https://github.com/yt-dlp/FFmpeg-Builds/actions/runs/39311218581 ，上游的日志和产物保留到 2027-01-17。
 上游文件 ffmpeg-N-127709-g5993347a1b-win64-gpl-shared.zip 的 SHA-256 为 890302aaaf18c7248ba42a871708df3dc27d327bbd02c1955f1382e7380da56e 。
 构建脚本见 https://github.com/yt-dlp/FFmpeg-Builds/tree/bf23782fa09c1ab08a3c13f2f1508d7ef0e620c6 。入口为 .github/workflows/build.yml 和 build.sh，目标为 win64 gpl-shared。复核时请固定上面的主项目修订，脚本默认跟随 master。
 依赖来源、版本和构建步骤见同一修订的 scripts.d/，另有 patches/aom/ 和 patches/aribb24/ 下的补丁。该构建使用 OpenSSL 3.6.4，CPython 所用版本另列。
-构建镜像为 ghcr.io/yt-dlp/ffmpeg-builds/win64-gpl-shared@sha256:35ead84def5d9d3c0c05f5803bd84c0072720158a4881752f8d5324e38b1133d 。
-以上是来源索引。分发前仍须核对构建时额外取得的依赖、许可声明及完整对应源码的获取途径。下方列出实际配置参数。
+当时的构建镜像为 ghcr.io/yt-dlp/ffmpeg-builds/win64-gpl-shared@sha256:35ead84def5d9d3c0c05f5803bd84c0072720158a4881752f8d5324e38b1133d ，上游已不再保留该镜像。
+以上是来源索引。下方列出实际配置参数。
 Windows 运行库文件的版权归 Microsoft 及相应权利人所有。安装器和运行库不因本项目采用 GPL 而改变授权。
 Microsoft Visual C++ Runtime（x64）随 CPython 提供 VCRUNTIME 14.51.36247.0，PySide6 和 shiboken6 提供 MSVCP、VCRUNTIME 14.44.35211.0，zxing_cpp 提供文件名带摘要的 MSVCP 14.40.33810.0。具体文件见下方。适用条款见 https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files 。
 Qt 组件包括 qtbase、qtsvg 和 qtimageformats，使用 6.12.0 对应源码中的第三方说明。图像插件中的 JPEG 实现为 libjpeg-turbo 3.2.0。This software is based in part on the work of the Independent JPEG Group.
@@ -1253,6 +1253,145 @@ SOFTWARE.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+━━ zxing-cpp==3.2.2 内含 libzint · github.com/zint/zint 55541e139e62b9209b71cd9b0ba9010cec28b1d9 · LICENSE、backend/library.c ━━
+
+ZINT was originally developed by Robin Stuart and licensed under the terms of the GPL (Gnu
+Public License). In 2013 Robin Stuart and all developers that contributed to the code agreed
+to change the license to a less restrictive one (see ZINT mailing list of May 2013 for
+related mails) under the following conditions:
+- the names of original copyright holder Robin Stuart and contributors are not removed,
+  neither from sources nor from the manual
+- the documentation is done in British English (as Robin said: "Oh, and please don't
+  replace the word "colour" with "color" in the documentation - that really annoys me!")
+
+Change to BSD-license is done for backend and therefore for ZINT shared library only, for
+the frontends and Qt4-backend the GPL is still valid. Since BSD-license is GPL-compatible
+this gives the possibility to include ZINT library in own products or link against it from
+own software.
+
+    libzint - the open source barcode library
+    Copyright (C) 2009-2025 Robin Stuart <rstuart114@gmail.com>
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+    3. Neither the name of the project nor the names of its contributors
+       may be used to endorse or promote products derived from this software
+       without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+    ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+    ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+    OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+    HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+    OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+    SUCH DAMAGE.
+
+SPDX-License-Identifier: BSD-3-Clause
+
+━━ zxing-cpp==3.2.2 内含 libzint 字体 · backend/fonts/normal_woff2.h（Arimo）、backend/fonts/upcean_woff2.h（OCR-B） ━━
+
+Arimo（Latin-1 子集）。Apache License 2.0 全文见上方 zxing-cpp 一节。
+
+Copyright 2013 Steve Matteson
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+OCR-B（EAN/UPC 子集）
+
+Adapted from OCR-B font version 0.2 Matthew Skala
+  https://tsukurimashou.osdn.jp/ocr.php.en
+
+Copyright Matthew Skala (2011); based on code by Norbert Schwarz (1986, 2011)
+
+"The version in this package descends from a set of Metafont
+ definitions by Norbert Schwarz of Ruhr-Universitaet Bochum,
+ bearing dates ranging from 1986 to 2010. He originally
+ distributed it under a "non-commercial use only"
+ restriction but has since released it for unrestricted use
+ and distribution. See the README file for more details."
+
+The README states (http://mirrors.ctan.org/fonts/ocr-b.zip)
+
+"As far as the digitization in METAFONT input which I have
+ developed, you may freely use, modify, and/or distribute any of
+ these files or the resulting fonts, without limitation.  A previous
+ release of ocr-b only granted rights for non-commercial use; that
+ restriction is now lifted."
+
+━━ zxing-cpp==3.2.2 内含 nanobind · github.com/wjakob/nanobind · LICENSE ━━
+
+Copyright (c) 2022 Wenzel Jakob <wenzel.jakob@epfl.ch>, All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+━━ nanobind 内含 robin-map · github.com/Tessil/robin-map · LICENSE ━━
+
+MIT License
+
+Copyright (c) 2017 Thibaut Goetghebuer-Planchon <tessil@gmx.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ━━ pycryptodomex==3.24.1 · pycryptodomex-3.24.1.dist-info/LICENSE.rst ━━
 

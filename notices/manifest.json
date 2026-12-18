@@ -10,9 +10,9 @@
     "android": "00048c5bb95250243adb2c7823f7c5dc2671f8afbee84b9068d3af3fcfcf9995"
   },
   "sha256": {
-    "windows": "6794dbff19982871985bf69275ba88192c6fa19b9bdde9aac3f5091e21dc71fa",
+    "windows": "1da2c4e7e219f342da3d64c67ec98f2764695e5d1bbe0b561757c7ac7a854d1f",
     "android": "08188b211367c9f98ed8dc4ee9ed87c6997d116c9accfeca0c61233effb3ef83",
-    "common": "49e7d5ab425258d92f80467c0efca01aecba64946b2e56a71d75915f9b958b72"
+    "common": "dec0a47eb781d966d976691ae16f79044922f72e0cd5ddf0c5ffd63f6122e486"
   },
   "windows": {
     "go": [
