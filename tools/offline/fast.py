@@ -525,6 +525,58 @@ class FastDownloadTest(unittest.TestCase):
                     time.sleep(pause)
         return _Server(handle)
 
+    def test_resume_on_another_mirror_with_same_md5_tag(self):
+        """同一个文件放在几家云上（B站）：各家的 ETag 都是内容的 MD5，只是大小写不同。
+        暂停、重开后测速选中另一家节点，要接着下，不能当成内容变了。MD5 不同或不是 MD5 的标记，照旧不续用。"""
+        data = os.urandom(6 * 1024 * 1024 + 77)
+        tags = {'/ali': '"27A310F5E2D15CBFD9A15B592BC7CC9F"', '/cos': '"27a310f5e2d15cbfd9a15b592bc7cc9f"',
+                '/other': '"37a310f5e2d15cbfd9a15b592bc7cc9f"', '/multi': '"27a310f5e2d15cbfd9a15b592bc7cc9f-1"'}
+        sent = []
+
+        def handle(h, n):
+            a, b = h.headers['Range'].replace('bytes=', '').split('-')
+            a, b = int(a), min(int(b), len(data) - 1)
+            h.send_response(206)
+            h.send_header('ETag', tags[h.path])
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            for i in range(a, b + 1, 64 * 1024):
+                chunk = data[i:min(i + 64 * 1024, b + 1)]
+                h.wfile.write(chunk)
+                sent.append(len(chunk))
+                time.sleep(0.03)
+        srv = _Server(handle)
+        self.addCleanup(srv.close)
+        self.assertTrue(fastdl._same_tag(tags['/ali'], tags['/cos']))
+        for other in ('/other', '/multi'):
+            self.assertFalse(fastdl._same_tag(tags['/cos'], tags[other]), other)
+        self.assertFalse(fastdl._same_tag('"Abc"', '"abc"'))       # 不是 MD5 的标记要一字不差
+        for second, resumes in (('/cos', True), ('/other', False), ('/multi', False)):
+            with self.subTest(second=second):
+                path = os.path.join(tempfile.mkdtemp(dir=_TMP), 'v.mp4.part')
+                state = path + '.vdstate'
+                stop = threading.Event()
+                kw = dict(connections=4, state_path=state, bind_part=True, resource=('video', 'fmt'))
+                with self.assertRaises(fastdl.Cancelled):
+                    fastdl.download([f'http://127.0.0.1:{srv.port}/ali'], {}, path, _urlopen, is_cancelled=stop.is_set,
+                                    on_progress=lambda done, *_: stop.set() if done > len(data) // 3 else None, **kw)
+                first = sum(sent)
+                before = open(path, 'rb').read()
+                sent.clear()
+                run = lambda: fastdl.download([f'http://127.0.0.1:{srv.port}{second}'], {}, path, _urlopen, restored=True, **kw)  # noqa: E731
+                if resumes:
+                    run()
+                    with open(path, 'rb') as f:
+                        self.assertEqual(hashlib.sha256(f.read()).hexdigest(), hashlib.sha256(data).hexdigest())
+                    self.assertLess(sum(sent), len(data) - first // 2)       # 只补没下完的，没有整份重读
+                else:
+                    with self.assertRaises(fastdl.ChangedPart):
+                        run()
+                    self.assertEqual(open(path, 'rb').read(), before)
+                    self.assertTrue(os.path.exists(state))
+                sent.clear()
+
     def test_resume_only_fetches_the_rest(self):
         """暂停（取消）后再下：按进度文件只补没下完的部分，结果和原文件一样"""
         data = os.urandom(6 * 1024 * 1024 + 77)

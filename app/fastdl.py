@@ -358,6 +358,15 @@ def _strong_tag(resp):
     return tag if len(tag) >= 2 and tag.startswith('"') and tag.endswith('"') else ''
 
 
+_MD5_TAG = re.compile(r'"[0-9A-Fa-f]{32}"')
+
+
+def _same_tag(a, b):
+    """同一个文件放在几家云存储上时（B站 的阿里、腾讯、华为节点），ETag 都是内容的 MD5，只是大小写不同。
+    两边都是 32 位十六进制时不分大小写，其余的标记一字不差才算相同。"""
+    return a == b or bool(_MD5_TAG.fullmatch(a or '') and _MD5_TAG.fullmatch(b or '') and a.lower() == b.lower())
+
+
 def park_partial(path, state):
     """不确定是否同一份资源，保留旧文件和它的进度，不覆盖已有备份。"""
     suffix = '.old-' + uuid.uuid4().hex
@@ -618,12 +627,12 @@ class FastDownloader:
             return segs
         if st.get('resource') and self.resource and st['resource'] != self.resource:
             return None
-        if st.get('etag') and self.etag and st['etag'] != self.etag:
+        if st.get('etag') and self.etag and not _same_tag(st['etag'], self.etag):
             return None
         unchanged = not self.bind_part or os.stat(self.path).st_mtime_ns == st.get('mtime_ns')
         if self.bind_part and not unchanged and not self.restored:
             return None
-        if unchanged and self.resource and self.resource == st.get('resource') and self.etag and self.etag == st.get('etag'):
+        if unchanged and self.resource and self.resource == st.get('resource') and self.etag and _same_tag(self.etag, st.get('etag')):
             return segs
         if self.restored and self.on_verify:
             self.on_verify()
@@ -975,7 +984,7 @@ class FastDownloader:
                 if not span or int(span[1]) != start or span[3] == '*' or int(span[3]) != self.expected_size:
                     raise ChangedStream('分段与所选画质不符')
             _check_range(resp, start, self.total)
-            if self.etag and _strong_tag(resp) and _strong_tag(resp) != self.etag:
+            if self.etag and _strong_tag(resp) and not _same_tag(_strong_tag(resp), self.etag):
                 raise DownloadFailed('服务器上的文件和刚才的不一样')
             w_t, w_bytes = time.monotonic(), 0
             bs = 16 * KB                # 一块收完才算收到：从小块开始，网很慢时也看得出来有数据
