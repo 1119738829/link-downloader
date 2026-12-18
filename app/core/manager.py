@@ -761,8 +761,10 @@ class DownloadManager:
                 return {f.get('format_id'): tuple(f.get(k) for k in ('width', 'height', 'vcodec', 'acodec', 'filesize'))
                         for f in info.get('formats') or []}
             before, after = streams(old), streams(new)
+            # 2.9.0 存下的失败任务没有画质记录（before 里查不到这一档）：只核对作品和格式编号，不然永远重试不了。
+            # 有记录的照旧逐项比对。
             if new.get('extractor_key') != 'DouyinShare' or any(
-                    fid not in after or after[fid] != before.get(fid) for fid, _ in task.option.streams):
+                    fid not in after or (fid in before and after[fid] != before[fid]) for fid, _ in task.option.streams):
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
         new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
         new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})
@@ -863,6 +865,7 @@ class DownloadManager:
             'format': task.option.format,
             'outtmpl': {'default': base.replace('%', '%%') + '.%(ext)s'},
         })
+        source = None
         try:
             with core.new_ydl(opts) as ydl:
                 if task.recovery:
@@ -879,7 +882,8 @@ class DownloadManager:
                                         task.files.check(candidate)
                         return existing(paths, **kwargs)
                     ydl.existing_file = checked_existing
-                result = ydl.process_ie_result(copy.deepcopy(core.fix_hls_subs(ydl, info, human, task.option)), download=True) or {}
+                source = core.fix_hls_subs(ydl, info, human, task.option)
+                result = ydl.process_ie_result(copy.deepcopy(source), download=True) or {}
                 for item in [result, *(result.get('requested_downloads') or [])]:
                     for lang, sub in (item.get('requested_subtitles') or {}).items():
                         if sub.get('filepath') and lang in opts['subtitleslangs']:
@@ -892,6 +896,7 @@ class DownloadManager:
         for path, (identity, size) in partials.items():
             if (stamp := signature(path)) and stamp[:2] == identity and stamp[2] == size:
                 task.files.finished(path, changed=True)
+        self._claim_inline_subs(task, source, base, langs)
         if task._stop:
             raise core.yt().DownloadCancelled()
         got = [lang for lang in human + autos
@@ -919,6 +924,38 @@ class DownloadManager:
         if task.recovery:
             self._checkpoint(task, 'burn', subs=got, autos=autos)
         self._finish_extras(task, got, autos)
+
+    @staticmethod
+    def _claim_inline_subs(task, info, base, langs):
+        """正文就在解析结果里的字幕（B 站 CC/AI 字幕、自己拼好的 HLS 字幕）由 yt-dlp 直接写文件，不经过下载器，
+        没有进度回调。后面的附件被暂停、取消或超时打断时拿不到最终结果，这里按内容认领：
+        文件和这条字幕的正文一字不差，才算本任务写的。同名但内容不同的文件是别人放的，不登记、不交付、不删除。"""
+        from ..task_files import signature
+        info = info or {}
+        for lang in langs:
+            tracks = []
+            for kind in ('subtitles', 'automatic_captions'):
+                found = (info.get(kind) or {}).get(lang)
+                tracks += found if isinstance(found, list) else []
+            for sub in tracks:
+                data, ext = (sub.get('data'), sub.get('ext')) if isinstance(sub, dict) else (None, None)
+                path = f'{base}.{lang}.{ext}'
+                if not isinstance(data, str) or not isinstance(ext, str) or path in task.attachments:
+                    continue
+                try:
+                    raw = data.encode('utf-8')
+                    stamp = signature(path)
+                    if not stamp or stamp[2] != len(raw):
+                        continue
+                    with open(path, 'rb') as f:
+                        if f.read(len(raw) + 1) != raw:
+                            continue
+                    if signature(path) != stamp:
+                        continue
+                    task.files.finished(path, changed=True)
+                except (OSError, ValueError):
+                    continue
+                task.attachments[path] = 'subtitle'
 
     def _finish_extras(self, task, got, autos):
         # 弹幕和字幕已下载，暂停后只恢复本地处理，不重取或覆盖已保存的附件。
