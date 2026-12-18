@@ -14,7 +14,9 @@ func singleChanged() error {
 // 只有同一份登记的原件可以续写。非正常退出时，最后一次记进度后文件可能
 // 又写入了内容；分段只记字节数，没有对应摘要，不能仅凭 ID 认领这些字节。
 // 原路径留给用户检查，重新走正常避撞流程。不同 ID 仍由 preparePath 拦下。
-func (m *Manager) checkSingleResume(t *Task) {
+// verifiable 表示平台给了整文件校验值：下完会整份核对，对不上就删掉重下，
+// 这时同一个文件可以从存下的进度接着用。
+func (m *Manager) checkSingleResume(t *Task, verifiable bool) {
 	if t.FilePath == "" {
 		return
 	}
@@ -38,6 +40,14 @@ func (m *Manager) checkSingleResume(t *Task) {
 		before := t.Outputs[0]
 		now, ok := identify(t.workingPath(), "", false)
 		if !ok || now.ID != before.ID || now == before {
+			return
+		}
+		// 进度是刷盘之后才保存的（engine.Download.Checkpoint），存下的字节一定已在磁盘上；
+		// 之后多写的部分续传时从断点重新下载覆盖。文件变短不是下载器自己写成的，照旧另起新文件。
+		if verifiable && now.Size >= before.Size {
+			m.mu.Lock()
+			t.Outputs[0] = now
+			m.mu.Unlock()
 			return
 		}
 	} else if _, err := os.Lstat(t.workingPath()); os.IsNotExist(err) {

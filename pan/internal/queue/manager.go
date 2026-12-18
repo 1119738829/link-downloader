@@ -1197,7 +1197,7 @@ func (m *Manager) preparePath(t *Task, src *engine.Source) error {
 	m.filesMu.Lock()
 	defer m.filesMu.Unlock()
 	if src.Fetch == nil && t.Provider != share.Torrent {
-		m.checkSingleResume(t)
+		m.checkSingleResume(t, src.Verify != nil)
 	}
 	if t.FilePath == "" { // 第一次开始：确定最终文件名
 		name := t.Name
