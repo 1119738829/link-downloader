@@ -677,7 +677,6 @@ def _plain(text):
     # TEMP 可能有空格。只有本次测试的目录前缀可以跨空格，路径后面的操作文字仍须核对。
     if ' ' in BOX and ':' in text:
         # 设置页在斜杠后加断行机会，评论窗口会从中间缩短路径。
-        text = text.replace('\\\u200b', '\\').replace('/\u200b', '/')
         if '…' in text:
             def restore(match):
                 before, after = match.groups()
@@ -691,7 +690,7 @@ def _plain(text):
                             return BOX + after[end:]
                 return match.group()
             text = re.sub(r'\b([A-Za-z]:[\\/][^…\r\n]*?)…(\S+)', restore, text)
-        box = re.escape(BOX.replace('\\', '/')).replace('/', r'[\\/]')
+        box = re.escape(BOX.replace('\\', '/')).replace('/', r'[\\/]\u200b?')
         stop = r'\s，。；：！？、（）'
         text = re.sub(box + rf'(?:[\\/][^{stop}]*)?(?=$|[{stop}])', '<路径>', text, flags=re.I)
     text = re.sub(r'\b[A-Za-z]:[\\/]\S*', '<路径>', text)

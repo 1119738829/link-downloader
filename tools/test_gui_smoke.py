@@ -485,6 +485,9 @@ class SnapshotTextTest(unittest.TestCase):
         box = r'C:\测试 Temp [QA]\vd-test-ab'
         with mock.patch.object(kit, 'BOX', box):
             self.assertEqual(kit._plain(r'C:\测试 T…A]\vd-test-ab\下载\评论'), '<路径>')
+            url = 'https:/\u200b/\u200bexample.com/\u200bpage'
+            self.assertEqual(kit._plain(url), url)
+            self.assertEqual(kit._plain(f'{box} {url}'), f'<路径> {url}')
             wrapped = box.replace('\\', '\\\u200b')
             self.assertEqual(kit._plain(f'位置 {wrapped}\\设置 下一步'), '位置 <路径> 下一步')
             self.assertEqual(kit._plain(rf'已存到 {box}\下载 打开文件夹'), '已存到 <路径> 打开文件夹')
