@@ -148,6 +148,25 @@ class OwnershipTest(Case):
                     self.assertTrue(Path(base + ext).exists())
                     self.assertEqual(Path(base + ext).read_bytes(), b'user')
 
+    def test_cancel_silent_render(self):
+        import subprocess
+        from app import ffmpeg_runner
+        for silent in ('', 'import os; os.close(1); '):
+            # 第二种编码器已关掉进度管道，但进程仍然挂着。最晚三秒自行退出，旧实现也不会拖死测试。
+            cmd = [sys.executable, '-c', 'import time; ' + silent + 'time.sleep(3)']
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as proc:
+                begin = time.monotonic()
+                try:
+                    with self.assertRaises(InterruptedError):
+                        ffmpeg_runner.read_render(proc, 1, None, lambda: time.monotonic() - begin > .25)
+                    self.assertLess(time.monotonic() - begin, 2.5)
+                    self.assertIsNotNone(proc.poll())
+                    self.assertTrue(proc.stdout.closed and proc.stderr.closed)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
     def test_render_closes_pipes(self):
         from app import ffmpeg_runner
         for stop in (False, True):
@@ -1864,6 +1883,32 @@ class StabilityTest(Case):
         self.assertEqual(len(seen.output), 1)
         self.assertIn(task.error, seen.output[0])
 
+
+    def test_concurrent_save(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.swap(config, CONFIG_PATH=self.d / 'settings.json')
+        first, second, release = threading.Event(), threading.Event(), threading.Event()
+        write = config.fsutil.write_json
+
+        def slow(path, data, **kw):
+            if data['nickname'] == 'old':
+                first.set()
+                release.wait(3)
+            else:
+                second.set()
+            write(path, data, **kw)
+
+        with mock.patch.object(config.fsutil, 'write_json', slow), ThreadPoolExecutor(2) as pool:
+            a = pool.submit(config.Settings(nickname='old').save)
+            self.assertTrue(first.wait(2))
+            b = pool.submit(config.Settings(nickname='new').save)
+            try:
+                self.assertFalse(second.wait(0.25), '前一次保存没写完，后一次已经在替换同一个文件')
+            finally:
+                release.set()
+            a.result()
+            b.result()
+        self.assertEqual(config.Settings.load().nickname, 'new')
 
     def test_R1_config(self):
         """设置文件写坏了一处：照样打得开，坏的那一项用默认值，别的设置都还在"""

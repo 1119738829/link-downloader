@@ -68,7 +68,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var note by mutableStateOf("")                  // 完成时的补充说明（如弹幕版失败改存原视频）
     var savedUri by mutableStateOf<Uri?>(null)
     var outputs: List<SavedOutput> = emptyList()
-    internal val gallery = GalleryProgress()
+    internal val gallery = GalleryProgress { isCancelled }
     var mime = "video/mp4"
     var subCount by mutableStateOf(0)
     /** 第一次下到字幕：在这个任务下面说明怎么显示（只出现这一次） */
@@ -575,14 +575,13 @@ object DownloadRepo {
                         }
                     }
 
-                    val remote = Storage.location(app) == "tree"
-                    beforeSaving(remote, stop)
-                    if (remote) withContext(Dispatchers.Main) {
-                        if (!allowVideoRequest(task)) throw CancellationException("已取消")
-                    }
+                    // 判断流量和实际写入使用同一个目标，避免排队时切换目录后写到未经检查的云盘。
+                    val tree = Storage.tree(app)
+                    beforeSaving(tree != null, stop)
                     setStatus(task, TaskStatus.SAVING)
                     task.mime = Storage.mimeOf(ext)
-                    val file = Storage.saveMedia(app, output, name, task.mime, isCancelled = stop)
+                    if (tree != null) checkTreeRequest(task)
+                    val file = Storage.saveMedia(app, output, name, task.mime, tree, stop)
                     val uri = file.uri
                     val subs = r.optJSONArray("subs")
                     val expected = (subs?.length() ?: 0) + (if (danmakuXml != null) 1 else 0) + (if (task.saveCover) 1 else 0)
@@ -697,7 +696,9 @@ object DownloadRepo {
     }
 
     /** 图文帖：图片（和实况视频）存进相册的「链接解析下载器/<标题>」文件夹；只有一张图时直接放在「链接解析下载器」里 */
-    private suspend fun saveGallery(task: DownloadTask, r: org.json.JSONObject, files: List<File>, stop: () -> Boolean) {
+    private suspend fun VideoSlots.Permit.saveGallery(task: DownloadTask, r: org.json.JSONObject, files: List<File>, stop: () -> Boolean) {
+        val tree = Storage.tree(app)
+        beforeSaving(tree != null, stop)
         setStatus(task, TaskStatus.SAVING)
         val title = Storage.safeName(r.getString("title"), 40)
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
@@ -713,7 +714,8 @@ object DownloadRepo {
             val number = numbers.getInt(i)
             val role = if (mime.startsWith("video/")) "live" else "image"
             outputs += task.gallery.save(number, role, ext, { it.unchanged(app) }) {
-                val file = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, stop)
+                if (tree != null) checkTreeRequest(task)
+                val file = Storage.saveToPictures(app, f, folder, if (multi) f.name else "$title.$ext", mime, tree, stop)
                 SavedOutput.capture(app, file, role, ext, number)
             }
             if (i == 0) task.mime = mime
@@ -755,6 +757,10 @@ object DownloadRepo {
     }
 
     // 主线程调用。等待合并、编码器或写入文件期间，流量保护可能已经生效。
+    private suspend fun checkTreeRequest(task: DownloadTask) = withContext(Dispatchers.Main) {
+        if (!allowVideoRequest(task)) throw CancellationException("已取消")
+    }
+
     private fun allowVideoRequest(task: DownloadTask): Boolean {
         if (task.isCancelled) return false
         if (!NetGuard.blocked || task.exemptNet) return true

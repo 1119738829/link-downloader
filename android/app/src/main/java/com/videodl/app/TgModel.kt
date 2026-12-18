@@ -157,6 +157,8 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
 
     companion object {
         private const val HOST = "(?:https?://)?(?:www\\.)?(?:t|telegram)\\.(?:me|dog)/"
+        private val TG_HOST = Regex("^$HOST", RegexOption.IGNORE_CASE)
+        private val TG_POST = Regex("[?&]post=(\\d+)(?:&|$)")
         private const val RESERVED = "addstickers|addemoji|addtheme|addlist|share|proxy|socks|login|iv|setlanguage|bg|" +
             "confirmphone|invoice|m|boost|giftcode|contact|nft|auth|web|k|a|z|dl|apps|blog|faq|privacy|tos|api|addstickerset|stickers|emoji"
         private val TG_URL = Regex("^$HOST(?!(?:$RESERVED)(?:[/?#]|$))[A-Za-z0-9_+]", RegexOption.IGNORE_CASE)
@@ -174,9 +176,33 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                 l.optBoolean("saved") || l.optString("url") == SAVED_URL -> "saved"
                 l.optString("username").isNotEmpty() -> "u:" + l.optString("username").lowercase()
                 l.optLong("channel") != 0L -> "c:" + l.optLong("channel")
-                else -> "i:" + l.optString("invite").ifEmpty { l.optString("url") }
+                l.optString("invite").isNotEmpty() -> "i:" + l.optString("invite")
+                else -> return pendingKey(l.optString("url"))
             }
             return "$base/${l.optInt("post")}"
+        }
+
+        // 引擎启动前只有原网址。按引擎的频道、邀请和消息号分卡，重贴时能找到已有卡片。
+        private fun pendingKey(url: String): String {
+            val raw = url.trim()
+            val fallback = "url:$raw"
+            if (!TG_URL.containsMatchIn(raw)) return fallback
+            val path = raw.substringBefore('#').substringBefore('?').replaceFirst(TG_HOST, "")
+            val parts = path.split('/').filter { it.isNotEmpty() }.toMutableList()
+            if (parts.size > 1 && parts.first().equals("s", true)) parts.removeAt(0)
+            val first = parts.firstOrNull() ?: return fallback
+            if (first.startsWith('+')) return "i:${first.trimStart('+')}/0"
+            if (first.equals("joinchat", true)) return parts.getOrNull(1)?.let { "i:$it/0" } ?: fallback
+            val privateChannel = first.equals("c", true)
+            val base = if (privateChannel) {
+                val channel = parts.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 } ?: return fallback
+                "c:$channel"
+            } else "u:${first.lowercase()}"
+            // 话题链接可能有两段数字，最后一个才是消息号。
+            val post = parts.drop(if (privateChannel) 2 else 1).asReversed().firstNotNullOfOrNull {
+                it.toIntOrNull()?.takeIf { n -> n > 0 }
+            } ?: if (privateChannel) 0 else TG_POST.find(raw.substringBefore('#'))?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            return "$base/$post"
         }
 
         fun safeDirName(name: String): String {

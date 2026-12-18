@@ -75,7 +75,18 @@ func doJSON(ctx context.Context, client *http.Client, method, u string, body any
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("夸克返回了无法识别的数据（HTTP %d）", resp.StatusCode)
 	}
-	out.httpStatus = resp.StatusCode
+	return out.checkTransport(resp.StatusCode)
+}
+
+// 允许 HTTP 200 携带业务错误，其他状态必须和回包一致。空的业务状态仅兼容只读分享接口。
+func (r *apiResp) checkTransport(status int) error {
+	r.httpStatus = status
+	if status != http.StatusOK && status != r.Status {
+		return fmt.Errorf("夸克响应不一致（HTTP %d），请稍后重试", status)
+	}
+	if r.Code == 0 && r.Status != 0 && r.Status != http.StatusOK {
+		return apiErr(r, "获取网盘信息")
+	}
 	return nil
 }
 
@@ -107,14 +118,16 @@ func freshCookies(ctx context.Context, client *http.Client, cookies map[string]s
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r); err != nil {
 		return merged, memberInfo{}, fmt.Errorf("夸克会员信息无法识别")
 	}
+	if err := r.checkTransport(resp.StatusCode); err != nil {
+		return merged, memberInfo{}, err
+	}
 	if err := apiErr(&r, "查询会员信息"); err != nil { // 没登录时是登录失效
 		return merged, memberInfo{}, err
 	}
-	if resp.StatusCode != http.StatusOK || len(r.Data) == 0 { // 网关报错的 JSON 里没有 code，不能当成查到了
-		return merged, memberInfo{}, fmt.Errorf("夸克没有回答会员信息（HTTP %d）", resp.StatusCode)
-	}
 	var m memberInfo
-	_ = json.Unmarshal(r.Data, &m)
+	if json.Unmarshal(r.Data, &m) != nil || (strings.TrimSpace(m.MemberType) == "" && m.TotalCapacity <= 0) {
+		return merged, memberInfo{}, fmt.Errorf("夸克没有回答会员信息")
+	}
 	return merged, m, nil
 }
 

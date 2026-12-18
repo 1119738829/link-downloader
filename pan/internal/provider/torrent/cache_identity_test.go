@@ -88,3 +88,63 @@ func TestResolveCachedIdentity(t *testing.T) {
 		}
 	}
 }
+
+// 重新粘贴磁力时还没有下载任务，不能用已被替换的种子先生成列表和新任务。
+func TestMagnetCachedIdentity(t *testing.T) {
+	for _, kind := range []string{"v1", "v2", "hybrid"} {
+		t.Run(kind, func(t *testing.T) {
+			m := New(t.TempDir(), nil)
+			m.Close() // 纯缓存对照，不启动 BT 客户端
+			original := cacheSample(t, kind, []byte("one"))
+			other := cacheSample(t, kind, []byte("two"))
+			info, err := original.UnmarshalInfo()
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := infoKey(original, &info)
+			uri := "magnet:?xt=urn:btih:" + original.HashInfoBytes().HexString()
+			if kind != "v1" {
+				if kind == "v2" {
+					uri = "magnet:?"
+				} else {
+					uri += "&"
+				}
+				h := infohash_v2.HashBytes(original.InfoBytes)
+				uri += "xt=urn:btmh:1220" + h.HexString()
+			}
+			if err := m.saveCached(other, key); err != nil {
+				t.Fatal(err)
+			}
+			reject := func(uri string) {
+				t.Helper()
+				path := m.cachePath(key)
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := m.magnetInfo(context.Background(), uri); got != nil || !engine.IsPermanent(err) {
+					t.Error("打开磁力时使用了与原链接不符的缓存")
+				}
+				if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+					t.Fatal("拒绝错配时改写了旧缓存")
+				}
+			}
+			reject(uri)
+			original.Comment = "new comment"
+			if err := m.saveCached(original, key); err != nil {
+				t.Fatal(err)
+			}
+			if kind != "v1" {
+				// v2 缓存文件名只使用前 20 字节。检查不能忽略其余字节或混合磁力的第二个编号。
+				last := "0"
+				if uri[len(uri)-1] == '0' {
+					last = "1"
+				}
+				reject(uri[:len(uri)-1] + last)
+			}
+			if got, err := m.magnetInfo(context.Background(), uri); err != nil || !bytes.Equal(got.InfoBytes, original.InfoBytes) {
+				t.Fatalf("恢复正确缓存后不能正常打开：%v", err)
+			}
+		})
+	}
+}

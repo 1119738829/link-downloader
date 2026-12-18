@@ -44,7 +44,7 @@ import (
 // ProviderID 是 BT 种子的平台 ID。
 const ProviderID = share.Torrent
 
-// 取磁力链接元数据最多等多久（没人做种的磁力链接会一直等不到）。
+// 磁力链接拿元数据或网址下载种子文件的等待上限。
 const metadataTimeout = 3 * time.Minute
 
 // 种子文件（.torrent）最大多少：正常的几十 KB 到几 MB。
@@ -247,6 +247,9 @@ func (m *Manager) metainfo(ctx context.Context, link share.Link) (*metainfo.Meta
 	case "magnet":
 		return m.magnetInfo(ctx, link.URL)
 	case "url":
+		// 下载用的 HTTP 客户端没有整个请求的时限。响应头到了也可能一直等不到正文。
+		ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
+		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.URL, nil)
 		if err != nil {
 			return nil, err
@@ -260,6 +263,10 @@ func (m *Manager) metainfo(ctx context.Context, link share.Link) (*metainfo.Meta
 			return nil, fmt.Errorf("下载种子文件失败：HTTP %d", resp.StatusCode)
 		}
 		mi, err := metainfo.Load(io.LimitReader(resp.Body, maxTorrentFile))
+		if stopped := ctx.Err(); stopped != nil {
+			// bencode 读到一半中断会把网络错误包装成语法错误。保留取消和超时的实际原因。
+			return nil, stopped
+		}
 		if err != nil {
 			return nil, fmt.Errorf("这不是有效的种子文件：%w", err)
 		}
@@ -311,10 +318,12 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 	}
 	keys := keyed(spec.Trackers)
 	if mi, err := m.loadCached(key); err == nil {
+		// 缓存名只用于定位。按磁力中给出的完整编号逐个核对，避免重新粘贴后列出另一份种子。
+		if !spec.InfoHash.IsZero() && mi.HashInfoBytes() != spec.InfoHash ||
+			spec.InfoHashV2.Ok && infohash_v2.HashBytes(mi.InfoBytes) != spec.InfoHashV2.Value {
+			return nil, engine.Permanent(errors.New("种子缓存和磁力链接不符，请重新打开原始种子"))
+		}
 		if info, err := mi.UnmarshalInfo(); err == nil && isPrivate(&info) {
-			if !matchesInfoHash(key, mi, &info) {
-				return nil, engine.Permanent(errors.New("种子缓存和磁力链接不符，请重新打开原始种子"))
-			}
 			// 优先本次明确给的密钥。旧缓存没有站点地址时，也允许用户补上。
 			own := m.privateTrackers(mi.UpvertedAnnounceList())
 			if keys != nil {

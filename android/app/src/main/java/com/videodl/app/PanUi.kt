@@ -649,7 +649,8 @@ fun PanLoginDialog(l: PanLogin, vm: MainViewModel) {
         AlertDialog(onDismissRequest = { token = null }, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
             title = { Text("粘贴${l.name}登录凭证", color = P.text, fontSize = 18.sp) },
             text = {
-                Column {
+                FitAboveKeyboard()
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(help[l.provider] ?: "粘贴网页版的登录凭证。", fontSize = 13.sp, color = P.text3, lineHeight = 19.sp)
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(value, { value = it }, shape = RoundedCornerShape(12.dp), maxLines = 4)
@@ -708,6 +709,7 @@ fun PanCaptchaDialog(c: org.json.JSONObject, vm: MainViewModel) {
     AlertDialog(onDismissRequest = {}, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
         title = { Text("${name}需要输入验证码", color = P.text, fontSize = 18.sp) },
         text = {
+            FitAboveKeyboard()
             Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (c.optString("prompt").isNotEmpty()) Text(c.optString("prompt"), fontSize = 13.sp, color = P.text3)
                 // 百度给的图很小（一百来个像素宽）：铺满窗口的宽度放大显示，点一下换一张

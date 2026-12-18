@@ -20,6 +20,23 @@ type stageLogin struct {
 
 func (l *stageLogin) Provider() string { return l.provider }
 
+func TestAccountNotesExplainTemporaryCopies(t *testing.T) {
+	c, _ := newTestCore(t)
+	for provider, want := range map[string][]string{
+		share.Quark:  {"直接下载", "必要时", "核对归属"},
+		share.Baidu:  {"保留", "手动核对"},
+		share.Pan123: {"保留", "手动核对"},
+		share.PikPak: {"核对归属", "回收站"},
+	} {
+		note := c.view(provider).Note
+		for _, s := range want {
+			if !strings.Contains(note, s) {
+				t.Errorf("%s 的账号提示未说明 %q，实际为 %q", provider, s, note)
+			}
+		}
+	}
+}
+
 // 夸克的 UID 有时只是昵称，两个同名账号不应共用一次重登回执。
 func TestLoginReceiptSameNickname(t *testing.T) {
 	c, _ := newTestCore(t)

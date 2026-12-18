@@ -474,9 +474,12 @@ class FastDownloader:
                     self.urls[:0] = [final] if final == url else [final, url]
                     self.etag = _strong_tag(resp)
                     return {'ranges': True, 'total': int(m.group(1)), 'url': final}
-                if got_page(resp):
-                    self._error = DownloadFailed(PAGE_TEXT)
-                    continue
+                if maybe_page(resp):
+                    # 收到响应头后，识别登录网页用的前 512 字节也可能一直不来。
+                    resp = InterruptibleResponse(resp, self.is_cancelled)
+                    if is_page(resp.read(512)):
+                        self._error = DownloadFailed(PAGE_TEXT)
+                        continue
                 return {'ranges': False, 'total': int(_header(resp, 'Content-Length') or 0), 'url': final}
             except Cancelled:
                 raise
@@ -492,10 +495,8 @@ class FastDownloader:
         """登录网页放在支持分段的服务器上（nginx 的静态网页）：只要一个字节看不出来，再要开头一小段。
         不查的话会以为文件变成了一千多字节，把下了一半的清空"""
         resp = connect(self.urlopen, url, dict(self.headers, Range='bytes=0-511'), self.is_cancelled)
-        try:
-            return is_page(resp.read(512))
-        finally:
-            resp.close()
+        with InterruptibleResponse(resp, self.is_cancelled) as reader:
+            return is_page(reader.read(512))
 
     # ---------------------------------------------------------- 进度
     def _report(self, force=False):

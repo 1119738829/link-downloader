@@ -154,6 +154,7 @@ def fd_class():
             retries = 10 ** 9 if retries == float('inf') else int(retries or 0)
             sleep_fn = (self.params.get('retry_sleep_functions') or {}).get('http')
             attempt = 0
+            best = fastdl.saved_progress(tmp, state)[0] if os.path.isfile(state) else 0
             while True:
                 dl = fastdl.FastDownloader(
                     urls, headers, tmp, urlopen, on_progress=on_progress, is_cancelled=stopping,
@@ -181,8 +182,11 @@ def fd_class():
                         if not isinstance(e, (TransportError, fastdl.DownloadFailed, *_RETRYABLE)):
                             raise
                         # 断网、服务器出错：等一会儿再试（和 yt-dlp 自己的下载器一样按 retry_sleep_functions 等），
-                        # 已经下好的部分不会重下。这一轮下到了数据就不算失败次数
-                        attempt = 1 if dl.fetched else attempt + 1
+                        # 只有可续传进度确实增加才重置计数。每次从头收到同一段也会增加 fetched，
+                        # 若据此重置，不支持续传或资源反复变化时会一直重试，留下大量临时副本。
+                        saved = fastdl.saved_progress(tmp, state)[0] if dl.fetched else 0
+                        attempt = 1 if saved > best else attempt + 1
+                        best = max(best, saved)
                         if attempt > retries:
                             raise
                         wait = sleep_fn(n=attempt - 1) if sleep_fn else 1

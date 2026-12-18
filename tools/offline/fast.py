@@ -187,6 +187,42 @@ class FastDownloadTest(unittest.TestCase):
                             _urlopen, is_cancelled=stop.is_set)
         self.assertLess(time.monotonic() - t0, 3)
 
+    def test_cancel_stalled_page_probe(self):
+        """探测已拿到响应头，识别登录网页时收不到正文。取消应释放下载位并保留已有进度。"""
+        from concurrent.futures import ThreadPoolExecutor
+
+        for status in (200, 206):
+            with self.subTest(status=status), ThreadPoolExecutor(max_workers=1) as pool:
+                reached, release, stop, closed = (threading.Event() for _ in range(4))
+                root = Path(tempfile.mkdtemp(dir=_TMP))
+                before = {'a.part': b'partial', 'a.part.vdstate': b'progress', 'b.part': b'neighbor'}
+                for name, data in before.items():
+                    (root / name).write_bytes(data)
+
+                def read(size):
+                    reached.set()
+                    release.wait(5)
+                    return b'<html>'
+
+                def opener(url, headers):
+                    if status == 206 and headers['Range'] == 'bytes=0-0':
+                        return mock.Mock(status=206, url=url, headers={'Content-Type': 'text/html',
+                                                                    'Content-Range': 'bytes 0-0/5000'})
+                    return mock.Mock(status=status, url=url, headers={}, read=read, close=closed.set)
+
+                try:
+                    result = pool.submit(fastdl.download, ['https://example.invalid/a'], {}, str(root / 'a.part'),
+                                         opener, is_cancelled=stop.is_set, state_path=str(root / 'a.part.vdstate'))
+                    self.assertTrue(reached.wait(2))
+                    stop.set()
+                    with self.assertRaises(fastdl.Cancelled):
+                        result.result(timeout=1)
+                    self.assertEqual(pool.submit(lambda: 'next').result(timeout=1), 'next')
+                finally:
+                    release.set()
+                self.assertTrue(closed.wait(2))
+                self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+
     def test_static_login_page(self):
         """登录网页放在支持分段的服务器上：问大小时看不出来，不能以为文件变成了一千多字节、把下了一半的清空"""
         net = _FakeNet()
@@ -724,6 +760,61 @@ class FastFDTest(unittest.TestCase):
     def _sha(path):
         with open(path, 'rb') as f:
             return hashlib.sha256(f.read()).hexdigest()
+
+    def test_retry_only_resets_on_saved_progress(self):
+        """反复从头收到相同前缀要限次。每次续传都能多下一段时可继续重连。"""
+        from app import fastfd
+        data = b'aaaabbbbcccc'
+        for mode in ('single', 'changed', 'resume'):
+            with self.subTest(mode=mode):
+                root = Path(tempfile.mkdtemp(dir=_TMP))
+                target = root / 'a.mp4'
+                neighbor = root / 'b.mp4.part'
+                neighbor.write_bytes(b'keep')
+                attempts, received = [], []
+
+                def serve(req):
+                    span = req.headers.get('Range')
+                    if span == 'bytes=0-0':
+                        attempts.append(span)
+                    if mode == 'single':
+                        response = io.BytesIO(data[:4])
+                        response.status = 200
+                        response.headers = {'Content-Type': 'video/mp4', 'Content-Length': str(len(data))}
+                        return response
+                    start = int(span[6:].split('-')[0])
+                    probe = span == 'bytes=0-0'
+                    limit = 4 * len(attempts) if mode == 'resume' else 4
+                    if start >= limit:
+                        raise ConnectionError('断流')
+                    end = 1 if probe else limit
+                    if not probe:
+                        received.append(start)
+                    response = io.BytesIO(data[start:end])
+                    response.status = 206
+                    response.headers = {'Content-Type': 'video/mp4', 'Content-Range': f'bytes {start}-{end-1}/{len(data)}',
+                                        'ETag': f'"{len(attempts)}"' if mode == 'changed' else '"same"'}
+                    return response
+
+                opts = core.base_options(self._S(), core._Logger())
+                opts.update(vd_connections=2, retries=1, retry_sleep_functions={'http': lambda n: 0},
+                            vd_should_stop=lambda: len(attempts) > 3)  # 旧版无限重试时也能结束测试
+                with core.new_ydl(opts) as ydl, mock.patch.object(fastdl, 'RETRY_STEP', 0):
+                    ydl.urlopen = serve
+                    fd = fastfd.fd_class()(ydl, opts)
+                    info = {'url': 'https://example.invalid/a', 'id': 'a', 'format_id': 'v'}
+                    if mode == 'resume':
+                        self.assertTrue(fd.real_download(str(target), info))
+                        self.assertEqual(received, [0, 4, 8])
+                        self.assertEqual(target.read_bytes(), data)
+                    else:
+                        with self.assertRaises((fastdl.DownloadFailed, ConnectionError)):
+                            fd.real_download(str(target), info)
+                        self.assertEqual(len(attempts), 2)
+                        self.assertFalse(target.exists())
+                        self.assertEqual(len(list(root.glob('a.mp4.part.old-*'))), 1)
+                        self.assertEqual((root / 'a.mp4.part').read_bytes()[:4], data[:4])
+                self.assertEqual(neighbor.read_bytes(), b'keep')
 
     def test_direct_format_uses_several_connections(self):
         data = os.urandom(5 * 1024 * 1024 + 5)

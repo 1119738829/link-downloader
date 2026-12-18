@@ -620,6 +620,31 @@ class PageTest(kit.Smoke):
             self.assertTrue(any('未识别 1' in c.args[0] and '重复或已有 1' in c.args[0] for c in messages.call_args_list))
             self.assertFalse(WIN.task_views)
 
+    def test_history_late_reply(self):
+        kit.seed()
+        WIN._go('history')
+        kit.settle()
+        bg, replies = WIN._bg, []
+
+        def hold(work, done=None, what=''):
+            if what == '读取历史记录':
+                replies.append((done, work()))
+            else:
+                return bg(work, done, what)
+
+        with mock.patch.object(WIN, '_bg', hold):
+            for first, last, mode in ((2, 3, 'downloads'), (3, 0, 'parses')):
+                WIN.hist_filters.itemAt(first).widget().click()
+                WIN.hist_filters.itemAt(last).widget().click()
+                self.assertEqual(len(replies), 2)
+                with mock.patch.object(WIN, '_apply_history', wraps=WIN._apply_history) as apply:
+                    for done, result in reversed(replies):
+                        done(result)
+                    apply.assert_called_once_with(replies[-1][1])
+                self.assertEqual(WIN.hist_mode, mode)
+                replies.clear()
+        kit.settle()
+
     def test_history_views(self):
         old = kit.seed(more=80)
         WIN._go('history')

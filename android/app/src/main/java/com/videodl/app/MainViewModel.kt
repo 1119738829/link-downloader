@@ -552,7 +552,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 if (urls.isEmpty() && shares.isEmpty() && tgLinks.isEmpty()) {
                     toast(if (selected > 0) "选中 $selected 条，未能识别或解析，请检查链接和解析组件"
-                          else if (hasPan || hasTg) PanEngine.error.ifEmpty { "解析组件还没启动好，请稍后再试" } else noLink)
+                          else missingLinkMessage(hasPan || hasTg, PanEngine.alive, PanEngine.error, noLink))
                     return@withContext
                 }
                 homeRequest = true
@@ -626,7 +626,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         showBatch(batch) { it is VideoItem && it.url in asked }
-        val n = fresh.size + again.size
+        val n = submittedUrls(fresh, again.map { it.url })
         if (!quiet) toast(when {
             n == 0 -> "这些链接已经在列表里了"
             autoRes != null -> "已加入 $n 个视频，解析完自动下载"

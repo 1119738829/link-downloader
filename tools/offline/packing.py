@@ -13,6 +13,42 @@ from unittest.mock import patch
 import build_release as pack
 
 
+class CheckLogsTest(unittest.TestCase):
+    def test_keep_unfinished_and_unknown(self):
+        import release_check as check
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            live = root / '1217-010001-200'
+            mine = root / '1217-010002-201'
+            old = root / '1217-010000-199'
+            foreign = root / 'notes'
+            other = root / '1217-010003-202'
+            swapped = root / '1217-010004-203'
+            for p in (old, live, foreign, mine, other, swapped):
+                p.mkdir()
+                (p / 'one.log').write_bytes(b'log')
+            (other / 'user.log').write_bytes(b'keep')
+            for p in (old, foreign, other, swapped):
+                logs = {'one.log': check.log_identity(p / 'one.log')}
+                (p / '.finished').write_text(json.dumps(logs), encoding='utf8')
+            (swapped / 'one.log').write_bytes(b'new')
+            with patch.object(check, 'LOGS', str(mine)):
+                check.tidy(keep=1)
+            self.assertFalse(old.exists())
+            self.assertEqual((swapped / 'one.log').read_bytes(), b'new')
+            self.assertEqual((other / 'user.log').read_bytes(), b'keep')
+            for p in (live, foreign, mine, other):
+                self.assertEqual((p / 'one.log').read_bytes(), b'log')
+
+    def test_already_gone(self):
+        import release_check as check
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(check, 'LOGS', str(root / 'live')), patch.object(
+                    check.os, 'listdir', return_value=['1217-010002-201']):
+                check.tidy()
+
+
 class AndroidNoticeTest(unittest.TestCase):
     def test_jsr305_concurrent_credit(self):
         data = pack.notices.check_sources()

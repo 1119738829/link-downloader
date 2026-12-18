@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
-	"pandl/internal/account"
 	"pandl/internal/engine"
 )
 
@@ -27,9 +25,6 @@ func (r *Resolver) directShare(ctx context.Context, ts taskSource, cookie, stoke
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := dr.checkDownloadStatus(); err != nil {
-		return "", err
-	}
 	// 部分分享只能在个人网盘中下载。限流、服务故障或登录失效时留在原任务重试。
 	if dr.fileNotFound() || (dr.Code == 23018 && dr.Status == http.StatusBadRequest) {
 		return "", nil
@@ -41,17 +36,6 @@ func (r *Resolver) directShare(ctx context.Context, ts taskSource, cookie, stoke
 }
 
 func downloadEndpoint() string { return apiBase + "/file/download?" + common + "&sys=win32&ve=2.5.56" }
-
-// 部分接口将业务错误包在 HTTP 200 里。其他传输状态必须和业务状态一致。
-func (dr *apiResp) checkDownloadStatus() error {
-	if dr.httpStatus == http.StatusUnauthorized {
-		return engine.Permanent(account.ErrExpired)
-	}
-	if dr.httpStatus != http.StatusOK && dr.httpStatus != dr.Status {
-		return fmt.Errorf("夸克下载响应不一致（HTTP %d），请稍后重试", dr.httpStatus)
-	}
-	return nil
-}
 
 func (dr *apiResp) fileNotFound() bool {
 	return dr.Code == 41011 && dr.Status == http.StatusNotFound &&

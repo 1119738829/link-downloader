@@ -28,6 +28,26 @@ class VideoFinishTest {
         }
     }
 
+    @Test fun cancelWhileVerifyingGalleryNeverStartsAReplacementWrite() {
+        val item = task(1).apply { status = TaskStatus.SAVING }
+        val original = SavedOutput("first", "image", "jpg", 1, "original")
+        item.gallery.save(1, "image", "jpg", { true }) { original }
+        try {
+            item.gallery.save(1, "image", "jpg", {
+                DownloadRepo.cancel(item)
+                false
+            }) {
+                fail("核对旧照片时已取消，却仍然请求创建新文件")
+                original
+            }
+            fail("未响应取消")
+        } catch (_: CancellationException) {
+            assertTrue(item.isCancelled)
+        }
+        val other = task(2)
+        assertEquals(listOf(original), other.gallery.save(1, "image", "jpg", { false }) { original })
+    }
+
     @Test fun twoSlowLocalSavesDoNotBlockNextDownload() = runBlocking {
         val slots = VideoSlots(2)
         val finish = CompletableDeferred<Unit>()

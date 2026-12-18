@@ -103,7 +103,7 @@ internal fun ClipDialog(item: VideoItem, vm: MainViewModel) {
  *  横屏、分屏时键盘上面只剩一条，缩了连正在填的那一格都看不见，照原来的 */
 @Suppress("DEPRECATION")             // 系统说新写法是自己算键盘多高，弹窗里这个照样管用
 @Composable
-private fun FitAboveKeyboard() {
+internal fun FitAboveKeyboard() {
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
     val tall = LocalConfiguration.current.screenHeightDp >= 480
     SideEffect {

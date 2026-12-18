@@ -69,11 +69,16 @@ func tick() string {
 
 // apiErr 把夸克的错误码转成错误；未登录时返回登录失效。
 func apiErr(r *apiResp, what string) error {
-	if r.Code == 0 {
+	// 网关可能给错误状态配上正常回包，或只给一个空对象，不能据此确认转存、清理或登录。
+	if r.Status == http.StatusOK && r.Code == 0 {
 		return nil
 	}
-	if r.Status == http.StatusUnauthorized || r.Code == 31001 || strings.Contains(r.Message, "login") || strings.Contains(r.Message, "登录") {
+	// 「登录服务繁忙」不是登录过期。
+	if r.Status == http.StatusUnauthorized || (r.Code == 31001 && (r.Status == 0 || r.Status == http.StatusOK)) {
 		return engine.Permanent(fmt.Errorf("夸克网盘%w", account.ErrExpired))
+	}
+	if r.Code == 0 {
+		return fmt.Errorf("夸克未确认%s成功（HTTP %d，状态 %d）", what, r.httpStatus, r.Status)
 	}
 	return fmt.Errorf("夸克%s失败：%s（%d）", what, r.Message, r.Code)
 }
@@ -279,7 +284,7 @@ func (r *Resolver) savePrepared(ctx context.Context, ts *taskSource, cookie, dir
 	}, cookie, "", &sr); err != nil {
 		return "", err
 	}
-	if sr.Code == codeOwnShare {
+	if sr.Code == codeOwnShare && (sr.Status == 0 || sr.Status == http.StatusBadRequest) {
 		return "", errOwnShare
 	}
 	if err := apiErr(&sr, "转存"); err != nil {
@@ -392,12 +397,15 @@ func (r *Resolver) waitSave(ctx context.Context, cookie, taskID string) (string,
 			return "", engine.Permanent(err)
 		}
 		var d struct {
-			Status int `json:"status"`
+			TaskID string `json:"task_id"`
+			Status int    `json:"status"`
 			SaveAs struct {
 				TopFIDs []string `json:"save_as_top_fids"`
 			} `json:"save_as"`
 		}
-		_ = json.Unmarshal(tr.Data, &d)
+		if json.Unmarshal(tr.Data, &d) != nil || (d.TaskID != "" && d.TaskID != taskID) {
+			return "", errors.New("夸克转存任务回执无法核对")
+		}
 		if d.Status == 2 && len(d.SaveAs.TopFIDs) == 1 && d.SaveAs.TopFIDs[0] != "" {
 			return d.SaveAs.TopFIDs[0], nil
 		}
@@ -420,9 +428,6 @@ func (r *Resolver) downloadURL(ctx context.Context, cookie, fid string, size int
 	var dr apiResp
 	if err := doJSON(ctx, r.client, http.MethodPost, downloadEndpoint(),
 		map[string]any{"fids": []string{fid}}, cookie, pcUA, &dr); err != nil {
-		return "", err
-	}
-	if err := dr.checkDownloadStatus(); err != nil {
 		return "", err
 	}
 	if dr.fileNotFound() {

@@ -130,9 +130,9 @@ object Storage {
         "sha256:" + hash.digest().joinToString("") { "%02x".format(it) }
 
     /** 下载好的视频、音频（主文件）：按保存位置存；GIF 是图片，存到相册（「图片/链接解析下载器」） */
-    fun saveMedia(ctx: Context, src: File, displayName: String, mime: String, isCancelled: () -> Boolean = { false }): Written {
-        if (mime.startsWith("image/")) return saveToPictures(ctx, src, "", displayName, mime, isCancelled)
-        tree(ctx)?.let { return writeToTree(ctx, it, "", displayName, mime) { out -> copy(src, out, isCancelled) } }
+    fun saveMedia(ctx: Context, src: File, displayName: String, mime: String, tree: Uri?, isCancelled: () -> Boolean): Written {
+        if (mime.startsWith("image/")) return saveToPictures(ctx, src, "", displayName, mime, tree, isCancelled)
+        tree?.let { return writeToTree(ctx, it, "", displayName, mime) { out -> copy(src, out, isCancelled) } }
         if (location(ctx) == "movies" && mime.startsWith("video/")) {
             return Written(save(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "${Environment.DIRECTORY_MOVIES}/$FOLDER",
                 displayName, mime) { out -> copy(src, out, isCancelled) })
@@ -280,8 +280,8 @@ object Storage {
 
     /** 图文帖的图片（和实况视频）存到相册：「图片/链接解析下载器/<标题>/」。视频走视频库（同一个文件夹，相册里一起显示）。 */
     fun saveToPictures(ctx: Context, src: File, folder: String, displayName: String, mime: String,
-                       isCancelled: () -> Boolean = { false }): Written {
-        tree(ctx)?.let { return writeToTree(ctx, it, folder, displayName, mime) { out -> copy(src, out, isCancelled) } }
+                       tree: Uri?, isCancelled: () -> Boolean): Written {
+        tree?.let { return writeToTree(ctx, it, folder, displayName, mime) { out -> copy(src, out, isCancelled) } }
         val dir = "${Environment.DIRECTORY_PICTURES}/$FOLDER" + if (folder.isNotEmpty()) "/$folder" else ""
         val collection = if (mime.startsWith("video/")) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                          else MediaStore.Images.Media.EXTERNAL_CONTENT_URI

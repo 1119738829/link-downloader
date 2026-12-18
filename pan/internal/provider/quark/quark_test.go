@@ -284,6 +284,13 @@ func TestCheckOnlyTrustsClearAnswer(t *testing.T) {
 		{"两个都不让问", 200, `{}`, 429, `{"status":429,"code":42900,"message":"too many requests"}`, false, false, ""},
 		{"网关报错页", 502, `<html>Bad Gateway</html>`, 502, `<html>Bad Gateway</html>`, false, false, ""},
 		{"名字查到了、会员没查到", 200, named, 500, `{}`, false, true, "新名字"},
+		{"网关失败却带昵称", 503, named, 500, `{}`, false, false, ""},
+		{"会员字段为空", 200, `{}`, 200, `{"status":200,"code":0,"data":null}`, false, false, ""},
+		{"会员字段缺失", 200, `{}`, 200, `{"status":200,"code":0,"data":{}}`, false, false, ""},
+		{"会员业务状态异常", 200, `{}`, 200, `{"status":503,"data":{"member_type":"NORMAL"}}`, false, false, ""},
+		{"登录接口繁忙", 200, `{}`, 503, `{"status":503,"code":500,"message":"登录服务繁忙"}`, false, false, ""},
+		{"网关错误混入未登录回包", 200, `{}`, 502, guest, false, false, ""},
+		{"业务明确要求登录", 200, `{}`, 200, guest, true, false, ""},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			code, body := c.infoCode, c.info
@@ -510,6 +517,81 @@ func TestFinishRequiresTransferOwnership(t *testing.T) {
 	_ = r.Finish(ctx, src.Persist)
 	if len(f.deleted) != 0 || f.files[id].FID != id {
 		t.Fatalf("误删旧记录、其他账号或用户移出的文件：%v", f.deleted)
+	}
+}
+
+// 不能把网关错误当作转存或删除成功，否则可能认领别人的文件，或丢掉尚未清理的副本。
+func TestTransferRequiresConfirmedReceipts(t *testing.T) {
+	f := newFakeQuark(t)
+	store, _ := account.Open(filepath.Join(t.TempDir(), "a.dat"), nil)
+	_ = store.Put(account.Account{Provider: share.Quark, Cookies: map[string]string{"__pus": "PUS"}})
+	ctx := context.Background()
+	client := f.srv.Client()
+	r := NewResolver(client, store)
+	raw, _ := json.Marshal(taskSource{PwdID: "PWD", FID: "SF1", Name: "游戏.zip"})
+	src, err := r.Resolve(ctx, raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved taskSource
+	if err := json.Unmarshal(src.Persist, &saved); err != nil || saved.TempFID == "" {
+		t.Fatal("缺少测试回执")
+	}
+	neighbor := driveItem{FID: "other", Name: "游戏.zip"}
+	f.files[neighbor.FID], f.parent[neighbor.FID] = neighbor, saved.TempDir
+	original := client.Transport
+	mock := func(path string, status int, body string) {
+		client.Transport = testDirectTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, path) {
+				return &http.Response{Request: req, StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			return original.RoundTrip(req)
+		})
+	}
+	const wrong = `{"status":200,"code":0,"data":{"task_id":"other-task","status":2,"save_as":{"save_as_top_fids":["other"]}}}`
+	mock("/sharepage/token", 503, `{"status":200,"data":{"stoken":"old"}}`)
+	if token, _, err := getStoken(ctx, client, "", "PWD", ""); err == nil || token != "" {
+		t.Error("不应接受网关错误里的分享令牌")
+	}
+	mock("/sharepage/detail", 200, `{"status":503,"data":{"list":[{"fid":"other"}]}}`)
+	if files, _, err := listSharePage(ctx, client, "", "PWD", "ST", "0", 1); err == nil || len(files) != 0 {
+		t.Error("不应接受服务故障里的文件列表")
+	}
+	mock("/sharepage/save", 503, `{"status":503,"code":41017}`)
+	if _, err := r.savePrepared(ctx, &saved, "", saved.TempDir, "ST"); err == nil || errors.Is(err, errOwnShare) {
+		t.Error("不应把服务器错误当成自己的分享来下载原件")
+	}
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{503, strings.Replace(wrong, "other-task", "our-task", 1)},
+		{200, wrong},
+	} {
+		mock("/task", tc.status, tc.body)
+		if id, err := r.waitSave(ctx, "", "our-task"); err == nil || id != "" {
+			t.Errorf("错误的转存回执被认可 HTTP %d，编号 %q", tc.status, id)
+		}
+	}
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{502, `{"status":200,"code":0}`},
+		{200, `{"status":500}`},
+		{200, `{}`},
+	} {
+		mock("/file/delete", tc.status, tc.body)
+		if err := r.Finish(ctx, src.Persist); err == nil {
+			t.Errorf("误报清理成功 HTTP %d %s", tc.status, tc.body)
+		}
+	}
+	client.Transport = original
+	if err := r.Finish(ctx, src.Persist); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 1 || f.deleted[0] != saved.TempFID || f.files[neighbor.FID] != neighbor || f.parent[neighbor.FID] != saved.TempDir {
+		t.Fatalf("恢复后只应清理当前副本，同名邻居应保留，实际删除 %v", f.deleted)
 	}
 }
 

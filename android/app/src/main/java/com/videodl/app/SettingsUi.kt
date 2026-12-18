@@ -214,12 +214,11 @@ internal fun BackgroundRows(vm: MainViewModel) {
         Choice(listOf("ask" to "先问我", "continue" to "照常下载", "wifi" to "只用 Wi-Fi"), NetGuard.mode) { vm.chooseMeteredMode(it) }
     }
     val sites = vm.cookieSites
-    val expired = sites.filter { it.expired }
-    SettingsRow(LineIcons.Globe, "网站登录信息", when {
-        sites.isEmpty() -> "未登录" + if (LocalShowTips.current) "：网站提示「需要登录」时，在这里登录" else ""
-        expired.isNotEmpty() -> "已登录 ${sites.joinToString("、") { it.name }}（${expired.joinToString("、") { it.name }} 已过期）"
-        else -> "已登录：${sites.joinToString("、") { it.name }}"
-    }, subtitleColor = if (sites.isNotEmpty() && expired.isEmpty()) P.ok else null, divider = false,
+    val verified = sites.isNotEmpty() && sites.all { vm.loginStates[it.site]?.state == "ok" }
+    val summary = if (sites.isEmpty()) {
+        "未登录" + if (LocalShowTips.current) "：网站提示「需要登录」时，在这里登录" else ""
+    } else websiteLoginSummary(sites, vm.loginStates)
+    SettingsRow(LineIcons.Globe, "网站登录信息", summary, subtitleColor = if (verified) P.ok else null, divider = false,
         onClick = { vm.showCookieManager = true }) {
         LIcon(LineIcons.ChevronRight, P.text3, 18.dp)
     }
@@ -392,7 +391,8 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
         AlertDialog(onDismissRequest = { editName = false }, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
             title = { Text("首页该怎么称呼你？", color = P.text, fontSize = 18.sp) },
             text = {
-                Column {
+                FitAboveKeyboard()
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("显示在首页的问候语里，比如「晚上好，Moyer」。留空就只打招呼。", fontSize = 13.sp, color = P.text3)
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(name, { name = it.take(20) }, singleLine = true, placeholder = { Text("例如：Moyer") },
@@ -479,6 +479,7 @@ internal fun CookieManagerDialog(vm: MainViewModel) {
         onDismissRequest = { vm.showCookieManager = false }, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
         title = { Text("网站登录信息", color = P.text, fontSize = 18.sp) },
         text = {
+            FitAboveKeyboard()
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (vm.loginNote.isNotEmpty()) Text(vm.loginNote, fontSize = 13.sp, color = P.accent, lineHeight = 19.sp,
                     modifier = Modifier.padding(bottom = 8.dp))
