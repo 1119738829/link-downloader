@@ -6,8 +6,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
@@ -88,6 +92,9 @@ internal data class VideoJob(
             .put("workFiles", workFiles?.let { JSONArray(it.toList()) })
     }
 
+    /** 缓存已由应用清掉，任务不再引用原来的工作目录，进度从零算。之后重试或继续直接用新目录。 */
+    fun withoutWork() = copy(work = "", identity = "", workFiles = null, done = 0)
+
     companion object {
         const val REVIEW = "review"
         private val privateText = Regex("""(?i)(://|www\.|cookie\s*[:=]|authorization\s*[:=]|(?:token|secret|signature|password)=)""")
@@ -125,11 +132,19 @@ internal data class VideoJob(
     }
 }
 
-/** 只有本任务新建并仍能核对目录身份的工作区才允许续写或清理。所有操作在同一后台队列串行执行。 */
+/** 旧缓存不能直接续用，要等用户确认后从头下载。 */
+internal class StaleWork(message: String) : Exception(message)
+
+/**
+ * 只有本任务新建并仍能核对目录身份的工作区才允许续写或清理。所有操作在同一后台队列串行执行。
+ * 工作区在应用私有空间里，只放下载缓存。任务取消、移除或改用新目录后，核对归属无误就整个删掉。
+ */
 internal class VideoJobs(base: File) {
     private val root = File(base, "video-jobs")
     // 只有实际交给下载器的这轮执行能登记文件。进度更新、取消和移除不能重新登记。
     private val active = mutableMapOf<String, String>()
+    // 本次运行里新建的工作区。记录可能还没写盘，启动清扫不把它们当成遗留。
+    private val created = mutableSetOf<String>()
 
     private fun uuid(value: String) = runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
     private fun folder(dir: File) = Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)
@@ -183,12 +198,29 @@ internal class VideoJobs(base: File) {
 
     fun fresh(job: VideoJob): VideoJob {
         val dir = File(checkedFile(job).parentFile, job.id)
+        // 换新目录以后，旧目录没有任务再引用。
+        runCatching { clearWork(job) }
         check((folder(dir) || dir.mkdir()) && folder(dir))
         val work = UUID.randomUUID().toString()
         val target = File(dir, "work-$work")
         check(target.mkdir())
+        created += work
         File(target, OWNER).writeText(UUID.randomUUID().toString())
         return job.copy(work = work, identity = identity(target), workFiles = emptySet(), done = 0, state = TaskStatus.PAUSED)
+    }
+
+    /** 选出这一轮要用的工作目录。旧缓存不能直接续用时抛 [StaleWork]，用户确认从头下载后带 approved 再来。 */
+    fun workspace(saved: VideoJob, approved: Boolean): VideoJob {
+        if (saved.state == VideoJob.REVIEW && !approved) throw StaleWork("请确认是否从头下载。")
+        // 用户已确认重下时，连重新解析也只把新目录交给下载器。
+        val prior = if (approved) null else owned(saved)
+        if (prior == null && saved.work.isNotEmpty() && !approved)
+            throw StaleWork("原来的缓存已移动或被更换，无法接着下载。")
+        // 下载器停稳时目录就是空的（比如换清晰度时自己清过），之后没有丢过内容，不用再确认。
+        val emptied = prior != null && saved.workFiles?.isEmpty() == true
+        if (!approved && saved.done > 0 && !emptied && (prior == null || !hasData(prior)))
+            throw StaleWork("原来的缓存已不在，需要从头下载。")
+        return if (prior != null) saved else fresh(saved)
     }
 
     fun owned(job: VideoJob): File? {
@@ -264,31 +296,60 @@ internal class VideoJobs(base: File) {
         return job.copy(workFiles = files)
     }
 
-    /** 下载器又校验了实际内容，发现旧进度不能信。立即断开旧目录，后续取消、重试都不碰它。 */
+    /** 下载器又校验了实际内容，发现旧进度不能信。下载器已停，立即断开并删掉旧目录，后续只能用新目录从头下。 */
     fun rejectWork(job: VideoJob): VideoJob {
         active.remove(job.id)
+        runCatching { clearWork(job) }
         return job.copy(work = "", identity = "", workFiles = null, state = VideoJob.REVIEW)
     }
 
-    /** 返回 false 表示仍有未确认或无法清理的内容，调用方需提示。 */
+    /**
+     * 任务取消、移除或改用新目录：整个删掉它的工作区。
+     * 返回 false 表示正在下载、归属核对不上或没删干净，目录原样保留，调用方需提示。
+     */
     fun clearWork(job: VideoJob): Boolean {
         if (job.work.isEmpty()) return true
-        if (active.containsKey(job.id)) return false
+        if (active.containsKey(job.id) || !uuid(job.work) || !uuid(job.id)) return false
+        val target = File(File(root, job.id), "work-${job.work}")
+        if (!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) return true
         val work = owned(job) ?: return false
-        val known = job.workFiles.orEmpty()
-        if (known.isNotEmpty()) {
-            for (file in members(work).asReversed()) {
-                if (owned(job) != work) return false
-                runCatching {
-                    if (stamp(work, file) in known) Files.deleteIfExists(file.toPath())
-                }
+        return drop(work)
+    }
+
+    /** 归属标记最后删。中途被打断时，下次启动还能认出这个目录接着清。 */
+    private fun drop(work: File): Boolean {
+        val marker = File(work, OWNER).toPath()
+        emptyTree(work.toPath(), keep = marker)
+        if (hasData(work)) return false
+        return runCatching {
+            Files.deleteIfExists(marker)
+            Files.delete(work.toPath())
+            work.parentFile?.delete() // 仅空目录
+        }.isSuccess
+    }
+
+    /**
+     * 启动时清一次没有任务记录引用的工作区：进程被停止、任务已移除或已改用新目录后留下的，不会再被用到。
+     * 只认这里建的「任务号/work-编号」真实目录，并且带归属标记或本身是空的。读不懂的记录名下的目录不动。
+     */
+    fun sweep(): Int {
+        if (!folder(root)) return 0
+        var dropped = 0
+        for (dir in root.listFiles().orEmpty()) {
+            val id = dir.name
+            if (!uuid(id) || !folder(dir) || active.containsKey(id)) continue
+            val record = File(root, "$id.json")
+            val row = read(record)
+            if (row == null && Files.exists(record.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
+            for (work in dir.listFiles().orEmpty()) {
+                val name = work.name.removePrefix("work-")
+                if (name == work.name || !uuid(name) || name == row?.work || name in created || !folder(work)) continue
+                val gone = if (runCatching { identity(work) }.isSuccess) drop(work) else !hasData(work) && work.delete()
+                if (gone) dropped++
             }
+            dir.delete() // 仅空目录
         }
-        if (owned(job) != work || hasData(work)) return false
-        Files.delete(File(work, OWNER).toPath())
-        Files.delete(work.toPath())
-        work.parentFile?.delete() // 仅空目录，换工作区时留下的旧内容不动
-        return true
+        return dropped
     }
 
     fun forget(job: VideoJob) {
@@ -302,5 +363,37 @@ internal class VideoJobs(base: File) {
         const val MAX_ROW = 65536L
         const val MAX_MEMBERS = 768 // 为任务基本信息留足空间
         const val OWNER = ".job-owner"
+    }
+}
+
+/** 删掉目录里的全部内容，不跟随链接。个别文件删不掉时继续删其余的。 */
+private fun emptyTree(top: Path, keep: Path? = null) {
+    runCatching {
+        Files.walkFileTree(top, object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (file != keep) runCatching { Files.delete(file) }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, exc: IOException) = FileVisitResult.CONTINUE
+
+            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                if (dir != top) runCatching { Files.delete(dir) }
+                return FileVisitResult.CONTINUE
+            }
+        })
+    }
+}
+
+/**
+ * 2.9.0 及更早的版本把视频的临时文件放在缓存目录的 dl 里，每次启动清一次（清之前改名为 dl_old_时间）。
+ * 现在不再用这个位置，升级后留下的照旧清掉。
+ */
+internal fun clearLegacyVideoCache(cache: File) {
+    val old = Regex("dl(_old_[0-9]+)?")
+    for (dir in cache.listFiles().orEmpty()) {
+        if (!old.matches(dir.name) || !Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
+        emptyTree(dir.toPath())
+        runCatching { Files.delete(dir.toPath()) }
     }
 }

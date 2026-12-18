@@ -253,6 +253,9 @@ object DownloadRepo {
             tasks.addAll(rows)
             restored = true
         }
+        // 每个进程只清一次，和读写任务记录排在同一个队列里。还在列表里的任务引用的目录不动。
+        scope.launch(disk) { runCatching { jobs.sweep() } }
+        scope.launch { runCatching { clearLegacyVideoCache(app.cacheDir) } }
     }
 
     val activeTasks get() = tasks.filter { it.active }
@@ -331,12 +334,15 @@ object DownloadRepo {
         return true
     }
 
-    /** 继续暂停的任务。[byUser]：用户自己点的，在移动数据下也照下（流量保护不再拦它） */
+    /**
+     * 继续暂停的任务。[byUser]：用户自己点的。任务是流量保护暂停的（卡片写着等 Wi-Fi），点继续就是同意用流量，不再拦它。
+     * 自己暂停的任务换到移动数据后再点继续，和新加的下载一样先按「用移动数据时」的设置询问或等 Wi-Fi。
+     */
     fun resume(task: DownloadTask, byUser: Boolean = false, restart: Boolean = false) {
         if (task.status != TaskStatus.PAUSED || task.unsupported || task.needsRestart && !restart && !task.restartApproved) return
         if (tasks.any { it !== task && it.duplicates(task) }) return
         if (restart) task.restartApproved = true
-        if (byUser && NetGuard.blocked) task.exemptNet = true
+        if (byUser && task.heldByNet && NetGuard.blocked) task.exemptNet = true
         task.waitingForNetwork = false
         task.heldByNet = false
         task.pausing = false
@@ -356,11 +362,11 @@ object DownloadRepo {
             val before = task.job ?: return@launch
             var row = before.copy(done = bytes, total = total, state = if (review) VideoJob.REVIEW else status)
             if (clear) {
-                val cleared = !review && runCatching { jobs.clearWork(before) }.getOrDefault(false)
+                val cleared = runCatching { jobs.clearWork(before) }.getOrDefault(false)
                 if (!cleared) scope.launch(Dispatchers.Main) {
                     onMessage?.invoke("部分下载缓存无法核实或清理，已保留。")
                 }
-                row = row.copy(work = "", identity = "", workFiles = null)
+                row = row.withoutWork()
             }
             if (status == TaskStatus.DONE) row = row.copy(history = historyId, mime = mime)
             task.job = if (remove) null else row
@@ -382,16 +388,15 @@ object DownloadRepo {
         val approved = task.restartApproved
         val (row, original) = withContext(disk) {
             val saved = checkNotNull(task.job)
-            if (saved.state == VideoJob.REVIEW && !approved)
-                throw RestoreError("请确认是否从头下载。", true)
-            // 用户已确认重下时，连重新解析也只把新目录交给下载器。
-            val prior = if (approved) null else jobs.owned(saved)
-            if (prior == null && saved.work.isNotEmpty() && !approved)
-                throw RestoreError("原来的缓存已移动或被更换，无法接着下载。", true)
-            if (!approved && saved.done > 0 && (prior == null || !jobs.hasData(prior)))
-                throw RestoreError("原来的缓存已不在，需要从头下载。", true)
-            val row = if (prior != null) saved else jobs.fresh(saved).also { task.job = it }
-            if (prior == null && task.parseKey.isEmpty()) jobs.write(row)
+            val row = try {
+                jobs.workspace(saved, approved)
+            } catch (e: StaleWork) {
+                throw RestoreError(e.message.orEmpty(), true)
+            }
+            if (row !== saved) {
+                task.job = row
+                if (task.parseKey.isEmpty()) jobs.write(row)
+            }
             row to checkNotNull(jobs.owned(row))
         }
         if (cb.cancelled) throw CancellationException("已取消")

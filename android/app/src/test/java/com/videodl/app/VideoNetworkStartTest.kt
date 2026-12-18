@@ -41,4 +41,50 @@ class VideoNetworkStartTest {
         assertFalse(manual.retryWhenKnown(false))
         assertFalse(manual.retryWhenKnown(true))
     }
+
+    private fun net(mode: String, metered: Boolean, allowed: Boolean = false) {
+        for ((how, value) in listOf("setMode" to mode, "setMetered" to metered, "setAllowMetered" to allowed))
+            NetGuard::class.java.declaredMethods.first { it.name == how }.apply { isAccessible = true }.invoke(NetGuard, value)
+    }
+
+    /** 本次运行里加入的任务（解析结果还在），已经排上队。 */
+    private fun live() = VideoItem(7, "demo", 0).apply { key = "parsed"; options = listOf(QualityOpt("HD", "HD", "video", 100, 720, 1)) }
+        .let { DownloadTask(7, it, 0, false, false) }.apply {
+            assertTrue(parseKey.isNotEmpty())
+            assertTrue(schedule())
+        }
+
+    @Test fun resumingMyOwnPauseOnMobileDataAsksLikeANewDownload() {
+        try {
+            for (mode in listOf("wifi", "ask")) {
+                // 连着 Wi-Fi 时自己暂停。
+                net(mode, metered = false)
+                val task = live()
+                assertTrue(DownloadRepo.pause(task))
+                assertFalse(task.heldByNet)
+                // 换到移动数据后点这一条的「继续」。
+                net(mode, metered = true)
+                assertTrue(NetGuard.blocked)
+                DownloadRepo.resume(task, byUser = true)
+                assertFalse("$mode：自己暂停的任务点继续，没问就用流量下载", task.exemptNet)
+                assertFalse(task.claimVideo(true, true, NetGuard.blocked, callback))
+                assertEquals(TaskStatus.PAUSED, task.status)
+                assertTrue(task.heldByNet)
+                // 已经显示「等连上 Wi-Fi」，再点「继续」才是同意用流量。
+                DownloadRepo.resume(task, byUser = true)
+                assertTrue(task.exemptNet)
+                assertTrue(task.claimVideo(true, true, NetGuard.blocked, callback))
+                assertEquals(TaskStatus.RUNNING, task.status)
+            }
+            // 没有流量保护时照常继续，不留下放行标记。
+            net("wifi", metered = false)
+            val free = live()
+            assertTrue(DownloadRepo.pause(free))
+            DownloadRepo.resume(free, byUser = true)
+            assertFalse(free.exemptNet)
+            assertTrue(free.claimVideo(true, true, NetGuard.blocked, callback))
+        } finally {
+            net("ask", metered = false)
+        }
+    }
 }
