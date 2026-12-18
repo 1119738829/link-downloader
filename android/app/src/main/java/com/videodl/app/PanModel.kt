@@ -712,14 +712,14 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun resume(b: PanBatch) {
-        val list = ids(b, TaskStatus.PAUSED, TaskStatus.FAILED)
-        NetGuard.userResumedPan(list)          // 用户自己点的继续：在移动数据下也照下
-        PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(list)))
+        // 在移动数据下，自己暂停的先等 Wi-Fi 或询问（和新加的下载一样），已经写着等 Wi-Fi 的才算同意用流量。
+        val list = NetGuard.userResumedPan(ids(b, TaskStatus.PAUSED, TaskStatus.FAILED))
+        if (list.isNotEmpty()) PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(list)))
         DownloadService.start(app)
     }
 
     fun retryTask(t: PanTask) {
-        NetGuard.userResumedPan(listOf(t.id))
+        if (NetGuard.userResumedPan(listOf(t.id)).isEmpty()) return
         PanEngine.call("resume", JSONObject().put("id", t.id))
         DownloadService.start(app)
     }

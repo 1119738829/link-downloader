@@ -322,11 +322,26 @@ object NetGuard {
         asking = false
     }
 
-    /** 用户自己点了网盘任务的「继续」：在移动数据下也不再拦这几个 */
-    fun userResumedPan(ids: Collection<String>) {
-        heldPan -= ids.toSet()
+    /**
+     * 用户自己点了网盘引擎任务（网盘、BT、Telegram）的「继续」。返回现在可以交给引擎继续的。
+     * 不拦流量时全部照常。拦着时：卡片已经写着等 Wi-Fi 的，再点继续就是同意这几个用流量；
+     * 自己暂停的和新加的下载一样先等 Wi-Fi 或询问，不发给引擎；失败重试的照常交给引擎，开始后由 [check] 按新任务拦下。
+     */
+    fun userResumedPan(ids: Collection<String>): List<String> {
+        val all = ids.toList()
+        if (!blocked) {
+            heldPan -= all.toSet()
+            saveHeld()
+            return all
+        }
+        val agreed = all.filter { it in heldPan }
+        val mine = all.filter { it !in heldPan && PanEngine.tasks[it]?.status == TaskStatus.PAUSED }
+        heldPan -= agreed.toSet()
+        exemptPan += agreed
+        heldPan += mine
         saveHeld()
-        if (blocked) exemptPan += ids
+        if (mine.isNotEmpty()) held()
+        return all - mine.toSet()
     }
 
     /** 用户自己暂停了网盘任务：连回 Wi-Fi 时不替用户继续 */
