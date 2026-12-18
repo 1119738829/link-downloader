@@ -176,10 +176,22 @@ class InterruptibleResponse:
         return getattr(self._response, name)
 
 
+def _open_response(urlopen, url, headers):
+    try:
+        return urlopen(url, headers)
+    except Exception as e:
+        # urllib 和 yt-dlp 都把 HTTP 错误正文交给调用者。这里只需要错误状态，
+        # 在发起请求的线程关闭，以便取消后才到的错误、探测和测速也不留连接。
+        if _http_code(e) is not None and hasattr(e, 'close'):
+            with suppress(Exception):
+                e.close()
+        raise
+
+
 def connect(urlopen, url, headers, is_cancelled):
     """urlopen(url, headers)，但是能马上取消：连着网却没有回应时（Wi-Fi 上不了网、VPN 卡住）要等满 20 秒，
     好几个候选地址一个个试就是一两分钟，这期间点「取消」「暂停」也得有反应"""
-    return cancellable(lambda: urlopen(url, headers), is_cancelled, lambda r: r.close())
+    return cancellable(lambda: _open_response(urlopen, url, headers), is_cancelled, lambda r: r.close())
 
 
 _CONTENT_RANGE = re.compile(r'bytes\s+(\d+)-(\d+)/(\d+|\*)', re.I)
@@ -223,7 +235,7 @@ def rank_urls(urls, headers, urlopen, probe_bytes=MB, timeout=4.0, is_cancelled=
         t0 = time.monotonic()
         got = 0
         try:
-            resp = urlopen(url, h)
+            resp = _open_response(urlopen, url, h)
             try:
                 while got < probe_bytes and time.monotonic() - t0 < timeout and not enough.is_set():
                     if is_cancelled and is_cancelled():
@@ -947,14 +959,9 @@ class FastDownloader:
         if self.max_request:
             end = min(end, start + self.max_request)    # 这次只要一块，下完这块再接着要（还是这条连接）
         try:
-            resp = self.urlopen(url, dict(self.headers, Range=f'bytes={start}-{end - 1}'))
+            resp = _open_response(self.urlopen, url, dict(self.headers, Range=f'bytes={start}-{end - 1}'))
         except Exception as e:
-            # urllib 和 yt-dlp 均把 HTTP 错误响应交给调用者关闭。重试时不要继续占用旧连接。
-            code = _http_code(e)
-            if code is not None and hasattr(e, 'close'):
-                with suppress(Exception):
-                    e.close()
-            if code == 416:
+            if _http_code(e) == 416:
                 # 要的位置超出了文件：这个地址现在给的是别的东西（多半是登录网页）。等一会儿重新问，已经下好的先不动
                 raise DownloadFailed('服务器上的文件和刚才的不一样') from e
             raise

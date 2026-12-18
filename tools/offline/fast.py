@@ -19,6 +19,16 @@ from . import _TMP
 
 @slow_suite
 class FastDownloadTest(unittest.TestCase):
+    def test_connect_closes_http_error(self):
+        from urllib.error import HTTPError
+        data = io.BytesIO(b'expired')
+        error = HTTPError('https://offline.invalid', 403, 'expired', {}, data)
+        with self.assertRaises(HTTPError) as got:
+            fastdl.connect(mock.Mock(side_effect=error), error.url, {}, lambda: False)
+        self.assertIs(got.exception, error)
+        self.assertEqual(error.code, 403)
+        self.assertTrue(data.closed)
+
     def test_read_failure_closes_response(self):
         response = mock.Mock()
         response.read.side_effect = OSError('断流')

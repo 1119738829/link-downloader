@@ -192,6 +192,11 @@ class PhoneFinishTest(unittest.TestCase):
             self.assertTrue(closed.wait(2))
         return result[0]
 
+    def test_cancel_stalled_network_check(self):
+        import bridge_download
+        self.info['formats'][0]['url'] = 'https://offline.invalid/video'
+        self.assertFalse(self.stalled(lambda: bridge_download._answers(self.info, self.opt, self.cb)))
+
     def test_cancel_stalled_last_read(self):
         result = self.stalled(lambda: self.b._download_option(self.info, self.opt, self.tmp, self.cb))
         self.assertIsInstance(result, self.b._Cancelled)

@@ -186,10 +186,9 @@ def _answers(info, opt, callback, refused=True):
         with core.new_ydl(dict(core.base_options(bridge._settings(), core._Logger()), socket_timeout=10)) as ydl:
             # 不写 Range：有的服务器看到它就断开，那样的要换成单连接才下得动（plain）
             r = fastdl.connect(core.ydl_opener(ydl), url, _headers(info, f), callback.is_cancelled)
-            try:
-                return not fastdl.got_page(r)
-            finally:
-                r.close()
+            # 疑似网页登录时还要读正文，这一步也可能一直没响应。
+            with fastdl.InterruptibleResponse(r, callback.is_cancelled) as reader:
+                return not fastdl.got_page(reader)
     except HTTPError as e:
         return refused and e.status < 500 and e.status != 429
     except Exception:  # noqa: BLE001 - 连不上；点了取消的，回到上面马上就停
