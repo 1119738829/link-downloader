@@ -366,18 +366,32 @@ func TestKeyed(t *testing.T) {
 
 // PT 站的（Tracker 带个人密钥的私有种子）：打开磁力链接、下载、下载旧版本留下的任务，公开 Tracker 一次都不联系。
 func TestKeyedNeverMeetsPublic(t *testing.T) {
-	var own, public atomic.Int32
-	serve := func(n *atomic.Int32) string {
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// Drop 返回时 Tracker 的 stopped 请求可能还在路上。等本轮结束再清零，
+	// 否则解析时允许的公开请求会误算成下载时泄露。
+	waitDone := func(done <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("未收到本机 Tracker 的结束通知")
+		}
+	}
+	serve := func(n *atomic.Int32, done chan<- struct{}) string {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			n.Add(1)
+			if r.URL.Query().Get("event") == "stopped" {
+				select {
+				case done <- struct{}{}:
+				default:
+					t.Error("本机 Tracker 收到重复结束通知")
+				}
+			}
 			_, _ = io.WriteString(w, "d8:intervali1800e5:peers0:e")
 		}))
 		t.Cleanup(s.Close)
 		return s.URL
 	}
-	ownURL, publicURL := serve(&own), serve(&public)+"/announce"
 	defer func(old []string) { extraTrackers = old }(extraTrackers)
-	extraTrackers = []string{publicURL}
 	for _, c := range []struct {
 		name, path string
 		public     bool
@@ -385,6 +399,15 @@ func TestKeyedNeverMeetsPublic(t *testing.T) {
 		{"带密钥", "/0123456789abcdef0123/announce", false},
 		{"不带密钥", "/announce", true}, // 拿到种子信息以前分不出来，会先问一下公开的：顺便说明这个测试看得出来
 	} {
+		var own, public atomic.Int32
+		ownDone, publicDone := make(chan struct{}, 1), make(chan struct{}, 1)
+		t.Cleanup(func() { // 客户端和两台本机服务器都关闭后，补查最后迟到的请求。
+			if n := public.Load(); n != 0 {
+				t.Errorf("%s，公开 Tracker 还有 %d 次请求", c.name, n)
+			}
+		})
+		ownURL, publicURL := serve(&own, ownDone), serve(&public, publicDone)+"/announce"
+		extraTrackers = []string{publicURL}
 		parent := t.TempDir()
 		mi, _ := seed(t, parent, "pt.bin", map[string][]byte{"": random(100 << 10)}, 0)
 		info, _ := mi.UnmarshalInfo()
@@ -402,18 +425,16 @@ func TestKeyedNeverMeetsPublic(t *testing.T) {
 		if err := os.WriteFile(m.trackerPath(), []byte(publicURL+"\n"), 0o644); err != nil { // 刚取过：不会再上网取
 			t.Fatal(err)
 		}
-		m.testAdded = func(tt *torrent.Torrent) { // 等自己的 Tracker 联系上了，再给它做种的人
-			before := own.Load()
+		m.testAdded = func(tt *torrent.Torrent) {
+			waitPublic := c.public && tt.Info() == nil // 只有无密钥解析的对照组会问公开 Tracker
 			go func() {
-				for i := 0; i < 100 && own.Load() == before; i++ {
+				for i := 0; i < 100 && (own.Load() == 0 || (waitPublic && public.Load() == 0)); i++ {
 					time.Sleep(50 * time.Millisecond)
 				}
 				time.Sleep(300 * time.Millisecond)
 				tt.AddClientPeer(seeder)
 			}()
 		}
-		own.Store(0)
-		public.Store(0)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		uri := "magnet:?xt=urn:btih:" + mi.HashInfoBytes().HexString() + "&tr=" + url.QueryEscape(ownURL+c.path)
@@ -421,8 +442,15 @@ func TestKeyedNeverMeetsPublic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		waitDone(ownDone)
+		if c.public {
+			waitDone(publicDone)
+		}
 		if own.Load() == 0 || (public.Load() > 0) != c.public {
 			t.Fatalf("%s，打开时：自己的 %d 次，公开的 %d 次", c.name, own.Load(), public.Load())
+		}
+		if c.public {
+			public.Store(0)
 		}
 		for _, stage := range []string{"下载", "下载旧版本留下的任务"} {
 			s := open(t, m, got)
@@ -440,10 +468,10 @@ func TestKeyedNeverMeetsPublic(t *testing.T) {
 				t.Fatal(err)
 			}
 			own.Store(0)
-			public.Store(0)
 			if err := src.Fetch(ctx, filepath.Join(t.TempDir(), "pt.pandl"), func(engine.FetchProgress) {}); err != nil {
 				t.Fatalf("%s，%s：%v", c.name, stage, err)
 			}
+			waitDone(ownDone)
 			if own.Load() == 0 || public.Load() > 0 {
 				t.Fatalf("%s，%s：自己的 %d 次，公开的 %d 次", c.name, stage, own.Load(), public.Load())
 			}
