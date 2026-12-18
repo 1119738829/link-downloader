@@ -840,7 +840,7 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 	}
 	bt := t.Provider == share.Torrent && src.Fetch != nil
 	if bt {
-		if err := m.prepareTorrent(ctx, t, src.RelativeFiles); err != nil {
+		if err := m.prepareTorrent(ctx, t, src.RelativeFiles, src.AllFiles); err != nil {
 			return err
 		}
 		ids := make(map[string]string, len(t.Outputs))
@@ -968,6 +968,9 @@ func (m *Manager) download(ctx context.Context, t *Task, j *job) error {
 		}
 	}
 	if bt {
+		if t.LegacyBT {
+			removeLegacyNeighbors(partial, src.AllFiles, t.Outputs)
+		}
 		if err := checkTorrentTree(partial, t.Outputs); err != nil {
 			return err
 		}

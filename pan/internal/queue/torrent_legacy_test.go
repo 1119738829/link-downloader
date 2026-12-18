@@ -32,6 +32,7 @@ type upgradeBT struct {
 	mu     sync.Mutex
 	single []byte
 	files  map[string][]byte // 勾选的文件，键用正斜杠
+	others map[string]int64  // 种子里没勾选的文件及其长度
 	kept   map[string]int    // 各文件续传时留用的字节数
 }
 
@@ -87,7 +88,14 @@ func (r *upgradeBT) Resolve(context.Context, json.RawMessage, bool) (*engine.Sou
 		size += int64(len(b))
 	}
 	sort.Strings(selected)
-	return &engine.Source{RelativeFiles: selected, Size: size, Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {
+	var all []engine.SourceFile
+	for _, rel := range selected {
+		all = append(all, engine.SourceFile{Relative: rel, Size: int64(len(r.files[filepath.ToSlash(rel)]))})
+	}
+	for name, n := range r.others {
+		all = append(all, engine.SourceFile{Relative: filepath.FromSlash(name), Size: n})
+	}
+	return &engine.Source{RelativeFiles: selected, AllFiles: all, Size: size, Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {
 		if len(selected) == 0 {
 			if err := r.fill(ctx, path+".part", "", r.single); err != nil {
 				return err
@@ -213,7 +221,7 @@ func TestLegacySingleTorrentPartIsRegistered(t *testing.T) {
 	part := v.FilePath + partialExt + ".part"
 	put(t, part, []byte("partial"))
 	before, _ := identify(part, "", false)
-	if err := m.prepareTorrent(context.Background(), v, nil); err != nil {
+	if err := m.prepareTorrent(context.Background(), v, nil, nil); err != nil {
 		t.Fatalf("旧版留下的 .part 应当登记后继续：%v", err)
 	}
 	if len(v.Outputs) != 1 || v.Outputs[0] != before || !v.BTPart || v.workingPath() != part {
@@ -304,7 +312,7 @@ func TestLegacySingleTorrentRefusesUnconfirmedPart(t *testing.T) {
 			if keep != "" {
 				want, _ = os.ReadFile(keep)
 			}
-			if err := m.prepareTorrent(context.Background(), v, nil); err == nil {
+			if err := m.prepareTorrent(context.Background(), v, nil, nil); err == nil {
 				t.Fatal("归属无法确认时不得认领")
 			}
 			if len(v.Outputs) != 0 {
@@ -506,7 +514,7 @@ func TestLegacyFolderTorrentRefusesUnconfirmedPart(t *testing.T) {
 			root := v.FilePath + partialExt
 			keep := c.setup(t, root)
 			want, _ := os.ReadFile(keep)
-			err := m.prepareTorrent(context.Background(), v, []string{"a.bin", filepath.Join("sub", "b.bin")})
+			err := m.prepareTorrent(context.Background(), v, []string{"a.bin", filepath.Join("sub", "b.bin")}, nil)
 			if c.fails {
 				if err == nil {
 					t.Fatal("归属无法确认时不得继续")

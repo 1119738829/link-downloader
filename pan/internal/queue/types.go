@@ -72,17 +72,20 @@ type EventSink interface {
 // Task 是保存到磁盘的任务数据。
 type Task struct {
 	waitSince time.Time
-	BatchID   string       `json:"batchId,omitempty"`
-	BatchSize int          `json:"batchSize,omitempty"`
-	BatchKey  string       `json:"batchKey,omitempty"` // 来源、账号和整批选择的摘要，仅用于本地防重
-	Crashes   int          `json:"crashes,omitempty"`  // 只有上次异常退出时仍在跑的任务计数
-	Recheck   bool         `json:"recheck,omitempty"`  // 异常退出后首次打开普通文件前核实进度，手动继续也保留
-	Notice    string       `json:"notice,omitempty"`
-	Tracking  bool         `json:"tracking,omitempty"`
-	BTPart    bool         `json:"btPart,omitempty"` // 单文件种子仍在 .pandl.part，尚未转为 .pandl
-	Outputs   []OutputFile `json:"outputs,omitempty"`
-	Root      string       `json:"root,omitempty"`
-	Parents   []OutputFile `json:"parents,omitempty"`
+	BatchID   string `json:"batchId,omitempty"`
+	BatchSize int    `json:"batchSize,omitempty"`
+	BatchKey  string `json:"batchKey,omitempty"` // 来源、账号和整批选择的摘要，仅用于本地防重
+	Crashes   int    `json:"crashes,omitempty"`  // 只有上次异常退出时仍在跑的任务计数
+	Recheck   bool   `json:"recheck,omitempty"`  // 异常退出后首次打开普通文件前核实进度，手动继续也保留
+	Notice    string `json:"notice,omitempty"`
+	Tracking  bool   `json:"tracking,omitempty"`
+	BTPart    bool   `json:"btPart,omitempty"` // 单文件种子仍在 .pandl.part，尚未转为 .pandl
+	// 多文件种子接手过 2.9.0 及更早版本留下的 <文件>.part。只有这类任务的目录里
+	// 才可能有旧版给没勾选的文件写出的残留，收尾时按种子文件清单清掉。
+	LegacyBT bool         `json:"legacyBT,omitempty"`
+	Outputs  []OutputFile `json:"outputs,omitempty"`
+	Root     string       `json:"root,omitempty"`
+	Parents  []OutputFile `json:"parents,omitempty"`
 
 	ID           string          `json:"id"`
 	Provider     string          `json:"provider"`

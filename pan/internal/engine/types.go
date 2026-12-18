@@ -15,8 +15,11 @@ import (
 // Source 描述一个可下载的地址，由平台适配器提供。
 type Source struct {
 	RelativeFiles []string // 文件夹任务实际选择的文件，按保存时的相对路径登记
-	URL           string
-	Header        http.Header
+	// AllFiles 是文件夹任务里的全部文件（含没选择的），相对路径和 RelativeFiles 用同一套映射。
+	// 队列只用它核对旧版遗留文件的名字和大小，不据此创建或写入任何文件。BT 种子用。
+	AllFiles []SourceFile
+	URL      string
+	Header   http.Header
 	// Open 不为 nil 时下载不走 HTTP：每条连接调用它，拿到从 offset 开始的数据（end 是这条连接负责的这一段的结尾，
 	// 读到 end 就够了；流可以比 end 多给，多出的部分不会写入）。Telegram 用：文件要通过它的接口一块一块地读。
 	// 用 Open 时 Size 必须已知。
@@ -50,6 +53,12 @@ type Source struct {
 	// 临时文件 ID 应在获得时先通过 PersistSource 保存，不必等待整个 Resolve 结束。
 	// （例如临时转存后得到的文件 ID，下次获取地址时原样传回，善后时据此删除）。
 	Persist json.RawMessage
+}
+
+// SourceFile 是文件夹任务里的一个文件：保存时的相对路径和长度。
+type SourceFile struct {
+	Relative string
+	Size     int64
 }
 
 // FetchProgress 是平台自己下载（Source.Fetch）时汇报的进度。

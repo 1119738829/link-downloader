@@ -616,11 +616,18 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 		size += files[i].Length
 	}
 	var selected []string
+	var all []engine.SourceFile
 	if !single(&info) {
 		if _, err := indexFiles(files); err != nil {
 			return nil, err
 		}
 		paths := mappedPaths(files)
+		// 队列据此辨认旧版给没勾选的文件留下的残留。缺少路径的条目不列，名字对不上的一律不动。
+		for i, p := range paths {
+			if p != "" {
+				all = append(all, engine.SourceFile{Relative: p, Size: files[i].Length})
+			}
+		}
 		for _, i := range src.Files {
 			if paths[i] == "" {
 				return nil, engine.Permanent(errors.New("种子里有文件缺少路径，无法安全保存"))
@@ -630,6 +637,7 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 	}
 	return &engine.Source{
 		RelativeFiles: selected,
+		AllFiles:      all,
 		Size:          size,
 		FileName:      info.BestName(),
 		Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {

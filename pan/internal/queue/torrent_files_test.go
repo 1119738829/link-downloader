@@ -28,7 +28,7 @@ func TestTorrentReservationFailurePreservesNeighbors(t *testing.T) {
 		t.Fatal("旧件身份不可用")
 	}
 	v.Outputs = []OutputFile{old}
-	if err := m.prepareTorrent(context.Background(), v, []string{"old", "new", "occupied"}); err == nil {
+	if err := m.prepareTorrent(context.Background(), v, []string{"old", "new", "occupied"}, nil); err == nil {
 		t.Fatal("不得覆盖未登记的文件")
 	}
 	sameFile(t, filepath.Join(root, "occupied"), []byte("occupied"))
@@ -39,7 +39,7 @@ func TestTorrentReservationFailurePreservesNeighbors(t *testing.T) {
 		}
 	}
 	// 换个名字再试，旧 .part 的字节要保留给种子校验。
-	if err := m.prepareTorrent(context.Background(), v, []string{"old", "new", "ok"}); err != nil {
+	if err := m.prepareTorrent(context.Background(), v, []string{"old", "new", "ok"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	sameFile(t, filepath.Join(root, "old"), []byte("old.part"))
@@ -72,7 +72,7 @@ func TestTorrentChangedDuringFetchNotAdopted(t *testing.T) {
 	m := newManager(t, t.TempDir(), t.TempDir(), newRecorder(), nil)
 	defer m.Close()
 	v := &Task{FilePath: filepath.Join(t.TempDir(), "out"), Provider: share.Torrent, Tracking: true}
-	if err := m.prepareTorrent(context.Background(), v, []string{"a"}); err != nil {
+	if err := m.prepareTorrent(context.Background(), v, []string{"a"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(v.workingPath(), "a")
@@ -94,7 +94,7 @@ func TestTorrentCrashUsesOnlyRecordedFile(t *testing.T) {
 	m := newManager(t, t.TempDir(), t.TempDir(), newRecorder(), nil)
 	defer m.Close()
 	v := &Task{FilePath: filepath.Join(t.TempDir(), "out"), Provider: share.Torrent, Tracking: true, Crashes: 1}
-	if err := m.prepareTorrent(context.Background(), v, nil); err != nil {
+	if err := m.prepareTorrent(context.Background(), v, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	p := v.workingPath()

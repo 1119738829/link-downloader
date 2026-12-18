@@ -67,23 +67,25 @@ func reserveTorrentOutput(root, rel string) (OutputFile, error) {
 }
 
 // 2.9.0 及更早的版本不登记正在写的种子文件：单文件种子写在 X.pandl.part，
-// 多文件种子首轮下载中被结束时留下 X.pandl/<文件>.part，任务记录里都没有它们。
-// 只认名字和位置同本任务完全对应、大小不超过任务总大小的普通文件。
+// 多文件种子下载中被结束时留下 X.pandl/<文件>.part 和已下完的 X.pandl/<文件>，
+// 任务记录里都没有它们。只认名字和位置同本任务完全对应、大小不超过 limit 的普通文件。
 // 交给 BT 后全部分块重新校验，文件里对不上的内容不会算作进度。
-func legacyPart(t *Task, base, rel string) (OutputFile, bool) {
+func legacyFile(base, rel string, limit int64) (OutputFile, bool) {
 	f, ok := identify(base, rel, false)
-	return f, ok && f.Size <= t.Size
+	return f, ok && f.Size <= limit
 }
 
 // 新任务在下载开始前独占所选文件；暂停重开只能重新打开登记过的原件。
 // 部分旧任务已登记的是 rel.part；核实文件身份后才允许迁回 rel。
-func (m *Manager) prepareTorrent(ctx context.Context, t *Task, selected []string) error {
+func (m *Manager) prepareTorrent(ctx context.Context, t *Task, selected []string, all []engine.SourceFile) error {
 	root := t.FilePath + partialExt
 	single := len(selected) == 0
+	fresh := false // 目录是这次刚建的，里面不会有旧文件
 	if single {
 		selected = []string{""}
 	} else {
-		if err := os.Mkdir(root, 0755); err != nil && !os.IsExist(err) {
+		err := os.Mkdir(root, 0755)
+		if fresh = err == nil; err != nil && !os.IsExist(err) {
 			return engine.WriteError(err)
 		}
 		if st, err := os.Lstat(root); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
@@ -121,26 +123,46 @@ func (m *Manager) prepareTorrent(ctx context.Context, t *Task, selected []string
 			return torrentChanged()
 		}
 	}
-	// 旧版没登记的 .part 只在这一处补认：任务没有对应记录，同名的新文件也不存在。
-	// 其余情况照旧走独占创建，路径上已有东西就拒绝。
+	// 旧版没登记的文件只在这一处补认，其余情况照旧走独占创建，路径上已有东西就拒绝。
 	adopted := false
 	if single {
 		root += ".part"
 		if !t.BTPart && len(prior) == 0 && !m.pathTaken(t.ID)(root) {
-			if f, ok := legacyPart(t, root, ""); ok {
+			if f, ok := legacyFile(root, "", t.Size); ok {
 				prior[""], adopted = f, true
 			}
 		}
-	} else {
+	} else if !fresh && len(prior) < len(selected) {
+		// 大小上限取该文件在种子里的长度，拿不到时取任务总大小。
+		sizes := make(map[string]int64, len(all))
+		for _, f := range all {
+			sizes[f.Relative] = f.Size
+		}
+		limit := func(rel string) int64 {
+			if n, ok := sizes[rel]; ok {
+				return n
+			}
+			return t.Size
+		}
+		// 不带 .part 的同名文件没有旧版标记可认，只在任务没有任何登记、目录又确属本任务时才接手：
+		// 新任务的目录是自己刚建的空目录，2.9.1 的文件都是先登记再写，只有旧版会留下这种现场。
+		// 任务已有登记时，登记之外的同名文件一律不碰。
+		bare := len(prior) == 0 && t.Tracking && !m.pathTaken(t.ID)(root)
 		for _, rel := range selected {
 			if prior[rel].ID != "" || prior[rel+".part"].ID != "" {
 				continue
 			}
-			if _, err := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(err) {
-				continue
-			}
-			if f, ok := legacyPart(t, root, rel+".part"); ok {
-				prior[rel+".part"] = f
+			_, plain := os.Lstat(filepath.Join(root, rel))
+			_, part := os.Lstat(filepath.Join(root, rel+".part"))
+			switch {
+			case os.IsNotExist(plain):
+				if f, ok := legacyFile(root, rel+".part", limit(rel)); ok {
+					prior[rel+".part"] = f
+				}
+			case bare && os.IsNotExist(part):
+				if f, ok := legacyFile(root, rel, limit(rel)); ok {
+					prior[rel] = f
+				}
 			}
 		}
 	}
@@ -202,6 +224,8 @@ func (m *Manager) prepareTorrent(ctx context.Context, t *Task, selected []string
 	t.Tracking = true
 	t.Outputs = outputs
 	t.BTPart = single
+	// 2.9.1 不在多文件目录里建 .part。接手过它，说明目录是旧版留下的。
+	t.LegacyBT = t.LegacyBT || !single && len(migrated) > 0
 	m.saveLocked()
 	m.mu.Unlock()
 	registered = true
@@ -242,9 +266,39 @@ func (m *Manager) recordTorrent(t *Task, complete bool, guard *engine.OutputGuar
 	return nil
 }
 
+// 2.9.0 及更早的版本把没勾选文件的边界分块写在 X.pandl/<文件>.part，整个落在边界分块里的
+// 小文件验完后改名为 X.pandl/<文件>，零长度文件一开始就建成 <文件>；全部下完才由它自己删掉。
+// 只对接手过旧版 .part 的任务、在交付前清理：名字必须是种子里某个没勾选文件的映射名
+// （或再加 .part），是普通文件，.part 不超过该文件的长度，不带 .part 的要和长度相等。
+// 随后只删因此变空的目录。其余条目留给 checkTorrentTree 拦下。
+func removeLegacyNeighbors(root string, all []engine.SourceFile, outputs []OutputFile) {
+	selected := make(map[string]bool, len(outputs))
+	for _, f := range outputs {
+		selected[f.Relative] = true
+	}
+	for _, f := range all {
+		if selected[f.Relative] {
+			continue
+		}
+		for _, name := range []string{f.Relative + ".part", f.Relative} {
+			if selected[name] {
+				continue
+			}
+			now, ok := identify(root, name, false)
+			if !ok || now.Size > f.Size || name == f.Relative && now.Size != f.Size || !now.remove(root, false) {
+				continue
+			}
+			for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
+				if os.Remove(filepath.Join(root, parent)) != nil {
+					break
+				}
+			}
+		}
+	}
+}
+
 // 整个目录改名会把用户后来放入的文件一起移走。交付前遇到额外条目就保留现场。
-// 队列只知道勾选文件的名字，旧版给没勾选的相邻文件留下的 .part 同样无法确认归属，
-// 所以不代为移动或删除，只在报错里指明是哪些条目。陌生目录只列目录本身。
+// 归属无法确认的条目不代为移动或删除，只在报错里指明是哪些。陌生目录只列目录本身。
 func checkTorrentTree(root string, outputs []OutputFile) error {
 	if len(outputs) == 1 && outputs[0].Relative == "" {
 		return nil
