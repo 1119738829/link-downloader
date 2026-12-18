@@ -943,6 +943,41 @@ class CardTest(kit.Smoke):
             return card
         kit.click_all(fresh, skip)
 
+    def test_narrow_result_height(self):
+        """长标题、换行标签和失败原因不能被下载栏和操作按钮盖住。"""
+        from PySide6.QtWidgets import QPushButton
+        old = WIN.size()
+        self.addCleanup(WIN.resize, old)
+        WIN.resize(980, 700)
+        video, gallery, page = kit.parse('video', 'gallery', 'page')
+        video.video.title = '很长的标题' * 40
+        video.video.collection = kit.collection_info(entries=None)
+        WIN._render_result(video)
+        kit.settle()
+        WIN._show_badge(video.token, [dict(exists=True, quality='1080p 弹幕版 ' * 12, ts=1, filepath='test')])
+        with mock.patch.object(WIN, '_core_new', '2099.01.01'):
+            kit.fail(page, explain.MAYBE, outdated=True)
+            page.why = explain.Why('加载失败', '请检查网络连接并稍后重试。' * 26, explain.MAYBE, 'x.com')
+            WIN._render_result(page)
+            cards = (video.card, gallery.card, page.card)
+            for width in (None, 560, 820, 560):
+                if width:
+                    for card in cards:
+                        card.setFixedWidth(width)
+                kit.spin(least=12)
+                if not width:
+                    self.assertLessEqual(page.card.width(), WIN.res_scroll.viewport().width())
+                self.assertFalse(any(a.geometry().intersects(b.geometry()) for a in cards for b in cards if a is not b))
+                for row in (video, gallery, page):
+                    with self.subTest(width=width, url=row.url):
+                        body = row.card.body
+                        self.assertGreaterEqual(body.height(), body.layout().totalHeightForWidth(body.width()))
+                buttons = page.card.body.findChildren(QPushButton)
+                self.assertGreaterEqual(len(buttons), 5)
+                for btn in buttons:
+                    with self.subTest(width=width, button=btn.text()):
+                        self.assertGreaterEqual(btn.width(), btn.sizeHint().width())
+
     def test_result_cards(self):
         """解析结果：视频、图文、直播、普通网页、带合集的、列表"""
         more = {'series': {**kit.VIDEO, 'id': 's', 'collection': kit.collection_info()},
