@@ -673,7 +673,28 @@ def look(w, name='', now=False):
 
 def _plain(text):
     """每次不一样的去掉：数字写成 N，路径写成 <路径>，几分钟前都算「刚刚」；太长的只留前面"""
-    text = re.sub(r'\b[A-Za-z]:[\\/]\S*', '<路径>', re.sub(r'<[^>]+>', '', text))
+    text = re.sub(r'<[^>]+>', '', text)
+    # TEMP 可能有空格。只有本次测试的目录前缀可以跨空格，路径后面的操作文字仍须核对。
+    if ' ' in BOX and ':' in text:
+        # 设置页在斜杠后加断行机会，评论窗口会从中间缩短路径。
+        text = text.replace('\\\u200b', '\\').replace('/\u200b', '/')
+        if '…' in text:
+            def restore(match):
+                before, after = match.groups()
+                prefix = before.replace('/', '\\').casefold()
+                tail = after.replace('/', '\\').casefold()
+                root = BOX.replace('/', '\\').casefold()
+                if root.startswith(prefix):
+                    # 只有省略号两边都能对回测试目录才恢复，不把别的提示当路径隐去。
+                    for end in range(len(tail), 0, -1):
+                        if (end == len(tail) or tail[end] == '\\') and root.endswith(tail[:end]):
+                            return BOX + after[end:]
+                return match.group()
+            text = re.sub(r'\b([A-Za-z]:[\\/][^…\r\n]*?)…(\S+)', restore, text)
+        box = re.escape(BOX.replace('\\', '/')).replace('/', r'[\\/]')
+        stop = r'\s，。；：！？、（）'
+        text = re.sub(box + rf'(?:[\\/][^{stop}]*)?(?=$|[{stop}])', '<路径>', text, flags=re.I)
+    text = re.sub(r'\b[A-Za-z]:[\\/]\S*', '<路径>', text)
     text = re.sub(r'\d+ (分钟|小时)前|昨天 \d+:\d+', '刚刚', text)
     text = ' '.join(re.sub(r'\d+', 'N', text).split())
     return text[:60] + '…' * (len(text) > 60)

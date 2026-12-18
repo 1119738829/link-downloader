@@ -480,6 +480,20 @@ def open_cover():
 
 
 # ------------------------------------------------------------ 测试
+class SnapshotTextTest(unittest.TestCase):
+    def test_temp_path_with_spaces(self):
+        box = r'C:\测试 Temp [QA]\vd-test-ab'
+        with mock.patch.object(kit, 'BOX', box):
+            self.assertEqual(kit._plain(r'C:\测试 T…A]\vd-test-ab\下载\评论'), '<路径>')
+            wrapped = box.replace('\\', '\\\u200b')
+            self.assertEqual(kit._plain(f'位置 {wrapped}\\设置 下一步'), '位置 <路径> 下一步')
+            self.assertEqual(kit._plain(rf'已存到 {box}\下载 打开文件夹'), '已存到 <路径> 打开文件夹')
+            self.assertEqual(kit._plain(f'<b>{box}</b> 再试'), '<路径> 再试')
+            self.assertEqual(kit._plain('c:/测试 Temp [QA]/vd-test-ab/下载，继续'), '<路径>，继续')
+            self.assertEqual(kit._plain(rf'{box}-other\下载'), r'<路径> Temp [QA]\vd-test-ab-other\下载')
+            self.assertEqual(kit._plain(r'D:\下载 打开 取消'), '<路径> 打开 取消')
+
+
 @needs('PySide6')
 class DialogTest(kit.Smoke):
     def test_every_dialog_is_listed(self):
