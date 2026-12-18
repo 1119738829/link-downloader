@@ -198,6 +198,15 @@ class BuildReleaseTest(unittest.TestCase):
         self.assertNotEqual(a, b)
         setup, portable, apk = pack.outputs(a, '1.2.3')
         lock = pack.notices.check_sources()
+        # 只替换这个用例自制的小文件清单，仍用真实校验器检查压缩包。
+        version = lock['android']['pythonVersion']
+        minor = version.rsplit('.', 1)[0]
+        lock['android']['nativeSha256'] = {
+            f'lib/arm64-v8a/libpython{minor}.so': hashlib.sha256(b'\0' + version.encode() + b'\0').hexdigest(),
+        }
+        lock['windows']['nativeSha256'] = {f'ffmpeg/{tool}.exe': hashlib.sha256(b'data').hexdigest()
+                                           for tool in ('ffmpeg', 'ffprobe')}
+        self.enterContext(patch.object(pack.notices, 'check_sources', return_value=lock))
         for name in (setup, portable, apk):
             with self.subTest(name=name), patch.object(pack.notices, 'check_engine') as engine:
                 def fake(stamp, complete=False, with_texts=True):
@@ -222,8 +231,6 @@ class BuildReleaseTest(unittest.TestCase):
                                 with zipfile.ZipFile(native, 'w'):
                                     pass
                                 z.writestr('assets/chaquopy/requirements-arm64-v8a.imy', native.getvalue())
-                                version = lock['android']['pythonVersion']
-                                minor = version.rsplit('.', 1)[0]
                                 z.writestr('assets/chaquopy/build.json', json.dumps({'python_version': minor}))
                                 z.writestr(f'lib/arm64-v8a/libpython{minor}.so', b'\0' + version.encode() + b'\0')
                                 for item in ['classes.dex', 'AndroidManifest.xml', 'META-INF/CERT.RSA',

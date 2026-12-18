@@ -99,6 +99,10 @@ val buildPanEngine = tasks.register<Exec>("buildPanEngine") {
     inputs.dir(panDir.resolve("internal"))
     inputs.dir(panDir.resolve("cmd/pan-engine"))
     inputs.file(panDir.resolve("go.mod"))
+    inputs.file(panDir.resolve("go.sum"))
+    // 真正下载时每个任务都单独核验分块。让兜底存储也和电脑版一样用 Bolt，保留旧 .torrent.db。
+    val goTags = "nowebtorrent,purego_utp,nosqlite"
+    inputs.property("goTags", goTags)
     outputs.file(out)
     val sdkDir = Properties().apply {
         rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
@@ -114,7 +118,7 @@ val buildPanEngine = tasks.register<Exec>("buildPanEngine") {
     environment("GOARCH", "arm64")
     environment("CGO_ENABLED", "1")          // 用 Android 自己的 DNS 解析（纯 Go 在安卓上找不到 DNS 服务器）
     environment("CC", clang.absolutePath)
-    commandLine("go", "build", "-tags", "nowebtorrent,purego_utp", "-trimpath", "-ldflags", "-s -w", "-o", out.get().asFile.absolutePath, "./cmd/pan-engine")
+    commandLine("go", "build", "-tags", goTags, "-trimpath", "-ldflags", "-s -w", "-o", out.get().asFile.absolutePath, "./cmd/pan-engine")
 }
 tasks.named("preBuild") { dependsOn(buildPanEngine) }
 

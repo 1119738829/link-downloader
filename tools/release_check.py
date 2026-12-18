@@ -26,7 +26,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOGS = os.path.join(tempfile.gettempdir(), 'vd_check', f'{time.strftime("%m%d-%H%M%S")}-{os.getpid()}')       # 两份一起跑，不会互相盖掉
-TAGS = ['-tags', 'nowebtorrent,purego_utp']             # 和正式编译一样的标签
+TAGS = ['-tags', 'nowebtorrent,purego_utp,nosqlite']    # 和正式编译一样的标签
 LIMIT = 30 * 60                                         # 一项最多跑几秒
 FLAGS = {'--race': 'race', '--net': 'net', '--bare': 'bare', '--no-ffmpeg': 'no_ffmpeg'}       # 命令里的写法 → checks() 的参数
 EARLY = re.compile(r'e: |.+ > .+ FAILED$|\s+(java\.lang\.AssertionError|org\.junit\.\w+): |\s*--- FAIL: |FAIL\t|panic: |\S+\.go:\d+:\d+: |(FAIL|ERROR): \w+ \(')
