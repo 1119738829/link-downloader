@@ -235,8 +235,8 @@ class Browser:
             args += ['--headless=new', '--disable-gpu', '--mute-audio']
         args += [*extra, url]
         # 这个进程在软件的 Job 里：软件退出（包括崩溃）时它跟着结束，不会留下开着调试端口的浏览器
-        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        from .stdio import quiet_popen
+        self.proc = quiet_popen(args, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
             self.cdp = Cdp(self._wait_ws())
         except Exception as fallback:
@@ -347,9 +347,9 @@ def open_plain(url, name=''):
     close_window()                      # 一个配置目录同一时间只能有一个浏览器：先关掉嗅探 / 刷新开着的
     if profile_processes():
         close_plain()
-    subprocess.Popen([exe, f'--user-data-dir={_make_profile(name)}', '--no-first-run', '--no-default-browser-check',
-                      '--disable-background-mode', url],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    from .stdio import quiet_popen
+    quiet_popen([exe, f'--user-data-dir={_make_profile(name)}', '--no-first-run', '--no-default-browser-check',
+                 '--disable-background-mode', url])
 
 
 def plain_open():

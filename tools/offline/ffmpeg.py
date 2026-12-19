@@ -15,6 +15,19 @@ from .support import _Server, core_settings
 from . import _TMP
 
 
+class MissingNullTest(unittest.TestCase):
+    def test_child_reads_eof_and_writes_more_than_a_pipe(self):
+        from app import ffmpeg_runner
+        code = ("import sys; assert not sys.stdin.buffer.read(); "
+                "sys.stdout.buffer.write(b'x' * 1048576); sys.stderr.write('child-error'); sys.exit(3)")
+        with mock.patch.object(os, 'devnull', os.path.join(_TMP, 'missing', 'device')):
+            deadline = time.monotonic() + 10
+            with self.assertRaisesRegex(RuntimeError, 'child-error'):
+                ffmpeg_runner.run_ffmpeg([sys.executable, '-c', code], should_stop=lambda: time.monotonic() > deadline)
+            with self.assertRaises(FileNotFoundError):
+                ffmpeg_runner.run_ffmpeg([os.path.join(_TMP, 'no-such-exe')])
+
+
 class MergeQueueTest(unittest.TestCase):
     def setUp(self):
         self.settings = core_settings()
@@ -603,6 +616,12 @@ class DolbyVisionMergeTest(unittest.TestCase):
         self.assertEqual(len(os.listdir(self.dir)), files, os.listdir(self.dir))
         with open(t.filepath, 'rb') as f:
             return f.read()
+
+    def test_download_and_merge_without_null_device(self):
+        with mock.patch.object(os, 'devnull', os.path.join(self.dir, 'missing', 'device')):
+            data = self.download()
+        self.assertIn(b'dvvC', data)
+        self.assertIn(b'mp4a', data)
 
     def test_merge_keeps_dolby_vision(self):
         from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP

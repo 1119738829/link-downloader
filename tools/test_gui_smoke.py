@@ -1656,7 +1656,7 @@ runpy.run_path('main.py', run_name='__main__')
 
 @needs('PySide6')
 class StartTest(unittest.TestCase):
-    def _probe(self, body):
+    def _probe(self, body, before_main=''):
         # 在独立进程走真正的 run 和退出流程，超时也只影响测试进程。
         with tempfile.TemporaryDirectory(prefix='vd-test-') as box, mock.patch.object(subprocess.Popen, '__init__', kit.POPEN):
             data = os.path.join(box, 'VideoDownloader')
@@ -1665,6 +1665,7 @@ class StartTest(unittest.TestCase):
                 json.dump(kit.QUIET, f)
             env = {**os.environ, 'APPDATA': box, 'QT_QPA_PLATFORM': 'offscreen', 'PYTHONIOENCODING': 'utf-8'}
             code = START.replace('QTimer.singleShot(1500, win._quit)', body)
+            code = code.replace("runpy.run_path(", before_main + "\nrunpy.run_path(")
             if 'request.commitDataRequest' in body:
                 # 系统传给 Qt 的 QSessionManager 引用不能伪造或传 None。仅把注销信号换成可控的。
                 code = code.replace("sys.argv = ['main.py']", '''
@@ -1688,6 +1689,27 @@ sys.argv = ['main.py']
             self.assertEqual(r.returncode, 0, said)
             with open(os.path.join(data, 'logs', 'app.log'), encoding='utf-8') as f:
                 return said, f.read(), os.listdir(os.path.join(data, 'logs')), end
+
+    def test_missing_null_device(self):
+        """模拟无控制台、空设备不存在，启动到主窗口，第三方库仍能写文本和字节。"""
+        said, *_ = self._probe('''
+    for stream in (sys.stdout, sys.stderr):
+        assert stream.write('测试') == 2
+        assert stream.buffer.write(b'bytes') == 5
+        stream.flush()
+    print('窗口和输出正常', file=sys.__stdout__, flush=True)
+    QTimer.singleShot(300, win._quit)
+''', before_main='''
+import os
+def missing(event, args):
+    if event == 'open' and args[0] == os.devnull:
+        print('模拟空设备不存在', file=sys.__stdout__, flush=True)
+        raise FileNotFoundError(2, 'No such file or directory', os.devnull)
+sys.addaudithook(missing)
+sys.stdout = sys.stderr = None
+''')
+        self.assertIn('模拟空设备不存在', said)
+        self.assertIn('窗口和输出正常', said)
 
     def test_close_pools(self):
         said, *_ = self._probe('''

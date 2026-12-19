@@ -464,6 +464,8 @@ class EngineTest(unittest.TestCase):
 
 # 没带上，但只在电脑上走得到的：哪个函数里 → 用到谁
 PC_ONLY = {
+    ('browser.Browser.__init__', 'stdio'),   # 安卓用系统 WebView，不启动电脑版浏览器
+    ('browser.open_plain', 'stdio'),
     ('danmaku._work_dir', 'render_files'),   # 手机自己烧录弹幕
     ('danmaku.burn', 'render_files'),
     ('danmaku.burn', 'ffmpeg_runner'),
