@@ -105,7 +105,7 @@ def _phone_options(info):
             label = f'全部 {len(imgs)} 张图片 · 其中 {n} 张存成动态照片（相册里长按会动）' if len(imgs) > 1 else '存成动态照片（相册里长按会动）'
             options.insert(1, core.QualityOption(label=label, tag=core.GALLERY_TAG, format='gallery+motion', kind='gallery',
                                                  streams=[('gallery', 0)]))
-    # 无损音轨：手机上没有 ffmpeg 转存 .flac，原样保存（MP4 容器里的 FLAC，存成 .m4a，播放器都能放）
+    # 无损音轨：手机上的 FFmpeg 只在合并和转 MP4 时用，这里不转存 .flac，原样保存（MP4 容器里的 FLAC，存成 .m4a，播放器都能放）
     for o in options:
         if o.convert == 'flac':
             o.convert = ''

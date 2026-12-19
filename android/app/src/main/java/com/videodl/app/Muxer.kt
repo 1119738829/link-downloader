@@ -10,9 +10,12 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CancellationException
 
 /**
- * 用系统自带的 MediaMuxer 封装 MP4（不重新编码，速度很快）。手机上没有 ffmpeg，这里代替它做两件事：
+ * 换封装（不重新编码）：
  * - 合并分开下载的视频流和音频流（B站、YouTube 高清）
  * - 把 HLS 下载得到的 MPEG-TS 重新封装成标准 MP4（电脑版由 ffmpeg 自动完成）
+ *
+ * 先交给随包的 [Ffmpeg]（快得多）；它办不成，或者是要另外处理标记的杜比视界、两个带接缝的 TS，才用这里系统自带的
+ * MediaExtractor + MediaMuxer。
  */
 object Muxer {
     /**
@@ -86,7 +89,8 @@ object Muxer {
         val join = { mux(listOf(video to "video/", audio to "audio/"), out, webm = webm, isCancelled = isCancelled) }
         val dolby = if (webm) null else DolbyVision.find(video)
         if (dolby == null) {
-            join()
+            // 画面和声音各是一个带接缝的 TS（TED）：FFmpeg 两个文件各接各的，接缝一多声音和画面会一点点错开，还是用这里共用接缝表的办法
+            if (isMpegTs(video) || isMpegTs(audio) || !Ffmpeg.merge(video, audio, out, webm, isCancelled)) join()
             return ""
         }
         val playable = MediaCaps.hasDecoder(DolbyVision.MIME)
@@ -112,9 +116,11 @@ object Muxer {
     }
 
     /** 把一个文件里的视频轨和音频轨原样装进 MP4。audioOnly：文件里只有声音 */
-    fun remux(input: File, out: File, audioOnly: Boolean = false, isCancelled: () -> Boolean = { false }) =
+    fun remux(input: File, out: File, audioOnly: Boolean = false, isCancelled: () -> Boolean = { false }) {
+        if (Ffmpeg.remux(input, out, audioOnly, isCancelled)) return
         mux(if (audioOnly) listOf(input to "audio/") else listOf(input to "video/", input to "audio/"), out,
             audioOptional = !audioOnly, isCancelled = isCancelled)
+    }
 
     /** 文件实际是不是 MPEG-TS（HLS 下载的常见结果，常常名字叫 .mp4）：每 188 字节一个 0x47 同步字节 */
     fun isMpegTs(file: File): Boolean = runCatching {
