@@ -117,6 +117,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var wantCover by settingsModel::wantCover
         private set
+    var wantAudioOnly by settingsModel::wantAudioOnly
+        private set
     var wantDanmaku by settingsModel::wantDanmaku
     var danmakuFps by settingsModel::danmakuFps
         private set
@@ -171,6 +173,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val appVersion get() = settingsModel.appVersion
     fun toggleSubs(on: Boolean) = settingsModel.toggleSubs(on)
     fun toggleCover(on: Boolean) = settingsModel.toggleCover(on)
+    fun toggleAudioOnly(on: Boolean) = settingsModel.toggleAudioOnly(on)
     var saveLocation by settingsModel::saveLocation
     var saveTreeLabel by settingsModel::saveTreeLabel
     var saveHide by settingsModel::saveHide
@@ -273,6 +276,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         wantSubs = prefs.getBoolean("want_subs", true)
         wantCover = prefs.getBoolean("want_cover", false)
+        wantAudioOnly = prefs.getBoolean("audio_only", false)
         wantDanmaku = prefs.getBoolean("want_danmaku", false)
         danmakuFps = prefs.getInt("danmaku_fps", 60).let { if (it == 120) 120 else 60 }
         danmakuArea = prefs.getInt("danmaku_area", 75).let { if (it in DANMAKU_AREAS) it else 75 }
@@ -764,7 +768,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         item.collection = collectionInfo(r)
 
-        item.selected = 0
+        item.selected = if (wantAudioOnly) pickAudio(item.options) else 0
         item.state = "ok"
         afterParseRecorded()        // 解析成功会记一条解析记录（Python 那边记的），刷新历史记录
         item.autoRes?.let { res ->

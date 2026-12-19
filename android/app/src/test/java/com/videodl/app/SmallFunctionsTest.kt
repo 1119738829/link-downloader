@@ -33,6 +33,27 @@ class StorageTest {
     }
 }
 
+/** 「仅音频」开着时默认选哪一个 */
+class PickAudioTest {
+    private fun opt(kind: String, tag: String) = QualityOpt("$kind $tag", tag, kind, 0, 0, 1)
+
+    @Test
+    fun picks() = table(
+        // B站、YouTube：有单独的音轨。无损、杜比排在前面，默认要普通音轨里最好的那条（标着「音频」）
+        listOf(opt("video", "1080P"), opt("video", "720P"), opt("audio", "FLAC"), opt("audio", "音频"), opt("audio", "AAC64k")) to 3,
+        // 抖音这类只有合在一起的视频：列表里是「提取 M4A」
+        listOf(opt("video", "1080p"), opt("audio", "音频")) to 1,
+        // 只有别的音轨（没标「音频」的）：第一条
+        listOf(opt("video", "1080p"), opt("audio", "Opus128k"), opt("audio", "AAC64k")) to 1,
+        // 没有声音可选：不动
+        listOf(opt("video", "1080p"), opt("video", "720p")) to 0,
+        // X 的动图、图文帖（背景音乐也列在里面）：不动
+        listOf(opt("image", "GIF"), opt("video", "MP4")) to 0,
+        listOf(opt("gallery", "图文"), opt("audio", "音频")) to 0,
+        emptyList<QualityOpt>() to 0,
+    ) { pickAudio(it) }
+}
+
 class ClipTest {
     /** 写进文件名的：和电脑版 app/clip.py 的 label 一样（那边的测试用的也是这几个数） */
     @Test

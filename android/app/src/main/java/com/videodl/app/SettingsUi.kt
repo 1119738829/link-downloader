@@ -64,6 +64,10 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
     SettingsRow(LineIcons.Image, "同时保存封面", "把视频封面原图存到相册", subtitleIsTip = true) {
         Switch(vm.wantCover, { vm.toggleCover(it) })
     }
+    SettingsRow(LineIcons.Music, "仅音频", "解析出来默认选声音，只下载音频。没有单独音轨的会先下视频再取出声音；没有声音的视频、图文不受影响",
+        subtitleIsTip = true) {
+        Switch(vm.wantAudioOnly, { vm.toggleAudioOnly(it) })
+    }
     if (vm.cloud.loggedIn) {
         SettingsRow(LineIcons.CloudUp, "同时上传到谷歌云盘", "下载完成后自动上传。已经下好的视频，长按它选「上传到谷歌云盘」", subtitleIsTip = true) {
             Switch(vm.cloud.uploadOnDownload, { vm.cloud.chooseUploadOnDownload(it) })

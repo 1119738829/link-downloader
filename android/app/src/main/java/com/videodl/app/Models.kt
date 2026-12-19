@@ -20,6 +20,16 @@ data class QualityOpt(val label: String, val tag: String, val kind: String, val 
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }
 
+/**
+ * 「仅音频」开着时默认选哪一个：合并视频用的那条音轨（普通音轨里音质最好的，标着「音频」）> 列出来的第一条音频。
+ * 没有单独音轨的视频，列表里是「提取 M4A」（先下视频再取出声音），也算。没有音频可选的（没声音的视频、动图、图文）不动。
+ */
+internal fun pickAudio(opts: List<QualityOpt>): Int {
+    if (opts.firstOrNull()?.kind in listOf("image", "gallery")) return 0
+    val audio = opts.withIndex().filter { it.value.kind == "audio" }
+    return (audio.firstOrNull { it.value.tag == "音频" } ?: audio.firstOrNull())?.index ?: 0
+}
+
 /** 0 = 最高；否则选不超过该清晰度里最高的一个 */
 internal fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
     if (res <= 0 || opts.firstOrNull()?.kind == "image") return 0       // X 的动图：默认就是存成 GIF
