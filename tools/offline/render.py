@@ -166,6 +166,94 @@ class XGifTest(unittest.TestCase):
             proc_job.run_ffmpeg([ff, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=24', '-f', 'null', '-'], _TMP, lambda: True)
 
 
+@needs('yt_dlp')
+class BiliOpusTest(unittest.TestCase):
+    """B站 图文（动态里的图片、专栏）：yt-dlp 只认动态里的视频，图文报 No valid video URL found"""
+
+    @staticmethod
+    def _page(top=(), body=(), title='标题', words='第一段'):
+        pic = lambda u, live='': {'url': u, 'width': 1984, 'height': 1184, 'size': 2318.8, 'live_url': live}
+        paragraphs = [{'para_type': 1, 'text': {'nodes': [{'type': 'TEXT_NODE_TYPE_WORD', 'word': {'words': words}}]}, 'pic': None}]
+        paragraphs += [{'para_type': 2, 'text': None, 'pic': {'pics': [pic(*([u] if isinstance(u, str) else u))], 'style': 2}} for u in body]
+        modules = [{'module_type': 'MODULE_TYPE_TOP', 'module_top': {'display': {'type': 1, 'album': {'pics': [pic(u) for u in top]}, 'video': None}}},
+                   {'module_type': 'MODULE_TYPE_TITLE', 'module_title': {'text': title} if title else None},
+                   {'module_type': 'MODULE_TYPE_AUTHOR', 'module_author': {'name': '甲', 'mid': 123, 'pub_ts': '1716177905'}},
+                   {'module_type': 'MODULE_TYPE_CONTENT', 'module_content': {'paragraphs': paragraphs}},
+                   {'module_type': 'MODULE_TYPE_STAT', 'module_stat': {'like': {'count': 364}, 'comment': {'count': 6}}}]
+        state = {'detail': {'basic': {'title': '网页标题 - 哔哩哔哩'}, 'modules': modules}}
+        return '<html><script>window.__INITIAL_STATE__=' + json.dumps(state, ensure_ascii=False) + ';(function(){})();</script></html>'
+
+    def _extract(self, url, webpage, landed=None, video=None):
+        """用真的解析器，网页换成给定的内容，不联网。返回（结果，问过哪个网页）"""
+        import yt_dlp
+        from yt_dlp.utils import ExtractorError
+        from app import extractors
+        asked = []
+
+        def fetch(page, *_a, **_k):
+            asked.append(page)
+            return webpage, type('R', (), {'url': landed or page})()
+
+        class Dynamic:
+            def extract(self, u):
+                asked.append(u)
+                if video is None:
+                    raise ExtractorError('No valid video URL found', expected=True)
+                return video
+
+        ydl = yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True}, auto_init=False)
+        ydl.get_info_extractor = lambda key: Dynamic()
+        ie = extractors.BilibiliOpusIE(ydl)
+        ie._download_webpage_handle = fetch
+        return ie._real_extract(url), asked
+
+    def test_article_with_pictures(self):
+        a, b, c = ('https://i0.hdslb.com/bfs/article/%s.png' % x for x in 'abc')
+        # 顶上的大图是正文头两张再出现一次，地址写法还不一样（http、带缩小参数）：只算一张，按正文的先后
+        page = self._page(top=[a, 'http://i0.hdslb.com/bfs/article/b.png@1192w.webp'], body=[a, b, (c, '//i0.hdslb.com/bfs/live/c.mp4')])
+        r, asked = self._extract('https://m.bilibili.com/opus/900000000000000004?spm_id_from=333', page)
+        self.assertEqual(asked, ['https://www.bilibili.com/opus/900000000000000004'])
+        self.assertEqual([i['url'] for i in r['vd_gallery']], [a, b, c])
+        self.assertEqual([(i['ext'], i['width'], i['height'], i['thumb']) for i in r['vd_gallery'][:1]], [('png', 1984, 1184, a + '@480w.webp')])
+        self.assertEqual([i.get('live') for i in r['vd_gallery']], [None, None, {'url': 'https://i0.hdslb.com/bfs/live/c.mp4', 'ext': 'mp4'}])
+        self.assertEqual(r['vd_gallery'][0]['http_headers']['Referer'], 'https://www.bilibili.com/')
+        self.assertEqual((r['id'], r['title'], r['uploader'], r['uploader_id'], r['timestamp'], r['like_count'], r['description'], r['webpage_url']),
+                         ('900000000000000004', '标题', '甲', '123', 1716177905, 364, '第一段', 'https://www.bilibili.com/opus/900000000000000004'))
+        self.assertEqual([(o.kind, o.label) for o in core.build_options(r)][:1], [('gallery', '全部 3 张图片 + 1 段实况视频 · PNG')])
+        self.assertEqual(core.platform_name({'extractor_key': 'BilibiliOpus'}), 'B站')
+
+    def test_other_addresses(self):
+        from app import extractors
+        a = 'https://i0.hdslb.com/bfs/new_dyn/a.jpg'
+        # 动态里直接发的图：只有顶上那一组，没有标题，用正文当标题
+        r, asked = self._extract('https://t.bilibili.com/900000000000000004', self._page(top=[a], title='', words='今天\n 的图'))
+        self.assertEqual((asked, [i['url'] for i in r['vd_gallery']], r['title']),
+                         (['https://www.bilibili.com/opus/900000000000000004'], [a], '网页标题'))
+        # 旧的专栏地址：网页会跳到 opus，编号从跳到的地址里取
+        r, asked = self._extract('https://www.bilibili.com/read/cv30000003?from=x', self._page(body=[a]),
+                                 landed='https://www.bilibili.com/opus/900000000000000004')
+        self.assertEqual((asked, r['id'], r['webpage_url']), (['https://www.bilibili.com/read/cv30000003/'], '900000000000000004',
+                                                              'https://www.bilibili.com/opus/900000000000000004'))
+        suitable = extractors.BilibiliOpusIE.suitable
+        self.assertTrue(all(suitable(u) for u in ('https://www.bilibili.com/opus/1', 'https://bilibili.com/opus/1', 'https://m.bilibili.com/dynamic/1',
+                                                   'https://www.bilibili.com/read/mobile/1', 'https://www.bilibili.com/read/mobile?id=1')))
+        self.assertFalse(any(suitable(u) for u in ('https://www.bilibili.com/video/BV1GJ411x7h7', 'https://space.bilibili.com/1/dynamic',
+                                                    'https://live.bilibili.com/1', 'https://www.bilibili.com/read/home')))
+
+    def test_posts_without_pictures(self):
+        from yt_dlp.utils import ExtractorError
+        shell = '<html><title>动态-哔哩哔哩</title></html>'          # 带视频的动态：这个网页里没有数据
+        video = {'_type': 'url', 'url': 'https://www.bilibili.com/video/BV1TAmBYVEJr'}
+        r, asked = self._extract('https://www.bilibili.com/opus/900000000000000002', shell, video=video)
+        self.assertEqual((r, asked[1:]), (video, ['https://t.bilibili.com/900000000000000002']))       # 交回内核原来的解析器
+        for url, page in (('https://t.bilibili.com/900000000000000002', shell),
+                          ('https://www.bilibili.com/opus/900000000000000002', self._page()),            # 纯文字
+                          ('https://www.bilibili.com/read/cv1', shell)):
+            with self.assertRaises(ExtractorError) as e:
+                self._extract(url, page)
+            self.assertIn('没有找到图片或视频', str(e.exception))
+
+
 class DanmakuAreaTest(unittest.TestCase):
     """弹幕显示范围（#37）：滚动、顶部弹幕不超出选的范围，底部弹幕从最下面往上排、行数一样多；两端用同一套规则"""
     # 滚动 1、底部 4、顶部 5、逆向 6：每种在同一时刻来一大堆，都能把轨道占满

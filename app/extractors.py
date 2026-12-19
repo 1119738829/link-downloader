@@ -999,6 +999,76 @@ class XiaoHongShuNoteIE(InfoExtractor):
 YUANBAO_PAGE = '腾讯元宝网页'
 
 
+class BilibiliOpusIE(InfoExtractor):
+    """B站 的图文：动态里的图片、专栏文章。现在都是 bilibili.com/opus/<编号> 这种网页，旧的专栏地址（read/cv…）会跳过去。
+    yt-dlp 只认动态里的视频，图文报「No valid video URL found」。
+
+    网页里的 window.__INITIAL_STATE__ → detail.modules：正文里一段段的图（module_content.paragraphs[].pic.pics）和
+    顶上的大图（module_top.display.album.pics，文章里的头几张会在这里再出现一次），都是原图地址，不用登录。实况图带 live_url。
+    不是图文的动态（视频、转发、纯文字）这个网页里没有数据：交回 yt-dlp 的 BiliBiliDynamic。"""
+    IE_NAME = 'bilibili:opus'
+    IE_DESC = 'B站'
+    _VALID_URL = r'''(?x)https?://(?:
+        (?:(?:www|m)\.)?bilibili\.com/(?:opus|dynamic)/(?P<id>\d+)|
+        t\.bilibili\.com/(?P<dyn>\d+)|
+        (?:(?:www|m)\.)?bilibili\.com/read/(?:cv|mobile/|mobile\?id=)(?P<cv>\d+)
+    )'''
+    _HEADERS = {'User-Agent': DESKTOP_UA, 'Referer': 'https://www.bilibili.com/'}
+
+    def _real_extract(self, url):
+        m = self._match_valid_url(url)
+        post_id, cv = m.group('id') or m.group('dyn'), m.group('cv')
+        page = f'https://www.bilibili.com/read/cv{cv}/' if cv else f'https://www.bilibili.com/opus/{post_id}'
+        webpage, urlh = self._download_webpage_handle(page, post_id or cv, '下载图文页', headers=self._HEADERS)
+        post_id = post_id or self._search_regex(r'/opus/(\d+)', urlh.url, 'opus id', default=None) or f'cv{cv}'
+        detail = traverse_obj(self._search_json(r'window\.__INITIAL_STATE__\s*=', webpage, 'initial state', post_id, default={}),
+                              ('detail', {dict})) or {}
+        images = self._images(detail)
+        if not images:
+            return self._not_images(post_id, cv)
+        modules = traverse_obj(detail, ('modules', ..., {dict}))
+        author = traverse_obj(modules, (..., 'module_author', {dict}), get_all=False) or {}
+        text = '\n'.join(filter(None, (
+            ''.join(traverse_obj(para, ('text', 'nodes', ..., ('word', 'rich'), ('words', 'text'), {str})))
+            for para in traverse_obj(modules, (..., 'module_content', 'paragraphs', ..., {dict})))))
+        title = traverse_obj(modules, (..., 'module_title', 'text', {str}), get_all=False) or \
+            re.sub(r'\s*-\s*哔哩哔哩\s*$', '', traverse_obj(detail, ('basic', 'title', {str})) or '') or text
+        return gallery_info({
+            'id': post_id, 'title': ' '.join(title.split())[:100] or f'B站图文_{post_id}', 'description': text or None,
+            'uploader': author.get('name'), 'uploader_id': str(author['mid']) if author.get('mid') else None,
+            'timestamp': int_or_none(author.get('pub_ts')),
+            'like_count': int_or_none(traverse_obj(modules, (..., 'module_stat', 'like', 'count'), get_all=False)),
+            'comment_count': int_or_none(traverse_obj(modules, (..., 'module_stat', 'comment', 'count'), get_all=False)),
+            'webpage_url': f'https://www.bilibili.com/opus/{post_id}' if post_id.isdigit() else page,
+        }, images)
+
+    def _images(self, detail):
+        out, seen = [], set()
+        for pic in traverse_obj(detail, ('modules', ..., 'module_content', 'paragraphs', ..., 'pic', 'pics', ..., {dict})) + \
+                traverse_obj(detail, ('modules', ..., 'module_top', 'display', 'album', 'pics', ..., {dict})):
+            src = re.sub(r'^(?:https?:)?//', 'https://', pic.get('url') or '').split('@')[0]       # @ 后面是缩小、转格式的参数
+            if not url_or_none(src) or src in seen:
+                continue
+            seen.add(src)
+            img = {'url': src, 'width': int_or_none(pic.get('width')), 'height': int_or_none(pic.get('height')),
+                   'http_headers': self._HEADERS, 'thumb': src + '@480w.webp'}
+            live = url_or_none(re.sub(r'^//', 'https://', pic.get('live_url') or ''))
+            if live:
+                img['live'] = {'url': live, 'ext': 'mp4'}
+            out.append(img)
+        return out
+
+    def _not_images(self, post_id, cv):
+        """没有图：可能是带视频的动态，问 yt-dlp 原来的解析器；它也找不到就说清楚"""
+        if not cv and post_id.isdigit():
+            try:
+                return self._downloader.get_info_extractor('BiliBiliDynamic').extract(f'https://t.bilibili.com/{post_id}')
+            except ExtractorError:
+                pass
+        raise ExtractorError('这条 B站 动态 / 专栏里没有找到图片或视频：转发和纯文字的下载不了；'
+                             '仅粉丝可见或已删除的也读不到（可以在「网站登录」里登录 B站 后再试）', expected=True)
+
+
 class WeixinChannelsIE(InfoExtractor):
     """微信视频号。微信自己的网页只给标题和封面，视频要在微信里看；腾讯元宝的网页也能看。所以分两步，
     都是那两个网页自己会发的请求，没有签名，也不用抓包、装证书：
@@ -1099,7 +1169,7 @@ class WeixinChannelsIE(InfoExtractor):
         return round(float(m.group(1)) * {'': 1, '万': 1e4, '亿': 1e8}[m.group(2)]) if m else None
 
 
-CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, WeixinChannelsIE)
+CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, BilibiliOpusIE, WeixinChannelsIE)
 
 
 # 本程序会替换的内核接口。每组一起安装一次；FFmpeg 和 X 各有两个互相依赖的入口。
