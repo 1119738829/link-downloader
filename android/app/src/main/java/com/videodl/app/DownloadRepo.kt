@@ -530,6 +530,8 @@ object DownloadRepo {
                         } catch (e: Exception) {
                             mp4.delete()
                             ext = "ts"        // 封装不了就按实际格式保存，文件名和内容一致
+                            android.util.Log.w("videodl", "转成 MP4 失败", e)
+                            mergeNote = "没能转成 MP4，已按原来的格式（TS）保存，内容是完整的"
                         }
                     }
                     // X 的动图：X 给的是 MP4，转回 GIF（选「MP4 视频」的不转，r 里没有 gif）
