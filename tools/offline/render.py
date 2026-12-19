@@ -47,6 +47,67 @@ class XGifTest(unittest.TestCase):
         o = core.build_options(video)
         self.assertFalse([x.label for x in o if 'GIF' in x.label or x.convert == 'gif'])
 
+    @staticmethod
+    def _media(kind, mid):
+        """推文接口里的一个媒体：动图是 animated_gif，只有一条 tweet_video 的 MP4；视频是 video"""
+        folder = 'tweet_video' if kind == 'animated_gif' else 'ext_tw_video/1/pu/vid/avc1/720x1280'
+        return {'type': kind, 'id_str': mid, 'media_url_https': f'https://pbs.twimg.com/tweet_video_thumb/{mid}.jpg',
+                'original_info': {'width': 420, 'height': 420}, 'sizes': {'small': {'w': 100, 'h': 100}},
+                'video_info': {'variants': [{'bitrate': 0, 'content_type': 'video/mp4', 'url': f'https://video.twimg.com/{folder}/{mid}.mp4'}]}}
+
+    def _extract(self, media, url, quoted=None):
+        """用真的 TwitterIE 和补丁解析，接口换成给定的推文数据，不联网"""
+        import yt_dlp
+        from yt_dlp.extractor.twitter import TwitterIE
+        from app import extractors
+        extractors._patch_twitter()
+        status = {'full_text': '动图 https://t.co/abc', 'user': {'name': '甲', 'screen_name': 'jia'}, 'extended_entities': {'media': media}}
+        if quoted:
+            status['quoted_status'] = {'extended_entities': {'media': quoted}}
+        ie = TwitterIE(yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True, 'noplaylist': True}))
+        ie._call_graphql_api = lambda *_a, **_k: {}
+        ie._graphql_to_legacy = lambda _raw, _twid: status
+        ie._request_webpage = lambda *_a, **_k: type('R', (), {'headers': {'Content-Length': '34790'}})()
+        return ie._real_extract(url)
+
+    def test_share_link_that_points_at_a_gif(self):
+        """X 手机端分享动图，链接结尾是「/video/1?…」。yt-dlp 只认真正的视频，报 Media #1 is not a video"""
+        from yt_dlp.utils import ExtractorError
+        gif, video = self._media, lambda mid: self._media('video', mid)
+        base = 'https://x.com/jia/status/2000000000000000001'
+        plain = self._extract([gif('animated_gif', '11')], base)
+        r = self._extract([gif('animated_gif', '11')], base + '/video/1?a=jpq&s=19')
+        self.assertEqual((r.get('_type'), r['id'], r.get('vd_gif'), [f['url'] for f in r['formats']]),
+                         (None, '11', True, ['https://video.twimg.com/tweet_video/11.mp4']))
+        self.assertEqual({k: r[k] for k in ('id', 'title', 'display_id', 'vd_gif')}, {k: plain[k] for k in ('id', 'title', 'display_id', 'vd_gif')})
+        self.assertEqual(r['formats'][0].get('filesize'), 34790)
+        # 一条推文几个动图：链接指的是第几个就给第几个，和视频一样；不带编号的还是整条都给
+        many = [gif('animated_gif', str(n)) for n in (11, 12, 13)]
+        r = self._extract(many, base + '/video/2?s=19')
+        self.assertEqual((r.get('_type'), r['id'], r.get('vd_gif'), r['title']), (None, '12', True, '甲 - 动图 #2'))
+        whole = self._extract(many, base)
+        self.assertEqual((whole['_type'], [e['id'] for e in whole['entries']]), ('playlist', ['11', '12', '13']))
+        # 图片排在前面时，编号按全部媒体数：第 2 个是动图
+        photo = {'type': 'photo', 'id_str': '9', 'media_url_https': 'https://pbs.twimg.com/media/9.jpg'}
+        r = self._extract([photo, gif('animated_gif', '11')], base + '/video/2')
+        self.assertEqual((r.get('_type'), r['id'], r.get('vd_gif')), (None, '11', True))
+        # 本条没有媒体、动图在引用的推文里
+        r = self._extract([], base + '/video/1', quoted=[gif('animated_gif', '21')])
+        self.assertEqual((r['id'], r.get('vd_gif')), ('21', True))
+        # 用户名正好叫 video 也不认错
+        r = self._extract([gif('animated_gif', '11')], 'https://x.com/video/status/2000000000000000001/video/1')
+        self.assertEqual((r['id'], r.get('vd_gif')), ('11', True))
+        # 原来就对的不变：指向真视频的只给那一个；编号超出的、指向图片的照旧报错
+        mixed = [video('31'), gif('animated_gif', '32')]
+        r = self._extract(mixed, base + '/video/1')
+        self.assertEqual((r.get('_type'), r['id'], bool(r.get('vd_gif'))), (None, '31', False))
+        r = self._extract(mixed, base + '/video/2')
+        self.assertEqual((r.get('_type'), r['id'], r.get('vd_gif')), (None, '32', True))
+        with self.assertRaisesRegex(ExtractorError, 'Video #5 is unavailable'):
+            self._extract(many, base + '/video/5')
+        with self.assertRaisesRegex(ExtractorError, 'Media #1 is not a video'):
+            self._extract([photo, video('31')], base + '/video/1')
+
     def test_phone_options(self):
         sys.path.insert(0, BRIDGE)
         import android_bridge as b

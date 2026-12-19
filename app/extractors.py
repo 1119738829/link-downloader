@@ -1317,6 +1317,21 @@ def _mark_tweet_gifs(ie, result, twid):
     return result
 
 
+def _tweet_gif_at(status, index):
+    """链接写着「/video/N」、第 N 个媒体却是动图时，返回这个媒体；不是这种情况返回 None。
+    X 手机端分享动图给的就是这种链接，yt-dlp 只认 type 是 video 的，会报「Media #N is not a video」。
+    第 N 个怎么数和 yt-dlp 一样：先看本条推文的全部媒体（图片也算），本条没有再看引用的那条。"""
+    media = traverse_obj(status, ((None, 'quoted_status'), 'extended_entities', 'media', int(index) - 1, {dict}), get_all=False)
+    return media if media and media.get('type') == 'animated_gif' else None
+
+
+def _pick_tweet_media(result, media):
+    """整条推文的解析结果里只留指定的那个媒体（按媒体编号对）；对不上就整条都给，不让解析落空"""
+    mid = str(media.get('id_str') or media.get('id') or '')
+    entries = list(result.get('entries') or []) if result.get('_type') == 'playlist' else [result]
+    return next((e for e in entries if mid and str((e or {}).get('id') or '') == mid), result)
+
+
 def _patch_twitter():
     from yt_dlp.extractor import twitter as tw
     ie_cls = tw.TwitterIE
@@ -1340,6 +1355,10 @@ def _patch_twitter():
         photos = _tweet_photos(status)
         if photos and not _tweet_has_video(status):
             return _tweet_gallery(self, status, twid, photos)
+        gif = _tweet_gif_at(status, index) if index else None
+        if gif:     # 「…/video/2」指的是动图：按不带编号的链接解析整条，再只留这一个（和指向视频时一样）
+            whole = orig_extract(self, url[:self._match_valid_url(url).end('id')])
+            return _mark_tweet_gifs(self, _pick_tweet_media(whole, gif), twid)
         result = _mark_tweet_gifs(self, orig_extract(self, url), twid)
         if not photos or index:
             return result
