@@ -1191,6 +1191,8 @@ PATCHES = {
     'ffmpeg': [('downloader.external', 'FFmpegFD', '_call_downloader', 'self tmpfilename info_dict'),
                ('downloader.external', '', 'Popen', 'args *remaining :env? :text? :shell? **kwargs')],
     'urlopen': [('YoutubeDL', 'YoutubeDL', 'urlopen', 'self req')],
+    'ffprog': [('postprocessor.ffmpeg', 'FFmpegPostProcessor', 'real_run_ffmpeg',
+                'self input_path_opts output_path_opts :expected_retcodes?')],
 }
 _patch_lock = threading.RLock()
 _attempted = set()

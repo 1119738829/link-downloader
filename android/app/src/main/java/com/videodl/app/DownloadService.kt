@@ -172,8 +172,9 @@ object Notifier {
         }
         val one = if (pan.isEmpty()) active.singleOrNull() else null
         val text = when {
-            one?.status == TaskStatus.MERGING -> "合并音视频…"
-            one?.status == TaskStatus.CONVERTING -> if (one.stage == "转成 GIF") "转成 GIF…" else "转换为 MP4…"
+            one?.status == TaskStatus.MERGING -> "合并音视频" + postText(one.postProgress, one.postLeft).ifEmpty { "…" }
+            one?.status == TaskStatus.CONVERTING -> (if (one.stage == "转成 GIF") "转成 GIF" else "转换为 MP4") +
+                postText(one.postProgress, one.postLeft).ifEmpty { "…" }
             one?.status == TaskStatus.BURNING -> "生成弹幕版 ${(one.progress * 100).toInt()}%"
             one?.status == TaskStatus.SAVING -> "保存到下载文件夹…"
             one?.status == TaskStatus.FINISHING -> "正在收尾…"

@@ -8,7 +8,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from .. import danmaku, fastdl, fragfix, core
+from .. import danmaku, fastdl, ffprog, fragfix, core
 from ..config import ffmpeg_dir
 from .redaction import redact
 
@@ -264,6 +264,7 @@ class DownloadManager:
             'continuedl': True,
             'progress_hooks': [lambda d: self._on_progress(task, d)],
             'postprocessor_hooks': [lambda d: self._on_postprocess(task, d)],
+            'vd_post_progress': lambda d: self._on_post_progress(task, d),     # 合并、转换干到哪了，见 ffprog.py
             'merge_output_format': 'mp4',
             # 杜比视界的标记要加 -strict unofficial 才会写进 MP4；不加的话 ffmpeg 悄悄丢掉它，存下来只是普通 HDR
             'postprocessor_args': {k: ['-strict', 'unofficial'] for k in ('merger+ffmpeg_o', 'embedthumbnail+ffmpeg_o')},
@@ -284,6 +285,7 @@ class DownloadManager:
                     self.on_update(task)
                     return not self._wait(task, core._retry_sleep(n - 1))
                 opts.update(vd_manifests=manifests, vd_manifest_retry=retry)
+        ffprog.install()
         if task.overwrite:
             opts['overwrites'] = True
         if task.section:
@@ -1281,14 +1283,35 @@ class DownloadManager:
         if pp in self._PRE_DL_PPS:
             return
         if d.get('status') == 'started':
+            task.post, task.post_eta, task._post = None, None, (ffprog.Eta(), None)
             self._transition(task, core.MERGING, stage=self._PP_NAMES.get(pp, '处理中'), speed=0, eta=None)
             if pp == 'Merger':
                 self._local_merge(task)
             self.on_update(task)
         elif d.get('status') == 'finished':
+            with self._lock:
+                task.post, task.post_eta, task._post = None, None, None       # 后面的弹幕版、放字幕有自己的进度
             path = (d.get('info_dict') or {}).get('filepath')
             if path:
                 task.filepath = path
+
+    def _on_post_progress(self, task, d):
+        """ffmpeg 正在合并、转换（ffprog.py 的线程每 0.3 秒报一次）→ 卡片上的百分比和「还要约几秒」。数字变了才动界面"""
+        if task.status != core.MERGING or task._post is None:
+            return
+        meter, shown = task._post
+        a, b = task.section or (0, 0)
+        seconds = (b - a) if task.section else task.video.info.get('duration')
+        f = ffprog.fraction(d['steps'], seconds, d['size'] if d['pp'] in ffprog.COPY else 0)
+        left = meter.update(f * (1 - ffprog.TAIL if d['tail'] else 1))
+        now = (int(meter.fraction * 100), left)
+        if now != shown and meter.fraction > 0:
+            with self._lock:
+                if task._post is None or task._post[0] is not meter:      # 这一步刚好做完了：别把旧数字写回去
+                    return
+                task._post = (meter, now)
+                task.post, task.post_eta = meter.fraction, left
+            self.on_update(task)
 
     @staticmethod
     def _cleanup_partial(task):

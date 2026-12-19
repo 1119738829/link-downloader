@@ -56,7 +56,7 @@ class FfmpegProbeTest {
     @Test
     fun `falls back when the program is missing`() {
         val f = java.io.File("nothing.ts")
-        assertEquals(false, Ffmpeg.remux(f, java.io.File("out.mp4"), audioOnly = false) { false })
-        assertEquals(false, Ffmpeg.merge(f, f, java.io.File("out.mp4"), webm = false) { false })
+        assertEquals(false, Ffmpeg.remux(f, java.io.File("out.mp4"), audioOnly = false, isCancelled = { false }))
+        assertEquals(false, Ffmpeg.merge(f, f, java.io.File("out.mp4"), webm = false, isCancelled = { false }))
     }
 }

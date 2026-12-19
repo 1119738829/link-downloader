@@ -85,12 +85,13 @@ object Muxer {
     }
 
     /** webm = true：VP9 + Opus 合并成 WebM（MP4 装不了 VP9）。返回要告诉用户的话（没有就是空的） */
-    fun merge(video: File, audio: File, out: File, webm: Boolean = false, isCancelled: () -> Boolean = { false }): String {
-        val join = { mux(listOf(video to "video/", audio to "audio/"), out, webm = webm, isCancelled = isCancelled) }
+    fun merge(video: File, audio: File, out: File, webm: Boolean = false, isCancelled: () -> Boolean = { false },
+              onProgress: (Float) -> Unit = {}): String {
+        val join = { mux(listOf(video to "video/", audio to "audio/"), out, webm = webm, isCancelled = isCancelled, onProgress = onProgress) }
         val dolby = if (webm) null else DolbyVision.find(video)
         if (dolby == null) {
             // 画面和声音各是一个带接缝的 TS（TED）：FFmpeg 两个文件各接各的，接缝一多声音和画面会一点点错开，还是用这里共用接缝表的办法
-            if (isMpegTs(video) || isMpegTs(audio) || !Ffmpeg.merge(video, audio, out, webm, isCancelled)) join()
+            if (isMpegTs(video) || isMpegTs(audio) || !Ffmpeg.merge(video, audio, out, webm, isCancelled, onProgress)) join()
             return ""
         }
         val playable = MediaCaps.hasDecoder(DolbyVision.MIME)
@@ -116,10 +117,10 @@ object Muxer {
     }
 
     /** 把一个文件里的视频轨和音频轨原样装进 MP4。audioOnly：文件里只有声音 */
-    fun remux(input: File, out: File, audioOnly: Boolean = false, isCancelled: () -> Boolean = { false }) {
-        if (Ffmpeg.remux(input, out, audioOnly, isCancelled)) return
+    fun remux(input: File, out: File, audioOnly: Boolean = false, isCancelled: () -> Boolean = { false }, onProgress: (Float) -> Unit = {}) {
+        if (Ffmpeg.remux(input, out, audioOnly, isCancelled, onProgress)) return
         mux(if (audioOnly) listOf(input to "audio/") else listOf(input to "video/", input to "audio/"), out,
-            audioOptional = !audioOnly, isCancelled = isCancelled)
+            audioOptional = !audioOnly, isCancelled = isCancelled, onProgress = onProgress)
     }
 
     /** 文件实际是不是 MPEG-TS（HLS 下载的常见结果，常常名字叫 .mp4）：每 188 字节一个 0x47 同步字节 */
@@ -167,7 +168,7 @@ object Muxer {
      * 系统就把读取进程结束掉。这时接口不报错，只说「没有更多样本」，和读完了一模一样，成品就只剩前一半（见 [alive]）。
      */
     private fun mux(inputs: List<Pair<File, String>>, out: File, audioOptional: Boolean = false, webm: Boolean = false,
-                    isCancelled: () -> Boolean = { false }) {
+                    isCancelled: () -> Boolean = { false }, onProgress: (Float) -> Unit = {}) {
         val muxer = MediaMuxer(out.path, if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
                                          else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         val extractors = mutableListOf<MediaExtractor>()
@@ -176,6 +177,10 @@ object Muxer {
         var maxSize = 2 * 1024 * 1024
         val shared = inputs.all { it.first == inputs[0].first }
         val byTrack = HashMap<Int, Source>()          // 共用一个读取器时：读取器里的第几条轨道 → 写到哪
+        // 干到哪了：知道片子多长就按时间，不知道（有的 TS）按读了多少字节
+        var durationUs = 0L
+        val totalBytes = inputs.map { it.first }.distinct().sumOf { it.length() }.coerceAtLeast(1L)
+        var readBytes = 0L
         try {
             for ((file, prefix) in inputs) {
                 val ex = extractors.firstOrNull().takeIf { shared } ?: MediaExtractor().also {
@@ -206,6 +211,7 @@ object Muxer {
                 if (prefix == "video/" && format.containsKey(MediaFormat.KEY_ROTATION)) {
                     muxer.setOrientationHint(format.getInteger(MediaFormat.KEY_ROTATION))
                 }
+                if (format.containsKey(MediaFormat.KEY_DURATION)) durationUs = maxOf(durationUs, format.getLong(MediaFormat.KEY_DURATION))
                 if (format.containsKey(MediaFormat.KEY_IS_ADTS)) format.setInteger(MediaFormat.KEY_IS_ADTS, 0)     // 头会去掉，见 adtsFrames
                 sources += Source(ex, muxer.addTrack(format), prefix == "video/", format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC,
                     inputs.size > 1 && isAdts(file), isMpegTs(file), joints)
@@ -238,6 +244,7 @@ object Muxer {
                     if (i < 0) break
                     val mine = byTrack[i]
                     if (mine == null) {
+                        readBytes += one.sampleSize.coerceAtLeast(0L)
                         one.advance()
                         continue
                     }
@@ -251,6 +258,11 @@ object Muxer {
                     if (one != null) break
                     next.done = true
                     continue
+                }
+                readBytes += size
+                if (n % 64 == 0) {
+                    onProgress(if (durationUs > 0) (next.time.toFloat() / durationUs).coerceIn(0f, 1f)
+                               else (readBytes.toFloat() / totalBytes).coerceIn(0f, 1f))
                 }
                 val flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 fun write(offset: Int, length: Int, at: Long, us: Long = 0) {

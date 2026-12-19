@@ -64,6 +64,9 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
         ?: option.size)
     var speed by mutableStateOf(0L)
     var stage by mutableStateOf("")
+    // 合并、转换干到哪了（0 到 1，还不知道是 0）、大约还要几秒（估不出来是 -1）
+    var postProgress by mutableStateOf(0f)
+    var postLeft by mutableStateOf(-1)
     var error by mutableStateOf("")
     var note by mutableStateOf("")                  // 完成时的补充说明（如弹幕版失败改存原视频）
     var savedUri by mutableStateOf<Uri?>(null)
@@ -502,7 +505,7 @@ object DownloadRepo {
                             // 封面在主文件发布后单独排队，不让主文件为了封面等下载位。
                             val moreNetwork = task.burn || Storage.location(app) == "tree"
                             mergeNote = merge(stop, moreNetwork) {
-                                Muxer.merge(files[0], files[1], it, webm, isCancelled = stop)
+                                Muxer.merge(files[0], files[1], it, webm, isCancelled = stop, onProgress = postProgress(task))
                             }
                             // 等下载位时网络可能变了。合并中的任务不会被 NetGuard.check 主动暂停。
                             if (moreNetwork) withContext(Dispatchers.Main) { allowVideoRequest(task) }
@@ -515,14 +518,14 @@ object DownloadRepo {
                         setStatus(task, TaskStatus.CONVERTING)
                         withContext(Dispatchers.Main) { task.stage = "提取音轨" }
                         val audio = File(work, "track.m4a")
-                        merge(stop, false) { Muxer.remux(output, audio, audioOnly = true, isCancelled = stop) }
+                        merge(stop, false) { Muxer.remux(output, audio, audioOnly = true, isCancelled = stop, onProgress = postProgress(task)) }
                         output = audio
                         ext = "m4a"
                     } else if (files.size == 1 && Muxer.isMpegTs(output)) {
                         setStatus(task, TaskStatus.CONVERTING)
                         val mp4 = File(work, "remux.mp4")
                         try {
-                            merge(stop, false) { Muxer.remux(output, mp4, isCancelled = stop) }
+                            merge(stop, false) { Muxer.remux(output, mp4, isCancelled = stop, onProgress = postProgress(task)) }
                             output = mp4
                             ext = "mp4"
                         } catch (e: CancellationException) {
@@ -819,10 +822,33 @@ object DownloadRepo {
         Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]", allowWrite) { cb?.cancelled == true }
     }.getOrNull()
 
+    /**
+     * 合并、转换时干活的线程报进度 → 任务卡片上的百分比和「还要约几秒」。
+     * 报得很密（FFmpeg 每 0.2 秒，系统的办法每 64 帧）：数字变了才动界面
+     */
+    private fun postProgress(task: DownloadTask): (Float) -> Unit {
+        val meter = EtaMeter()
+        val status = task.status
+        var shown = -1 to -1
+        return { f ->
+            val left = meter.update(f)
+            val now = (meter.fraction * 100).toInt() to left
+            if (now != shown) {
+                if (left != shown.second) android.util.Log.i("videodl", "合并、转换 ${now.first}%，估计还要 $left 秒")
+                shown = now
+                val p = meter.fraction
+                scope.launch(Dispatchers.Main) {
+                    if (task.status == status) { task.postProgress = p; task.postLeft = left }      // 这一步已经过去了就不写
+                }
+            }
+        }
+    }
+
     private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =
         withContext(Dispatchers.Main) {
             task.status = status
             task.error = error
+            task.postProgress = 0f; task.postLeft = -1
             if (status != TaskStatus.RUNNING) task.speed = 0
             if (status == TaskStatus.SAVING) checkpoint(task).join()
         }

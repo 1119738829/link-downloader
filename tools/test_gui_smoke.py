@@ -1170,6 +1170,21 @@ class CardTest(kit.Smoke):
             view.b2.click()
             cancel.assert_called_once_with(task)
 
+    def test_merge_shows_progress_and_time_left(self):
+        """合并、转换时：知道干到哪了就写百分比和大约还要多久，进度条照着走；不知道时还是「…」和来回走的进度条"""
+        task = kit.download(core.MERGING, stage='合并音视频')
+        WIN._go('tasks')
+        kit.spin(least=4)
+        view = WIN.task_views[task.id]
+        view.refresh(force=True)
+        self.assertEqual(view.status.text(), '合并音视频…')
+        task.post, task.post_eta = 0.43, 72
+        view.refresh(force=True)
+        self.assertEqual(view.status.text(), '合并音视频 43% · 还要约 1 分 12 秒')
+        task.status, task.post = core.RUNNING, 0.9          # 不在合并了：留下的数字不拿来用
+        view.refresh(force=True)
+        self.assertNotIn('还要约', view.status.text())
+
     def test_extract_audio_clip(self):
         from app import results_page
         row, = kit.parse('video')
