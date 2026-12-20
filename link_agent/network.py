@@ -7,6 +7,7 @@ import ipaddress
 import re
 import socket
 import ssl
+import threading
 import time
 import zlib
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
@@ -147,6 +148,7 @@ class Network:
         self.check = check or (lambda: None)
         self.timeout = timeout
         self.limit = limit
+        self.budget_lock = threading.Lock()
         self.read_remaining = read_budget
         self.plan_remaining = 8 * 1024**2
         self.ssl = None
@@ -190,9 +192,10 @@ class Network:
                 sock.connect(endpoint)
                 if u.scheme == 'https':
                     if self.ssl is None:
-                        self.ssl = ssl.create_default_context()
+                        context = ssl.create_default_context()
                         # 与标准 HTTPSConnection 一致，明确本机只解析 HTTP/1.1。
-                        self.ssl.set_alpn_protocols(['http/1.1'])
+                        context.set_alpn_protocols(['http/1.1'])
+                        self.ssl = context
                     sock = self.ssl.wrap_socket(sock, server_hostname=host)
                     # socket 已经直连并完成 TLS。使用正确的默认端口生成 Host，避免额外的 :443。
                     conn = http.client.HTTPSConnection(host, port=port, timeout=self.timeout, context=self.ssl)
@@ -233,9 +236,10 @@ class Network:
             sent['Range'] = span
         for hop in range(6):
             self.check()
-            self.limit -= 1
-            if self.limit < 0:
-                raise Problem('too_many', '页面请求过多，请提供具体作品或媒体链接。')
+            with self.budget_lock:
+                self.limit -= 1
+                if self.limit < 0:
+                    raise Problem('too_many', '页面请求过多，请提供具体作品或媒体链接。')
             u = self.valid(url)
             target = quote(urlunsplit(('', '', u.path or '/', u.query, '')), safe='/%:@?&=,+;!$()~*[]-._')
             conn = None
@@ -318,16 +322,18 @@ class Network:
             self.check()
             if time.monotonic() > deadline:
                 raise Problem('timeout', '读取媒体信息超时。')
-            size = min(65536, limit + (not prefix) - len(chunks), max(0, self.read_remaining) + 1)
+            with self.budget_lock:
+                size = min(65536, limit + (not prefix) - len(chunks), max(0, self.read_remaining) + 1)
             try:
                 block = response.read(size)
             except (OSError, http.client.HTTPException):
                 raise Problem('network', NETWORK) from None
             if not block:
                 break
-            self.read_remaining -= len(block)
-            if self.read_remaining < 0:
-                raise Problem('too_large', TOO_LARGE)
+            with self.budget_lock:
+                self.read_remaining -= len(block)
+                if self.read_remaining < 0:
+                    raise Problem('too_large', TOO_LARGE)
             chunks.extend(block)
         if len(chunks) > limit:
             raise Problem('too_large', TOO_LARGE)

@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from link_agent.launcher import ACTIONS, LOGIN_ACTIONS  # noqa: E402
 from link_agent.runtime import check_local  # noqa: E402
+from link_agent.youtube_runtime import LICENSE_HASH, checked, verify_js  # noqa: E402
 
 
 def file_hash(path):
@@ -77,6 +78,10 @@ def notices(folder, packages):
 def main():
     packages = check_dependencies()
     media_tools()
+    import yt_dlp_ejs.yt.solver as solver
+    deno = ROOT/'build/agent-deno'
+    runtime = verify_js(deno, Path(solver.__file__).parent)
+    license_file = checked(deno/'LICENSE.md', LICENSE_HASH)
     tmp = check_local(ROOT/'build/agent-pack')
     tmp.mkdir(exist_ok=True, parents=True)
     work = Path(tempfile.mkdtemp(prefix='stage-', dir=tmp))
@@ -93,6 +98,11 @@ def main():
     folder = work/'dist/LinkDownloaderAgent'
     media_tools(folder/'_internal/ffmpeg')
     notices(folder, packages)
+    target = folder/'_internal/runtime'
+    target.mkdir()
+    shutil.copyfile(runtime, target/'deno.exe')
+    shutil.copyfile(license_file, folder/'许可/Deno.txt')
+    verify_js(target, folder/'_internal/yt_dlp_ejs/yt/solver')
     guide = (ROOT / '使用文档/智能体快速开始.md').read_text('utf-8').splitlines()
     plain = '\n'.join(line.lstrip('# ') for line in guide if not line.startswith('> '))
     (folder / '先读我.txt').write_text(plain.replace('\n\n\n', '\n\n').strip() + '\n', encoding='utf-8-sig')

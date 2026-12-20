@@ -1,5 +1,7 @@
 """平台只负责定位作品。真实流、封面和音轨的判定与普通网页共用。"""
 import itertools
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, MAX_TRACKS, media_item
@@ -67,7 +69,7 @@ def extractor_classes(site):
 
 
 def candidates(fmt):
-    if fmt.get('format_id') == 'gallery' or fmt.get('has_drm'):
+    if fmt.get('format_id') == 'gallery' or fmt.get('has_drm') or fmt.get('protocol') == 'mhtml':
         return []
     url, protocol = fmt.get('url'), fmt.get('protocol')
     if protocol in ('http_dash_segments', 'm3u8_native', 'm3u8') or fmt.get('fragments'):
@@ -88,37 +90,69 @@ def checked_formats(inspector, info, ref):
             value = f.get(field)
             return value if isinstance(value, (int, float)) else 0
         return f.get('vcodec') == 'none', number('height'), number('tbr')
-    ordered = sorted((f for f in entries[:256] if isinstance(f, dict)), key=rank, reverse=True)
+    ordered = sorted((f for f in entries[:256] if isinstance(f, dict) and f.get('protocol') != 'mhtml'),
+                     key=rank, reverse=True)
     primary, rest, keys = [], [], set()
     for fmt in ordered:
         key = rank(fmt)[:2]
         (rest if key in keys else primary).append(fmt)
         keys.add(key)
-    for fmt in primary + rest:
+    lock = threading.Lock()
+
+    def probe(fmt):
         if fmt.get('has_drm'):
-            last = Problem('protected', PROTECTED)
-            continue
-        if len(streams) >= MAX_TRACKS or len(seen) >= 18:
-            truncated = True
-            break
+            return [], Problem('protected', PROTECTED)
+        issue = None
         for url in candidates(fmt):
-            if not isinstance(url, str) or url in seen:
-                continue
-            seen.add(url)
+            with lock:
+                if not isinstance(url, str) or url in seen:
+                    continue
+                if len(seen) >= 18:
+                    return [], Problem('limited', LIMITED)
+                seen.add(url)
             try:
                 values = inspector.read(url, ref)
             except Problem as exc:
-                last = exc
+                if exc.code == 'privacy' or 'HTTP 429' in str(exc):
+                    raise
+                issue = exc
                 continue
-            for stream in values:
-                if len(values) == 1:
-                    for k in ('fps', 'tbr', 'abr', 'language_preference'):
-                        number = fmt.get(k)
-                        if isinstance(number, (float, int)) and -100 <= number <= 10**7:
-                            stream[k] = number
-                stream['format_id'] = str(len(streams) + 1)
-                streams.append(stream)
-            break
+            return values, issue
+        return [], issue
+
+    def parallel(fmt):
+        # 仅对两个平台的常规媒体 CDN 做小批量并发。站点登录、网页和清单仍串行。
+        urls = [u for u in candidates(fmt) if isinstance(u, str)]
+        try:
+            return (bool(urls) and fmt.get('protocol') in (None, 'https')
+                    and not fmt.get('fragments')
+                    and all(urlsplit(u).scheme == 'https' and (urlsplit(u).hostname or '').endswith(
+                        ('.googlevideo.com', '.bilivideo.com', '.bilivideo.cn')) for u in urls))
+        except ValueError:
+            return False
+
+    queue = primary + rest
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        while queue:
+            if len(streams) >= MAX_TRACKS or len(seen) >= 18:
+                truncated = True
+                break
+            batch = [queue.pop(0)]
+            if parallel(batch[0]):
+                while queue and len(batch) < min(3, 18 - len(seen)) and parallel(queue[0]):
+                    batch.append(queue.pop(0))
+            results = pool.map(probe, batch) if len(batch) > 1 else [probe(batch[0])]
+            for fmt, (values, issue) in zip(batch, results):
+                if issue:
+                    last = issue
+                for stream in values:
+                    if len(values) == 1:
+                        for k in ('fps', 'tbr', 'abr', 'language_preference'):
+                            number = fmt.get(k)
+                            if isinstance(number, (float, int)) and -100 <= number <= 10**7:
+                                stream[k] = number
+                    stream['format_id'] = str(len(streams) + 1)
+                    streams.append(stream)
     if not streams and last and not info.get('vd_gallery'):
         raise last
     if (last or truncated or len(streams) > MAX_TRACKS) and LIMITED not in inspector.warnings:
@@ -144,7 +178,8 @@ def to_item(inspector, info, site, url):
     formats = checked_formats(inspector, info, ref)
     if not formats and not images:
         if site == 'YouTube':
-            raise Problem('site', 'YouTube 没有返回可核实的音视频格式。请检查链接及播放条件。')
+            from .site_reader import NO_FORMATS
+            raise Problem('site', NO_FORMATS)
         raise Problem('empty', NO_MEDIA)
     thumb = info.get('thumbnail') or next((f.get('url') for f in reversed(info.get('thumbnails') or [])
                                           if f.get('url')), None)

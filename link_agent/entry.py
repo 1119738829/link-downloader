@@ -1,12 +1,22 @@
 """命令入口只接受固定模式。MCP 标准输出保留给协议，解析器输出由父进程检查。"""
 import json
 import logging
+import re
 import subprocess
 import sys
 
 from .runtime import Problem
 
 MAX_RESULT = 8 * 1024 * 1024
+
+
+def parse_timeout(text):
+    # 多链接共用端到端上限。保留余量给客户端 180 秒的工具时限。
+    if len(re.findall(r'https?://|(?<!\w)BV[\w]{10}\b', text, re.I)) > 1:
+        return 135
+    if re.search(r'\b(?:youtube(?:-nocookie)?\.com|youtu\.be)\b', text, re.I):
+        return 90
+    return 42
 
 
 def encode_result(answer, limit=MAX_RESULT):
@@ -45,11 +55,12 @@ def inspect_remote(store, text):
         with store.runtime.child('inspect', stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL) as proc:
             try:
-                raw, _ = proc.communicate(json.dumps(text, ensure_ascii=False).encode('utf-8'), timeout=42)
+                raw, _ = proc.communicate(json.dumps(text, ensure_ascii=False).encode('utf-8'),
+                                          timeout=parse_timeout(text))
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate()
-                raise Problem('timeout', '解析超过 42 秒，已停止。请提供具体作品链接。') from None
+                raise Problem('timeout', '解析超过时限，已停止。请稍后重试或一次只提交一个作品链接。') from None
         if proc.returncode or len(raw) > MAX_RESULT:
             raise Problem('parser', '解析进程退出或资源清单过大。')
         doc = json.loads(raw)

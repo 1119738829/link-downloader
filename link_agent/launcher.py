@@ -61,6 +61,9 @@ def begin(store):
 
 def check_components():
     verify_media()
+    if FROZEN:
+        from .youtube_runtime import verify_js
+        verify_js(ROOT / 'runtime', ROOT / 'yt_dlp_ejs' / 'yt' / 'solver')
     try:
         from .sites import SITES, extractor_classes
         from .site_reader import Reader

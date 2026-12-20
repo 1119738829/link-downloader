@@ -13,6 +13,9 @@ from .runtime import Problem
 from .site_session import SiteSession, login_route
 
 NO_INFO = '站点没有返回可核实的作品。请提供单个公开作品的完整分享链接。'
+VERIFY = '网站要求人工验证，已停止。请本人在网站确认能否播放，勿向聊天发送验证码或登录文件。'
+AUTH = '网站未接受当前访问身份。请在本机确认登录或重新导入该网站的文件，不要发到聊天。'
+NO_FORMATS = 'YouTube 没有返回可核实的音视频格式。请检查链接及播放条件。'
 MAX_PAGE = 5 * 1024 * 1024
 
 
@@ -25,6 +28,8 @@ class Quiet:
 
 class Reader(YoutubeDL):
     def __init__(self, inspector, site):
+        from .youtube_runtime import local_js
+
         self.network = inspector.net
         self.last_issue = None
         self.rejected = set()
@@ -33,7 +38,7 @@ class Reader(YoutubeDL):
             'simulate': True, 'skip_download': True, 'noplaylist': True, 'playlistend': 12,
             'cachedir': False, 'proxy': '', 'extract_flat': 'in_playlist', 'extractor_retries': 0,
             'socket_timeout': 7, 'ignore_no_formats_error': False,
-            'js_runtimes': {}, 'remote_components': set(),
+            'js_runtimes': local_js(inspector.runtime) if site == 'YouTube' else {}, 'remote_components': set(),
             'ffmpeg_location': str(inspector.runtime.home / '.disabled'),
         }, auto_init=False)
         self.session = SiteSession(site, self.cookiejar)
@@ -104,7 +109,11 @@ class Reader(YoutubeDL):
         except (ExtractorError, DownloadError) as exc:
             if self.last_issue:
                 raise self.last_issue
-            if re.search(r'log.?in|sign.?in|cookies?|captcha|private|登录|验证|私密', str(exc), re.I):
+            if re.search(r'captcha|not a bot|unusual traffic|人机验证|安全验证|验证码', str(exc), re.I):
+                raise Problem('access', VERIFY) from None
+            if re.search(r'could not authenticate|invalid credentials|not authenticated|expired cookies', str(exc), re.I):
+                raise Problem('access', AUTH) from None
+            if re.search(r'log.?in|sign.?in|cookies?|private|登录|验证|私密', str(exc), re.I):
                 raise Problem('access', LOGIN) from None
             if re.search(r'\bdrm\b|protected|加密', str(exc), re.I):
                 raise Problem('protected', '站点提供的媒体受保护，已停止处理。') from None
@@ -113,5 +122,5 @@ class Reader(YoutubeDL):
             if '抖音' in str(exc):
                 raise Problem('site', '抖音分享页没有返回对应作品。请核对作品能否打开，或重新复制分享链接。') from None
             if 'youtu' in (urlsplit(url).hostname or ''):
-                raise Problem('site', 'YouTube 没有返回可核实的音视频格式。请检查链接及播放条件。') from None
+                raise Problem('site', NO_FORMATS) from None
             raise Problem('site', NO_INFO) from None

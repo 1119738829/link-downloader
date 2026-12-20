@@ -21,9 +21,10 @@ PROTECTED = '检测到受保护或加密的媒体，已停止处理。'
 def segment(net, base, uri, ref, byte_range=''):
     url = net.valid(urljoin(base, uri)).geturl()
     ref = origin_referer(ref) if ref else ''
-    net.plan_remaining -= len(url.encode()) + len(ref.encode()) + 48
-    if net.plan_remaining < 0:
-        raise Problem('too_large', TOO_LARGE)
+    with net.budget_lock:
+        net.plan_remaining -= len(url.encode()) + len(ref.encode()) + 48
+        if net.plan_remaining < 0:
+            raise Problem('too_large', TOO_LARGE)
     part = dict(url=url, referer=ref)
     if byte_range:
         if not re.fullmatch(r'\d{1,15}-\d{1,15}', byte_range):
