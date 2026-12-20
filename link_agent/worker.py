@@ -36,7 +36,7 @@ class Transfer:
             return False
         self.next_check = now + .15
         with self.store.db() as db:
-            return lookup(db, self.key)['status'] == 'canceling'
+            return lookup(db, self.key, state_only=True)['status'] == 'canceling'
 
     def check(self):
         if self.stopped():
@@ -166,7 +166,7 @@ def handle(store, row):
         failure = Problem('worker', '处理媒体时出现异常，未确认保存。请重新查询本机任务。')
     if failure:
         with store.db(True) as db:
-            state = lookup(db, key)['status']
+            state = lookup(db, key, state_only=True)['status']
             if state == 'publishing':
                 from .output import recover_publish
                 recover_publish(store.runtime, db, lookup(db, key))
@@ -195,7 +195,8 @@ def run_queue(runtime, independent=False):
                     if worker['stop'] < 0:
                         idle = time.monotonic()
                         db.execute('UPDATE runner SET stop=0')
-                    job = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
+                    job = db.execute("SELECT id,expires,plan FROM jobs WHERE status='queued' "
+                                     "ORDER BY created,rowid LIMIT 1").fetchone()
                     if job:
                         db.execute("UPDATE jobs SET status='running',updated=?,phase='准备下载' WHERE id=?",
                                    (time.time(), job['id']))
@@ -226,7 +227,7 @@ def handoff(store, key):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         with store.db() as db:
-            state = lookup(db, key)['status']
+            state = lookup(db, key, state_only=True)['status']
             runner = db.execute('SELECT * FROM runner').fetchone()
         if state not in ACTIVE:
             break

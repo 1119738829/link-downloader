@@ -18,6 +18,9 @@ HISTORY_TTL = 30 * 86400
 ACTIVE = ('queued', 'running', 'processing', 'publishing', 'canceling')
 INTERRUPTED = '执行进程已中断。请检查任务状态，确认后可按原选择重试。'
 EXPIRED = '选择已过期或不属于这个本地助手。请重新解析，再核对作品和档位。'
+# 轮询不把几兆字节的分片计划读进 Python，重试只需判断计划是否仍保留。
+SUMMARY_FIELDS = ('id,created,status,updated,attempt,phase,bytes,total,progress,code,message,expires,'
+                  'plan IS NOT NULL AS retry_plan')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS offers(id TEXT PRIMARY KEY, expires REAL NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(
@@ -44,8 +47,9 @@ def unseal(data):
         raise Problem('unreadable', '无法读取此 Windows 用户的本地任务，请重新解析。') from None
 
 
-def lookup(db, job_id):
-    job = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+def lookup(db, job_id, *, state_only=False):
+    fields = 'status' if state_only else SUMMARY_FIELDS + ',result,pending'
+    job = db.execute(f'SELECT {fields} FROM jobs WHERE id=?', (job_id,)).fetchone()
     if job is None:
         raise Problem('unknown_job', '没有这个任务，请核对任务号或查询近期任务。')
     return job
@@ -74,7 +78,7 @@ def summary(job, runner=None, *, runtime=None):
             if any(f['availability'] != 'available' for f in doc['files']):
                 doc['notice'] = '曾经交付成功，但原位置的文件已移动、更改或无法核对。不会自动重下或覆盖。'
     if state in ('interrupted', 'failed'):
-        doc['can_retry'] = bool(job['plan'] and job['expires'] > time.time() and
+        doc['can_retry'] = bool(job['retry_plan'] and job['expires'] > time.time() and
                                 job['code'] not in ('changed', 'access', 'blocked_url', 'media', 'missing_output'))
     return doc
 
@@ -157,6 +161,8 @@ class Store:
             choice = plan['option']
             receipt = {k: choice[k] for k in ('kind', 'height', 'width', 'has_audio') if k in choice}
             receipt.update(cover=bool(plan['cover']), image_count=len(plan['images']))
+            if plan['images']:
+                receipt['images'] = [number for number, _ in plan['images']]
             db.execute('INSERT INTO receipts VALUES(?,?)', (key, seal(receipt)))
             return key, True
 
@@ -209,7 +215,7 @@ class Store:
             db.execute("UPDATE jobs SET status='interrupted',code='interrupted',message=?,updated=?,phase='已中断' "
                        "WHERE status IN ('running','processing') OR (status='queued' AND updated<?)",
                        (INTERRUPTED, time.time(), time.time()-12))
-            for job in db.execute("SELECT * FROM jobs WHERE status='publishing'").fetchall():
+            for job in db.execute("SELECT id,pending FROM jobs WHERE status='publishing'").fetchall():
                 recover_publish(self.runtime, db, job)
             recover_staging(self.runtime, db)
 
@@ -226,6 +232,12 @@ class Store:
 
     @staticmethod
     def with_selection(db, doc):
+        if doc['status'] == 'queued':
+            doc['jobs_ahead'] = db.execute(
+                "SELECT count(*) FROM jobs AS a JOIN jobs AS b ON b.id=? WHERE "
+                "a.status IN ('running','processing','publishing','canceling') OR "
+                "(a.status='queued' AND (a.created,a.rowid)<(b.created,b.rowid))",
+                (doc['job_id'],)).fetchone()[0]
         row = db.execute('SELECT data FROM receipts WHERE id=?', (doc['job_id'],)).fetchone()
         if row:
             with contextlib.suppress(Problem):
@@ -238,13 +250,13 @@ class Store:
         with self.db() as db:
             worker = db.execute('SELECT * FROM runner').fetchone()
             jobs = [self.with_selection(db, summary(job, worker))
-                    for job in db.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT 15')]
+                    for job in db.execute(f'SELECT {SUMMARY_FIELDS} FROM jobs ORDER BY created DESC,rowid DESC LIMIT 15')]
         return dict(status='ok', independent=bool(worker and worker['independent']), jobs=jobs)
 
     def update(self, key, **changes):
         changes['updated'] = time.time()
         with self.db(True) as db:
-            stop = lookup(db, key)['status'] == 'canceling'
+            stop = lookup(db, key, state_only=True)['status'] == 'canceling'
             if stop and changes.get('status') != 'canceled':
                 raise InterruptedError()
             query = ', '.join(f'{name}=?' for name in changes)

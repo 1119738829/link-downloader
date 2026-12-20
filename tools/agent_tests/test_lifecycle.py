@@ -8,6 +8,27 @@ from .test_mcp import Harness
 
 
 class Lifecycle(Harness):
+    async def test_queue_positions_and_cancel_before_transfer(self):
+        async with self.client() as client:
+            await self.independent(client)
+            one = await self.inspect(client, '/delay')
+            gallery = await self.inspect(client, '/pictures')
+            start = await self.call(client, 'start_download', **self.choice(one))
+            await self.wait_some_bytes(client, start)
+            opts = self.choice(gallery, 'gallery')
+            second = await self.call(client, 'start_download', **opts, images=[2])
+            third = await self.call(client, 'start_download', **opts, images=[1, 3])
+            self.assertEqual((second['jobs_ahead'], third['jobs_ahead']), (1, 2))
+            self.assertEqual(third['selection']['images'], [1, 3])
+            self.assertEqual((await self.call(client, 'cancel_download', job_id=second['job_id']))['status'],
+                             'canceled')
+            newer = await self.call(client, 'get_status', job_id=third['job_id'])
+            self.assertEqual(newer['jobs_ahead'], 1)
+            paths = await self.finished(client, newer)
+            self.assertEqual([p.name for p in paths], ['图片_01.png', '图片_03.png'])
+            self.assertEqual(self.site.requests['/2.png', False], 0)
+            self.assertEqual(len(await self.finished(client, start)), 1)
+
     async def test_independent_survives_sdk_disconnect(self):
         async with self.client() as client:
             await self.independent(client)
