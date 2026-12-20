@@ -100,6 +100,19 @@ class Sites(Harness):
             self.assertEqual(next(o['height'] for o in first['options'] if o['kind'] == 'video'), 360)
             self.assertEqual(next(o['height'] for o in second['options'] if o['kind'] == 'video'), 1080)
 
+    async def test_unavailable_higher_stream_is_disclosed(self):
+        self.note['type'] = 'video'
+        self.note['video'] = dict(media=dict(stream=dict(h264=[
+            dict(masterUrl=self.site.origin + '/fake.mp4', width=1920, height=1080, audioCodec='aac'),
+            dict(masterUrl=self.site.origin + '/low.mp4', width=1280, height=720, audioCodec='aac')])))
+        self.update()
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=NOTE)
+            self.assertEqual(doc.get('status'), 'ready', doc)
+            self.assertTrue(doc['warnings'])
+            self.assertEqual([o['height'] for o in doc['items'][0]['options'] if o['kind'] == 'video'], [720])
+            self.assertEqual(self.site.requests['/low.mp4', False], 0)
+
     async def test_mismatched_post_and_internal_image(self):
         self.douyin['aweme_id'] = '999'
         self.note['imageList'][1] = dict(urlDefault='http://127.0.0.1:1/private')

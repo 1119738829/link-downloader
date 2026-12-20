@@ -3,7 +3,7 @@ import itertools
 from urllib.parse import urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, MAX_TRACKS, media_item
-from .inspect import cover_ref
+from .inspect import LIMITED, cover_ref
 from .network import LOGIN, NO_MEDIA
 from .runtime import Problem
 from .segments import LIVE, PROTECTED
@@ -81,6 +81,7 @@ def checked_formats(inspector, info, ref):
     streams, seen = [], set()
     last = None
     entries = info.get('formats') or [info]
+    truncated = len(entries) > 256
     # 先看高分辨率、独立音轨，再看其他候选。对过多同类编码先各取一种。
     def rank(f):
         def number(field):
@@ -98,6 +99,7 @@ def checked_formats(inspector, info, ref):
             last = Problem('protected', PROTECTED)
             continue
         if len(streams) >= MAX_TRACKS or len(seen) >= 18:
+            truncated = True
             break
         for url in candidates(fmt):
             if not isinstance(url, str) or url in seen:
@@ -119,6 +121,8 @@ def checked_formats(inspector, info, ref):
             break
     if not streams and last and not info.get('vd_gallery'):
         raise last
+    if (last or truncated or len(streams) > MAX_TRACKS) and LIMITED not in inspector.warnings:
+        inspector.warnings.append(LIMITED)
     return streams[:MAX_TRACKS]
 
 
@@ -136,6 +140,8 @@ def to_item(inspector, info, site, url):
     images = inspector.gallery([img['url'] for img in gallery_items(info)], url)
     formats = checked_formats(inspector, info, url)
     if not formats and not images:
+        if site == 'YouTube':
+            raise Problem('site', 'YouTube 未返回可核实的公开格式。助手不启用外部脚本、浏览器或账号。')
         raise Problem('empty', NO_MEDIA)
     thumb = info.get('thumbnail') or next((f.get('url') for f in reversed(info.get('thumbnails') or [])
                                           if f.get('url')), None)
@@ -187,5 +193,7 @@ def extract(inspector, url, depth=0):
             if len(items) >= MAX_ITEMS:
                 break
         if not items:
-            raise last or Problem('site', NO_INFO)
+            raise reader.last_issue or last or Problem('site', NO_INFO)
+        if last and LIMITED not in inspector.warnings:
+            inspector.warnings.append(LIMITED)
         return items
