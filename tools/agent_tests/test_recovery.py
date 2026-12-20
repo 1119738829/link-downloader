@@ -7,6 +7,25 @@ from .test_mcp import Harness
 
 
 class Recovery(Harness):
+    async def test_disk_space_before_or_after_transfer(self):
+        for kind, height, path in [('disk-before', 720, '/low.mp4'), ('disk-after', 1080, '/high.mp4')]:
+            with self.subTest(kind=kind):
+                marker = self.root/'test-fault'
+                marker.write_text(kind, encoding='ascii')
+                async with self.client() as client:
+                    doc = await self.inspect(client)
+                    first = await self.call(client, 'start_download', **self.choice(doc, height=height))
+                    job = await self.wait_job(client, first)
+                    self.assertEqual(job['status'], 'failed')
+                    self.assertEqual(job['code'], 'space')
+                    self.assertTrue(job['can_retry'])
+                    self.assertEqual(self.site.requests[path, False], int(kind == 'disk-after'))
+                    self.assertFalse(list((self.root/'files').glob('.work-*')))
+                    marker.unlink()
+                    retry = await self.call(client, 'retry_download', job_id=job['job_id'], attempt=1, confirmed=True)
+                    saved, = await self.finished(client, retry)
+                    self.assertEqual(streams(saved)['streams'][0]['height'], height)
+
     async def test_damaged_publication_does_not_block_other_jobs(self):
         async with self.client() as client:
             doc = await self.inspect(client)

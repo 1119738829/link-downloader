@@ -3,6 +3,7 @@ import ctypes
 import hashlib
 import http.client
 import os
+import shutil
 import time
 
 from app import proc_job
@@ -10,10 +11,15 @@ from app import proc_job
 from .media import CHANGED, MAX_IMAGE, check_image, render
 from .network import NETWORK, Network
 from .output import Stage, owner
-from .runtime import Problem
+from .runtime import Problem, check_local
 from .store import ACTIVE, Store, lookup, unseal
 
 MAX_BYTES = 64 * 1024**3
+RESERVE_BYTES = 32 * 1024**2
+
+
+def available_space(folder):
+    return shutil.disk_usage(check_local(folder)).free
 
 
 class Transfer:
@@ -22,11 +28,17 @@ class Transfer:
         self.runtime = store.runtime
         self.key = key
         self.stage = None
-        self.next_check = self.next_report = 0
+        self.next_check = self.next_report = self.next_space_check = 0
         self.received = self.total = 0
         self.progress = None
         self.net = Network(self.runtime, check=self.check, limit=30000)
         self.deadline = time.monotonic() + 12 * 3600
+
+    def require_space(self, needed=0):
+        # 保留一点空间让 Windows 和任务账本仍能写入错误及回滚记录。
+        if available_space(self.stage.work) < needed + RESERVE_BYTES:
+            raise Problem('space', '下载盘可用空间不足。视频处理时需要同时存放源文件和成品，请腾出空间后重试。')
+        self.next_space_check = time.monotonic() + 1
 
     def stopped(self):
         now = time.monotonic()
@@ -36,7 +48,11 @@ class Transfer:
             return False
         self.next_check = now + .15
         with self.store.db() as db:
-            return lookup(db, self.key, state_only=True)['status'] == 'canceling'
+            if lookup(db, self.key, state_only=True)['status'] == 'canceling':
+                return True
+        if self.stage and now >= self.next_space_check:
+            self.require_space()
+        return False
 
     def check(self):
         if self.stopped():
@@ -67,6 +83,8 @@ class Transfer:
                 raise Problem('too_large', '媒体超过单次允许的大小。')
             if size is not None and expected and expected != int(size):
                 raise Problem('changed', CHANGED)
+            if size is not None and not self.total and int(size) > RESERVE_BYTES:
+                self.require_space(int(size))
             count = 0
             digest = hashlib.sha256()
             left = source.get('head_size', 0)
@@ -111,6 +129,7 @@ class Transfer:
                 raise Problem('too_large', '媒体超过单次允许的大小。')
         self.stage = Stage(self.store, self.key)
         try:
+            self.require_space(self.total)
             if streams:
                 paths = []
                 for i, source in enumerate(streams):
@@ -123,6 +142,9 @@ class Transfer:
                             if not self.total and len(parts) > 1:
                                 self.report(phase, (i + index / len(parts)) * 89 / len(streams))
                     paths.append(path)
+                # 合并视频保留原编码，先为额外的一份成品核对空间。提取声音不按整部视频估算。
+                if option['kind'] == 'video':
+                    self.require_space(sum(check_local(p).stat().st_size for p in paths))
                 self.progress = 90
                 self.store.update(self.key, status='processing', phase='处理音视频', progress=self.progress,
                                   bytes=self.received, total=self.total)

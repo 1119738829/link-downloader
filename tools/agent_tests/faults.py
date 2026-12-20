@@ -8,6 +8,14 @@ def install(base):
     if not marker.is_file():
         return
     kind = marker.read_text('ascii')
+    if kind in ('disk-before', 'disk-after'):
+        from link_agent import worker
+
+        def available_space(folder):
+            if marker.exists() and (kind == 'disk-before' or any(p.stat().st_size for p in folder.glob('part-*.bin'))):
+                return 12
+            return 1024**3
+        worker.available_space = available_space
     if kind in ('render-crash', 'render-fail'):
         from app import ffmpeg_runner
 
