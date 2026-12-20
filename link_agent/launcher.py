@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .runtime import FROZEN, ROOT, Problem, check_local, verify_media
 from .store import Store
-from .worker import launch
+from .worker import EXECUTOR_BUSY, launch
 from .workspace import configure, current, replace
 
 ACTIONS = {'1-开始使用': 'start', '2-停止后台': 'stop', '3-断开接入': 'disconnect'}
@@ -36,17 +36,22 @@ def flag_worker(store, stop):
 
 
 def begin(store):
-    state = flag_worker(store, False)
-    if state:
-        return state
-    process = launch(store, independent=True)
+    process = None
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        state = flag_worker(store, False)
-        if state:
-            return state
-        if process.poll() not in (None, 2):
-            break
+        # 等子进程登记时只读账本。反复执行恢复检查会与刚启动的子进程争用同一把文件锁。
+        with store.db() as db:
+            registered = db.execute('SELECT 1 FROM runner').fetchone()
+        if registered:
+            state = flag_worker(store, False)
+            if state:
+                return state
+        elif process is None or process.poll() is not None:
+            if process is not None and process.returncode != EXECUTOR_BUSY:
+                break
+            # 另一客户端可能正在短暂核对现场。只有锁已释放，才在原时限内再启动。
+            if store.reconcile():
+                process = launch(store, independent=True)
         time.sleep(.1)
     raise Problem('startup', '接入目录已准备，独立后台未能确认启动。请检查本机运行限制或稍后再试。')
 

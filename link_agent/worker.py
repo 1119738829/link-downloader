@@ -16,6 +16,7 @@ from .store import ACTIVE, Store, lookup, unseal
 
 MAX_BYTES = 64 * 1024**3
 RESERVE_BYTES = 32 * 1024**2
+EXECUTOR_BUSY = 75  # 仅表示本次没拿到执行锁，与入口参数错误、解释器启动失败区分。
 
 
 def available_space(folder):
@@ -204,7 +205,7 @@ def run_queue(runtime, independent=False):
     store = Store(runtime)
     with store.execution_lock() as acquired:
         if not acquired:
-            return 2
+            return EXECUTOR_BUSY
         store.recover_locked()
         proc_job.install()
         with store.db(True) as db:
@@ -261,7 +262,7 @@ def handoff(store, key):
                 store.recover_locked()
             continue
         if proc is None or proc.poll() is not None:
-            if proc and proc.returncode != 2:
+            if proc and proc.returncode != EXECUTOR_BUSY:
                 break
             try:
                 proc = launch(store)

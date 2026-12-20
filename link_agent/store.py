@@ -246,9 +246,11 @@ class Store:
             recover_staging(self.runtime, db)
 
     def reconcile(self):
+        """只有持锁者能恢复现场。返回本次是否拿到过锁，启动子进程后仍需另行确认。"""
         with self.execution_lock() as acquired:
             if acquired:
                 self.recover_locked()
+            return acquired
 
     def status(self, key):
         self.reconcile()
