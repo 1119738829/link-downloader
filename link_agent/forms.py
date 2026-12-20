@@ -12,7 +12,8 @@ ALL = '保存全部图片'
 
 
 def gallery_menu(item):
-    return {f'第 {i} 张': i for i in range(1, item['image_count'] + 1)}
+    indices = item.get('available_images', range(1, item['image_count'] + 1))
+    return {f'第 {i} 张': i for i in indices}
 
 
 def choices(item):
@@ -32,13 +33,17 @@ def ask(ctx, item):
         return None
     fields = {'choice': (Literal[tuple(choices(item))], Field(title='保存内容'))}
     count = item['image_count']
+    partial = 'available_images' in item
     if 1 < count <= 24 and len(item['options']) == 1 and (ctx.protocol_version or '') >= '2025-11-25':
-        entries = (CANCEL, *gallery_menu(item), ALL)
+        entries = (CANCEL, *gallery_menu(item)) if partial else (CANCEL, *gallery_menu(item), ALL)
+        hint = '仅列出已核实的原序号。' if partial else '选图片序号或单选“保存全部图片”。'
         fields = {'choice': (list[Literal[entries]], Field(title='图片（可多选）', max_length=count,
-                             description='选图片序号或单选“保存全部图片”。留空或勾选暂不下载时不保存。'))}
+                             description=hint + '留空或勾选暂不下载时不保存。'))}
     elif count > 1:
+        hint = ('可选原序号 ' + ','.join(map(str, item['available_images'])) + '。' if partial
+                else '保存图片时填“全部”或用逗号分隔，如 1,3。')
         fields['numbers'] = (str, Field(default='', title='图片序号', max_length=420,
-                                        description='保存图片时填“全部”或用逗号分隔，如 1,3。留空不会保存图片。'))
+                                        description=hint + '留空不会保存图片。'))
     schema = create_model('MediaSelection', **fields)
     return Elicit(f'作品《{item["title"]}》。选好提交即下载到本机，取消或选择第 0 项不会下载。', schema)
 
@@ -49,7 +54,7 @@ def decode(item, data):
         if not labels or CANCEL in labels:
             return None
         menu = gallery_menu(item)
-        if labels == [ALL]:
+        if labels == [ALL] and 'available_images' not in item:
             indices = list(menu.values())
         elif len(set(labels)) != len(labels) or not all(label in menu for label in labels):
             raise Problem('images', '请选不重复的序号，或单独选择保存全部。')

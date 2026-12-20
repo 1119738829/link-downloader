@@ -7,14 +7,13 @@ import time
 
 from app import proc_job
 
-from .media import CHANGED, check_image, render
+from .media import CHANGED, MAX_IMAGE, check_image, render
 from .network import NETWORK, Network
 from .output import Stage, owner
 from .runtime import Problem
 from .store import ACTIVE, Store, lookup, unseal
 
 MAX_BYTES = 64 * 1024**3
-MAX_IMAGE = 32 * 1024**2
 
 
 class Transfer:

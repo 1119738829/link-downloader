@@ -46,7 +46,10 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
                 opts['source_bytes'] = sum(s['filesize'] for s in entries)
         options.append(opts)
 
-    if images:
+    available = [i for i, ref in enumerate(images, 1) if ref]
+    if images and len(available) != len(images):
+        add('gallery', f'图片 · 共 {len(images)} 张，已核实 {len(available)} 张，按原序号选择')
+    elif images:
         add('gallery', '保存这张图片' if len(images) == 1 else f'图片 · 共 {len(images)} 张，可按序号选择')
     by_id = {s['format_id']: s for s in formats}
     if formats:
@@ -87,7 +90,8 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
         add('cover', '只保存封面')
     if not options:
         raise Problem('empty', '这个作品没有可选择的格式。')
-    return dict(item_id=item_id, title=safe_title(title), platform=safe_title(platform),
+    fields = dict(available_images=available) if len(available) != len(images) else {}
+    return dict(item_id=item_id, title=safe_title(title), platform=safe_title(platform), **fields,
                 duration_seconds=round(duration, 2) or None, cover_available=bool(cover and not images),
                 image_count=len(images), options=options, _cover=cover, _images=list(images))
 
@@ -115,8 +119,9 @@ def select(doc, item_id, option_id, images, save_cover):
         if (not images or any(type(i) is not int or not 1 <= i <= item['image_count'] for i in images)
               or len(set(images)) != len(images)):
             raise Problem('images', '图片编号从 1 开始，不能为空、重复或越界。')
-        else:
-            indices = sorted(images)
+        if any(not item['_images'][i-1] for i in images):
+            raise Problem('images', '选择中有未能核实的图片。请从可用的原序号中选择。')
+        indices = sorted(images)
     elif images is not None:
         raise Problem('images', '只有图集能选图片编号。')
     return dict(title=item['title'], option=option,

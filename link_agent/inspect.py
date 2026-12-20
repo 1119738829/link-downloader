@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, media_item
-from .media import IMAGE_TYPES, demux, probe_bytes
+from .media import IMAGE_TYPES, MAX_IMAGE, demux, probe_bytes
 from .network import LOGIN, NO_MEDIA, Network
 from .runtime import Problem
 
@@ -166,17 +166,23 @@ def verified_image(url, ref, head, size, etag):
 
     if sniff_ext(head[:32]) not in IMAGE_TYPES:
         raise Problem('image', '站点返回的不是支持的图片。')
+    if size > MAX_IMAGE:
+        raise Problem('image', '图片超过单张允许的大小。')
     return dict(url=url, referer=ref, filesize=size, etag=etag or '', head_size=len(head),
                 head_sha256=hashlib.sha256(head).hexdigest())
+
+
+def image_header(net, ref):
+    with net.open(ref['url'], span='bytes=0-511', referer=ref['referer']) as (r, final):
+        prefix = net.read(r, 512, prefix=True)
+        return verified_image(final, ref['referer'], prefix, content_size(r), r.getheader('ETag'))
 
 
 def cover_ref(net, url, base):
     ref = image_ref(net, url, base)
     if ref:
         try:
-            with net.open(ref['url'], span='bytes=0-511', referer=base) as (r, final):
-                prefix = net.read(r, 512, prefix=True)
-                return verified_image(final, base, prefix, content_size(r), r.getheader('ETag'))
+            return image_header(net, ref)
         except (Problem, OSError):
             return None
     return None
@@ -204,8 +210,32 @@ def direct(runtime, net, url, ref, head, size, etag):
 class Inspector:
     def __init__(self, runtime):
         self.runtime = runtime
-        self.net = Network(runtime, timeout=7, limit=85)
+        self.net = Network(runtime, timeout=7, limit=MAX_IMAGES + 25)
         self.warnings = []
+
+    def gallery(self, urls, base):
+        if len(urls) > MAX_IMAGES:
+            raise Problem('gallery', '图集超过本地助手一次支持的数量。')
+        refs = [image_ref(self.net, raw, base) for raw in urls]
+        if not all(refs):
+            raise Problem('gallery', '图集中包含不受支持的地址，已停止解析。')
+        by_url = {}
+        for ref in refs:
+            if ref['url'] in by_url:
+                continue
+            try:
+                by_url[ref['url']] = image_header(self.net, ref)
+            except Problem as exc:
+                if exc.code not in ('image', 'http', 'network', 'range', 'encoding', 'timeout'):
+                    raise
+                by_url[ref['url']] = None
+        # 同一张图可能在不同位置出现。只复用检查结果，不折叠或重排图集序号。
+        checked = [by_url[ref['url']] for ref in refs]
+        if refs and not any(checked):
+            raise Problem('gallery', '没有找到能核实的图片。请检查页面或重新解析。')
+        if not all(checked):
+            self.warnings.append('有图片无法核实。仅能选择列出的原序号，不能直接保存全部。')
+        return checked
 
     def read(self, url, ref='', *, page=False):
         with self.net.open(url, span=f'bytes=0-{HEADER-1}', referer=ref, metadata_limit=MAX_PAGE) as (r, final):
@@ -290,11 +320,7 @@ class Inspector:
                 if len(items) >= MAX_ITEMS:
                     break
         if not items and page.images and not page.groups and not page.metadata:
-            refs = [image_ref(self.net, raw, url) for raw in dict.fromkeys(page.images)]
-            if not all(refs):
-                raise Problem('gallery', '图集中包含不受支持的地址，无法可靠地保留原序号。')
-            if len(refs) > MAX_IMAGES:
-                raise Problem('gallery', '图集超过本地助手一次支持的数量。')
+            refs = self.gallery(page.images, url)
             items.append(media_item(page.title or '网页图集', [], images=refs))
         if not items:
             if last:

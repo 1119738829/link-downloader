@@ -3,7 +3,7 @@ import itertools
 from urllib.parse import urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, MAX_TRACKS, media_item
-from .inspect import cover_ref, image_ref
+from .inspect import cover_ref
 from .network import LOGIN, NO_MEDIA
 from .runtime import Problem
 from .segments import LIVE, PROTECTED
@@ -133,9 +133,7 @@ def to_item(inspector, info, site, url):
         raise Problem('access', LOGIN)
     if len(info.get('vd_gallery') or []) > MAX_IMAGES:
         raise Problem('gallery', '图集超过本地助手一次支持的数量。')
-    images = [image_ref(inspector.net, img['url'], url) for img in gallery_items(info)]
-    if not all(images):
-        raise Problem('gallery', '图集含不支持的图片地址，无法可靠地保留原序号。')
+    images = inspector.gallery([img['url'] for img in gallery_items(info)], url)
     formats = checked_formats(inspector, info, url)
     if not formats and not images:
         raise Problem('empty', NO_MEDIA)

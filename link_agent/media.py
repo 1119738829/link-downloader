@@ -12,6 +12,7 @@ from .runtime import NO_WINDOW, Problem
 BAD_MEDIA = '收到的内容不是支持的完整媒体，或站点返回了网页。'
 CHANGED = '资源、画质或音轨在解析后发生变化，已停止。请重新解析并选择。'
 IMAGE_TYPES = {'jpg': 'mjpeg', 'png': 'png', 'webp': 'webp', 'gif': 'gif', 'avif': 'av1', 'heic': 'hevc'}
+MAX_IMAGE = 32 * 1024**2
 
 
 def demux(header):
