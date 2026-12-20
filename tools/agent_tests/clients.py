@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from link_agent.workspace import configure
 from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, reported_path, sample_site, streams
 
 HOST = Path(__file__).with_name('host.py')
+COMMONS = 'https://commons.wikimedia.org/wiki/File:Video_Codec_Test_sunflower_1080p25.y4m.webm'
 SERVER = 'link_downloader'
 TOOLS = {'inspect_media', 'choose_download', 'start_download', 'get_status',
          'cancel_download', 'recent_downloads', 'retry_download'}
@@ -62,15 +64,16 @@ class Codex:
         self.rid = 0
         self.tid = None
         self.actions = []
+        self.commons_title = ''
 
     def send(self, message):
         self.proc.stdin.write(json.dumps(message, ensure_ascii=False).encode() + b'\n')
 
     def product_form(self, request, method, params):
-        """只对本轮自制素材或指定 MDN 示例给出固定测试选择。拒绝其他请求，包括授权。"""
+        """只对本轮自制素材或指定公开示例给出固定测试选择。拒绝其他请求，包括授权。"""
         form = request['params']
         expected = self.actions[0] if self.actions else ''
-        title = {'540p': '直链媒体', 'public-cancel': '直链媒体', 'gallery': '颜色',
+        title = {'540p': '直链媒体', 'public-cancel': '直链媒体', 'gallery': '颜色', 'commons': self.commons_title,
                  '1080p': '自制风景', 'mp3': '自制风景', 'cancel': '自制风景'}.get(expected)
         if not (request['method'] == 'mcpServer/elicitation/request' and method == 'mcpServer/tool/call'
                 and params.get('tool') == 'choose_download' and form.get('serverName') == SERVER
@@ -89,8 +92,8 @@ class Codex:
             result = dict(action='accept', content={'choice': [choices[1], choices[3]]})
             print('Codex 图集使用多选枚举')
         elif action not in ('cancel', 'public-cancel'):
-            key = {'1080p': '1080p', '540p': '540p', 'mp3': 'MP3', 'gallery': '图片'}[action]
-            label = next(c for c in choices if key in c and (action != '1080p' or '另存封面' in c))
+            key = {'1080p': '1080p', 'commons': '1080p', '540p': '540p', 'mp3': 'MP3', 'gallery': '图片'}[action]
+            label = next(c for c in choices if key in c and (key != '1080p' or '另存封面' in c))
             content = {'choice': label}
             if action == 'gallery':
                 content['numbers'] = '1,3'
@@ -166,6 +169,42 @@ class Codex:
         print('Codex 对接便携包的取消、540p 选择、视频与音轨、重复提交通过', receipt['bytes'])
         return job['job_id'], doc
 
+    async def exercise_commons(self):
+        """仅使用固定 CC0 编码测试片，在独立后台接单后关闭 app-server。"""
+        doc = await self.call('inspect_media', text='请列出这段公开样片的选项 ' + COMMONS)
+        assert doc['status'] == 'ready' and doc['independent'], doc.get('code')
+        item, = doc['items']
+        assert 'sunflower' in item['title'].lower() and item['cover_available']
+        assert 19 <= item['duration_seconds'] <= 22
+        self.commons_title = item['title']
+        videos = [o for o in item['options'] if o['kind'] == 'video']
+        choice, = (o for o in videos if o['height'] == 1080)
+        assert choice['width'] == 1920 and choice['has_audio']
+        assert 0 < choice['source_bytes'] < 14 * 1024**2
+        print('已核实的 CC0 视频高度', [o['height'] for o in videos], '包含提示', bool(doc.get('warnings')))
+        job = await self.choose(doc, 'commons')
+        assert job['status'] in ('queued', 'running', 'processing', 'publishing', 'completed'), job.get('code')
+        assert job['status'] == 'completed' or job['execution'] == 'independent'
+        print('Codex 选择 1080p 加封面后断开，接单时的状态', job['status'])
+        return job['job_id'], choice
+
+    async def verify_commons(self, root, job, choice):
+        async with asyncio.timeout(125):
+            while job['status'] in ('queued', 'running', 'processing', 'publishing'):
+                job = await self.call('get_status', job_id=job['job_id'], wait_seconds=3)
+        assert job['status'] == 'completed' and job['attempt'] == 1, job.get('code')
+        video, cover = (reported_path(root, r) for r in job['files'])
+        actual = streams(video)
+        assert 19 <= float(actual['format']['duration']) <= 22
+        assert video.suffix == '.' + choice['output_format']
+        assert [s['codec_name'] for s in actual['streams']] == [choice['video_codec'], choice['audio_codec']]
+        assert (actual['streams'][0]['width'], actual['streams'][0]['height']) == (1920, 1080)
+        image, = streams(cover)['streams']
+        assert image['codec_name'] in ('mjpeg', 'png', 'webp', 'av1')
+        assert image['width'] > 0 and image['height'] > 0 and cover.parent == video.parent
+        print('Codex 重连核对 CC0 样片', video.name, video.stat().st_size, choice['video_codec'],
+              choice['audio_codec'], cover.name, cover.stat().st_size, image['width'], image['height'])
+
     async def exercise(self, output, origin, media):
         doc = await self.call('inspect_media', text=origin + '/video')
         assert doc['status'] == 'ready' and len(doc['items']) == 1, doc.get('code')
@@ -209,9 +248,12 @@ async def check_codex(args, env, root, project, site):
         print('Codex 临时配置发现全部工具')
         if args.exe:
             assert (await client.call('recent_downloads'))['jobs'] == []
-            if not args.public:
+            if args.commons:
+                key, choice = await client.exercise_commons()
+            elif args.public:
+                key, offer = await client.exercise_public(root)
+            else:
                 return
-            key, offer = await client.exercise_public(root)
         elif args.lab:
             from tools.agent_tests.lab import ORIGIN
             samples = project.parent/'自制样本'
@@ -222,7 +264,11 @@ async def check_codex(args, env, root, project, site):
     async with process(env, project, exe, 'app-server', '--stdio') as proc:
         client = Codex(proc)
         assert await client.discover(project) == TOOLS
-        assert (await client.call('get_status', job_id=key))['status'] == 'completed'
+        status = await client.call('get_status', job_id=key)
+        if args.commons:
+            await client.verify_commons(root, status, choice)
+        else:
+            assert status['status'] == 'completed'
         print('Codex 断开并重连后核对通过')
     if not args.exe and not args.lab:
         await codex_disconnect(exe, env, root, project, site, args.sustain)
@@ -367,12 +413,43 @@ async def check_claude(exe, env, project, site):
                 print('Claude Code', init.get('claude_code_version'), '临时配置发现 Skill 和全部工具')
 
 
+async def packaged_background(args, env, root, site):
+    """只在临时副本操作启动器，不写实际程序目录和用户的下载记录。"""
+    from tools.agent_tests.portable import verify_package
+
+    package = root / '临时包'
+    exe = args.exe.resolve(strict=True)
+    assert exe.name == '1-开始使用.exe'
+    verify_package(exe.parent, package)
+
+    def control(name):
+        subprocess.run([package/name], cwd=package, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30, check=True, creationflags=NO_WINDOW)
+
+    try:
+        control(exe.name)
+        await check_codex(args, env, root, package/'下载对话', site)
+    finally:
+        control('2-停止后台.exe')
+        db = root / 'local/LinkDownloaderAgent/agent.db'
+        async with asyncio.timeout(145):
+            while db.is_file():
+                with contextlib.closing(sqlite3.connect(db)) as conn:
+                    if not conn.execute('SELECT 1 FROM runner').fetchone():
+                        break
+                await asyncio.sleep(.3)
+
+
 async def run(args):
     with tempfile.TemporaryDirectory(prefix='ld client ', dir=ROOT.parent) as folder:
         root = Path(folder)
         project = root / '下载对话'
         env = isolated_env(root)
         with sample_site(root/'samples') as site:
+            if args.commons:
+                await packaged_background(args, env, root, site)
+                assert not site.has_credentials
+                return
             if args.lab:
                 from tools.agent_tests import lab
                 project = root/'验收'/lab.PROJECT
@@ -401,6 +478,7 @@ def main():
     parser.add_argument('--exe', type=Path, help='验证正式入口的本地测试构建，默认只查发现和连接')
     parser.add_argument('--lab', action='store_true', help='建立临时离线验收目录并检查同一套自制素材')
     parser.add_argument('--public', action='store_true', help='用 Codex 经本地测试构建验收固定的 MDN 教学样本')
+    parser.add_argument('--commons', action='store_true', help='Codex 和独立后台验收 Wikimedia Commons CC0 样片')
     parser.add_argument('--repeat-cancel', type=int, default=0, help='对同一条公开样本重复冷启动，每次取消三次')
     parser.add_argument('--sustain', type=int, default=0, help='低速传输 60 至 2400 秒，超过 1920 秒核对真实过期')
     args = parser.parse_args()
@@ -408,6 +486,8 @@ def main():
         parser.error('请指定要测试的客户端，且不要禁用断言。')
     if args.public and not (args.codex and args.exe):
         parser.error('--public 需要同时指定 --codex 和 --exe。')
+    if args.commons and (not args.codex or not args.exe or args.claude or args.public):
+        parser.error('--commons 仅与 --codex 和 --exe 使用。')
     if args.repeat_cancel and not (args.public and 1 <= args.repeat_cancel <= 30):
         parser.error('--repeat-cancel 只用于 --public，设为 1 到 30。')
     if args.lab and (args.exe or args.sustain):
