@@ -256,7 +256,7 @@ class Inspector:
                         text = head.decode('utf-8-sig')
                 except UnicodeError:
                     raise Problem('manifest', segments.UNSUPPORTED) from None
-                return segments.parse(self.runtime, self.net, final, ref, text)
+                return segments.parse(self.runtime, self.net, final, ref, text, self.warnings)
             if page:
                 from app.core import sniff_ext
                 if sniff_ext(head[:32]) in IMAGE_TYPES:

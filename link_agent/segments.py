@@ -10,7 +10,9 @@ from .network import TOO_LARGE, origin_referer
 from .runtime import Problem
 
 MAX_PARTS = 12000
+MAX_VARIANTS = 12
 MAX_MANIFEST = 2 * 1024 * 1024
+PARTIAL = '部分清单档位无法核实或数量过多，只列出已经探测到的选项。'
 UNSUPPORTED = '这份媒体清单不完整或超出了支持范围，请提供普通点播链接。'
 LIVE = '这是直播或尚未结束的清单，本地助手只保存点播内容。'
 PROTECTED = '检测到受保护或加密的媒体，已停止处理。'
@@ -78,7 +80,7 @@ def get_manifest(net, url, ref):
         return data.decode('utf-8-sig'), final
 
 
-def hls(runtime, net, text, base, ref, nested=False):
+def hls(runtime, net, text, base, ref, warnings, nested=False):
     from app.sniffer import parse_m3u8
     from yt_dlp.utils import parse_m3u8_attributes
 
@@ -90,13 +92,7 @@ def hls(runtime, net, text, base, ref, nested=False):
     if parsed['master']:
         if nested:
             raise Problem('manifest', UNSUPPORTED)
-        if '#EXT-X-MEDIA:' in text or 'AUDIO=' in text:
-            return hls_master(runtime, net, text, base, ref)
-        streams = []
-        for _, url in parsed['variants'][:12]:
-            data, final = get_manifest(net, url, ref)
-            streams.extend(hls(runtime, net, data, final, ref, True))
-        return streams
+        return hls_master(runtime, net, text, base, ref, warnings)
     if parsed['live'] or '#EXT-X-ENDLIST' not in text:
         raise Problem('live', LIVE)
     if '#EXT-X-GAP' in text or '#EXT-X-DISCONTINUITY' in text:
@@ -128,7 +124,7 @@ def hls(runtime, net, text, base, ref, nested=False):
     return [track(runtime, net, parts, parsed['duration'], has_init)]
 
 
-def hls_master(runtime, net, text, base, ref):
+def hls_master(runtime, net, text, base, ref, warnings):
     """主清单有外置音频时只配对应的默认音轨，不能从别的音频组随意补一条。"""
     from yt_dlp.utils import parse_m3u8_attributes
 
@@ -145,25 +141,44 @@ def hls_master(runtime, net, text, base, ref):
         elif line.startswith('#EXT-X-STREAM-INF:'):
             attrs = parse_m3u8_attributes(line)
         elif line and not line.startswith('#') and attrs is not None:
-            variants.append((attrs.get('AUDIO'), line))
+            res = re.fullmatch(r'[0-9]{1,6}x([0-9]{1,6})', attrs.get('RESOLUTION', ''))
+            variants.append((int(res[1]) if res else 0, attrs.get('AUDIO'), line))
             attrs = None
     found, sounds = [], {}
-    for group, addr in variants[:12]:
+
+    def read_variant(group, addr):
         media, final = get_manifest(net, urljoin(base, addr), ref)
-        video, = hls(runtime, net, media, final, ref, True)
+        video, = hls(runtime, net, media, final, ref, warnings, True)
         if group and group not in groups and video['acodec'] == 'none':
             raise Problem('manifest', UNSUPPORTED)
         if video['acodec'] == 'none' and group in groups:
             if group not in sounds:
                 data, audio_url = get_manifest(net, urljoin(base, groups[group]), ref)
-                sound, = hls(runtime, net, data, audio_url, ref, True)
+                sound, = hls(runtime, net, data, audio_url, ref, warnings, True)
                 if sound['acodec'] == 'none' or sound['vcodec'] != 'none':
                     raise Problem('manifest', UNSUPPORTED)
                 sounds[group] = sound
             video['paired'] = sounds[group]
         elif video['acodec'] == 'none':
             video['silent'] = True
-        found.append(video)
+        return video
+
+    # 清单的分辨率只用于安排检查顺序。真正给用户看的尺寸来自分片。
+    if len(variants) > MAX_VARIANTS:
+        variants.sort(key=lambda v: v[0], reverse=True)
+    last = None
+    for _, group, addr in variants[:MAX_VARIANTS]:
+        try:
+            found.append(read_variant(group, addr))
+        except Problem as exc:
+            # 只在提供选项之前容忍单档不可达。保护、验证、危险地址和清单错误仍中止。
+            if exc.code not in ('http', 'network', 'timeout', 'encoding'):
+                raise
+            last = exc
+    if not found:
+        raise last or Problem('manifest', UNSUPPORTED)
+    if len(found) != len(variants) and PARTIAL not in warnings:
+        warnings.append(PARTIAL)
     return found + list(sounds.values())
 
 
@@ -205,7 +220,31 @@ def timeline(template, seconds):
     return points
 
 
-def dash(runtime, net, text, url, ref):
+def dash_representations(period, warnings):
+    # 同一 Period 的音频组经常排在很多个画质后面。不能因探测数量上限把有声片标成静音。
+    videos, sounds = [], []
+    for group in period.findall('AdaptationSet'):
+        for rep in group.findall('Representation'):
+            kind = rep.get('mimeType') or rep.get('contentType') or group.get('mimeType') or group.get('contentType', '')
+            if kind.startswith('video'):
+                videos.append((group, rep))
+            elif kind.startswith('audio'):
+                sounds.append((group, rep))
+    if len(videos) + len(sounds) > MAX_VARIANTS:
+        if PARTIAL not in warnings:
+            warnings.append(PARTIAL)
+
+        def height(pair):
+            value = pair[1].get('height', '')
+            return int(value) if re.fullmatch(r'[0-9]{1,6}', value) else 0
+
+        videos.sort(key=height, reverse=True)
+        videos = videos[:MAX_VARIANTS - int(bool(sounds))]
+        sounds = sounds[:MAX_VARIANTS - len(videos)]
+    return videos + sounds
+
+
+def dash(runtime, net, text, url, ref, warnings):
     from app.sniffer import parse_mpd
 
     if re.search(r'<!DOCTYPE|<!ENTITY|xlink:href', text, re.I):
@@ -222,32 +261,26 @@ def dash(runtime, net, text, url, ref):
     duration = parse_mpd(text)['duration']
     period = root.find('Period')
     streams = []
-    for group in period.findall('AdaptationSet'):
-        for rep in group.findall('Representation'):
-            media_type = rep.get('mimeType', group.get('mimeType', group.get('contentType', '')))
-            if not media_type.startswith(('video', 'audio')):
-                continue
-            base = url
-            for node in (root, period, group, rep):
-                base = urljoin(base, node.findtext('BaseURL', '').strip())
-            tmpl = rep.find('SegmentTemplate')
-            if tmpl is None:
-                tmpl = group.find('SegmentTemplate')
-            if tmpl is None or not tmpl.get('initialization') or not tmpl.get('media'):
-                raise Problem('manifest', UNSUPPORTED)
-            init = template_value(tmpl.get('initialization'), rep, 0, 0)
-            parts = [segment(net, base, init, ref)]
-            for n, t in enumerate(timeline(tmpl, duration), int(tmpl.get('startNumber', 1))):
-                parts.append(segment(net, base, template_value(tmpl.get('media'), rep, n, t), ref))
-            streams.append(track(runtime, net, parts, duration, True, 'http_dash_segments'))
-            if len(streams) >= 12:
-                return streams
+    for group, rep in dash_representations(period, warnings):
+        base = url
+        for node in (root, period, group, rep):
+            base = urljoin(base, node.findtext('BaseURL', '').strip())
+        tmpl = rep.find('SegmentTemplate')
+        if tmpl is None:
+            tmpl = group.find('SegmentTemplate')
+        if tmpl is None or not tmpl.get('initialization') or not tmpl.get('media'):
+            raise Problem('manifest', UNSUPPORTED)
+        init = template_value(tmpl.get('initialization'), rep, 0, 0)
+        parts = [segment(net, base, init, ref)]
+        for n, t in enumerate(timeline(tmpl, duration), int(tmpl.get('startNumber', 1))):
+            parts.append(segment(net, base, template_value(tmpl.get('media'), rep, n, t), ref))
+        streams.append(track(runtime, net, parts, duration, True, 'http_dash_segments'))
     return streams
 
 
-def parse(runtime, net, url, ref, text):
+def parse(runtime, net, url, ref, text, warnings):
     try:
-        streams = (hls if text.lstrip().startswith('#EXTM3U') else dash)(runtime, net, text, url, ref)
+        streams = (hls if text.lstrip().startswith('#EXTM3U') else dash)(runtime, net, text, url, ref, warnings)
     except (ValueError, TypeError, OverflowError, ElementTree.ParseError):
         raise Problem('manifest', UNSUPPORTED) from None
     if not streams:
