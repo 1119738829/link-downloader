@@ -2,6 +2,9 @@
 import asyncio
 from pathlib import Path
 
+from link_agent.runtime import Runtime
+from link_agent.store import Store
+
 from .fixture import streams
 from .test_mcp import Harness
 
@@ -63,11 +66,20 @@ class Recovery(Harness):
             first = await self.call(client, 'start_download', **self.choice(doc, height=720))
             saved, = await self.finished(client, first)
             backup = saved.read_bytes()
-            async with asyncio.timeout(6):
-                while self.execute('SELECT id FROM runner'):
-                    await asyncio.sleep(.2)
-            self.execute("UPDATE jobs SET status='publishing', pending=?,result=NULL,plan=? WHERE id=?",
-                         (b'invalid-test-data', b'invalid-plan', first['job_id']))
+            # 退出时先删 runner，再释放文件锁。持有同一把锁，验证旧进程退出前不会提前恢复交付。
+            store = Store(Runtime(self.database.parent, self.root/'files', ()))
+            async with asyncio.timeout(8):
+                while True:
+                    with store.execution_lock() as acquired:
+                        if acquired:
+                            self.assertFalse(self.execute('SELECT id FROM runner'))
+                            self.execute("UPDATE jobs SET status='publishing', pending=?,result=NULL,plan=? WHERE id=?",
+                                         (b'invalid-test-data', b'invalid-plan', first['job_id']))
+                            busy = await self.call(client, 'get_status', job_id=first['job_id'])
+                            self.assertEqual(busy['status'], 'publishing', busy)
+                            break
+                    await asyncio.sleep(.05)
+            # 锁确实释放后，首次查询必须识别损坏，且不得再次执行下载。
             outcome = await self.call(client, 'get_status', job_id=first['job_id'])
             self.assertEqual(outcome['status'], 'interrupted', outcome)
             self.assertEqual(outcome['code'], 'missing_output')
