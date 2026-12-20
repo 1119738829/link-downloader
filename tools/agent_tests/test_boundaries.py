@@ -112,7 +112,10 @@ class Boundaries(Harness):
 
     async def test_gallery_invalid_and_legacy_form(self):
         async def choose(ctx, params):
-            choices = params.requested_schema['properties']['choice']['enum']
+            field = params.requested_schema['properties']['choice']
+            if field['type'] == 'array':
+                return ElicitResult(action='accept', content={'choice': ['第 1 张', '第 3 张']})
+            choices = field['enum']
             return ElicitResult(action='accept', content={'choice': choices[1], 'numbers': '1，3'})
 
         async with self.client(mode='legacy', elicitation_callback=choose) as client:

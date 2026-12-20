@@ -8,6 +8,11 @@ from pydantic import Field, create_model
 from .runtime import Problem
 
 CANCEL = '0 · 暂不下载'
+ALL = '保存全部图片'
+
+
+def gallery_menu(item):
+    return {f'第 {i} 张': i for i in range(1, item['image_count'] + 1)}
 
 
 def choices(item):
@@ -26,7 +31,12 @@ def ask(ctx, item):
     if not form or (form.form is None and form.url is not None):
         return None
     fields = {'choice': (Literal[tuple(choices(item))], Field(title='保存内容'))}
-    if item['image_count']:
+    count = item['image_count']
+    if 1 < count <= 24 and len(item['options']) == 1 and (ctx.protocol_version or '') >= '2025-11-25':
+        entries = (CANCEL, *gallery_menu(item), ALL)
+        fields = {'choice': (list[Literal[entries]], Field(title='图片（可多选）', max_length=count,
+                             description='选图片序号或单选“保存全部图片”。留空或勾选暂不下载时不保存。'))}
+    elif count > 1:
         fields['numbers'] = (str, Field(default='', title='图片序号', max_length=420,
                                         description='保存图片时填“全部”或用逗号分隔，如 1,3。留空不会保存图片。'))
     schema = create_model('MediaSelection', **fields)
@@ -34,6 +44,18 @@ def ask(ctx, item):
 
 
 def decode(item, data):
+    if isinstance(data.choice, list):
+        labels = data.choice
+        if not labels or CANCEL in labels:
+            return None
+        menu = gallery_menu(item)
+        if labels == [ALL]:
+            indices = list(menu.values())
+        elif len(set(labels)) != len(labels) or not all(label in menu for label in labels):
+            raise Problem('images', '请选不重复的序号，或单独选择保存全部。')
+        else:
+            indices = [menu[label] for label in labels]
+        return item['options'][0]['option_id'], indices, False
     choice = choices(item).get(data.choice)
     if not choice:
         return None
@@ -42,6 +64,8 @@ def decode(item, data):
     numbers = getattr(data, 'numbers', '').strip()
     indices = None
     if option['kind'] == 'gallery':
+        if item['image_count'] == 1:
+            return option_id, [1], False
         if not numbers:
             return None
         if numbers == '全部':

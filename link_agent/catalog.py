@@ -47,7 +47,7 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
         options.append(opts)
 
     if images:
-        add('gallery', f'图片 · 共 {len(images)} 张，可按序号选择')
+        add('gallery', '保存这张图片' if len(images) == 1 else f'图片 · 共 {len(images)} 张，可按序号选择')
     by_id = {s['format_id']: s for s in formats}
     if formats:
         info = dict(extra or {}, formats=formats, duration=duration)

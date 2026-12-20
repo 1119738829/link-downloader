@@ -75,16 +75,23 @@ class Codex:
                 and form['message'].startswith(('作品《自制风景》', '作品《颜色》')) and self.actions):
             self.send(dict(id=request['id'], error=dict(code=-32601, message='unsupported')))
             raise RuntimeError('客户端出现不属于本轮测试的请求，已停止。')
-        choices = form['requestedSchema']['properties']['choice']['enum']
+        field = form['requestedSchema']['properties']['choice']
+        multi = field['type'] == 'array'
+        choices = field['items']['enum'] if multi else field['enum']
         assert '不下载' in choices[0]
         action = self.actions.pop(0)
         result = {'action': 'cancel'}
-        if action != 'cancel':
+        if multi and action == 'gallery':
+            assert choices[1:4] == ['第 1 张', '第 2 张', '第 3 张']
+            result = dict(action='accept', content={'choice': [choices[1], choices[3]]})
+            print('Codex 图集使用多选枚举')
+        elif action != 'cancel':
             key = {'1080p': '1080p', 'mp3': 'MP3', 'gallery': '图片'}[action]
             label = next(c for c in choices if key in c and (action != '1080p' or '另存封面' in c))
             content = {'choice': label}
             if action == 'gallery':
                 content['numbers'] = '1,3'
+                print('Codex 图集使用序号输入')
             result = dict(action='accept', content=content)
         self.send(dict(id=request['id'], result=result))
 
