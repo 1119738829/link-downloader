@@ -193,7 +193,7 @@ class Codex:
         return job['job_id']
 
 
-async def check_codex(exe, env, root, project, site, packaged, public):
+async def check_codex(exe, env, root, project, site, packaged, public, sustain):
     # 将可能的模型连接预热限定在本机自制站点，不发送 turn/start 或真实模型消息。
     config = ('model_provider="test-local"\n[model_providers.test-local]\nname="Local only"\n'
               f'base_url="{site.origin}/v1"\nwire_api="responses"\nsupports_websockets=false\n')
@@ -220,10 +220,29 @@ async def check_codex(exe, env, root, project, site, packaged, public):
         assert (await client.call('get_status', job_id=key))['status'] == 'completed'
         print('Codex 断开并重连后核对通过')
     if not packaged:
-        await codex_disconnect(exe, env, root, project, site)
+        await codex_disconnect(exe, env, root, project, site, sustain)
 
 
-async def codex_disconnect(exe, env, root, project, site):
+async def delayed_reconnect(env, project, command, earlier, sustain):
+    """无客户端期间保持自制站点低速发送，换用另一个 SDK 进程重连核对。"""
+    from mcp import Client, StdioServerParameters
+
+    elapsed = sustain * .65
+    print('Codex 已退出，保持没有 MCP 客户端的传输秒数', elapsed, flush=True)
+    await asyncio.sleep(elapsed)
+    params = StdioServerParameters(command=command['command'], args=command['args'], env=env, cwd=project)
+    async with Client(params, mode='legacy', read_timeout_seconds=25) as client:
+        jobs = (await client.call_tool('recent_downloads', {})).structured_content
+        assert jobs['independent']
+        current = next(job for job in jobs['jobs'] if job['job_id'] == earlier['job_id'])
+        assert current['status'] == 'running' and current['attempt'] == 1
+        assert current['percent'] > earlier['percent']
+        assert current['total_bytes'] > current['bytes_received'] > earlier['bytes_received']
+        print('官方 Python MCP 客户端核对独立执行期间的进度',
+              earlier['bytes_received'], current['bytes_received'], current['total_bytes'], flush=True)
+
+
+async def codex_disconnect(exe, env, root, project, site, sustain):
     """直接退出 app-server，分别记录按需和独立执行器在真实客户端关闭后的状态。"""
     command = json.loads((project/'.mcp.json').read_bytes())['mcpServers'][SERVER]
     assert str(HOST) in command['args']
@@ -243,7 +262,8 @@ async def codex_disconnect(exe, env, root, project, site):
 
     for mode in ('on_demand', 'independent'):
         before = site.requests['/slow.mp4', False]
-        site.delay = .07
+        seconds = sustain if mode == 'independent' else 0
+        site.delay = seconds * 8192 / len(site.media['/slow.mp4']) if seconds else .07
         try:
             if mode == 'independent':
                 async with asyncio.timeout(10):
@@ -261,6 +281,8 @@ async def codex_disconnect(exe, env, root, project, site):
                         await asyncio.sleep(.2)
                         job = await client.call('get_status', job_id=key)
                 assert job['status'] == 'running' and job['bytes_received'] > 0 and job['execution'] == mode
+            if seconds:
+                await delayed_reconnect(env, project, command, job, seconds)
             async with connection() as client:
                 job = await client.call('get_status', job_id=key)
                 interrupted = job['status'] == 'interrupted'
@@ -269,7 +291,7 @@ async def codex_disconnect(exe, env, root, project, site):
                     assert mode == 'on_demand' and job['can_retry']
                     site.delay = .01
                     job = await client.call('retry_download', job_id=key, attempt=job['attempt'], confirmed=True)
-                async with asyncio.timeout(40):
+                async with asyncio.timeout(40 + seconds):
                     while job['status'] in ('queued', 'running', 'processing', 'publishing'):
                         job = await client.call('get_status', job_id=key, wait_seconds=3)
                 assert job['status'] == 'completed' and job['attempt'] == 1 + int(interrupted)
@@ -326,7 +348,7 @@ async def run(args):
                         str(root/'test')))
             configure(project, command)
             if args.codex:
-                await check_codex(args.codex, env, root, project, site, bool(args.exe), args.public)
+                await check_codex(args.codex, env, root, project, site, bool(args.exe), args.public, args.sustain)
             if args.claude:
                 await check_claude(args.claude, env, project, site)
             assert not site.has_credentials
@@ -341,11 +363,14 @@ def main():
     parser.add_argument('--runtime', type=Path, default=Path(sys.executable), help='已安装智能体依赖的 python.exe')
     parser.add_argument('--exe', type=Path, help='验证正式入口的本地测试构建，默认只查发现和连接')
     parser.add_argument('--public', action='store_true', help='用 Codex 经本地测试构建验收固定的 MDN 教学样本')
+    parser.add_argument('--sustain', type=int, default=0, help='自制站点低速发送 60 至 600 秒，跨客户端复查')
     args = parser.parse_args()
     if not (args.codex or args.claude) or not __debug__:
         parser.error('请指定要测试的客户端，且不要禁用断言。')
     if args.public and not (args.codex and args.exe):
         parser.error('--public 需要同时指定 --codex 和 --exe。')
+    if args.sustain and (not args.codex or args.exe or not 60 <= args.sustain <= 600):
+        parser.error('--sustain 只用于 Codex 自制样本，时长从 60 到 600 秒。')
     asyncio.run(run(args))
 
 
