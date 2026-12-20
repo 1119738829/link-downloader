@@ -20,7 +20,8 @@ if __name__ == '__main__' and not __package__:
 from link_agent.launcher import ACTIONS
 from link_agent.runtime import check_local
 from tools.agent_tests.clients import TOOLS, isolated_env, wait_for_exit
-from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, reported_path, streams
+from tools.agent_tests.fixture import (HLS_SAMPLE, NO_WINDOW, PUBLIC_SAMPLE, ROOT, check_hls_media,
+                                       hls_request, reported_path, streams)
 
 PAGE = 'https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html'
 MDN = 'https://developer.mozilla.org/shared-assets/'
@@ -126,21 +127,9 @@ async def public_sample(client, root):
 
 
 async def hls_sample(client, root):
-    # 来源和使用许可见 https://loremfile.dev/hls/ 。固定 10 秒的两档 H.264/AAC 点播。
-    doc = await call(client, 'inspect_media', text='https://loremfile.dev/hls/multi-bitrate/master.m3u8')
-    assert doc['status'] == 'ready', doc.get('message')
-    item, = doc['items']
-    videos = {o['height']: o for o in item['options'] if o['kind'] == 'video'}
-    assert set(videos) == {360, 720} and 9.8 <= item['duration_seconds'] <= 10.3
-    assert all(o['has_audio'] for o in videos.values())
-    print('真实点播档位', sorted(videos), '秒', item['duration_seconds'])
-    request = dict(inspection_id=doc['inspection_id'], item_id=item['item_id'],
-                   option_id=videos[720]['option_id'], confirmed=True)
+    request = hls_request(await call(client, 'inspect_media', text=HLS_SAMPLE))
     job = await call(client, 'start_download', **request)
-    actual = await complete(client, job, root)
-    assert [s['codec_name'] for s in actual['streams']] == ['h264', 'aac']
-    assert (actual['streams'][0]['width'], actual['streams'][0]['height']) == (1280, 720)
-    assert 9.8 <= float(actual['format']['duration']) <= 10.3
+    check_hls_media(await complete(client, job, root))
     return job['job_id']
 
 

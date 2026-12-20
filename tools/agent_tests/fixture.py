@@ -14,6 +14,25 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'ffmpeg'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 PUBLIC_SAMPLE = 'https://developer.mozilla.org/shared-assets/videos/flower.mp4'
+# 来源及许可见 https://loremfile.dev/hls/ ，只用其 10 秒双档 CC0 样片。
+HLS_SAMPLE = 'https://loremfile.dev/hls/multi-bitrate/master.m3u8'
+
+
+def hls_request(doc):
+    assert doc['status'] == 'ready' and doc['independent'], doc.get('code')
+    item, = doc['items']
+    videos = {o['height']: o for o in item['options'] if o['kind'] == 'video'}
+    assert set(videos) == {360, 720} and 9.8 <= item['duration_seconds'] <= 10.3
+    assert all(o['has_audio'] for o in videos.values()) and videos[720]['width'] == 1280
+    print('真实点播档位', sorted(videos), '秒', item['duration_seconds'])
+    return dict(inspection_id=doc['inspection_id'], item_id=item['item_id'],
+                option_id=videos[720]['option_id'], confirmed=True)
+
+
+def check_hls_media(actual):
+    assert [s['codec_name'] for s in actual['streams']] == ['h264', 'aac']
+    assert (actual['streams'][0]['width'], actual['streams'][0]['height']) == (1280, 720)
+    assert 9.8 <= float(actual['format']['duration']) <= 10.3
 
 
 def reported_path(root, receipt):

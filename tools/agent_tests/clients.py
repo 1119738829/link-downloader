@@ -15,7 +15,8 @@ if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from link_agent.workspace import configure
-from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, reported_path, sample_site, streams
+from tools.agent_tests.fixture import (HLS_SAMPLE, NO_WINDOW, PUBLIC_SAMPLE, ROOT, check_hls_media,
+                                       hls_request, reported_path, sample_site, streams)
 
 HOST = Path(__file__).with_name('host.py')
 COMMONS = 'https://commons.wikimedia.org/wiki/File:Video_Codec_Test_sunflower_1080p25.y4m.webm'
@@ -169,6 +170,30 @@ class Codex:
         print('Codex 对接便携包的取消、540p 选择、视频与音轨、重复提交通过', receipt['bytes'])
         return job['job_id'], doc
 
+    async def submit_hls(self):
+        request = hls_request(await self.call('inspect_media', text=HLS_SAMPLE))
+        job = await self.call('start_download', **request)
+        assert job.get('execution') == 'independent', job.get('code')
+        async with asyncio.timeout(60):
+            while job['status'] in ('queued', 'running') and not job['bytes_received']:
+                await asyncio.sleep(.12)
+                job = await self.call('get_status', job_id=job['job_id'])
+        print('Codex 退出前', job['status'], '已收字节', job['bytes_received'])
+        assert job['status'] == 'running' and job['bytes_received'] > 0, '未能在实际传输期间退出'
+        return job['job_id'], request
+
+    async def verify_hls(self, root, job, request, file):
+        assert job['status'] == 'completed' and job['attempt'] == 1, job.get('code')
+        receipt, = job['files']
+        assert reported_path(root, receipt) == file
+        actual = streams(file)
+        check_hls_media(actual)
+        same = await self.call('start_download', **request)
+        assert same['duplicate'] and same['job_id'] == job['job_id'] and same['attempt'] == 1
+        assert len((await self.call('recent_downloads'))['jobs']) == 1
+        assert list(file.parent.parent.rglob('*.mp4')) == [file]
+        print('Codex 重连和重放通过，1280×720 H.264 + AAC', actual['format']['duration'], '秒', receipt['bytes'], '字节')
+
     async def exercise_commons(self):
         """仅使用固定 CC0 编码测试片，在独立后台接单后关闭 app-server。"""
         doc = await self.call('inspect_media', text='请列出这段公开样片的选项 ' + COMMONS)
@@ -231,6 +256,30 @@ class Codex:
         return job['job_id']
 
 
+async def wait_offline_hls(env, root, project, key):
+    """确认 app-server 退出时尚无成品，只在最终目录改名交付后才再次启动 MCP。"""
+    from mcp import Client, StdioServerParameters
+
+    target = root / 'user/Downloads/链接解析下载器 AI'
+    assert not list(target.glob('下载 - */*.mp4')), '文件已经交付，未能覆盖客户端退出后的保存'
+    print('Codex 已退出，尚无成品。等待独立后台保存。')
+    async with asyncio.timeout(90):
+        while not (files := list(target.glob('下载 - */*.mp4'))):
+            await asyncio.sleep(.25)
+    file, = files
+    params = StdioServerParameters(command=str(project.parent/'1-开始使用.exe'), args=['serve'], env=env, cwd=project)
+    async with Client(params, mode='legacy', read_timeout_seconds=30) as client:
+        recent = (await client.call_tool('recent_downloads', {})).structured_content
+        job, = recent['jobs']
+        assert recent['independent'] and job['job_id'] == key and job['selection']['height'] == 720
+        # 目录改名和账本写入是相邻两步，允许查询正好落在二者之间。
+        if job['status'] == 'publishing':
+            job = (await client.call_tool('get_status', dict(job_id=key, wait_seconds=5))).structured_content
+        assert job['status'] == 'completed' and job['attempt'] == 1
+        print('文件落盘后，官方 Python MCP 客户端找回唯一任务，首次尝试完成')
+    return file
+
+
 async def check_codex(args, env, root, project, site):
     exe = args.codex
     # 将可能的模型连接预热限定在本机自制站点，不发送 turn/start 或真实模型消息。
@@ -250,6 +299,8 @@ async def check_codex(args, env, root, project, site):
             assert (await client.call('recent_downloads'))['jobs'] == []
             if args.commons:
                 key, choice = await client.exercise_commons()
+            elif args.hls:
+                key, request = await client.submit_hls()
             elif args.public:
                 key, offer = await client.exercise_public(root)
             else:
@@ -261,12 +312,16 @@ async def check_codex(args, env, root, project, site):
             key = await client.exercise(project.parent/'验收结果', ORIGIN, media)
         else:
             key = await client.exercise(root/'test/files', site.origin, site.media)
+    if args.hls:
+        saved = await wait_offline_hls(env, root, project, key)
     async with process(env, project, exe, 'app-server', '--stdio') as proc:
         client = Codex(proc)
         assert await client.discover(project) == TOOLS
         status = await client.call('get_status', job_id=key)
         if args.commons:
             await client.verify_commons(root, status, choice)
+        elif args.hls:
+            await client.verify_hls(root, status, request, saved)
         else:
             assert status['status'] == 'completed'
         print('Codex 断开并重连后核对通过')
@@ -491,7 +546,7 @@ async def run(args):
         project = root / '下载对话'
         env = isolated_env(root)
         with sample_site(root/'samples') as site:
-            if args.commons:
+            if args.commons or args.hls:
                 await packaged_background(args, env, root, site)
                 assert not site.has_credentials
                 return
@@ -524,6 +579,7 @@ def main():
     parser.add_argument('--lab', action='store_true', help='建立临时离线验收目录并检查同一套自制素材')
     parser.add_argument('--public', action='store_true', help='用 Codex 经本地测试构建验收固定的 MDN 教学样本')
     parser.add_argument('--commons', action='store_true', help='Codex 和独立后台验收 Wikimedia Commons CC0 样片')
+    parser.add_argument('--hls', action='store_true', help='Codex 在 CC0 点播传输期间退出，落盘后再连接')
     parser.add_argument('--repeat-cancel', type=int, default=0, help='对同一条公开样本重复冷启动，每次取消三次')
     parser.add_argument('--sustain', type=int, default=0, help='低速传输 60 至 2400 秒，超过 1920 秒核对真实过期')
     args = parser.parse_args()
@@ -531,8 +587,9 @@ def main():
         parser.error('请指定要测试的客户端，且不要禁用断言。')
     if args.public and not (args.codex and args.exe):
         parser.error('--public 需要同时指定 --codex 和 --exe。')
-    if args.commons and (not args.codex or not args.exe or args.claude or args.public):
-        parser.error('--commons 仅与 --codex 和 --exe 使用。')
+    if args.commons or args.hls:
+        if (args.commons and args.hls) or not args.codex or not args.exe or args.claude or args.public:
+            parser.error('--commons 和 --hls 二选一，仅与 --codex 和 --exe 使用。')
     if args.repeat_cancel and not (args.public and 1 <= args.repeat_cancel <= 30):
         parser.error('--repeat-cancel 只用于 --public，设为 1 到 30。')
     if args.lab and (args.exe or args.sustain):
