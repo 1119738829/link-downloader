@@ -1,0 +1,240 @@
+"""自愿运行的本机客户端检查。不启动模型轮次，不代批客户端权限，不接入用户账号。"""
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+if __name__ == '__main__' and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from link_agent.workspace import configure
+from tools.agent_tests.fixture import NO_WINDOW, ROOT, sample_site, streams
+
+HOST = Path(__file__).with_name('host.py')
+SERVER = 'link_downloader'
+TOOLS = {'inspect_media', 'choose_download', 'start_download', 'get_status',
+         'cancel_download', 'recent_downloads', 'retry_download'}
+
+
+def isolated_env(root):
+    keep = ('SystemRoot', 'WINDIR', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData',
+            'SystemDrive', 'PATHEXT', 'COMSPEC', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE')
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    dirs = dict(HOME='user', USERPROFILE='user', LOCALAPPDATA='local', APPDATA='roaming',
+                CODEX_HOME='codex', CLAUDE_CONFIG_DIR='claude', TEMP='tmp', TMP='tmp')
+    for key, directory in dirs.items():
+        path = root / directory
+        path.mkdir(exist_ok=True)
+        env[key] = str(path)
+    env.update(PATH=os.path.join(os.environ['SystemRoot'], 'System32'), PYTHONUTF8='1',
+               PYTHONDONTWRITEBYTECODE='1', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+               DISABLE_TELEMETRY='1', NO_COLOR='1')
+    return env
+
+
+@contextlib.asynccontextmanager
+async def process(env, cwd, *cmd):
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=cwd, env=env, stdin=-1, stdout=-1, stderr=-1,
+                                                creationflags=NO_WINDOW, limit=4_000_000)
+    errors = asyncio.create_task(proc.stderr.read())
+    try:
+        yield proc
+    finally:
+        proc.stdin.close()
+        try:
+            await asyncio.wait_for(proc.wait(), 9)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+        await asyncio.wait_for(errors, 5)
+
+
+class Codex:
+    def __init__(self, proc):
+        self.proc = proc
+        self.rid = 0
+        self.tid = None
+        self.actions = []
+
+    def send(self, message):
+        self.proc.stdin.write(json.dumps(message, ensure_ascii=False).encode() + b'\n')
+
+    def product_form(self, request, method, params):
+        """只对本轮自制素材的产品选项给出固定测试选择。拒绝其他所有请求，包括授权。"""
+        form = request['params']
+        if not (request['method'] == 'mcpServer/elicitation/request' and method == 'mcpServer/tool/call'
+                and params.get('tool') == 'choose_download' and form.get('serverName') == SERVER
+                and form.get('threadId') == self.tid and form.get('mode') == 'form'
+                and form['message'].startswith(('作品《自制风景》', '作品《颜色》')) and self.actions):
+            self.send(dict(id=request['id'], error=dict(code=-32601, message='unsupported')))
+            raise RuntimeError('客户端出现不属于本轮测试的请求，已停止。')
+        choices = form['requestedSchema']['properties']['choice']['enum']
+        assert '不下载' in choices[0]
+        action = self.actions.pop(0)
+        result = {'action': 'cancel'}
+        if action != 'cancel':
+            key = {'1080p': '1080p', 'mp3': 'MP3', 'gallery': '图片'}[action]
+            label = next(c for c in choices if key in c and (action != '1080p' or '另存封面' in c))
+            content = {'choice': label}
+            if action == 'gallery':
+                content['numbers'] = '1,3'
+            result = dict(action='accept', content=content)
+        self.send(dict(id=request['id'], result=result))
+
+    async def rpc(self, method, **params):
+        self.rid += 1
+        self.send(dict(method=method, id=self.rid, params=params))
+        async with asyncio.timeout(65):
+            while line := await self.proc.stdout.readline():
+                msg = json.loads(line)
+                if 'method' in msg:
+                    if 'id' in msg:
+                        self.product_form(msg, method, params)
+                    continue
+                if msg.get('id') == self.rid:
+                    if 'error' in msg:
+                        raise RuntimeError(f'客户端调用失败 {method} ({msg["error"].get("code")})')
+                    return msg['result']
+        raise RuntimeError('客户端连接提前结束。')
+
+    async def discover(self, folder):
+        await self.rpc('initialize', clientInfo={'name': 'link_downloader_qa', 'title': 'Local test', 'version': '1.0'},
+                       capabilities={'experimentalApi': True})
+        self.send({'method': 'initialized'})
+        result = await self.rpc('skills/list', cwds=[str(folder)], forceReload=True)
+        assert any(s.get('name') == 'link-downloader' for ws in result['data'] for s in ws['skills'])
+        start = await self.rpc('thread/start', cwd=str(folder), ephemeral=True, sandbox='read-only')
+        self.tid = start['thread']['id']
+        status = await self.rpc('mcpServerStatus/list', threadId=self.tid)
+        return next((set(s.get('tools', {})) for s in status['data'] if s['name'] == SERVER), set())
+
+    async def call(self, tool, **arguments):
+        out = await self.rpc('mcpServer/tool/call', server=SERVER, threadId=self.tid, tool=tool, arguments=arguments)
+        assert 'sample-secret' not in json.dumps(out)
+        return out.get('structuredContent') or json.loads(out['content'][0]['text'])
+
+    async def choose(self, doc, action):
+        self.actions.append(action)
+        job = await self.call('choose_download', inspection_id=doc['inspection_id'], item_id=doc['items'][0]['item_id'])
+        assert not self.actions
+        return job
+
+    async def exercise(self, root, site):
+        doc = await self.call('inspect_media', text=site.origin + '/video')
+        assert doc['status'] == 'ready' and len(doc['items']) == 1, doc.get('code')
+        assert (await self.choose(doc, 'cancel'))['status'] == 'not_submitted'
+        assert not (root/'test/files').exists()
+        for name in ('1080p', 'mp3', 'gallery'):
+            if name == 'gallery':
+                doc = await self.call('inspect_media', text=site.origin + '/pictures')
+            job = await self.choose(doc, name)
+            async with asyncio.timeout(30):
+                while job['status'] in ('queued', 'running', 'processing', 'publishing'):
+                    job = await self.call('get_status', job_id=job['job_id'], wait_seconds=2)
+            assert job['status'] == 'completed', job.get('code')
+            paths = [Path(f['path']) for f in job['files']]
+            assert all((root/'test/files') in path.resolve().parents for path in paths)
+            if name == '1080p':
+                assert streams(paths[0])['streams'][0]['height'] == 1080
+                assert paths[1].read_bytes() == site.media['/1.png']
+            if name == 'mp3':
+                assert [t['codec_name'] for t in streams(paths[0])['streams']] == ['mp3']
+            if name == 'gallery':
+                assert [a.read_bytes() for a in paths] == [site.media[f'/{i}.png'] for i in (1, 3)]
+            print('Codex 表单及成品核对通过', name)
+        return job['job_id']
+
+
+async def check_codex(exe, env, root, project, site, packaged):
+    # 将可能的模型连接预热限定在本机自制站点，不发送 turn/start 或真实模型消息。
+    config = ('model_provider="test-local"\n[model_providers.test-local]\nname="Local only"\n'
+              f'base_url="{site.origin}/v1"\nwire_api="responses"\nsupports_websockets=false\n')
+    config_path = root/'codex/config.toml'
+    config_path.write_text(config, 'utf-8')
+    async with process(env, project, exe, 'app-server', '--stdio') as proc:
+        tools = await Codex(proc).discover(project)
+        print('Codex 在新目录发现 Skill，项目 MCP 工具数', len(tools))
+    config_path.write_text(config + (project/'.codex/config.toml').read_text('utf-8'), 'utf-8')
+    async with process(env, project, exe, 'app-server', '--stdio') as proc:
+        client = Codex(proc)
+        assert await client.discover(project) == TOOLS
+        print('Codex 临时配置发现全部工具')
+        if packaged:
+            assert (await client.call('recent_downloads'))['jobs'] == []
+            return
+        key = await client.exercise(root, site)
+    async with process(env, project, exe, 'app-server', '--stdio') as proc:
+        client = Codex(proc)
+        assert await client.discover(project) == TOOLS
+        assert (await client.call('get_status', job_id=key))['status'] == 'completed'
+        print('Codex 断开并重连后核对通过')
+
+
+async def check_claude(exe, env, project, site):
+    from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions
+
+    env = dict(env, ANTHROPIC_BASE_URL=site.origin)
+    result = subprocess.run([exe, 'mcp', 'list'], env=env, cwd=project, capture_output=True,
+                            timeout=20, creationflags=NO_WINDOW, check=True)
+    assert SERVER.encode() in result.stdout
+    print('Claude Code 项目 MCP 检测到待审批' if b'Pending approval' in result.stdout
+          else 'Claude Code 已发现项目 MCP，请核对客户端权限')
+    options = ClaudeAgentOptions(cwd=str(project), cli_path=exe, tools=['Skill'], mcp_servers=project/'.mcp.json',
+                                 strict_mcp_config=True, setting_sources=['project'],
+                                 extra_args={'no-session-persistence': None, 'permission-prompts': 'none'})
+    with patch.dict(os.environ, env, clear=True):
+        async with asyncio.timeout(35):
+            async with ClaudeSDKClient(options) as client:
+                init = await client.get_server_info()
+                assert any(s.get('name') == 'link-downloader' for s in init.get('commands', []))
+                for _ in range(32):
+                    report = await client.get_mcp_status()
+                    server = next((s for s in report['mcpServers'] if s['name'] == SERVER), {})
+                    if server.get('status') in ('connected', 'failed'):
+                        break
+                    await asyncio.sleep(.25)
+                assert server.get('status') == 'connected'
+                assert {t['name'] for t in server.get('tools', [])} == TOOLS
+                print('Claude Code', init.get('claude_code_version'), '临时配置发现 Skill 和全部工具')
+
+
+async def run(args):
+    with tempfile.TemporaryDirectory(prefix='ld client ', dir=ROOT.parent) as folder:
+        root = Path(folder)
+        project = root / '下载对话'
+        env = isolated_env(root)
+        with sample_site(root/'samples') as site:
+            command = ((str(args.exe.resolve(strict=True)),) if args.exe else
+                       (str(args.runtime.resolve(strict=True)), '-I', '-B', str(HOST), str(site.server_port),
+                        str(root/'test')))
+            configure(project, command)
+            if args.codex:
+                await check_codex(args.codex, env, root, project, site, bool(args.exe))
+            if args.claude:
+                await check_claude(args.claude, env, project, site)
+            assert not site.has_credentials
+            if args.exe:
+                assert (root/'local/LinkDownloaderAgent/agent.db').is_file()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--codex', help='本机 codex.exe 的路径')
+    parser.add_argument('--claude', help='本机 Claude Code 的 claude.exe 路径，需独立安装 claude-agent-sdk')
+    parser.add_argument('--runtime', type=Path, default=Path(sys.executable), help='已安装智能体依赖的 python.exe')
+    parser.add_argument('--exe', type=Path, help='可选，验证正式入口的本地测试构建，只查发现和连接')
+    args = parser.parse_args()
+    if not (args.codex or args.claude) or not __debug__:
+        parser.error('请指定要测试的客户端，且不要禁用断言。')
+    asyncio.run(run(args))
+
+
+if __name__ == '__main__':
+    main()
