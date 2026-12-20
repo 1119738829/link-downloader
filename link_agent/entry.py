@@ -28,7 +28,7 @@ def parse_child(runtime):
 def inspect_remote(store, text):
     try:
         with store.runtime.child('inspect', stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL) as proc:
+                                 stderr=subprocess.PIPE) as proc:
             try:
                 raw, _ = proc.communicate(json.dumps(text, ensure_ascii=False).encode('utf-8'), timeout=42)
             except subprocess.TimeoutExpired:
@@ -45,8 +45,11 @@ def inspect_remote(store, text):
         raise Problem('parser', '无法启动解析器或保存短期选项，请检查本机程序目录。') from None
 
 
-def dispatch(runtime, args):
+def dispatch(runtime, args, *, package=None):
     logging.disable(logging.CRITICAL)
+    if len(args) == 1 and args[0] in ('prepare', 'start', 'stop', 'disconnect'):
+        from .launcher import manage
+        return manage(runtime, args[0], package)
     runtime.prepare()
     if args == ['inspect']:
         return parse_child(runtime)

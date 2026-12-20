@@ -49,7 +49,7 @@ def probe(runtime, path, fmt=None):
            '-show_entries', 'stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:format=duration',
            '-of', 'json', *input_args(path, fmt)]
     try:
-        result = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+        result = subprocess.run(cmd, capture_output=True, input=b'',
                                 timeout=12, creationflags=NO_WINDOW)
         if result.returncode:
             raise Problem('media', BAD_MEDIA)

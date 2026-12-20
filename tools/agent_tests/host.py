@@ -15,4 +15,4 @@ if __name__ == '__main__':
                       (sys.executable, '-I', '-B', str(script), port, str(base)),
                       sample_origin=f'http://127.0.0.1:{int(port)}')
     install(runtime.sample_origin)
-    raise SystemExit(dispatch(runtime, sys.argv[3:]))
+    raise SystemExit(dispatch(runtime, sys.argv[3:], package=base / '程序'))

@@ -9,7 +9,11 @@ def main():
     from link_agent.entry import dispatch
     from link_agent.runtime import default_runtime
 
-    return dispatch(default_runtime(), sys.argv[1:])
+    args = sys.argv[1:]
+    if not args and getattr(sys, 'frozen', False):
+        from link_agent.launcher import ACTIONS
+        args = [ACTIONS.get(Path(sys.executable).stem, 'serve')]
+    return dispatch(default_runtime(), args)
 
 
 if __name__ == '__main__':

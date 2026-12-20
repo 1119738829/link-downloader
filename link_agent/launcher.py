@@ -1,0 +1,89 @@
+"""只供人在程序目录直接启动，MCP 没有接入配置、启停后台或写路径的工具。"""
+import contextlib
+import json
+import sys
+import time
+from pathlib import Path
+
+from .runtime import FROZEN, ROOT, Problem, check_local
+from .store import Store
+from .worker import launch
+from .workspace import configure, current, replace
+
+ACTIONS = {'1-开始使用': 'start', '2-停止后台': 'stop', '3-断开接入': 'disconnect'}
+MESSAGES = {
+    'prepared': '已准备好“下载对话”文件夹。用 Codex 或 Claude Code 打开该文件夹。长任务建议先双击“1-开始使用”。',
+    'independent': '已准备好“下载对话”文件夹，独立后台正在运行。连续空闲 12 小时后会退出。',
+    'busy': '已有按需执行的任务。等它结束后再双击“1-开始使用”启动独立后台。',
+    'stopping': '已通知独立后台。处理完队列后自动退出，接入配置保留。',
+    'stopped': '未发现正在运行的独立后台，接入配置保留。',
+    'disconnected': '已撤下专用接入，重新打开客户端后生效。后台完成队列后退出，个人文件和下载记录保留。',
+}
+HEADER = '链接解析下载器 AI · 最近一次本地操作\r\n'
+
+
+def flag_worker(store, stop):
+    store.reconcile()
+    with store.db(True) as db:
+        runner = db.execute('SELECT * FROM runner').fetchone()
+        if not runner:
+            return ''
+        if not runner['independent']:
+            return 'busy'
+        # 再次主动启动时重新计算空闲时间，已经提交的任务不被中断。
+        db.execute('UPDATE runner SET stop=? WHERE id=1', (1 if stop else -1,))
+        return 'stopping' if stop else 'independent'
+
+
+def begin(store):
+    state = flag_worker(store, False)
+    if state:
+        return state
+    process = launch(store, independent=True)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        state = flag_worker(store, False)
+        if state:
+            return state
+        if process.poll() not in (None, 2):
+            break
+        time.sleep(.1)
+    raise Problem('startup', '接入目录已准备，独立后台未能确认启动。请检查本机运行限制或稍后再试。')
+
+
+def apply(runtime, action, package):
+    project = package / '下载对话'
+    if action in ('start', 'prepare'):
+        runtime.binary('ffprobe')
+        runtime.binary('ffmpeg')
+        configure(project, runtime.command)
+        return 'prepared' if action == 'prepare' else begin(Store(runtime))
+    if action == 'disconnect':
+        configure(project, runtime.command, disconnect=True)
+    state = flag_worker(Store(runtime), True) if (runtime.home / 'agent.db').exists() else ''
+    if action == 'disconnect':
+        return 'disconnected'
+    return 'stopping' if state == 'stopping' else 'stopped'
+
+
+def manage(runtime, action, package=None):
+    package = package or (Path(sys.executable).parent if FROZEN else ROOT / 'build' / 'agent-local')
+    try:
+        check_local(package).mkdir(parents=True, exist_ok=True)
+        runtime.prepare()
+        state = apply(runtime, action, package)
+        result = dict(status=state, message=MESSAGES[state])
+    except Problem as exc:
+        result = exc.result()
+    except Exception:
+        result = Problem('setup', '未能完成操作，请检查程序目录是否完整、可写，或是否有其他进程占用。').result()
+    # 只更新专用状态文件，不启动记事本、资源管理器或命令行窗口。
+    with contextlib.suppress(Problem, OSError):
+        path = package / '助手状态.txt'
+        before = current(path)
+        if before is None or before.startswith(HEADER.encode('utf-8-sig')):
+            text = HEADER + time.strftime('%Y-%m-%d %H:%M:%S') + '\r\n' + result['message'] + '\r\n'
+            replace(path, before, text.encode('utf-8-sig'))
+    if sys.stdout:
+        sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode() + b'\n')
+    return 1 if result['status'] == 'error' else 0

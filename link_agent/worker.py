@@ -183,18 +183,21 @@ def run_queue(runtime, independent=False):
             while True:
                 with store.db(True) as db:
                     worker = db.execute('SELECT * FROM runner').fetchone()
+                    if worker['stop'] < 0:
+                        idle = time.monotonic()
+                        db.execute('UPDATE runner SET stop=0')
                     job = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
                     if job:
                         db.execute("UPDATE jobs SET status='running',updated=?,phase='准备下载' WHERE id=?",
                                    (time.time(), job['id']))
-                    elif worker['stop'] or time.monotonic() - idle > (43200 if worker['independent'] else 1.0):
+                    elif worker['stop'] > 0 or time.monotonic() - idle > (43200 if worker['independent'] else 1.0):
                         db.execute('DELETE FROM runner')
                         return 0
                 if job:
                     handle(store, job)
                     idle = time.monotonic()
                 else:
-                    time.sleep(.25)
+                    time.sleep(.7 if independent else .25)
         finally:
             with store.db(True) as db:
                 db.execute('DELETE FROM runner')
