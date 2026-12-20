@@ -8,7 +8,7 @@ from yt_dlp.networking import Request, Response
 from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.utils import DownloadError, ExtractorError
 
-from .network import LOGIN
+from .network import ACCESS_DENIED, LOGIN
 from .runtime import Problem
 
 NO_INFO = '站点没有返回可核实的作品。请提供单个公开作品的完整分享链接。'
@@ -55,15 +55,15 @@ class Reader(YoutubeDL):
         with self.network.open(req.url, referer=req.headers.get('Referer', ''), span=span,
                                method=req.method, data=req.data, headers=req.headers,
                                raw_status=True, metadata_limit=MAX_PAGE) as (r, final):
+            if r.status in ACCESS_DENIED:
+                self.last_issue = Problem('access', ACCESS_DENIED[r.status])
+                raise self.last_issue
             cap = 256 * 1024 if r.status >= 400 else MAX_PAGE
             data = b'' if req.method == 'HEAD' else self.network.read(r, cap, prefix=bool(span))
             headers = {name: value for name, value in r.getheaders()
                        if name.lower() in ('content-type', 'content-length', 'content-range',
                                            'last-modified', 'accept-ranges', 'etag')}
             response = Response(io.BytesIO(data), final, headers, r.status, r.reason)
-            if r.status in (401, 403, 407, 429, 451):
-                self.last_issue = Problem('access', LOGIN)
-                raise self.last_issue
             if not 200 <= r.status < 300:
                 raise HTTPError(response)
             if (r.getheader('Content-Type', '').startswith('text/html') and re.search(

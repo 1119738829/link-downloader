@@ -73,6 +73,27 @@ class Responses(Harness):
                     self.assertEqual(result.get('code'), code, result)
         self.assertFalse((self.root/'files').exists())
 
+    async def test_access_change_is_specific_and_not_retried(self):
+        async with self.client() as client:
+            self.addCleanup(self.site.reject_full.clear)
+            for code, meaning in ((401, '身份验证'), (403, '拒绝'), (407, '代理'), (429, '频率'), (451, '限制')):
+                with self.subTest(code=code):
+                    # 解析能读到视频与封面，保存封面时却被站点拒绝，不能交付无封面的视频。
+                    offer = await self.inspect(client)
+                    self.site.reject_full['/1.png'] = code
+                    args = self.choice(offer, height=720, cover=True)
+                    first = await self.call(client, 'start_download', **args)
+                    job = await self.wait_job(client, first)
+                    self.assertEqual((job['status'], job['code']), ('failed', 'access'))
+                    self.assertIn(f'HTTP {code}', job['message'])
+                    self.assertIn(meaning, job['message'])
+                    self.assertFalse(job['can_retry'])
+                    again = await self.call(client, 'start_download', **args)
+                    self.assertTrue(again['duplicate'])
+                    self.assertEqual(again['job_id'], first['job_id'])
+                    self.assertEqual(list((self.root/'files').glob('**/*')), [])
+            self.assertEqual(self.site.requests['/1.png', False], 5)
+
     async def test_incomplete_response_retries_once(self):
         self.site.short.add('/low.mp4')
         self.addCleanup(self.site.short.discard, '/low.mp4')

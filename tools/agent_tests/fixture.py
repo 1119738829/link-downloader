@@ -100,7 +100,10 @@ class Handler(BaseHTTPRequestHandler):
             source.has_credentials = True
         headers = {}
         status = 200
-        if route in source.redirects:
+        if not requested and route in source.reject_full:
+            status = source.reject_full[route]
+            body = b'access denied with sample-secret'
+        elif route in source.redirects:
             status = 302
             headers['Location'] = source.redirects[route]
             body = b''
@@ -175,6 +178,7 @@ def sample_site(folder):
         site.encodings = {}
         site.wrong_range = set()
         site.short = set()
+        site.reject_full = {}
         site.delay = 0.09
         site.packet = 8192
         site.pause = None

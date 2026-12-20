@@ -16,6 +16,13 @@ from .runtime import Problem
 MAX_URL = 8192
 REDIRECTS = (301, 302, 303, 307, 308)
 LOGIN = '网站要求登录、人工验证或拒绝了访问。请在浏览器自行确认权限，助手不会使用登录资料。'
+ACCESS_DENIED = {
+    401: '站点要求身份验证（HTTP 401）。已停止，助手不会读取你的登录资料。',
+    403: '站点拒绝访问这项资源（HTTP 403）。请核对是否允许公开下载。',
+    407: '网络代理要求身份验证（HTTP 407）。已停止，助手不会索取代理账号。',
+    429: '站点限制了请求频率（HTTP 429）。已停止，请稍后再试。',
+    451: '服务器报告该内容受到访问限制（HTTP 451）。已停止。',
+}
 UNSAFE = '只支持公开的 HTTP(S) 媒体，已拒绝不安全的地址或跳转。'
 NETWORK = '无法连接媒体服务器，请检查网络或重新解析。'
 NO_MEDIA = '没有找到可验证的音视频或图片。动态网页可能需要登录或在网页中操作。'
@@ -228,9 +235,13 @@ class Network:
                         method, data = 'GET', None
                         sent.pop('Content-Type', None)
                     continue
+                if response.status in ACCESS_DENIED:
+                    # 即使拒绝页内容过长或用了不支持的编码，也只报告明确状态，不读取或回显拒绝页。
+                    if raw_status:
+                        yield response, u.geturl()
+                        return
+                    raise Problem('access', ACCESS_DENIED[response.status])
                 if not raw_status:
-                    if response.status in (401, 403, 407, 429, 451):
-                        raise Problem('access', LOGIN)
                     if response.status not in (200, 206):
                         raise Problem('http', f'媒体服务器返回 HTTP {int(response.status)}，请尝试重新解析。')
                 check_response_range(response, span)
