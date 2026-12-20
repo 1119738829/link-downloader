@@ -6,6 +6,19 @@ import sys
 
 from .runtime import Problem
 
+MAX_RESULT = 8 * 1024 * 1024
+
+
+def encode_result(answer, limit=MAX_RESULT):
+    """在写入管道前限制展开的清单，避免父进程先缓存完整结果再拒绝。"""
+    encoded = bytearray()
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    for part in encoder.iterencode(answer):
+        encoded.extend(part.encode())
+        if len(encoded) > limit:
+            raise Problem('too_large', '资源清单过大，请提供更具体的作品链接。')
+    return encoded
+
 
 def parse_child(runtime):
     from app import proc_job
@@ -14,28 +27,28 @@ def parse_child(runtime):
     proc_job.install()
     try:
         text = json.loads(sys.stdin.buffer.read(120000))
-        answer = Inspector(runtime).inspect(text)
+        raw = encode_result(Inspector(runtime).inspect(text))
     except Problem as exc:
-        answer = exc.result()
+        raw = encode_result(exc.result())
     except (TimeoutError, ConnectionError):
-        answer = Problem('network', '网络请求未完成，请稍后再试。').result()
+        raw = encode_result(Problem('network', '网络请求未完成，请稍后再试。').result())
     except Exception:
-        answer = Problem('parse', '解析未完成，请检查链接和网站访问条件。').result()
-    sys.stdout.buffer.write(json.dumps(answer, ensure_ascii=False, allow_nan=False).encode('utf-8'))
+        raw = encode_result(Problem('parse', '解析未完成，请检查链接和网站访问条件。').result())
+    sys.stdout.buffer.write(raw)
     return 0
 
 
 def inspect_remote(store, text):
     try:
         with store.runtime.child('inspect', stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE) as proc:
+                                 stderr=subprocess.DEVNULL) as proc:
             try:
                 raw, _ = proc.communicate(json.dumps(text, ensure_ascii=False).encode('utf-8'), timeout=42)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate()
                 raise Problem('timeout', '解析超过 42 秒，已停止。请提供具体作品链接。') from None
-        if proc.returncode or len(raw) > 8 * 1024 * 1024:
+        if proc.returncode or len(raw) > MAX_RESULT:
             raise Problem('parser', '解析进程退出或资源清单过大。')
         doc = json.loads(raw)
         if doc.get('status') == 'error':

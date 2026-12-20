@@ -54,7 +54,7 @@ class Reader(YoutubeDL):
         # 不把页面、插件或解析器提供的 Cookie、Authorization、代理、证书选项转给网络层。
         with self.network.open(req.url, referer=req.headers.get('Referer', ''), span=span,
                                method=req.method, data=req.data, headers=req.headers,
-                               raw_status=True) as (r, final):
+                               raw_status=True, metadata_limit=MAX_PAGE) as (r, final):
             cap = 256 * 1024 if r.status >= 400 else MAX_PAGE
             data = b'' if req.method == 'HEAD' else self.network.read(r, cap, prefix=bool(span))
             headers = {name: value for name, value in r.getheaders()

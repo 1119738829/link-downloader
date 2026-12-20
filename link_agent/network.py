@@ -1,11 +1,14 @@
 """解析和下载共用的出站策略。手工跳转，每一跳直连核对过的地址。"""
 import contextlib
+import copy
 import http.client
+import io
 import ipaddress
 import re
 import socket
 import ssl
 import time
+import zlib
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from .runtime import Problem
@@ -16,6 +19,40 @@ LOGIN = '网站要求登录、人工验证或拒绝了访问。请在浏览器�
 UNSAFE = '只支持公开的 HTTP(S) 媒体，已拒绝不安全的地址或跳转。'
 NETWORK = '无法连接媒体服务器，请检查网络或重新解析。'
 NO_MEDIA = '没有找到可验证的音视频或图片。动态网页可能需要登录或在网页中操作。'
+TOO_LARGE = '页面或媒体清单过大，请提供更具体的链接。'
+BAD_ENCODING = '服务器返回的压缩内容不完整或不受支持。'
+
+
+def check_response_range(response, span):
+    if response.status != 206:
+        return
+    match = re.fullmatch(r'bytes (\d{1,15})-(\d{1,15})/(\d{1,15}|\*)',
+                         response.getheader('Content-Range', ''), re.I)
+    if span and match:
+        start, end, total = int(match[1]), int(match[2]), match[3]
+        left, right = span[6:].split('-')
+        length = response.getheader('Content-Length')
+        if (start == int(left) and start <= end and (not right or end <= int(right))
+                and (total == '*' or end < int(total)) and length in (None, str(end - start + 1))):
+            return
+    raise Problem('range', '服务器返回的媒体区间与请求不符，已停止读取。')
+
+
+class Document(io.BytesIO):
+    """压缩网页和清单专用，永不把解压得到的字节数当作远端媒体大小。"""
+    def __init__(self, response, data):
+        super().__init__(data)
+        self.status, self.reason = response.status, response.reason
+        self.headers = copy.copy(response.headers)
+        for name in ('Content-Length', 'Content-Encoding', 'Content-Range', 'Transfer-Encoding'):
+            del self.headers[name]
+        self.headers['Content-Length'] = str(len(data))
+
+    def getheaders(self):
+        return self.headers.items()
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name, default)
 
 
 def public_ip(value):
@@ -66,11 +103,13 @@ def origin_referer(url):
 
 
 class Network:
-    def __init__(self, runtime, *, check=None, timeout=12, limit=100):
+    def __init__(self, runtime, *, check=None, timeout=12, limit=100, read_budget=32 * 1024**2):
         self.sample_origin = runtime.sample_origin
         self.check = check or (lambda: None)
         self.timeout = timeout
         self.limit = limit
+        self.read_remaining = read_budget
+        self.plan_remaining = 8 * 1024**2
         self.ssl = None
 
     def valid(self, url):
@@ -102,7 +141,8 @@ class Network:
         raise Problem('network', NETWORK)
 
     @contextlib.contextmanager
-    def open(self, url, *, referer='', span='', method='GET', data=None, headers=None, raw_status=False):
+    def open(self, url, *, referer='', span='', method='GET', data=None, headers=None, raw_status=False,
+             metadata_limit=0):
         if method not in ('GET', 'HEAD', 'POST') or (method == 'POST' and not isinstance(data, bytes)):
             raise Problem('method', '不支持这个站点的请求方式。')
         sent = {'User-Agent': 'LinkDownloader/1.0', 'Accept': '*/*', 'Accept-Encoding': 'identity',
@@ -114,7 +154,7 @@ class Network:
         if referer:
             sent['Referer'] = origin_referer(self.valid(referer).geturl())
         if span:
-            if not re.fullmatch(r'bytes=\d+-\d*', span):
+            if not re.fullmatch(r'bytes=[0-9]{1,15}-[0-9]{0,15}', span):
                 raise Problem('range', '不支持这个媒体区间。')
             sent['Range'] = span
         for _ in range(6):
@@ -154,11 +194,39 @@ class Network:
                         raise Problem('access', LOGIN)
                     if response.status not in (200, 206):
                         raise Problem('http', f'媒体服务器返回 HTTP {int(response.status)}，请尝试重新解析。')
-                if response.getheader('Content-Encoding', 'identity').lower() not in ('', 'identity'):
-                    raise Problem('encoding', '媒体服务器使用了不支持的压缩方式。')
+                check_response_range(response, span)
+                encoding = response.getheader('Content-Encoding', 'identity').strip().lower()
+                if encoding not in ('', 'identity') and method != 'HEAD':
+                    mime = response.headers.get_content_type().lower()
+                    if not metadata_limit or encoding not in ('gzip', 'deflate') or not (
+                            mime.startswith('text/') or mime.endswith(('json', 'xml', 'mpegurl', 'javascript'))):
+                        raise Problem('encoding', BAD_ENCODING)
+                    if response.status == 206:
+                        # 区间指压缩后的表示，不能直接当成网页片段或音视频索引。
+                        if method != 'GET' or not span:
+                            raise Problem('encoding', BAD_ENCODING)
+                        span = ''
+                        sent.pop('Range', None)
+                        continue
+                    with self.decode(response, encoding, metadata_limit) as document:
+                        yield document, u.geturl()
+                    return
                 yield response, u.geturl()
                 return
         raise Problem('redirect', '链接跳转次数过多。')
+
+    def decode(self, response, encoding, limit):
+        content = self.read(response, limit)
+        try:
+            decoder = zlib.decompressobj(31 if encoding == 'gzip' else 15)
+            data = decoder.decompress(content, limit + 1)
+        except zlib.error:
+            raise Problem('encoding', BAD_ENCODING) from None
+        if len(data) > limit or decoder.unconsumed_tail:
+            raise Problem('too_large', TOO_LARGE)
+        if not decoder.eof or decoder.unused_data:
+            raise Problem('encoding', BAD_ENCODING)
+        return Document(response, data)
 
     def read(self, response, limit, *, prefix=False):
         chunks = bytearray()
@@ -167,10 +235,19 @@ class Network:
             self.check()
             if time.monotonic() > deadline:
                 raise Problem('timeout', '读取媒体信息超时。')
-            block = response.read(min(65536, limit + (not prefix) - len(chunks)))
+            size = min(65536, limit + (not prefix) - len(chunks), max(0, self.read_remaining) + 1)
+            try:
+                block = response.read(size)
+            except (OSError, http.client.HTTPException):
+                raise Problem('network', NETWORK) from None
             if not block:
                 break
+            self.read_remaining -= len(block)
+            if self.read_remaining < 0:
+                raise Problem('too_large', TOO_LARGE)
             chunks.extend(block)
         if len(chunks) > limit:
-            raise Problem('too_large', '页面或媒体清单过大，请提供更具体的链接。')
+            raise Problem('too_large', TOO_LARGE)
+        if getattr(response, 'length', 0) and (not prefix or len(chunks) < limit):
+            raise Problem('network', NETWORK)
         return bytes(chunks)

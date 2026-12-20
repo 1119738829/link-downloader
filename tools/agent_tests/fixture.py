@@ -101,6 +101,8 @@ class Handler(BaseHTTPRequestHandler):
             body = source.media[route]
         else:
             status, body = 404, b''
+        if route in source.encodings:
+            headers['Content-Encoding'] = source.encodings[route]
         if requested and status == 200:
             match = re.fullmatch(r'bytes=(\d+)-(\d*)', requested)
             if not match or int(match[1]) >= len(body):
@@ -108,6 +110,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 first, last = int(match[1]), min(len(body) - 1, int(match[2] or len(body) - 1))
                 headers['Content-Range'] = f'bytes {first}-{last}/{len(body)}'
+                if route in source.wrong_range:
+                    headers['Content-Range'] = f'bytes {first+1}-{last+1}/{len(body)}'
                 body = body[first:last+1]
                 status = 206
         self.send_response(status)
@@ -120,6 +124,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == 'HEAD':
             return
+        if route in source.short and not requested:
+            body = body[:len(body) // 2]
         try:
             if route == '/slow.mp4' and not requested:
                 for i in range(0, len(body), 8192):
@@ -153,6 +159,9 @@ def sample_site(folder):
         site.pages = dict(PAGES)
         site.redirects = {'/share': '/video', '/bad': 'http://127.0.0.1:1/internal'}
         site.has_credentials = False
+        site.encodings = {}
+        site.wrong_range = set()
+        site.short = set()
         site.delay = 0.09
         site.version = 1
         thread = threading.Thread(target=site.serve_forever, daemon=True)

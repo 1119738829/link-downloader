@@ -208,7 +208,7 @@ class Inspector:
         self.warnings = []
 
     def read(self, url, ref='', *, page=False):
-        with self.net.open(url, span=f'bytes=0-{HEADER-1}', referer=ref) as (r, final):
+        with self.net.open(url, span=f'bytes=0-{HEADER-1}', referer=ref, metadata_limit=MAX_PAGE) as (r, final):
             mime = r.getheader('Content-Type', '').split(';')[0].strip().lower()
             head = self.net.read(r, HEADER, prefix=True)
             etag, size = r.getheader('ETag'), content_size(r)
@@ -239,7 +239,7 @@ class Inspector:
                 if not page:
                     raise Problem('media', NO_MEDIA)
                 if r.status == 206 and (not size or size > len(head)):
-                    with self.net.open(final, referer=ref) as (full, _):
+                    with self.net.open(final, referer=ref, metadata_limit=MAX_PAGE) as (full, _):
                         head = self.net.read(full, MAX_PAGE)
                 elif r.status == 200:
                     head += self.net.read(r, MAX_PAGE - len(head))
