@@ -14,6 +14,42 @@ def identity(path):
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
 
 
+def owner(st):
+    # 文件还在写时，大小和最后写入时间会变。Windows 创建时间不随写入改变。
+    return [st.st_dev, st.st_ino, st.st_birthtime_ns]
+
+
+def cleanup(work, expected, owned):
+    if owner(check_local(work).stat()) != expected:
+        return
+    for name, stamp in owned.items():
+        path = work / name
+        if path.parent not in (work, work / 'ready'):
+            continue
+        with contextlib.suppress(FileNotFoundError):
+            if owner(check_local(path).stat()) == stamp:
+                path.unlink()
+    for path in (work / 'ready', work):
+        # 可能有用户后来放入的内容，只尝试移除空目录。
+        with contextlib.suppress(OSError, Problem):
+            check_local(path).rmdir()
+
+
+def recover_staging(runtime, db):
+    for key, sealed in db.execute('SELECT id,journal FROM staging').fetchall():
+        try:
+            info = unseal(sealed)
+            work = runtime.output / info['work']
+            if work.parent != runtime.output or not work.name.startswith('.work-' + key[2:10] + '-'):
+                continue
+            if work.exists():
+                cleanup(work, info['dir_id'], info['owned'])
+            db.execute('DELETE FROM staging WHERE id=?', (key,))
+        except (OSError, Problem):
+            # 被占用或无法核对的现场保留，下次取得独占锁后再试。
+            continue
+
+
 def matches(folder, records):
     try:
         if not check_local(folder).is_dir():
@@ -57,23 +93,30 @@ class Stage:
         self.work = Path(tempfile.mkdtemp(prefix='.work-' + job_id[2:10] + '-', dir=self.output))
         self.ready = self.work / 'ready'
         self.ready.mkdir()
+        self.dir_id = owner(self.work.stat())
+
+    def remember(self, path, stamp):
+        self.owned[str(path.relative_to(self.work))] = stamp
+        journal = dict(work=self.work.name, dir_id=self.dir_id, owned=self.owned)
+        with self.store.db(True) as db:
+            db.execute('INSERT OR REPLACE INTO staging VALUES(?,?)', (self.job_id, seal(journal)))
 
     @contextlib.contextmanager
     def create(self, path):
         with check_local(path).open('xb') as f:
-            st = os.fstat(f.fileno())
-            self.owned[path] = (st.st_dev, st.st_ino)
+            stamp = owner(os.fstat(f.fileno()))
+            self.remember(path, stamp)
             yield f
             f.flush()
             os.fsync(f.fileno())
-        if tuple(identity(path)[:2]) != self.owned[path]:
+        if owner(check_local(path).stat()) != stamp:
             raise Problem('changed', '暂存文件被替换，已停止。')
 
     def add(self, path, info):
         stamp = identity(path)
         if path.parent != self.ready or not stamp[2]:
             raise Problem('output', '没有生成完整的文件。')
-        self.owned[path] = tuple(stamp[:2])
+        self.remember(path, owner(path.stat()))
         self.records.append(dict(name=path.name, stamp=stamp, info=info))
 
     def publish(self, title):
@@ -99,10 +142,7 @@ class Stage:
 
     def close(self):
         # 只清理当前任务亲手创建、且身份未变的文件。外部放入的文件、链接和未知目录一律保留。
-        for path, expected in self.owned.items():
-            with contextlib.suppress(OSError, Problem):
-                if tuple(identity(path)[:2]) == expected:
-                    path.unlink()
-        for path in (self.ready, self.work):
-            with contextlib.suppress(OSError, Problem):
-                check_local(path).rmdir()
+        with contextlib.suppress(OSError, Problem):
+            cleanup(self.work, self.dir_id, self.owned)
+            with self.store.db(True) as db:
+                db.execute('DELETE FROM staging WHERE id=?', (self.job_id,))

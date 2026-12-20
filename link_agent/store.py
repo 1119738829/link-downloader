@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS jobs(
     phase TEXT NOT NULL DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
     progress REAL, code TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', result BLOB, pending BLOB);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(status, created);
+CREATE TABLE IF NOT EXISTS staging(id TEXT PRIMARY KEY, journal BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS runner(
     id INTEGER PRIMARY KEY CHECK(id=1), independent INTEGER NOT NULL, in_job INTEGER NOT NULL, stop INTEGER DEFAULT 0);
 """
@@ -177,7 +178,7 @@ class Store:
                 msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
     def recover_locked(self):
-        from .output import recover_publish
+        from .output import recover_publish, recover_staging
         with self.db(True) as db:
             db.execute('DELETE FROM runner')
             db.execute("UPDATE jobs SET status='canceled',plan=NULL,updated=?,phase='已取消' WHERE status='canceling'",
@@ -187,6 +188,7 @@ class Store:
                        (INTERRUPTED, time.time(), time.time()-12))
             for job in db.execute("SELECT * FROM jobs WHERE status='publishing'").fetchall():
                 recover_publish(self.runtime, db, job)
+            recover_staging(self.runtime, db)
 
     def reconcile(self):
         with self.execution_lock() as acquired:

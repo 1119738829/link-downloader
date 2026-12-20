@@ -1,0 +1,131 @@
+"""复现 Windows Job 清理、无 Job 的主机断连和执行器被中断。只操作本测试启动的进程。"""
+import asyncio
+import json
+import sys
+
+from .fixture import NO_WINDOW, streams
+from .test_mcp import Harness
+
+
+class Lifecycle(Harness):
+    async def test_independent_survives_sdk_disconnect(self):
+        async with self.client() as client:
+            await self.independent(client)
+            doc = await self.inspect(client, '/delay')
+            job = await self.call(client, 'start_download', **self.choice(doc))
+            self.assertEqual(job['execution'], 'independent')
+            snapshot = await self.wait_some_bytes(client, job)
+        # 上个 MCP 客户端已经回收整个进程树。在连接新客户端之前必须能看到下载仍在进行。
+        await asyncio.sleep(.8)
+        self.assertGreater(self.execute('SELECT bytes FROM jobs')[0][0], snapshot['bytes_received'])
+        async with self.client(mode='legacy') as client:
+            recent = await self.call(client, 'recent_downloads')
+            self.assertEqual(recent['jobs'][0]['job_id'], job['job_id'])
+            video, = await self.finished(client, recent['jobs'][0])
+            self.assertEqual(streams(video)['streams'][0]['height'], 1080)
+        self.assertEqual(self.site.requests['/slow.mp4', False], 1)
+
+    async def test_sdk_tree_termination_and_retry(self):
+        async with self.client() as client:
+            doc = await self.inspect(client, '/delay')
+            args = self.choice(doc)
+            job = await self.call(client, 'start_download', **args)
+            self.assertEqual(job['execution'], 'on_demand')
+            self.assertTrue(job['windows_job'])
+            await self.wait_some_bytes(client, job)
+        async with self.client() as client:
+            same = await self.call(client, 'start_download', **args)
+            self.assertEqual(same['job_id'], job['job_id'])
+            self.assertEqual(same['status'], 'interrupted')
+            self.assertTrue(same['can_retry'])
+            self.assertEqual(self.site.requests['/slow.mp4', False], 1)
+            retry = {'job_id': job['job_id'], 'attempt': same['attempt'], 'confirmed': True}
+            self.site.delay = .005
+            try:
+                again = await self.call(client, 'retry_download', **retry)
+                self.assertEqual(again['attempt'], 2)
+                await self.finished(client, again)
+                self.assertEqual((await self.call(client, 'retry_download', **retry))['status'], 'completed')
+                self.assertEqual(self.site.requests['/slow.mp4', False], 2)
+                self.assertEqual(len(list((self.root / 'files').glob('**/*.mp4'))), 1)
+                self.assertFalse(list((self.root / 'files').glob('.work-*')))
+            finally:
+                self.site.delay = .09
+
+    async def test_only_mcp_killed_and_reconnected(self):
+        # 模拟只结束 MCP 主进程的宿主，不借用 SDK 上层对整个 Job 的清理策略。
+        proc = await asyncio.create_subprocess_exec(sys.executable, *self.args, cwd=self.root,
+                                                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, creationflags=NO_WINDOW)
+
+        async def send(method, params, n=None):
+            request = dict(jsonrpc='2.0', method=method, params=params)
+            if n is not None:
+                request['id'] = n
+            proc.stdin.write(json.dumps(request).encode() + b'\n')
+            await proc.stdin.drain()
+            if n is None:
+                return
+            async with asyncio.timeout(15):
+                while True:
+                    response = json.loads(await proc.stdout.readline())
+                    if response.get('id') == n:
+                        self.assertNotIn('error', response)
+                        return response['result']
+
+        try:
+            info = dict(name='isolated-test', version='1')
+            await send('initialize', dict(protocolVersion='2025-11-25', clientInfo=info, capabilities={}), 1)
+            await send('notifications/initialized', {})
+            args = dict(text=self.site.origin + '/delay')
+            doc = (await send('tools/call', dict(name='inspect_media', arguments=args), 2))['structuredContent']
+            call = dict(name='start_download', arguments=self.choice(doc))
+            job = (await send('tools/call', call, 3))['structuredContent']
+            self.assertIn(job['status'], ('running', 'queued'))
+            async with asyncio.timeout(8):
+                while not self.execute('SELECT bytes FROM jobs')[0][0]:
+                    await asyncio.sleep(.2)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+            await asyncio.wait_for(proc.wait(), timeout=6)
+        self.assertEqual(await proc.stderr.read(), b'')
+        async with self.client() as client:
+            doc = await self.call(client, 'get_status', job_id=job['job_id'])
+            await self.finished(client, doc)
+        self.assertEqual(self.site.requests['/slow.mp4', False], 1)
+
+    async def test_killed_independent_executor(self):
+        async with self.client() as client:
+            proc = await self.independent(client)
+            doc = await self.inspect(client, '/delay')
+            job = await self.call(client, 'start_download', **self.choice(doc))
+            await self.wait_some_bytes(client, job)
+            proc.kill()
+            await asyncio.to_thread(proc.wait, 5)
+            status = await self.call(client, 'get_status', job_id=job['job_id'])
+            self.assertEqual(status['status'], 'interrupted')
+            self.assertTrue(status['can_retry'])
+            stopped = await self.call(client, 'cancel_download', job_id=job['job_id'])
+            self.assertEqual(stopped['status'], 'canceled')
+            self.assertFalse(list((self.root / 'files').glob('.work-*')))
+
+    async def test_cancel_and_preserve_foreign_files(self):
+        async with self.client() as client:
+            doc = await self.inspect(client, '/delay')
+            job = await self.call(client, 'start_download', **self.choice(doc))
+            await self.wait_some_bytes(client, job)
+            output = self.root / 'files'
+            work, = output.glob('.work-*')
+            foreign = work / '用户文件.tmp'
+            foreign.write_bytes(b'unchanged')
+            extras = await self.inspect(client, '/silent.mp4')
+            queued = await self.call(client, 'start_download', **self.choice(extras))
+            self.assertEqual(queued['status'], 'queued')
+            self.assertEqual((await self.call(client, 'cancel_download', job_id=queued['job_id']))['status'], 'canceled')
+            stopping = await self.call(client, 'cancel_download', job_id=job['job_id'])
+            self.assertEqual((await self.wait_job(client, stopping))['status'], 'canceled')
+            self.assertFalse(list(output.glob('**/*.mp4')))
+            self.assertEqual(foreign.read_bytes(), b'unchanged')
+            self.assertEqual(self.site.requests['/silent.mp4', False], 0)
+            self.assertEqual((await self.call(client, 'start_download', **self.choice(doc)))['status'], 'canceled')

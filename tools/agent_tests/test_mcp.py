@@ -1,5 +1,7 @@
 """必须经 MCP stdio 发现并调用工具，最后独立读取磁盘和音视频轨道。"""
 import asyncio
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,12 +10,12 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 from mcp_types import ElicitResult
 
-from .fixture import sample_site, streams
+from .fixture import NO_WINDOW, sample_site, streams
 
 HOST = Path(__file__).with_name('host.py')
 
 
-class Integration(unittest.IsolatedAsyncioTestCase):
+class Harness(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory(prefix='ld 验收 ')
@@ -69,6 +71,52 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(f.stat().st_size, meta['bytes'])
         return paths
 
+    @property
+    def database(self):
+        return self.root / 'db' / 'agent.db'
+
+    def execute(self, sql, parameters=()):
+        db = sqlite3.connect(self.database, timeout=4)
+        try:
+            with db:
+                return db.execute(sql, parameters).fetchall()
+        finally:
+            db.close()
+
+    async def independent(self, client):
+        proc = subprocess.Popen([sys.executable, *self.args, 'independent'], cwd=self.root,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+
+        async def stop():
+            if proc.poll() is None:
+                self.execute("UPDATE runner SET stop=1")
+                try:
+                    await asyncio.to_thread(proc.wait, 8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    self.fail("测试执行器没有按约定退出")
+        self.addAsyncCleanup(stop)
+        async with asyncio.timeout(8):
+            while not (await self.call(client, 'recent_downloads'))['independent']:
+                self.assertIsNone(proc.poll())
+                await asyncio.sleep(.2)
+        return proc
+
+    async def wait_some_bytes(self, client, job):
+        async with asyncio.timeout(8):
+            while job['bytes_received'] == 0:
+                self.assertIn(job['status'], ('running', 'queued'))
+                await asyncio.sleep(.15)
+                job = await self.call(client, 'get_status', job_id=job['job_id'])
+            self.assertEqual(job['status'], 'running')
+            self.assertGreater(job['percent'], 0)
+            self.assertLess(job['percent'], 100)
+        return job
+
+
+class Integration(Harness):
     async def test_discovery_selection_and_cover(self):
         async with self.client() as client:
             tools = {t.name for t in (await client.list_tools()).tools}
