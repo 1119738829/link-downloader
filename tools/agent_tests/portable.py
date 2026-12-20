@@ -20,9 +20,10 @@ if __name__ == '__main__' and not __package__:
 from link_agent.launcher import ACTIONS
 from link_agent.runtime import check_local
 from tools.agent_tests.clients import TOOLS, isolated_env
-from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, streams
+from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, reported_path, streams
 
 PAGE = 'https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html'
+MDN = 'https://developer.mozilla.org/shared-assets/'
 
 
 def verify_package(folder, copy=None):
@@ -66,9 +67,7 @@ async def complete(client, job, root):
             job = await call(client, 'get_status', job_id=job['job_id'], wait_seconds=4)
     assert job['status'] == 'completed', job.get('message')
     info, = job['files']
-    path = Path(info['path'])
-    assert root/'user/Downloads/链接解析下载器 AI' in path.resolve().parents
-    assert path.stat().st_size == info['bytes']
+    path = reported_path(root, info)
     actual = streams(path)
     print(path.name, path.stat().st_size, [track['codec_name'] for track in actual['streams']])
     return actual
@@ -97,6 +96,32 @@ async def public_sample(client, root):
     audio = await call(client, 'start_download', inspection_id=doc['inspection_id'],
                        item_id=item['item_id'], option_id=choice['option_id'], confirmed=True)
     assert [s['codec_name'] for s in (await complete(client, audio, root))['streams']] == ['mp3']
+    for name, kind in [('videos/flower.webm', 'video'), ('audio/t-rex-roar.mp3', 'audio'),
+                       ('images/examples/flowers.jpg', 'gallery')]:
+        doc = await call(client, 'inspect_media', text=MDN + name)
+        assert doc['status'] == 'ready', doc.get('code')
+        item, = doc['items']
+        option, = [o for o in item['options'] if o['kind'] == kind]
+        params = dict(inspection_id=doc['inspection_id'], item_id=item['item_id'],
+                      option_id=option['option_id'], confirmed=True)
+        if kind == 'gallery':
+            assert item['image_count'] == 1
+            params['images'] = [1]
+        elif kind == 'audio':
+            assert len(item['options']) == 1
+            assert option['output_format'] == 'mp3' and option['audio_codec'] == 'mp3'
+        else:
+            assert option['width'] == 960 and option['height'] == 540
+            assert option['output_format'] == 'mkv' and option['audio_codec'] == 'vorbis'
+        download = await call(client, 'start_download', **params)
+        result = await complete(client, download, root)
+        codecs = [t['codec_name'] for t in result['streams']]
+        if kind == 'gallery':
+            assert codecs == ['mjpeg']
+        if kind == 'audio':
+            assert codecs == ['mp3'] and 1.9 < float(result['format']['duration']) < 2.2
+        if kind == 'video':
+            assert codecs == [option['video_codec'], 'vorbis'] and result['streams'][0]['height'] == 540
     return job['job_id']
 
 

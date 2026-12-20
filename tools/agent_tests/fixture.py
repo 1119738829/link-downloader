@@ -16,6 +16,16 @@ NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 PUBLIC_SAMPLE = 'https://developer.mozilla.org/shared-assets/videos/flower.mp4'
 
 
+def reported_path(root, receipt):
+    """隔离账户的回执只返回资源管理器可识别的路径变量。"""
+    name = Path(receipt['path'])
+    assert name.parts[0] == '%USERPROFILE%' and '..' not in name.parts
+    path = root / 'user' / name.relative_to('%USERPROFILE%')
+    assert root/'user/Downloads/链接解析下载器 AI' in path.resolve(strict=True).parents
+    assert receipt['availability'] == 'available' and path.stat().st_size == receipt['bytes']
+    return path
+
+
 def ffmpeg(folder, *args):
     subprocess.run([BIN / 'ffmpeg.exe', '-nostdin', '-hide_banner', '-loglevel', 'error',
                     '-threads', '2', *args], cwd=folder, check=True, stdin=subprocess.DEVNULL,
@@ -129,8 +139,8 @@ class Handler(BaseHTTPRequestHandler):
             body = body[:len(body) // 2]
         try:
             if route == '/slow.mp4' and not requested:
-                for i in range(0, len(body), 8192):
-                    self.wfile.write(body[i:i + 8192])
+                for i in range(0, len(body), source.packet):
+                    self.wfile.write(body[i:i + source.packet])
                     time.sleep(source.delay)
             else:
                 self.wfile.write(body)
@@ -164,6 +174,7 @@ def sample_site(folder):
         site.wrong_range = set()
         site.short = set()
         site.delay = 0.09
+        site.packet = 8192
         site.version = 1
         thread = threading.Thread(target=site.serve_forever, daemon=True)
         thread.start()

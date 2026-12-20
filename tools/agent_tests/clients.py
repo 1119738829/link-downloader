@@ -14,7 +14,7 @@ if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from link_agent.workspace import configure
-from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, sample_site, streams
+from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, reported_path, sample_site, streams
 
 HOST = Path(__file__).with_name('host.py')
 SERVER = 'link_downloader'
@@ -133,7 +133,7 @@ class Codex:
     async def choose(self, doc, action):
         self.actions.append(action)
         job = await self.call('choose_download', inspection_id=doc['inspection_id'], item_id=doc['items'][0]['item_id'])
-        assert not self.actions
+        assert not self.actions, (action, job.get('status'), job.get('code'))
         return job
 
     async def exercise_public(self, root):
@@ -154,8 +154,7 @@ class Codex:
                 job = await self.call('get_status', job_id=job['job_id'], wait_seconds=3)
         assert job['status'] == 'completed' and job['attempt'] == 1, job.get('code')
         receipt, = job['files']
-        path = Path(receipt['path'])
-        assert dest in path.resolve().parents and path.stat().st_size == receipt['bytes']
+        path = reported_path(root, receipt)
         actual = streams(path)
         assert [s['codec_name'] for s in actual['streams']] == ['h264', 'aac']
         assert (actual['streams'][0]['width'], actual['streams'][0]['height']) == (960, 540)
@@ -167,33 +166,34 @@ class Codex:
         print('Codex 对接便携包的取消、540p 选择、视频与音轨、重复提交通过', receipt['bytes'])
         return job['job_id']
 
-    async def exercise(self, root, site):
-        doc = await self.call('inspect_media', text=site.origin + '/video')
+    async def exercise(self, output, origin, media):
+        doc = await self.call('inspect_media', text=origin + '/video')
         assert doc['status'] == 'ready' and len(doc['items']) == 1, doc.get('code')
         assert (await self.choose(doc, 'cancel'))['status'] == 'not_submitted'
-        assert not (root/'test/files').exists()
+        assert not output.exists()
         for name in ('1080p', 'mp3', 'gallery'):
             if name == 'gallery':
-                doc = await self.call('inspect_media', text=site.origin + '/pictures')
+                doc = await self.call('inspect_media', text=origin + '/pictures')
             job = await self.choose(doc, name)
             async with asyncio.timeout(30):
                 while job['status'] in ('queued', 'running', 'processing', 'publishing'):
                     job = await self.call('get_status', job_id=job['job_id'], wait_seconds=2)
             assert job['status'] == 'completed', job.get('code')
             paths = [Path(f['path']) for f in job['files']]
-            assert all((root/'test/files') in path.resolve().parents for path in paths)
+            assert all(output in path.resolve().parents for path in paths)
             if name == '1080p':
                 assert streams(paths[0])['streams'][0]['height'] == 1080
-                assert paths[1].read_bytes() == site.media['/1.png']
+                assert paths[1].read_bytes() == media['/1.png']
             if name == 'mp3':
                 assert [t['codec_name'] for t in streams(paths[0])['streams']] == ['mp3']
             if name == 'gallery':
-                assert [a.read_bytes() for a in paths] == [site.media[f'/{i}.png'] for i in (1, 3)]
+                assert [a.read_bytes() for a in paths] == [media[f'/{i}.png'] for i in (1, 3)]
             print('Codex 表单及成品核对通过', name)
         return job['job_id']
 
 
-async def check_codex(exe, env, root, project, site, packaged, public, sustain):
+async def check_codex(args, env, root, project, site):
+    exe = args.codex
     # 将可能的模型连接预热限定在本机自制站点，不发送 turn/start 或真实模型消息。
     config = ('model_provider="test-local"\n[model_providers.test-local]\nname="Local only"\n'
               f'base_url="{site.origin}/v1"\nwire_api="responses"\nsupports_websockets=false\n')
@@ -207,27 +207,34 @@ async def check_codex(exe, env, root, project, site, packaged, public, sustain):
         client = Codex(proc)
         assert await client.discover(project) == TOOLS
         print('Codex 临时配置发现全部工具')
-        if packaged:
+        if args.exe:
             assert (await client.call('recent_downloads'))['jobs'] == []
-            if not public:
+            if not args.public:
                 return
             key = await client.exercise_public(root)
+        elif args.lab:
+            from tools.agent_tests.lab import ORIGIN
+            samples = project.parent/'自制样本'
+            media = {'/'+p.name: p.read_bytes() for p in samples.glob('*.png')}
+            key = await client.exercise(project.parent/'验收结果', ORIGIN, media)
         else:
-            key = await client.exercise(root, site)
+            key = await client.exercise(root/'test/files', site.origin, site.media)
     async with process(env, project, exe, 'app-server', '--stdio') as proc:
         client = Codex(proc)
         assert await client.discover(project) == TOOLS
         assert (await client.call('get_status', job_id=key))['status'] == 'completed'
         print('Codex 断开并重连后核对通过')
-    if not packaged:
-        await codex_disconnect(exe, env, root, project, site, sustain)
+    if not args.exe and not args.lab:
+        await codex_disconnect(exe, env, root, project, site, args.sustain)
 
 
-async def delayed_reconnect(env, project, command, earlier, sustain):
+async def delayed_reconnect(env, project, command, earlier, sustain, offer):
     """无客户端期间保持自制站点低速发送，换用另一个 SDK 进程重连核对。"""
     from mcp import Client, StdioServerParameters
 
-    elapsed = sustain * .65
+    expires = offer['expires_in_seconds']
+    check_expiry = sustain > expires + 120
+    elapsed = expires + 30 if check_expiry else sustain * .65
     print('Codex 已退出，保持没有 MCP 客户端的传输秒数', elapsed, flush=True)
     await asyncio.sleep(elapsed)
     params = StdioServerParameters(command=command['command'], args=command['args'], env=env, cwd=project)
@@ -240,6 +247,18 @@ async def delayed_reconnect(env, project, command, earlier, sustain):
         assert current['total_bytes'] > current['bytes_received'] > earlier['bytes_received']
         print('官方 Python MCP 客户端核对独立执行期间的进度',
               earlier['bytes_received'], current['bytes_received'], current['total_bytes'], flush=True)
+        if check_expiry:
+            media, = offer['items']
+            for kind in ('video', 'mp3'):
+                option = next(o for o in media['options'] if o['kind'] == kind)
+                args = dict(inspection_id=offer['inspection_id'], item_id=media['item_id'],
+                            option_id=option['option_id'], confirmed=True)
+                reply = (await client.call_tool('start_download', args)).structured_content
+                if kind == 'video':
+                    assert reply['duplicate'] and reply['job_id'] == current['job_id']
+                else:
+                    assert reply.get('code') == 'expired'
+            print('选项真实过期后，同一提交找回原任务，另一选择被拒绝', flush=True)
 
 
 async def codex_disconnect(exe, env, root, project, site, sustain):
@@ -263,7 +282,8 @@ async def codex_disconnect(exe, env, root, project, site, sustain):
     for mode in ('on_demand', 'independent'):
         before = site.requests['/slow.mp4', False]
         seconds = sustain if mode == 'independent' else 0
-        site.delay = seconds * 8192 / len(site.media['/slow.mp4']) if seconds else .07
+        site.packet = 2048 if seconds > 600 else 8192
+        site.delay = seconds * site.packet / len(site.media['/slow.mp4']) if seconds else .07
         try:
             if mode == 'independent':
                 async with asyncio.timeout(10):
@@ -282,7 +302,7 @@ async def codex_disconnect(exe, env, root, project, site, sustain):
                         job = await client.call('get_status', job_id=key)
                 assert job['status'] == 'running' and job['bytes_received'] > 0 and job['execution'] == mode
             if seconds:
-                await delayed_reconnect(env, project, command, job, seconds)
+                await delayed_reconnect(env, project, command, job, seconds, offer)
             async with connection() as client:
                 job = await client.call('get_status', job_id=key)
                 interrupted = job['status'] == 'interrupted'
@@ -343,12 +363,19 @@ async def run(args):
         project = root / '下载对话'
         env = isolated_env(root)
         with sample_site(root/'samples') as site:
-            command = ((str(args.exe.resolve(strict=True)),) if args.exe else
-                       (str(args.runtime.resolve(strict=True)), '-I', '-B', str(HOST), str(site.server_port),
-                        str(root/'test')))
-            configure(project, command)
+            if args.lab:
+                from tools.agent_tests import lab
+                project = root/'验收'/lab.PROJECT
+                subprocess.run([args.runtime.resolve(strict=True), '-I', '-B', '-X', 'utf8',
+                                lab.__file__, project.parent, 'prepare'], cwd=root, env=env, timeout=35,
+                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, check=True)
+            else:
+                command = ((str(args.exe.resolve(strict=True)),) if args.exe else
+                           (str(args.runtime.resolve(strict=True)), '-I', '-B', str(HOST), str(site.server_port),
+                            str(root/'test')))
+                configure(project, command)
             if args.codex:
-                await check_codex(args.codex, env, root, project, site, bool(args.exe), args.public, args.sustain)
+                await check_codex(args, env, root, project, site)
             if args.claude:
                 await check_claude(args.claude, env, project, site)
             assert not site.has_credentials
@@ -362,15 +389,18 @@ def main():
     parser.add_argument('--claude', help='本机 Claude Code 的 claude.exe 路径，需独立安装 claude-agent-sdk')
     parser.add_argument('--runtime', type=Path, default=Path(sys.executable), help='已安装智能体依赖的 python.exe')
     parser.add_argument('--exe', type=Path, help='验证正式入口的本地测试构建，默认只查发现和连接')
+    parser.add_argument('--lab', action='store_true', help='建立临时离线验收目录并检查同一套自制素材')
     parser.add_argument('--public', action='store_true', help='用 Codex 经本地测试构建验收固定的 MDN 教学样本')
-    parser.add_argument('--sustain', type=int, default=0, help='自制站点低速发送 60 至 600 秒，跨客户端复查')
+    parser.add_argument('--sustain', type=int, default=0, help='低速传输 60 至 2400 秒，超过 1920 秒核对真实过期')
     args = parser.parse_args()
     if not (args.codex or args.claude) or not __debug__:
         parser.error('请指定要测试的客户端，且不要禁用断言。')
     if args.public and not (args.codex and args.exe):
         parser.error('--public 需要同时指定 --codex 和 --exe。')
-    if args.sustain and (not args.codex or args.exe or not 60 <= args.sustain <= 600):
-        parser.error('--sustain 只用于 Codex 自制样本，时长从 60 到 600 秒。')
+    if args.lab and (args.exe or args.sustain):
+        parser.error('--lab 不能同时用于便携包或低速传输验收。')
+    if args.sustain and (not args.codex or args.exe or not 60 <= args.sustain <= 2400):
+        parser.error('--sustain 只用于 Codex 自制样本，时长从 60 到 2400 秒。')
     asyncio.run(run(args))
 
 

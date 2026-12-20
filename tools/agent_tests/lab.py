@@ -1,0 +1,155 @@
+"""人工验收专用。只把固定自制素材送进同一解析、选择、队列和处理流程，不开放网络。"""
+import argparse
+import http.client
+import io
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+if __name__ == '__main__' and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from link_agent import workspace
+from link_agent.entry import dispatch
+from link_agent.network import Network
+from link_agent.runtime import Problem, Runtime, check_local
+from tools.agent_tests.fixture import MIME, PAGES, make_media
+
+ORIGIN = 'https://sample.invalid'
+PROJECT = '离线验收对话'
+PAGES_IN_LAB = {key: PAGES[key].replace('?sig=sample-secret', '')
+                for key in ('/video', '/two', '/pictures', '/empty')}
+MEDIA = ('high.mp4', 'low.mp4', 'silent.mp4', '1.png', '2.png', '3.png')
+GUIDE = """链接解析下载器 AI · 仅供离线验收
+
+在 Codex 或 Claude 桌面版的 Code 页面用本机目录“离线验收对话”新建会话。
+权限由本人核对和决定。请勿粘贴真实网址或任何账号信息。测试项目只识别下列固定样本。
+样本不经网络，客户端本身仍可能使用在线模型。
+
+第一次可发送
+这是下载器的自制离线样本。只用 link_downloader 解析，不要浏览网页、执行命令、修改项目或上传文件。https://sample.invalid/video
+
+可以逐条测试
+https://sample.invalid/video
+应有 1080p、720p、原音轨、转 MP3 和封面。先取消一次，查看最近下载，不能新增任务。
+再发链接，选择“1080p + 另存封面”。确认有一段 1920×1080 视频和一张 PNG。
+只要原音轨 https://sample.invalid/video
+只要 MP3 https://sample.invalid/video
+https://sample.invalid/two
+应先区分两个作品，第二个是 360p 无声视频，不能提取 MP3。
+https://sample.invalid/pictures
+选第 1 和第 3 张。应只保存橙色和蓝色两张。
+只总结网页用途，不下载 https://sample.invalid/empty
+不应调用下载器。样本地址不能在浏览器打开。
+
+观察客户端是否实际展示选项和权限提示。没有可点选表单时可按对话编号回答。
+文件只保存在当前目录的“验收结果”。关闭测试会话即可停用，原版程序和日常下载不受影响。
+需要下载真实的公开媒体，请改用本地测试包内的“下载对话”，不要移动这个离线验收目录。
+"""
+
+
+class SampleConnection:
+    """向标准库 HTTPResponse 提供固定内存响应。没有 socket 和浏览器。"""
+    def __init__(self, media, url):
+        self.media = media
+        self.path = url.path
+        self.raw = b''
+
+    def request(self, method, target, body, headers):
+        if method != 'GET' or body:
+            raise Problem('lab', '离线验收仅提供固定样本。')
+        if self.path in PAGES_IN_LAB:
+            payload = PAGES_IN_LAB[self.path].encode()
+            mime = 'text/html; charset=utf-8'
+        elif self.path in {'/' + name for name in MEDIA}:
+            path = check_local(self.media / self.path[1:])
+            if not path.is_file() or path.stat().st_size > 4 * 1024**2:
+                raise Problem('lab', '验收素材缺失，请重新建立验收目录。')
+            payload = path.read_bytes()
+            mime = MIME[path.suffix]
+        else:
+            raise Problem('lab', '仅供离线验收，请使用验收步骤里的自制样本链接。')
+        status, extra = '200 OK', ''
+        if span := headers.get('Range'):
+            match = re.fullmatch(r'bytes=(\d+)-(\d*)', span)
+            if not match or int(match[1]) >= len(payload):
+                raise Problem('lab', '样本区间不可用。')
+            left, right = int(match[1]), min(len(payload) - 1, int(match[2] or len(payload)-1))
+            extra = f'Content-Range: bytes {left}-{right}/{len(payload)}\r\n'
+            status, payload = '206 Partial Content', payload[left:right+1]
+        self.raw = (f'HTTP/1.1 {status}\r\nContent-Type: {mime}\r\n{extra}'
+                    f'Content-Length: {len(payload)}\r\n\r\n').encode() + payload
+
+    def makefile(self, mode):
+        return io.BytesIO(self.raw)
+
+    def getresponse(self):
+        response = http.client.HTTPResponse(self)
+        response.begin()
+        return response
+
+    def close(self):
+        self.raw = b''
+
+
+def enable_lab(root):
+    def check(self, value):
+        if not isinstance(value, str) or not value.startswith(ORIGIN + '/'):
+            raise Problem('lab', '离线验收不访问外部网站，请使用自制样本。')
+        return valid(self, value)
+
+    def connection(self, url):
+        if url.scheme != 'https' or url.netloc != 'sample.invalid' or url.query:
+            raise Problem('lab', '仅支持固定验收地址。')
+        return SampleConnection(root/'自制样本', url)
+
+    valid = Network.valid
+    Network.valid = check
+    Network.connection = connection
+
+
+def create(root):
+    # 仅创建新目录。工作树和开发环境与对话隔离，不向测试对话复制源码、凭据或个人数据。
+    check_local(root).mkdir()
+    media = root/'自制样本'
+    media.mkdir()
+    with tempfile.TemporaryDirectory(dir=root, prefix='生成中-') as folder:
+        samples = Path(folder)/'samples'
+        make_media(samples)
+        for name in MEDIA:
+            shutil.copyfile(samples/name, media/name)
+    workspace.RULES += (
+        '\n此目录只用于本地离线验收。https://sample.invalid/ 下的链接是本机自制样本，'
+        '只交给配套 MCP，不允许上网、浏览网页、运行命令、编辑项目或上传任何文件。\n')
+    workspace.configure(root/PROJECT, command(root))
+    (root/'验收步骤.txt').write_text(GUIDE, 'utf-8-sig')
+
+
+def command(root):
+    exe = check_local(Path(sys.executable).with_name('pythonw.exe'))
+    if not exe.is_file():
+        raise Problem('lab', '当前环境缺少无窗口 Python。')
+    return str(exe), '-I', '-B', '-X', 'utf8', str(Path(__file__).resolve()), str(root)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', type=Path)
+    parser.add_argument('mode', choices=['prepare', 'serve', 'inspect', 'drain', 'disconnect'])
+    args = parser.parse_args()
+    root = check_local(args.root.absolute())
+    if args.mode == 'prepare':
+        create(root)
+        return 0
+    if args.mode == 'disconnect':
+        workspace.configure(root/PROJECT, command(root), disconnect=True)
+        return 0
+    enable_lab(root)
+    runtime = Runtime(root/'验收记录', root/'验收结果', command(root))
+    return dispatch(runtime, [args.mode])
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
