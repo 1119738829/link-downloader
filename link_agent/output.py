@@ -69,11 +69,17 @@ def files(folder, records):
 def verify_files(runtime, records):
     """交付成功是历史事实，当前文件可能已被用户移走或更改。只核对本机身份和属性。"""
     for record in records:
-        path = Path(record['path'])
+        path = Path(record.pop('path'))
         stamp = record.pop('_stamp', None)
         record['availability'] = 'unverified'
-        if not stamp or path.parent.parent != runtime.output:
+        if not stamp or path.parent.parent != runtime.output or '..' in path.parts:
             continue
+        # 对话可能经过远端模型。用资源管理器能直接识别的变量代替本机用户目录。
+        home = Path.home()
+        if runtime.output.parent == home / 'Downloads':
+            record['path'] = str(Path('%USERPROFILE%') / path.relative_to(home))
+        else:
+            record['path'] = str(path)
         try:
             record['availability'] = 'available' if identity(path) == stamp else 'changed'
         except FileNotFoundError:
@@ -85,9 +91,18 @@ def verify_files(runtime, records):
 
 def recover_publish(runtime, db, job):
     """移动已成功但事务还未回写时，用文件身份确认，不能凭同名冒认。"""
-    pending = unseal(job['pending'])
-    folder = runtime.output / pending['folder']
-    records = pending['records']
+    try:
+        pending = unseal(job['pending'])
+        folder = runtime.output / pending['folder']
+        records = pending['records']
+        if folder.parent != runtime.output or not records:
+            raise ValueError()
+    except (Problem, TypeError, KeyError, ValueError):
+        # 单条回执无法解密，不能据此认领、删除或重下成品。放行队列中其他任务。
+        db.execute("UPDATE jobs SET status='interrupted',code='missing_output',message=?,updated=?,"
+                   "phase='待核对' WHERE id=?",
+                   ('保存记录损坏，无法确认文件是否交付。请先核对下载目录。', time.time(), job['id']))
+        return
     if matches(folder, records):
         db.execute("UPDATE jobs SET status='completed',result=?,pending=NULL,plan=NULL,updated=?,phase='完成' WHERE id=?",
                    (seal(files(folder, records)), time.time(), job['id']))

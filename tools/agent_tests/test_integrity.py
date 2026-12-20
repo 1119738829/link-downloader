@@ -4,7 +4,9 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from link_agent.output import identity, verify_files
 from link_agent.runtime import Problem, Runtime, check_local
 from link_agent.store import Store
 from link_agent.workspace import configure
@@ -53,6 +55,22 @@ class Filesystem(unittest.TestCase):
         for path in ('../user', 'ordinary/file', r'\\example.invalid\share\x', r'\\?\C:\temp\file'):
             with self.assertRaises(Problem):
                 check_local(Path(path))
+
+    def test_default_receipt_does_not_disclose_windows_account(self):
+        profile = self.root / 'synthetic-profile'
+        output = profile / 'Downloads' / '链接解析下载器 AI'
+        path = output / '下载 - 测试' / '视频.mp4'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'local')
+        private = {'path': str(path), '_stamp': identity(path)}
+        with patch.object(Path, 'home', return_value=profile):
+            report, = verify_files(Runtime(self.data, output, ()), [dict(private)])
+            self.assertEqual(report['availability'], 'available')
+            self.assertEqual(report['path'], r'%USERPROFILE%\Downloads\链接解析下载器 AI\下载 - 测试\视频.mp4')
+            self.assertNotIn('synthetic-profile', str(report))
+            other, = verify_files(self.runtime, [dict(private)])
+            self.assertEqual(other['availability'], 'unverified')
+            self.assertNotIn('path', other)
 
 
 class Integrity(Harness):

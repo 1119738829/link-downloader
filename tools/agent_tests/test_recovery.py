@@ -1,4 +1,5 @@
 """验收传输、转码、原子交付与用户移走文件之间的边界。"""
+import asyncio
 from pathlib import Path
 
 from .fixture import streams
@@ -6,6 +7,45 @@ from .test_mcp import Harness
 
 
 class Recovery(Harness):
+    async def test_damaged_publication_does_not_block_other_jobs(self):
+        async with self.client() as client:
+            doc = await self.inspect(client)
+            first = await self.call(client, 'start_download', **self.choice(doc, height=720))
+            saved, = await self.finished(client, first)
+            backup = saved.read_bytes()
+            async with asyncio.timeout(6):
+                while self.execute('SELECT id FROM runner'):
+                    await asyncio.sleep(.2)
+            self.execute("UPDATE jobs SET status='publishing', pending=?,result=NULL,plan=? WHERE id=?",
+                         (b'invalid-test-data', b'invalid-plan', first['job_id']))
+            outcome = await self.call(client, 'get_status', job_id=first['job_id'])
+            self.assertEqual(outcome['status'], 'interrupted', outcome)
+            self.assertEqual(outcome['code'], 'missing_output')
+            self.assertFalse(outcome['can_retry'])
+            no = await self.call(client, 'retry_download', job_id=first['job_id'], attempt=1, confirmed=True)
+            self.assertEqual(no.get('code'), 'retry')
+            next_job = await self.call(client, 'start_download', **self.choice(doc, 'mp3'))
+            await self.finished(client, next_job)
+            recent = await self.call(client, 'recent_downloads')
+            self.assertEqual([j['status'] for j in recent['jobs']], ['completed', 'interrupted'])
+            self.assertEqual(saved.read_bytes(), backup)
+
+    async def test_damaged_completed_receipt_does_not_cause_a_new_download(self):
+        async with self.client() as client:
+            doc = await self.inspect(client)
+            args = self.choice(doc, height=1080)
+            first = await self.call(client, 'start_download', **args)
+            saved, = await self.finished(client, first)
+            self.execute('UPDATE jobs SET result=? WHERE id=?', (b'invalid-receipt', first['job_id']))
+            repeated = await self.call(client, 'start_download', **args)
+            self.assertTrue(repeated.get('duplicate'), repeated)
+            self.assertEqual(repeated['job_id'], first['job_id'])
+            self.assertEqual(repeated['status'], 'completed')
+            self.assertEqual(repeated['files'], [])
+            self.assertIn('notice', repeated)
+            self.assertTrue(saved.is_file())
+            self.assertEqual(self.site.requests['/high.mp4', False], 1)
+
     async def render_issue(self, fault, status):
         (self.root/'test-fault').write_text(fault, encoding='ascii')
         async with self.client() as client:

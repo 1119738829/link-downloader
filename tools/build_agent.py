@@ -93,7 +93,9 @@ def main():
     folder = work/'dist/LinkDownloaderAgent'
     media_tools(folder/'_internal/ffmpeg')
     notices(folder, packages)
-    shutil.copyfile(ROOT / '使用文档/智能体快速开始.md', folder / '先读我.txt')
+    guide = (ROOT / '使用文档/智能体快速开始.md').read_text('utf-8').splitlines()
+    plain = '\n'.join(line.lstrip('# ') for line in guide if not line.startswith('> '))
+    (folder / '先读我.txt').write_text(plain.replace('\n\n\n', '\n\n').strip() + '\n', encoding='utf-8-sig')
     exe = folder / 'LinkDownloaderAgent.exe'
     for name in ACTIONS:
         shutil.copyfile(exe, folder / f'{name}.exe')

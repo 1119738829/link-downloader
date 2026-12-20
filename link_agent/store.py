@@ -74,12 +74,18 @@ def summary(job, runner=None, *, runtime=None):
         doc.update(percent=100)
         if runtime is not None:
             from .output import verify_files
-            doc['files'] = verify_files(runtime, unseal(job['result']))
-            if any(f['availability'] != 'available' for f in doc['files']):
+            try:
+                doc['files'] = verify_files(runtime, unseal(job['result']))
+            except (Problem, TypeError, KeyError, ValueError):
+                doc['files'] = []
+            if not doc['files']:
+                doc['notice'] = '交付已记录，但无法读出成品回执。请检查默认下载目录，不会自动重下。'
+            elif any(f['availability'] != 'available' for f in doc['files']):
                 doc['notice'] = '曾经交付成功，但原位置的文件已移动、更改或无法核对。不会自动重下或覆盖。'
     if state in ('interrupted', 'failed'):
         doc['can_retry'] = bool(job['retry_plan'] and job['expires'] > time.time() and
-                                job['code'] not in ('changed', 'access', 'blocked_url', 'media', 'missing_output'))
+                                job['code'] not in ('changed', 'access', 'blocked_url', 'media', 'missing_output',
+                                                    'unreadable'))
     return doc
 
 
