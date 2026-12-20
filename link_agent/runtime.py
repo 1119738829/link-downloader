@@ -13,6 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FROZEN = getattr(sys, 'frozen', False)
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+# 早期仅访客的本地测试包可能仍在运行。避免它的旧执行器接走带新媒体策略的任务。
+STATE_DIR = Path('LinkDownloaderAgent') / 'sessions'
 
 
 class Problem(Exception):
@@ -120,5 +122,5 @@ def default_runtime():
         raise Problem('platform', '本地智能体目前需要 Windows。')
     exe = Path(sys.executable)
     cmd = (str(exe),) if FROZEN else (str(exe), '-I', '-B', '-X', 'utf8', str(ROOT / 'agent_main.py'))
-    return Runtime(Path(os.environ['LOCALAPPDATA']) / 'LinkDownloaderAgent',
+    return Runtime(Path(os.environ['LOCALAPPDATA']) / STATE_DIR,
                    Path.home() / 'Downloads' / '链接解析下载器 AI', cmd)

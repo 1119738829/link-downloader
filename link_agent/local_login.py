@@ -47,6 +47,9 @@ def parse_rows(raw, site=None):
         if not owner or (site and owner != site):
             other = True
             continue
+        # 部分浏览器导出匿名的无名记录。绝不把它的值当作请求头字段，也不影响其他有效记录。
+        if not name:
+            continue
         if (include not in ('TRUE', 'FALSE') or secure not in ('TRUE', 'FALSE')
                 or domain.startswith('.') and include != 'TRUE'
                 or not re.fullmatch(r'/[\x21-\x7e]{0,1023}', path)

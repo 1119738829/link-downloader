@@ -17,8 +17,8 @@ from mcp import Client, StdioServerParameters
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from link_agent.launcher import ACTIONS
-from link_agent.runtime import check_local
+from link_agent.launcher import ACTIONS, LOGIN_ACTIONS
+from link_agent.runtime import STATE_DIR, check_local
 from tools.agent_tests.clients import TOOLS, isolated_env, wait_for_exit
 from tools.agent_tests.fixture import (HLS_SAMPLE, NO_WINDOW, PUBLIC_SAMPLE, ROOT, check_hls_media,
                                        hls_request, reported_path, streams)
@@ -43,7 +43,7 @@ def verify_package(folder, copy=None):
             dest = check_local(copy/name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
-    for name in ACTIONS:
+    for name in {**ACTIONS, **LOGIN_ACTIONS}:
         with (folder/(name+'.exe')).open('rb') as f:
             f.seek(60)
             pe = struct.unpack('<I', f.read(4))[0]
@@ -52,6 +52,49 @@ def verify_package(folder, copy=None):
             f.seek(pe + 24 + 68)
             assert struct.unpack('<H', f.read(2))[0] == 2
     print('文件哈希和无窗口子系统核对通过', len(entries))
+
+
+def check_login_controls(package, root, env):
+    """只测隔离用户目录和合成文件。程序不接收口令参数，标准输出和状态文件都不能带原值。"""
+    from app import secure_store
+    from link_agent.local_login import site_login, state_path
+    from link_agent.runtime import Runtime
+    from tools.agent_tests.test_local_login import BILI, TOKEN, YOUTUBE
+
+    share, load, status, off = LOGIN_ACTIONS.keys()
+    desktop = root / 'roaming' / 'VideoDownloader'
+    desktop.mkdir(exist_ok=True)
+    app = desktop / 'bilibili.bin'
+    encrypted = secure_store.protect(BILI)
+    app.write_bytes(encrypted)
+    source = root / '独立文件.txt'
+    source.write_bytes(YOUTUBE)
+    rt = Runtime(root/'local'/STATE_DIR, root/'untouched', ())
+
+    def run(name, *args, expect=0):
+        result = subprocess.run([package/(name + '.exe'), *args], cwd=package, env=env, input=b'',
+                                capture_output=True, creationflags=NO_WINDOW, timeout=24)
+        assert result.returncode == expect, (name, result.returncode)
+        msg = (package / '登录状态.txt').read_bytes()
+        assert not result.stderr
+        assert all(s not in result.stdout + msg for s in (TOKEN.encode(), str(source).encode(), b'SAPISID'))
+        return json.loads(result.stdout)
+    assert not site_login(rt, '哔哩哔哩')
+    assert run(share)['status'] == 'login-share'
+    assert site_login(rt, '哔哩哔哩')[0].value == TOKEN
+    assert run(load, source)['status'] == 'login-import'
+    assert site_login(rt, 'YouTube')[0].value == TOKEN
+    assert 'YouTube' in run(status)['message']
+    assert source.read_bytes() == YOUTUBE and TOKEN.encode() not in state_path(rt).read_bytes()
+    bad = root/'错误格式.txt'
+    bad.write_bytes(b'invalid')
+    assert run(load, bad, expect=1)['status'] == 'error'
+    assert site_login(rt, 'YouTube')[0].value == TOKEN
+    assert run(off)['status'] == 'login-off'
+    assert not state_path(rt).exists() and not site_login(rt, '哔哩哔哩')
+    assert app.read_bytes() == encrypted and source.read_bytes() == YOUTUBE
+    assert not (package/'下载对话').exists()
+    print('独立登录入口、加密、只读复用、错误文件保护和停用通过')
 
 
 async def call(client, tool, **args):
@@ -152,7 +195,7 @@ async def check_simultaneous_start(package, root):
         async with asyncio.timeout(35), asyncio.TaskGroup() as group:
             for mode in ('auto', 'legacy'):
                 group.create_task(connect(mode))
-        db = folder/'local/LinkDownloaderAgent/agent.db'
+        db = folder/'local'/STATE_DIR/'agent.db'
         assert db.is_file()
         with contextlib.closing(sqlite3.connect(db)) as conn:
             assert conn.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
@@ -192,7 +235,7 @@ async def check_simultaneous_launcher(package, root):
                 group.create_task(discover())
         finally:
             state = await run('stop')
-            await wait_for_exit(folder/'local/LinkDownloaderAgent/agent.db')
+            await wait_for_exit(folder/'local'/STATE_DIR/'agent.db')
             assert state == 'stopping'
 
 
@@ -223,6 +266,9 @@ async def test(folder, root, public, hls=False, pairs=0, launches=0):
 
     main, stop, remove = ACTIONS.keys()
     workspace = package / '下载对话'
+    login_root = root / '临时登录用户'
+    login_root.mkdir()
+    check_login_controls(package, login_root, isolated_env(login_root))
     # 损坏测试仅针对清单复制出来的临时包。在执行受损组件之前必须能拒绝启动。
     component, = (package/'_internal/ffmpeg').glob('swscale-*.dll')
     backup = component.read_bytes()
@@ -234,6 +280,14 @@ async def test(folder, root, public, hls=False, pairs=0, launches=0):
         assert not workspace.exists()
     finally:
         component.write_bytes(backup)
+    script = package/'_internal/yt_dlp_ejs/yt/solver/core.min.js'
+    backup = script.read_bytes()
+    try:
+        script.write_bytes(b'invalid')
+        run(main, 'prepare', error='youtube_runtime')
+        assert not workspace.exists()
+    finally:
+        script.write_bytes(backup)
     run(main, 'prepare')
     for _ in range(launches):
         await check_simultaneous_launcher(package, root)
@@ -243,7 +297,7 @@ async def test(folder, root, public, hls=False, pairs=0, launches=0):
     assert server['command'] == str(package/(main+'.exe'))
     assert server['args'] == ['serve']
     params = StdioServerParameters(command=server['command'], args=server['args'], cwd=workspace, env=env)
-    db = root/'local/LinkDownloaderAgent/agent.db'
+    db = root/'local'/STATE_DIR/'agent.db'
     key = None
     try:
         async with asyncio.timeout(45):

@@ -101,6 +101,10 @@ class LocalLogin(TestCase):
                 parse_rows(bad)
         self.assertEqual(parse_rows(b'\xef\xbb\xbf' + YOUTUBE)[0], 'YouTube')
         self.assertEqual(len(parse_rows(YOUTUBE + X, 'YouTube')[1]), 1)
+        nameless = b'.youtube.com\tTRUE\t/\tTRUE\t0\t\tunused\n'
+        self.assertEqual(len(parse_rows(nameless + YOUTUBE)[1]), 1)
+        with self.assertRaises(Problem):
+            parse_rows(nameless)
         (self.root / '.mcp.json').touch()
         with self.assertRaises(Problem):
             change(self.rt, 'login-import', source=self.export)

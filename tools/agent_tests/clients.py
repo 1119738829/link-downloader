@@ -14,6 +14,7 @@ from unittest.mock import patch
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from link_agent.runtime import STATE_DIR
 from link_agent.workspace import configure
 from tools.agent_tests.fixture import (HLS_SAMPLE, NO_WINDOW, PUBLIC_SAMPLE, ROOT, check_hls_media,
                                        hls_request, reported_path, sample_site, streams)
@@ -537,7 +538,7 @@ async def packaged_background(args, env, root, site):
         await check_codex(args, env, root, package/'下载对话', site)
     finally:
         control('2-停止后台.exe')
-        await wait_for_exit(root / 'local/LinkDownloaderAgent/agent.db', 145)
+        await wait_for_exit(root / 'local' / STATE_DIR / 'agent.db', 145)
 
 
 async def run(args):
@@ -567,7 +568,7 @@ async def run(args):
                 await check_claude(args.claude, env, project, site, None if args.exe or args.lab else root/'test')
             assert not site.has_credentials
             if args.exe:
-                assert (root/'local/LinkDownloaderAgent/agent.db').is_file()
+                assert (root/'local'/STATE_DIR/'agent.db').is_file()
 
 
 def main():
