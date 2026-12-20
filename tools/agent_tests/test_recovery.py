@@ -7,6 +7,37 @@ from .test_mcp import Harness
 
 
 class Recovery(Harness):
+    async def test_expired_retry_and_history_keep_finished_files(self):
+        # 只改临时账本的截止字段，真实时钟和用户资料保持不变。
+        async with self.client() as client:
+            doc = await self.inspect(client)
+            args = self.choice(doc, 'mp3')
+            first = await self.call(client, 'start_download', **args)
+            saved, = await self.finished(client, first)
+            original = saved.read_bytes()
+            self.site.short.add('/low.mp4')
+            self.addCleanup(self.site.short.discard, '/low.mp4')
+            failed = await self.call(client, 'start_download', **self.choice(doc, height=720))
+            self.assertTrue((await self.wait_job(client, failed))['can_retry'])
+            self.execute('UPDATE offers SET expires=1')
+            self.execute('UPDATE jobs SET expires=1')
+            # 启动清理之前，重试本身也要拒绝超过有效期的计划。
+            retry = await self.call(client, 'retry_download', job_id=failed['job_id'], attempt=1, confirmed=True)
+            self.assertEqual(retry.get('code'), 'retry')
+            recent = await self.call(client, 'recent_downloads')
+            self.assertEqual(len(recent['jobs']), 2)
+            self.assertFalse(recent['jobs'][0]['can_retry'])
+            self.assertEqual(self.execute('SELECT count(*) FROM offers'), [(0,)])
+            self.assertEqual(self.execute('SELECT count(plan) FROM jobs'), [(0,)])
+            self.assertEqual(self.execute('SELECT count(*) FROM receipts'), [(2,)])
+            self.assertTrue((await self.call(client, 'start_download', **args))['duplicate'])
+            self.execute('UPDATE jobs SET updated=1')
+            self.assertFalse((await self.call(client, 'recent_downloads'))['jobs'])
+            self.assertEqual(self.execute('SELECT count(*) FROM receipts'), [(0,)])
+            self.assertEqual((await self.call(client, 'get_status', job_id=first['job_id']))['code'], 'unknown_job')
+            self.assertEqual((await self.call(client, 'start_download', **args))['code'], 'expired')
+            self.assertEqual(saved.read_bytes(), original)
+
     async def test_disk_space_before_or_after_transfer(self):
         for kind, height, path in [('disk-before', 720, '/low.mp4'), ('disk-after', 1080, '/high.mp4')]:
             with self.subTest(kind=kind):

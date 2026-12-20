@@ -25,6 +25,14 @@ def install(base):
     if not marker.is_file():
         return
     kind = marker.read_text('ascii')
+    if kind == 'advance-idle':
+        from types import SimpleNamespace
+        from link_agent import worker
+
+        def monotonic():
+            return time.monotonic() + (43201 if (base/'advance-idle').is_file() else 0)
+
+        worker.time = SimpleNamespace(monotonic=monotonic, time=time.time, sleep=time.sleep)
     if kind in ('disk-before', 'disk-after'):
         from link_agent import worker
 

@@ -33,6 +33,8 @@ class Lifecycle(Harness):
                     job = await self.call(client, 'start_download', **opts, images=indices)
                     self.assertEqual(job['status'], 'queued')
                     waiting.append(job['job_id'])
+                recent = await self.call(other, 'recent_downloads')
+                self.assertEqual([j['job_id'] for j in recent['jobs']], waiting[-1:-16:-1])
                 over = await self.call(other, 'start_download', **opts, images=[6])
                 self.assertEqual(over.get('code'), 'busy')
                 blocked = await self.call(client, 'retry_download', **retry)

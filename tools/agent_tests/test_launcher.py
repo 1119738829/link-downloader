@@ -23,6 +23,26 @@ class Launcher(Harness):
                 while self.execute('SELECT id FROM runner WHERE independent=1'):
                     await asyncio.sleep(.2)
 
+    async def test_simulated_idle_exit_then_on_demand_download(self):
+        # 仅测试执行器的单调时钟前进 12 小时，MCP 会话和系统时间不变。
+        self.addAsyncCleanup(self.stop_if_needed)
+        (self.root/'test-fault').write_text('advance-idle', encoding='ascii')
+        async with self.client() as client:
+            self.assertEqual((await self.control('start'))['status'], 'independent')
+            async with asyncio.timeout(8):
+                while self.execute('SELECT stop FROM runner') != [(0,)]:
+                    await asyncio.sleep(.15)
+            self.assertTrue((await self.call(client, 'recent_downloads'))['independent'])
+            (self.root/'advance-idle').touch()
+            async with asyncio.timeout(8):
+                while (await self.call(client, 'recent_downloads'))['independent']:
+                    await asyncio.sleep(.2)
+            doc = await self.inspect(client, '/silent.mp4')
+            self.assertFalse(doc['independent'])
+            job = await self.call(client, 'start_download', **self.choice(doc))
+            await self.finished(client, job)
+            self.assertTrue((self.root/'程序/下载对话/.mcp.json').is_file())
+
     async def test_prepare_then_independent_and_stop(self):
         self.addAsyncCleanup(self.stop_if_needed)
         folder = self.root / '程序' / '下载对话'
