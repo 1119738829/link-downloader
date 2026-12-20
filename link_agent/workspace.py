@@ -10,11 +10,14 @@ from pathlib import Path
 from .runtime import ROOT, Problem, check_local
 
 MANIFEST = '.link-downloader.files.json'
+PROJECT = '登录版下载对话'
+LEGACY_PROJECT = '下载对话'
 SKILL = ROOT / 'skills' / 'link-downloader'
 CONFLICT = '专用目录中存在同名文件或改动。已保留原文件，请先核对个人修改或换到干净的程序目录。'
 RULES = """# 下载对话
 
 这里是用户专门选用的本机媒体下载目录。请用简体中文交流，遵守 link-downloader 技能。
+用户要求“检查下载助手连接”时，只调用 link_downloader 的 get_status，job_id 填 connection。仅按回执说明助手类型。不可查询任务历史、读取本地文件或声称账号有效。若参数不支持，请用户从“登录版下载对话”新建会话。
 用户仅要总结、翻译、检索、评估或检查安全时不调用下载工具。
 收到裸链接、BV 号或分享文案时，先用 link_downloader 的 inspect_media 解析。仅要求查看时只展示信息。
 单个作品且未指定格式，紧接着调用 choose_download 弹出选择表单，等本人选择。多作品先问清要哪一个。
@@ -93,7 +96,7 @@ def replace(path, old, data):
         temp.unlink(missing_ok=True)
 
 
-def configure(folder, command, *, disconnect=False, rules=RULES):
+def _plan(folder, command, *, disconnect=False, rules=RULES):
     folder = check_local(folder)
     desired = render(command, rules=rules)
     marker = folder / MANIFEST
@@ -108,7 +111,7 @@ def configure(folder, command, *, disconnect=False, rules=RULES):
                 or not all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{64}', v) for v in installed.values())):
             raise Problem('conflict', CONFLICT)
     elif disconnect:
-        return
+        return []
     edits = []
     for name, data in desired.items():
         path = folder / name
@@ -118,6 +121,10 @@ def configure(folder, command, *, disconnect=False, rules=RULES):
         edits.append((path, before, None if disconnect else data))
     hashes = {name: digest(data) for name, data in desired.items()}
     edits.append((marker, original, None if disconnect else encode(hashes).encode()))
+    return edits
+
+
+def _apply(edits):
     done = []
     try:
         for path, before, after in edits:
@@ -128,8 +135,32 @@ def configure(folder, command, *, disconnect=False, rules=RULES):
             with contextlib.suppress(OSError, Problem):
                 replace(*change)
         raise
-    if disconnect:
+
+
+def _tidy(folder, edits):
+    if edits:
         parents = {p for path, _, _ in edits for p in path.parents if folder in p.parents}
         for path in sorted(parents, key=lambda p: len(p.parts), reverse=True):
             with contextlib.suppress(OSError, Problem):
                 check_local(path).rmdir()  # 只移除空目录。
+
+
+def configure(folder, command, *, disconnect=False, rules=RULES):
+    edits = _plan(folder, command, disconnect=disconnect, rules=rules)
+    _apply(edits)
+    if disconnect:
+        _tidy(folder, edits)
+
+
+def configure_projects(package, command, *, disconnect=False):
+    """新安装只创建有辨识度的入口。升级同时维护本程序生成的旧入口，先全部检查再写。"""
+    package = check_local(package)
+    folders = [package / PROJECT]
+    legacy = package / LEGACY_PROJECT
+    if current(legacy / MANIFEST) is not None:
+        folders.append(legacy)
+    plans = [(folder, _plan(folder, command, disconnect=disconnect)) for folder in folders]
+    _apply([edit for _, edits in plans for edit in edits])
+    if disconnect:
+        for folder, edits in plans:
+            _tidy(folder, edits)

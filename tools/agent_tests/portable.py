@@ -19,6 +19,7 @@ if __name__ == '__main__' and not __package__:
 
 from link_agent.launcher import ACTIONS, LOGIN_ACTIONS
 from link_agent.runtime import STATE_DIR, check_local
+from link_agent.workspace import PROJECT
 from tools.agent_tests.clients import TOOLS, isolated_env, wait_for_exit
 from tools.agent_tests.fixture import (HLS_SAMPLE, NO_WINDOW, PUBLIC_SAMPLE, ROOT, check_hls_media,
                                        hls_request, reported_path, streams)
@@ -100,7 +101,7 @@ def check_login_controls(package, root, env):
     assert run(off)['status'] == 'login-off'
     assert not state_path(rt).exists() and not site_login(rt, '哔哩哔哩')
     assert app.read_bytes() == encrypted and source.read_bytes() == YOUTUBE and other.read_bytes() == X
-    assert not (package/'下载对话').exists()
+    assert not (package/PROJECT).exists()
     print('独立登录入口、加密、只读复用、错误文件保护和停用通过')
 
 
@@ -272,7 +273,7 @@ async def test(folder, root, public, hls=False, pairs=0, launches=0):
             assert expected[name] in message
 
     main, stop, remove = ACTIONS.keys()
-    workspace = package / '下载对话'
+    workspace = package / PROJECT
     login_root = root / '临时登录用户'
     login_root.mkdir()
     check_login_controls(package, login_root, isolated_env(login_root))
@@ -310,6 +311,9 @@ async def test(folder, root, public, hls=False, pairs=0, launches=0):
         async with asyncio.timeout(45):
             async with Client(params, read_timeout_seconds=35) as client:
                 assert {t.name for t in (await client.list_tools()).tools} == TOOLS
+                connection = await call(client, 'get_status', job_id='connection')
+                assert connection['status'] == 'connected' and connection['assistant_edition'] == 'Windows 登录版'
+                assert connection['supports_local_login'] is True
                 result = await call(client, 'recent_downloads')
                 assert not result['independent'] and result['jobs'] == [] and db.exists()
                 blocked = await call(client, 'inspect_media', text='http://127.0.0.1/test.mp4')

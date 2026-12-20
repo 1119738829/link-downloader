@@ -4,9 +4,11 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from link_agent import workspace
 from link_agent.runtime import Problem
-from link_agent.workspace import MANIFEST, configure
+from link_agent.workspace import MANIFEST, PROJECT, configure, configure_projects
 
 
 class Workspace(unittest.TestCase):
@@ -14,6 +16,58 @@ class Workspace(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='本地 助手 ')))
         self.project = self.root / '下载对话'
         self.command = (str(self.root / '示例 程序' / 'link_agent.exe'),)
+
+    def test_new_name_and_unmanaged_legacy_folder(self):
+        self.project.mkdir()
+        personal = self.project/'.mcp.json'
+        personal.write_bytes(b'personal')
+        configure_projects(self.root, self.command)
+        config = self.root/PROJECT/'.mcp.json'
+        self.assertTrue(config.is_file())
+        for name in ('CLAUDE.md', 'AGENTS.md', '.claude/skills/link-downloader/SKILL.md'):
+            rule = (self.root/PROJECT/name).read_text('utf-8')
+            self.assertIn('connection', rule)
+            self.assertIn(PROJECT, rule)
+        configure_projects(self.root, self.command, disconnect=True)
+        self.assertFalse(config.exists())
+        self.assertEqual(personal.read_bytes(), b'personal')
+
+    def test_upgrade_checks_both_projects_before_changes_and_disconnect(self):
+        configure(self.project, ('old.exe',), rules='old')
+        configure_projects(self.root, self.command)
+        fresh = self.root/PROJECT
+        self.assertEqual((self.project/'CLAUDE.md').read_bytes(), (fresh/'CLAUDE.md').read_bytes())
+        before = (fresh/'.mcp.json').read_bytes()
+        self.assertIn('link_agent.exe', before.decode())
+        old = self.project/'.mcp.json'
+        self.assertEqual(before, old.read_bytes())
+        old.write_bytes(b'changed')
+        for remove in [False, True]:
+            with self.assertRaises(Problem):
+                configure_projects(self.root, ('another.exe',), disconnect=remove)
+            self.assertEqual(old.read_bytes(), b'changed')
+            self.assertEqual((fresh/'.mcp.json').read_bytes(), before)
+        old.write_bytes(before)
+        personal = self.project/'my-file'
+        personal.write_bytes(b'mine')
+        configure_projects(self.root, self.command, disconnect=True)
+        for folder in [fresh, self.project]:
+            self.assertFalse((folder/MANIFEST).exists())
+            self.assertFalse((folder/'.mcp.json').exists())
+        self.assertEqual(personal.read_bytes(), b'mine')
+
+    def test_rollback_on_second_project_write_error(self):
+        configure(self.project, ('old.exe',), rules='old')
+        orig = workspace.replace
+        def fail(path, before, after):
+            if path == self.project/'CLAUDE.md':
+                raise OSError('busy')
+            orig(path, before, after)
+        with patch.object(workspace, 'replace', side_effect=fail), self.assertRaises(OSError):
+            configure_projects(self.root, self.command)
+        self.assertFalse((self.root/PROJECT/'.mcp.json').exists())
+        self.assertIn('old.exe', (self.project/'.mcp.json').read_text())
+        self.assertEqual((self.project/'AGENTS.md').read_text(), 'old')
 
     def test_both_clients_direct_paths_and_skills(self):
         command = (*self.command, '-I', '-B', str(self.root / 'agent main.py'))

@@ -117,6 +117,20 @@ class Harness(unittest.IsolatedAsyncioTestCase):
 
 
 class Integration(Harness):
+    async def test_connection_is_static_and_cannot_target_a_download(self):
+        async with self.client() as client:
+            doc = await self.call(client, 'get_status', job_id='connection')
+            self.assertEqual(set(doc), {'status', 'assistant_edition', 'supports_local_login', 'message'})
+            self.assertEqual(doc['status'], 'connected')
+            self.assertEqual(doc['assistant_edition'], 'Windows 登录版')
+            self.assertIs(doc['supports_local_login'], True)
+            for tool, args in [('cancel_download', {}), ('retry_download', dict(attempt=1, confirmed=True))]:
+                result = await self.call(client, tool, job_id='connection', **args)
+                self.assertEqual(result['code'], 'arguments')
+            self.assertEqual((await self.call(client, 'get_status', job_id='login'))['code'], 'arguments')
+            self.assertEqual((await self.call(client, 'recent_downloads'))['jobs'], [])
+            self.assertFalse(self.site.requests)
+
     async def test_discovery_selection_and_cover(self):
         async with self.client() as client:
             tools = {t.name for t in (await client.list_tools()).tools}

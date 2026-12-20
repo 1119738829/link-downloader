@@ -8,15 +8,16 @@ from pathlib import Path
 from .runtime import FROZEN, ROOT, Problem, check_local, verify_media
 from .store import Store
 from .worker import EXECUTOR_BUSY, launch
-from .workspace import configure, current, replace
+from .workspace import PROJECT, configure_projects, current, replace
 
 ACTIONS = {'1-开始使用': 'start', '2-停止后台': 'stop', '3-断开接入': 'disconnect'}
 LOGIN_ACTIONS = {'4-复用原软件登录': 'login-share', '5-导入登录文件': 'login-import',
                  '6-查看登录设置': 'login-status', '7-停用登录并清除导入': 'login-off'}
+GUIDE = f'请用 Codex 或 Claude Code 从本目录的“{PROJECT}”新建会话，发送“检查下载助手连接”。'
 MESSAGES = {
-    'prepared': '已准备好“下载对话”文件夹。用 Codex 或 Claude Code 打开该文件夹。长任务建议先双击“1-开始使用”。',
-    'independent': '已准备好“下载对话”文件夹，独立后台正在运行。连续空闲 12 小时后会退出。',
-    'busy': '已有按需执行的任务。等它结束后再双击“1-开始使用”启动独立后台。',
+    'prepared': GUIDE + '长任务建议先双击“1-开始使用”。',
+    'independent': GUIDE + '独立后台正在运行。连续空闲 12 小时后会退出。',
+    'busy': GUIDE + '已有按需执行的任务。等它结束后再双击“1-开始使用”启动独立后台。',
     'stopping': '已通知独立后台。处理完队列后自动退出，接入配置保留。',
     'stopped': '未发现正在运行的独立后台，接入配置保留。',
     'disconnected': '已撤下专用接入，重新打开客户端后生效。后台完成队列后退出，个人文件和下载记录保留。',
@@ -76,14 +77,13 @@ def check_components():
 
 
 def apply(runtime, action, package):
-    project = package / '下载对话'
     if action in ('start', 'prepare'):
         check_local(runtime.output)
         check_components()
-        configure(project, runtime.command)
+        configure_projects(package, runtime.command)
         return 'prepared' if action == 'prepare' else begin(Store(runtime))
     if action == 'disconnect':
-        configure(project, runtime.command, disconnect=True)
+        configure_projects(package, runtime.command, disconnect=True)
     state = flag_worker(Store(runtime), True) if (runtime.home / 'agent.db').exists() else ''
     if action == 'disconnect':
         return 'disconnected'
@@ -99,6 +99,8 @@ def manage(runtime, action, package=None, *, source=None):
             from .local_login import change
             # 在 prepare 隔离 APPDATA 前处理单独的本地操作。不会启动 MCP 或后台。
             result = dict(status=action, message=change(runtime, action, source=source))
+            if action != 'login-off':
+                result['message'] += '\r\n旧版会话不会自动升级。首次使用请双击“1-开始使用”。' + GUIDE
         else:
             runtime.prepare()
             state = apply(runtime, action, package)

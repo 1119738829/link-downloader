@@ -15,7 +15,7 @@ if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from link_agent.runtime import STATE_DIR
-from link_agent.workspace import configure
+from link_agent.workspace import PROJECT, configure
 from tools.agent_tests.fixture import (HLS_SAMPLE, NO_WINDOW, PUBLIC_SAMPLE, ROOT, check_hls_media,
                                        hls_request, reported_path, sample_site, streams)
 
@@ -535,7 +535,7 @@ async def packaged_background(args, env, root, site):
 
     try:
         control(exe.name)
-        await check_codex(args, env, root, package/'下载对话', site)
+        await check_codex(args, env, root, package/PROJECT, site)
     finally:
         control('2-停止后台.exe')
         await wait_for_exit(root / 'local' / STATE_DIR / 'agent.db', 145)
@@ -544,7 +544,7 @@ async def packaged_background(args, env, root, site):
 async def run(args):
     with tempfile.TemporaryDirectory(prefix='ld client ', dir=ROOT.parent) as folder:
         root = Path(folder)
-        project = root / '下载对话'
+        project = root / PROJECT
         env = isolated_env(root)
         with sample_site(root/'samples') as site:
             if args.commons or args.hls:

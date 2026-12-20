@@ -108,11 +108,11 @@ class Launcher(Harness):
             self.assertFalse(doc['independent'])
             job = await self.call(client, 'start_download', **self.choice(doc))
             await self.finished(client, job)
-            self.assertTrue((self.root/'程序/下载对话/.mcp.json').is_file())
+            self.assertTrue((self.root/'程序'/launcher.PROJECT/'.mcp.json').is_file())
 
     async def test_prepare_then_independent_and_stop(self):
         self.addAsyncCleanup(self.stop_if_needed)
-        folder = self.root / '程序' / '下载对话'
+        folder = self.root / '程序' / launcher.PROJECT
         self.assertEqual((await self.control('prepare'))['status'], 'prepared')
         self.assertTrue((folder/'.mcp.json').is_file())
         async with self.client() as client:

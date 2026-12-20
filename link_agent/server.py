@@ -30,6 +30,7 @@ STOP = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_h
 
 Offer = Annotated[str, Field(pattern=r'^p_[a-f0-9]{24}$')]
 Job = Annotated[str, Field(pattern=r'^d_[a-f0-9]{24}$')]
+StatusTarget = Annotated[str, Field(pattern=r'^(?:d_[a-f0-9]{24}|connection)$')]
 Item = Annotated[str, Field(pattern=r'^m[a-f0-9]{8}$')]
 Option = Annotated[str, Field(pattern=r'^o[a-f0-9]{8}$')]
 
@@ -118,9 +119,13 @@ def make_server(store):
             return result(NOT_SUBMITTED)
         return enqueue(inspection_id, item_id, option_id, images, save_cover)
 
-    @server.tool(title='查询任务和保存位置', annotations=READ)
-    def get_status(job_id: Job, wait_seconds: Annotated[StrictInt, Field(ge=0, le=20)] = 0) -> CallToolResult:
-        """按任务号查询实际进度、保存位置或失败原因。可等待最多 20 秒，结束立即返回。重连后仍可查询。"""
+    @server.tool(title='检查助手连接或查询任务', annotations=READ)
+    def get_status(job_id: StatusTarget, wait_seconds: Annotated[StrictInt, Field(ge=0, le=20)] = 0) -> CallToolResult:
+        """检查下载助手连接时 job_id 填 connection，只返回助手类型和能力，不查询账号或任务。
+        按任务号查询实际进度、保存位置或失败原因。可等待最多 20 秒，结束立即返回。重连后仍可查询。"""
+        if job_id == 'connection':
+            return result(dict(status='connected', assistant_edition='Windows 登录版', supports_local_login=True,
+                               message='已连接支持本机登录的下载助手。仅核对程序类型，未检查账号或查询任务。'))
         deadline = time.monotonic() + wait_seconds
         while True:
             doc = store.status(job_id)
