@@ -217,8 +217,9 @@ def run_queue(runtime, independent=False):
                     if worker['stop'] < 0:
                         idle = time.monotonic()
                         db.execute('UPDATE runner SET stop=0')
+                    # queued 状态下 updated 就是本次入队时间，重试排在已等待的任务之后。
                     job = db.execute("SELECT id,expires,plan FROM jobs WHERE status='queued' "
-                                     "ORDER BY created,rowid LIMIT 1").fetchone()
+                                     "ORDER BY updated,rowid LIMIT 1").fetchone()
                     if job:
                         db.execute("UPDATE jobs SET status='running',updated=?,phase='准备下载' WHERE id=?",
                                    (time.time(), job['id']))

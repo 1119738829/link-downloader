@@ -9,6 +9,56 @@ from .test_mcp import Harness
 
 
 class Lifecycle(Harness):
+    async def test_retry_respects_queue_capacity_and_order(self):
+        # 用六张自制图的不同组合排满队列，两个独立客户端抢同一个空位。
+        self.site.pages['/six'] = '<article>' + ''.join(f'<img src="/{n}.png">' for n in (1, 2, 3)*2) + '</article>'
+        pause = threading.Event()
+        self.site.pause = pause
+        try:
+            async with self.client() as client, self.client(mode='legacy') as other:
+                await self.independent(client)
+                one = await self.inspect(client, '/delay')
+                opts = self.choice(await self.inspect(client, '/six'), 'gallery')
+                self.site.short.add('/1.png')
+                first = await self.call(client, 'start_download', **opts, images=[1])
+                failed = await self.wait_job(client, first)
+                self.assertTrue(failed['can_retry'])
+                self.site.short.discard('/1.png')
+                retry = dict(job_id=failed['job_id'], attempt=1, confirmed=True)
+                slow = await self.call(client, 'start_download', **self.choice(one))
+                await self.wait_some_bytes(client, slow)
+                waiting = []
+                for bits in range(2, 22):
+                    indices = [i+1 for i in range(6) if bits & (1 << i)]
+                    job = await self.call(client, 'start_download', **opts, images=indices)
+                    self.assertEqual(job['status'], 'queued')
+                    waiting.append(job['job_id'])
+                over = await self.call(other, 'start_download', **opts, images=[6])
+                self.assertEqual(over.get('code'), 'busy')
+                blocked = await self.call(client, 'retry_download', **retry)
+                self.assertEqual(blocked.get('code'), 'busy', blocked)
+                self.assertEqual((await self.call(client, 'get_status', job_id=retry['job_id']))['attempt'], 1)
+                await self.call(other, 'cancel_download', job_id=waiting.pop())
+                replies = await asyncio.gather(*(self.call(c, 'retry_download', **retry) for c in (client, other)))
+                for reply in replies:
+                    self.assertEqual(reply['attempt'], 2)
+                    self.assertEqual(reply['jobs_ahead'], 20)
+                for key in waiting:
+                    await self.call(client, 'cancel_download', job_id=key)
+                await self.call(other, 'cancel_download', job_id=slow['job_id'])
+                pause.set()
+                path, = await self.finished(client, replies[0])
+                self.assertEqual(path.read_bytes(), self.site.media['/1.png'])
+                self.assertEqual(self.site.requests['/1.png', False], 2)
+        finally:
+            self.site.short.discard('/1.png')
+            self.site.pages.pop('/six', None)
+            self.site.pause = None
+            if self.database.is_file():
+                self.execute("UPDATE jobs SET status='canceled' WHERE status='queued'")
+                self.execute("UPDATE jobs SET status='canceling' WHERE status='running'")
+            pause.set()
+
     async def test_cancel_when_the_connection_stalls(self):
         pause = threading.Event()
         self.site.pause = pause

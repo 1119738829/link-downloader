@@ -15,6 +15,7 @@ from .runtime import Problem, check_local, check_member
 OFFER_TTL = 30 * 60
 JOB_TTL = 24 * 3600
 HISTORY_TTL = 30 * 86400
+QUEUE_LIMIT = 20
 ACTIVE = ('queued', 'running', 'processing', 'publishing', 'canceling')
 INTERRUPTED = '执行进程已中断。请检查任务状态，确认后可按原选择重试。'
 EXPIRED = '选择已过期或不属于这个本地助手。请重新解析，再核对作品和档位。'
@@ -53,6 +54,12 @@ def lookup(db, job_id, *, state_only=False):
     if job is None:
         raise Problem('unknown_job', '没有这个任务，请核对任务号或查询近期任务。')
     return job
+
+
+def require_queue_slot(db):
+    # 在同一个写事务内检查首次提交和重试。已提交请求的重放不占用空位。
+    if db.execute("SELECT count(*) FROM jobs WHERE status='queued'").fetchone()[0] >= QUEUE_LIMIT:
+        raise Problem('busy', '下载队列已满，请等待前面的任务完成。')
 
 
 def summary(job, runner=None, *, runtime=None):
@@ -158,8 +165,7 @@ class Store:
                 return old[0], False
             check_local(self.runtime.output)
             plan = select(self.offer(inspection_id, db), item_id, option_id, images, save_cover)
-            if db.execute("SELECT count(*) FROM jobs WHERE status='queued'").fetchone()[0] >= 20:
-                raise Problem('busy', '下载队列已满，请等待前面的任务完成。')
+            require_queue_slot(db)
             now = time.time()
             key = 'd_' + secrets.token_hex(12)
             db.execute("INSERT INTO jobs(id,selection,status,created,updated,expires,plan) VALUES(?,?,'queued',?,?,?,?)",
@@ -191,6 +197,7 @@ class Store:
                 return False
             if not summary(job).get('can_retry'):
                 raise Problem('retry', '任务无法直接重试，请先查询状态。原选择失效时需要重新解析。')
+            require_queue_slot(db)
             check_local(self.runtime.output)
             db.execute("UPDATE jobs SET status='queued',updated=?,attempt=attempt+1,code='',message='',"
                        "progress=NULL,phase='',bytes=0,total=0 WHERE id=?", (time.time(), key))
@@ -242,7 +249,7 @@ class Store:
             doc['jobs_ahead'] = db.execute(
                 "SELECT count(*) FROM jobs AS a JOIN jobs AS b ON b.id=? WHERE "
                 "a.status IN ('running','processing','publishing','canceling') OR "
-                "(a.status='queued' AND (a.created,a.rowid)<(b.created,b.rowid))",
+                "(a.status='queued' AND (a.updated,a.rowid)<(b.updated,b.rowid))",
                 (doc['job_id'],)).fetchone()[0]
         row = db.execute('SELECT data FROM receipts WHERE id=?', (doc['job_id'],)).fetchone()
         if row:
