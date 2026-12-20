@@ -1,0 +1,252 @@
+"""仅处理有限、未加密的点播清单。地址逐一验证，远端清单本身永不交给 FFmpeg。"""
+import hashlib
+import math
+import re
+from urllib.parse import urljoin
+from xml.etree import ElementTree
+
+from .media import probe_bytes
+from .runtime import Problem
+
+MAX_PARTS = 12000
+MAX_MANIFEST = 2 * 1024 * 1024
+UNSUPPORTED = '这份媒体清单不完整或超出了支持范围，请提供普通点播链接。'
+LIVE = '这是直播或尚未结束的清单，本地助手只保存点播内容。'
+PROTECTED = '检测到受保护或加密的媒体，已停止处理。'
+
+
+def segment(net, base, uri, ref, byte_range=''):
+    url = net.valid(urljoin(base, uri)).geturl()
+    part = dict(url=url, referer=ref)
+    if byte_range:
+        if not re.fullmatch(r'\d{1,15}-\d{1,15}', byte_range):
+            raise Problem('range', UNSUPPORTED)
+        start, end = map(int, byte_range.split('-'))
+        if not start <= end < 1 << 46:
+            raise Problem('range', UNSUPPORTED)
+        part.update(span='bytes=' + byte_range, filesize=end-start+1)
+    return part
+
+
+def sample(net, part, cap):
+    start = int(part.get('span', 'bytes=0-').split('-')[0].split('=')[-1])
+    count = min(cap, part.get('filesize', cap))
+    with net.open(part['url'], referer=part['referer'], span=f'bytes={start}-{start + count - 1}') as (r, _):
+        if start and (r.status != 206 or not r.getheader('Content-Range', '').startswith(f'bytes {start}-')):
+            raise Problem('range', UNSUPPORTED)
+        prefix = net.read(r, count, prefix=True)
+        if not prefix:
+            raise Problem('media', UNSUPPORTED)
+        part.update(head_sha256=hashlib.sha256(prefix).hexdigest(), head_size=len(prefix))
+        if r.getheader('ETag'):
+            part['etag'] = r.getheader('ETag')
+        return prefix
+
+
+def track(runtime, net, parts, duration, has_init=False, protocol='m3u8_native'):
+    if not int(has_init) < len(parts) <= MAX_PARTS or not (0 < duration <= 43200):
+        raise Problem('manifest', UNSUPPORTED)
+    prefix = sample(net, parts[0], 256 * 1024)
+    if has_init:
+        prefix += sample(net, parts[1], 192 * 1024)
+    meta = probe_bytes(runtime, prefix)
+    size = sum(p.get('filesize', 0) for p in parts) if all('filesize' in p for p in parts) else 0
+    meta.update(duration=duration, protocol=protocol, parts=parts, filesize=size,
+                ext='mp4' if meta['vcodec'] != 'none' else 'm4a')
+    return meta
+
+
+def hls_range(spec, offset):
+    if not spec:
+        return '', None
+    match = re.fullmatch(r'(\d{1,12})(?:@(\d{1,14}))?', spec)
+    if not match or not int(match[1]) or (not match[2] and offset is None):
+        raise Problem('range', UNSUPPORTED)
+    start = int(match[2]) if match[2] else offset
+    end = start + int(match[1])
+    return f'{start}-{end - 1}', end
+
+
+def get_manifest(net, url, ref):
+    with net.open(url, referer=ref) as (r, final):
+        data = net.read(r, MAX_MANIFEST)
+        return data.decode('utf-8-sig'), final
+
+
+def hls(runtime, net, text, base, ref, nested=False):
+    from app.sniffer import parse_m3u8
+    from yt_dlp.utils import parse_m3u8_attributes
+
+    if not text.strip().startswith('#EXTM3U'):
+        raise Problem('manifest', UNSUPPORTED)
+    parsed = parse_m3u8(text, base)
+    if parsed['protected'] or any(t in text for t in ('#EXT-X-KEY:', '#EXT-X-SESSION-KEY:')):
+        raise Problem('protected', PROTECTED)
+    if parsed['master']:
+        if nested:
+            raise Problem('manifest', UNSUPPORTED)
+        if '#EXT-X-MEDIA:' in text or 'AUDIO=' in text:
+            return hls_master(runtime, net, text, base, ref)
+        streams = []
+        for _, url in parsed['variants'][:12]:
+            data, final = get_manifest(net, url, ref)
+            streams.extend(hls(runtime, net, data, final, ref, True))
+        return streams
+    if parsed['live'] or '#EXT-X-ENDLIST' not in text:
+        raise Problem('live', LIVE)
+    if '#EXT-X-GAP' in text or '#EXT-X-DISCONTINUITY' in text:
+        raise Problem('manifest', UNSUPPORTED)
+    parts, has_init, spec, offset, count = [], False, '', None, 0
+    for line in map(str.strip, text.splitlines()):
+        if line.startswith('#EXT-X-MAP:'):
+            attr = parse_m3u8_attributes(line)
+            if parts or not attr.get('URI'):
+                raise Problem('manifest', UNSUPPORTED)
+            span, _ = hls_range(attr.get('BYTERANGE'), None)
+            parts.append(segment(net, base, attr['URI'], ref, span))
+            has_init = True
+        elif line.startswith('#EXT-X-BYTERANGE:'):
+            spec = line.partition(':')[2]
+        elif line.startswith('#EXTINF:'):
+            count += 1
+        elif line and not line.startswith('#'):
+            span, offset = hls_range(spec, offset)
+            part = segment(net, base, line, ref, span)
+            if spec and '@' not in spec and (not parts or parts[-1]['url'] != part['url']):
+                raise Problem('range', UNSUPPORTED)
+            parts.append(part)
+            spec = ''
+        if len(parts) > MAX_PARTS:
+            raise Problem('manifest', UNSUPPORTED)
+    if count != len(parts) - int(has_init):
+        raise Problem('manifest', UNSUPPORTED)
+    return [track(runtime, net, parts, parsed['duration'], has_init)]
+
+
+def hls_master(runtime, net, text, base, ref):
+    """主清单有外置音频时只配对应的默认音轨，不能从别的音频组随意补一条。"""
+    from yt_dlp.utils import parse_m3u8_attributes
+
+    groups = {}
+    variants = []
+    attrs = None
+    for line in map(str.strip, text.splitlines()):
+        if line.startswith('#EXT-X-MEDIA:'):
+            data = parse_m3u8_attributes(line)
+            if data.get('TYPE') == 'AUDIO' and data.get('URI') and data.get('GROUP-ID'):
+                name = data['GROUP-ID']
+                if name not in groups or data.get('DEFAULT') == 'YES':
+                    groups[name] = data['URI']
+        elif line.startswith('#EXT-X-STREAM-INF:'):
+            attrs = parse_m3u8_attributes(line)
+        elif line and not line.startswith('#') and attrs is not None:
+            variants.append((attrs.get('AUDIO'), line))
+            attrs = None
+    found, sounds = [], {}
+    for group, addr in variants[:12]:
+        media, final = get_manifest(net, urljoin(base, addr), ref)
+        video, = hls(runtime, net, media, final, ref, True)
+        if group and group not in groups and video['acodec'] == 'none':
+            raise Problem('manifest', UNSUPPORTED)
+        if video['acodec'] == 'none' and group in groups:
+            if group not in sounds:
+                data, audio_url = get_manifest(net, urljoin(base, groups[group]), ref)
+                sound, = hls(runtime, net, data, audio_url, ref, True)
+                if sound['acodec'] == 'none' or sound['vcodec'] != 'none':
+                    raise Problem('manifest', UNSUPPORTED)
+                sounds[group] = sound
+            video['paired'] = sounds[group]
+        elif video['acodec'] == 'none':
+            video['silent'] = True
+        found.append(video)
+    return found + list(sounds.values())
+
+
+def template_value(text, rep, number, timestamp):
+    values = dict(RepresentationID=rep.get('id', ''), Bandwidth=rep.get('bandwidth', ''),
+                  Number=number, Time=timestamp)
+
+    def sub(match):
+        value = str(values[match[1]])
+        if not re.fullmatch(r'[\w.-]{1,96}', value):
+            raise Problem('manifest', UNSUPPORTED)
+        return value.zfill(int(match[2] or 0))
+
+    return re.sub(r'\$(RepresentationID|Bandwidth|Number|Time)(?:%0([1-9])d)?\$', sub, text)
+
+
+def timeline(template, seconds):
+    scale = int(template.get('timescale', '1'))
+    seq = template.find('SegmentTimeline')
+    if not 1 <= scale <= 10**9:
+        raise Problem('manifest', UNSUPPORTED)
+    limit = math.ceil(seconds * scale)
+    if seq is None:
+        step = int(template.get('duration', 0))
+        if step <= 0 or not 1 <= math.ceil(limit / step) <= MAX_PARTS:
+            raise Problem('manifest', UNSUPPORTED)
+        return range(0, limit, step)
+    points, current = [], 0
+    for part in seq.findall('S'):
+        start = int(part.get('t', current))
+        step = int(part.get('d', 0))
+        n = int(part.get('r', 0)) + 1
+        if n == 0 and step > 0 and part is seq[-1]:
+            n = math.ceil((limit-start) / step)
+        if start < 0 or step <= 0 or n <= 0 or len(points) + n > MAX_PARTS:
+            raise Problem('manifest', UNSUPPORTED)
+        current = start + step * n
+        points.extend(range(start, current, step))
+    return points
+
+
+def dash(runtime, net, text, url, ref):
+    from app.sniffer import parse_mpd
+
+    if re.search(r'<!DOCTYPE|<!ENTITY|xlink:href', text, re.I):
+        raise Problem('manifest', UNSUPPORTED)
+    root = ElementTree.fromstring(text)
+    for node in root.iter():
+        node.tag = node.tag.split('}')[-1]
+    if root.find('.//ContentProtection') is not None:
+        raise Problem('protected', PROTECTED)
+    if root.get('type', 'static') != 'static':
+        raise Problem('live', LIVE)
+    if root.tag != 'MPD' or len(root.findall('Period')) != 1:
+        raise Problem('manifest', UNSUPPORTED)
+    duration = parse_mpd(text)['duration']
+    period = root.find('Period')
+    streams = []
+    for group in period.findall('AdaptationSet'):
+        for rep in group.findall('Representation'):
+            media_type = rep.get('mimeType', group.get('mimeType', group.get('contentType', '')))
+            if not media_type.startswith(('video', 'audio')):
+                continue
+            base = url
+            for node in (root, period, group, rep):
+                base = urljoin(base, node.findtext('BaseURL', '').strip())
+            tmpl = rep.find('SegmentTemplate')
+            if tmpl is None:
+                tmpl = group.find('SegmentTemplate')
+            if tmpl is None or not tmpl.get('initialization') or not tmpl.get('media'):
+                raise Problem('manifest', UNSUPPORTED)
+            init = template_value(tmpl.get('initialization'), rep, 0, 0)
+            parts = [segment(net, base, init, ref)]
+            for n, t in enumerate(timeline(tmpl, duration), int(tmpl.get('startNumber', 1))):
+                parts.append(segment(net, base, template_value(tmpl.get('media'), rep, n, t), ref))
+            streams.append(track(runtime, net, parts, duration, True, 'http_dash_segments'))
+            if len(streams) >= 12:
+                return streams
+    return streams
+
+
+def parse(runtime, net, url, ref, text):
+    try:
+        streams = (hls if text.lstrip().startswith('#EXTM3U') else dash)(runtime, net, text, url, ref)
+    except (ValueError, TypeError, OverflowError, ElementTree.ParseError):
+        raise Problem('manifest', UNSUPPORTED) from None
+    if not streams:
+        raise Problem('manifest', UNSUPPORTED)
+    for i, content in enumerate(streams, 1):
+        content['format_id'] = str(i)
+    return streams

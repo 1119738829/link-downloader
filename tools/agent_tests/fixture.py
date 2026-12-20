@@ -43,6 +43,13 @@ def make_media(folder):
     ffmpeg(folder, '-i', 'low.mp4', '-vn', '-c:a', 'copy', 'sound.m4a')
     ffmpeg(folder, '-i', 'low.mp4', '-an', '-c:v', 'copy', 'picture.mp4')
     ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', 'end.mp4')
+    ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-f', 'dash', '-seg_duration', '1', 'video.mpd')
+    ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '1',
+           '-hls_flags', 'single_file', '-hls_playlist_type', 'vod', 'ranged.m3u8')
+    for source, stem in [('sound.m4a', 'sound'), ('picture.mp4', 'picture')]:
+        ffmpeg(folder, '-i', source, '-c', 'copy', '-f', 'hls', '-hls_time', '1',
+               '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', f'init-{stem}.mp4',
+               '-hls_playlist_type', 'vod', f'{stem}.m3u8')
     return {'/' + f.name: f.read_bytes() for f in folder.iterdir() if f.is_file()}
 
 
@@ -129,6 +136,16 @@ def sample_site(folder):
     media = make_media(folder)
     media['/slow.mp4'] = media['/high.mp4']
     media['/fake.mp4'] = b'<html>Not a movie</html>'
+    media['/master.m3u8'] = (b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nstream.m3u8\n')
+    media['/separate.m3u8'] = (b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="original",'
+                                b'DEFAULT=YES,URI="sound.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,'
+                                b'RESOLUTION=1280x720,AUDIO="a"\npicture.m3u8\n')
+    media['/unknown-group.m3u8'] = media['/separate.m3u8'].replace(b'AUDIO="a"', b'AUDIO="other"')
+    media['/encrypted.m3u8'] = (b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="unused.key"\n#EXTINF:2,\n'
+                                 b'stream0.ts\n#EXT-X-ENDLIST\n')
+    media['/live.m3u8'] = b'#EXTM3U\n#EXTINF:10,\nstream0.ts\n'
+    media['/internal.m3u8'] = (b'#EXTM3U\n#EXTINF:1,\nstream0.ts\n#EXTINF:1,\n'
+                                b'http://127.0.0.1:1/internal.ts\n#EXT-X-ENDLIST\n')
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as site:
         site.origin = f'http://127.0.0.1:{site.server_port}'
         site.requests = collections.Counter()

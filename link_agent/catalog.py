@@ -57,8 +57,16 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
             selected = [by_id[fid] for fid in ids]
             v, a = selected[0], selected[-1]
             if option.kind == 'video':
+                if v.get('paired'):
+                    a = v['paired']
+                    selected = [{k: value for k, value in v.items() if k != 'paired'}, a]
+                elif v.get('silent'):
+                    selected = [v]
+                    a = v
                 has_audio = a['acodec'] != 'none'
                 label = option.label if option.res else '视频 · 分辨率未知'
+                if not has_audio and '无音轨' not in label:
+                    label += ' · 无音轨'
                 add('video', safe_label(label), selected, width=v.get('width', 0), height=v.get('height', 0),
                     has_audio=has_audio, quality=option.res, video_codec=v.get('vcodec', ''))
             elif option.kind == 'audio' and a['acodec'] != 'none':

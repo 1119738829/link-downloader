@@ -102,6 +102,11 @@ def original_audio_ext(codec):
 def render(runtime, paths, target_dir, option, progress, stopped):
     """原音轨只复制。视频根据编码选封装，不降画质、不以别的档位代替。"""
     sources = [probe(runtime, path) for path in paths]
+    for expected, source in zip(option.get('_streams', []), sources):
+        if any(expected.get(k) and expected[k] != source[k] for k in ('vcodec', 'acodec', 'width', 'height')):
+            raise Problem('changed', CHANGED)
+        if expected.get('parts') and source['duration'] < expected['duration'] * .98 - .25:
+            raise Problem('incomplete', '分片时长不足，已停止保存。')
     video, audio = sources[0], sources[-1]
     kind = option['kind']
     has_audio = audio['acodec'] != 'none'

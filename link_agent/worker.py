@@ -52,11 +52,14 @@ class Transfer:
 
     def copy(self, source, dest, phase, limit=MAX_BYTES):
         self.check()
-        with self.net.open(source['url'], referer=source.get('referer', '')) as (response, _):
+        span = source.get('span', '')
+        with self.net.open(source['url'], referer=source.get('referer', ''), span=span) as (response, _):
             size = response.getheader('Content-Length')
             expected = source.get('filesize')
             etag = source.get('etag')
-            if response.status != 200 or (etag and etag != response.getheader('ETag')):
+            if (response.status != (206 if span else 200)
+                    or (span and response.getheader('Content-Range', '').partition('/')[0] != 'bytes ' + span[6:])
+                    or (etag and etag != response.getheader('ETag'))):
                 raise Problem('changed', CHANGED)
             if size is not None and (not size.isdecimal() or len(size) > 15 or int(size) > limit):
                 raise Problem('too_large', '媒体超过单次允许的大小。')
@@ -105,8 +108,12 @@ class Transfer:
                 for i, source in enumerate(streams):
                     path = self.stage.work / f'part-{i}.bin'
                     with self.stage.create(path) as f:
-                        for part in source.get('parts') or [source]:
-                            self.copy(part, f, '下载中')
+                        parts = source.get('parts') or [source]
+                        for index, part in enumerate(parts, 1):
+                            phase = '下载中' if len(parts) == 1 else f'下载第 {i+1} 路 · 分片 {index}/{len(parts)}'
+                            self.copy(part, f, phase)
+                            if not self.total and len(parts) > 1:
+                                self.report(phase, (i + index / len(parts)) * 89 / len(streams))
                     paths.append(path)
                 self.store.update(self.key, status='processing', phase='处理音视频', progress=90,
                                   bytes=self.received, total=self.total)

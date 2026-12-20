@@ -131,8 +131,19 @@ class Inspector:
             etag, size = r.getheader('ETag'), content_size(r)
             if not head:
                 raise Problem('empty', NO_MEDIA)
-            if head.lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'#EXTM3U') or 'dash+xml' in mime:
-                return self.manifest(final, ref, head, mime)
+            if (head.lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'#EXTM3U') or 'dash+xml' in mime
+                    or re.search(rb'<MPD[\s>]', head[:2048])):
+                from . import segments
+                try:
+                    if r.status == 206 and (not size or size > len(head)):
+                        text, final = segments.get_manifest(self.net, final, ref)
+                    else:
+                        if r.status == 200:
+                            head += self.net.read(r, segments.MAX_MANIFEST - len(head))
+                        text = head.decode('utf-8-sig')
+                except UnicodeError:
+                    raise Problem('manifest', segments.UNSUPPORTED) from None
+                return segments.parse(self.runtime, self.net, final, ref, text)
             if mime.startswith(('text/', 'application/xhtml')) or head.lstrip().startswith(b'<'):
                 if not page:
                     raise Problem('media', NO_MEDIA)
@@ -149,9 +160,6 @@ class Inspector:
             if page and mime.startswith('image/'):
                 return [media_item('图片', [], images=[dict(url=final, referer=ref)])]
         return [direct(self.runtime, self.net, final, ref, head, size, etag)]
-
-    def manifest(self, url, ref, head, mime):
-        raise Problem('manifest', '这个媒体清单暂不支持。')
 
     def html(self, url, text, nested):
         page = Page(url)
