@@ -10,7 +10,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 from mcp import Client, StdioServerParameters
@@ -20,7 +19,7 @@ if __name__ == '__main__' and not __package__:
 
 from link_agent.launcher import ACTIONS
 from link_agent.runtime import check_local
-from tools.agent_tests.clients import TOOLS, isolated_env
+from tools.agent_tests.clients import TOOLS, isolated_env, wait_for_exit
 from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, reported_path, streams
 
 PAGE = 'https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html'
@@ -171,7 +170,44 @@ async def check_simultaneous_start(package, root):
             assert conn.execute('SELECT count(*) FROM jobs').fetchone()[0] == 0
 
 
-async def test(folder, root, public, hls=False, pairs=0):
+async def check_simultaneous_launcher(package, root):
+    """让独立启动器和首次 MCP 会话同时接触全新的本地资料目录。"""
+    with tempfile.TemporaryDirectory(prefix='双入口-', dir=root) as directory:
+        folder = Path(directory)
+        env = isolated_env(folder)
+        exe = package/'1-开始使用.exe'
+        params = StdioServerParameters(command=str(exe), args=['serve'], cwd=folder, env=env)
+        opened = asyncio.Event()
+
+        async def run(action):
+            proc = await asyncio.to_thread(subprocess.run, [exe, action], env=env, cwd=package, input=b'',
+                                           capture_output=True, timeout=35, creationflags=NO_WINDOW)
+            reply = json.loads(proc.stdout or b'{}')
+            assert not proc.returncode and not proc.stderr, reply.get('code')
+            return reply['status']
+
+        async def launch():
+            assert await run('start') == 'independent'
+            opened.set()
+
+        async def discover():
+            async with Client(params, read_timeout_seconds=20) as client:
+                assert {t.name for t in (await client.list_tools()).tools} == TOOLS
+                await opened.wait()
+                doc = (await client.call_tool('recent_downloads', {})).structured_content
+                assert doc['independent'] and not doc['jobs']
+
+        try:
+            async with asyncio.timeout(50), asyncio.TaskGroup() as group:
+                group.create_task(launch())
+                group.create_task(discover())
+        finally:
+            state = await run('stop')
+            await wait_for_exit(folder/'local/LinkDownloaderAgent/agent.db')
+            assert state == 'stopping'
+
+
+async def test(folder, root, public, hls=False, pairs=0, launches=0):
     package = root / '中文 便携助手'
     verify_package(folder, package)
     for _ in range(pairs):
@@ -210,6 +246,10 @@ async def test(folder, root, public, hls=False, pairs=0):
     finally:
         component.write_bytes(backup)
     run(main, 'prepare')
+    for _ in range(launches):
+        await check_simultaneous_launcher(package, root)
+    if launches:
+        print('独立启动器与 MCP 同时启动、查询和停止', launches, '轮通过')
     server = json.loads((workspace/'.mcp.json').read_bytes())['mcpServers']['link_downloader']
     assert server['command'] == str(package/(main+'.exe'))
     assert server['args'] == ['serve']
@@ -238,15 +278,7 @@ async def test(folder, root, public, hls=False, pairs=0):
     finally:
         run(stop)
         if db.exists():
-            end = time.monotonic() + 10
-            while time.monotonic() < end:
-                with sqlite3.connect(db) as conn:
-                    idle = not conn.execute('SELECT id FROM runner').fetchall()
-                conn.close()
-                if idle:
-                    break
-                await asyncio.sleep(.25)
-            assert idle
+            await wait_for_exit(db)
         run(remove)
         assert not (workspace/'.mcp.json').exists()
     assert not (root/'roaming/VideoDownloader').exists()
@@ -259,14 +291,15 @@ def main():
     parser.add_argument('--public', action='store_true')
     parser.add_argument('--hls', action='store_true')
     parser.add_argument('--parallel-starts', type=int, default=0, help='并发首次创建数据库的轮数，每轮两端同时启动')
+    parser.add_argument('--parallel-launch', type=int, default=0, help='启动器与 MCP 同时首次开库的轮数')
     args = parser.parse_args()
-    if not 0 <= args.parallel_starts <= 30:
+    if not (0 <= args.parallel_starts <= 30 and 0 <= args.parallel_launch <= 30):
         parser.error('并发冷启动轮数允许 0 到 30。')
     if not __debug__:
         parser.error('验收不能关闭断言。')
     with tempfile.TemporaryDirectory(prefix='ld portable ', dir=ROOT.parent) as directory:
         asyncio.run(test(args.package.resolve(strict=True), Path(directory), args.public, args.hls,
-                         args.parallel_starts))
+                         args.parallel_starts, args.parallel_launch))
 
 
 if __name__ == '__main__':

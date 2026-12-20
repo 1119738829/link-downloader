@@ -453,6 +453,17 @@ async def check_claude(exe, env, project, site, fixture=None):
                           'SDK 请求重连' if reconnected else '客户端自动重连')
 
 
+async def wait_for_exit(db, timeout=15):
+    """只等待本轮临时配置的执行器。释放账本后 Windows 仍可能短暂占用进程工作目录。"""
+    async with asyncio.timeout(timeout):
+        while db.is_file():
+            with contextlib.closing(sqlite3.connect(db)) as conn:
+                if not conn.execute('SELECT 1 FROM runner').fetchone():
+                    break
+            await asyncio.sleep(.2)
+    await asyncio.sleep(1)
+
+
 async def packaged_background(args, env, root, site):
     """只在临时副本操作启动器，不写实际程序目录和用户的下载记录。"""
     from tools.agent_tests.portable import verify_package
@@ -471,13 +482,7 @@ async def packaged_background(args, env, root, site):
         await check_codex(args, env, root, package/'下载对话', site)
     finally:
         control('2-停止后台.exe')
-        db = root / 'local/LinkDownloaderAgent/agent.db'
-        async with asyncio.timeout(145):
-            while db.is_file():
-                with contextlib.closing(sqlite3.connect(db)) as conn:
-                    if not conn.execute('SELECT 1 FROM runner').fetchone():
-                        break
-                await asyncio.sleep(.3)
+        await wait_for_exit(root / 'local/LinkDownloaderAgent/agent.db', 145)
 
 
 async def run(args):
