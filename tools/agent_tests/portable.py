@@ -131,15 +131,20 @@ async def test(folder, root, public):
     env = isolated_env(root)
 
     def run(name, *args, error=None):
-        result = subprocess.run([package/(name+'.exe'), *args], cwd=package, env=env, input=b'',
-                                capture_output=True, creationflags=NO_WINDOW, timeout=24)
-        print(name, args, result.returncode, '输出字节', len(result.stdout), '错误字节', len(result.stderr))
+        # 双击使用的入口不注入任何管道，只有 prepare 的自动化检查捕获标准流。
+        pipes = dict(input=b'', capture_output=True) if args else {}
+        result = subprocess.run([package/(name+'.exe'), *args], cwd=package, env=env, close_fds=True,
+                                creationflags=NO_WINDOW, timeout=24, **pipes)
+        print(name, args or '不重定向标准流', result.returncode)
         if error:
             assert result.returncode == 1 and json.loads(result.stdout)['code'] == error
             assert not result.stderr
         else:
             assert not result.returncode
-        assert (package/'助手状态.txt').is_file()
+        message = (package/'助手状态.txt').read_text('utf-8-sig')
+        if not args:
+            expected = {main: '独立后台正在运行', stop: '已通知独立后台', remove: '已撤下专用接入'}
+            assert expected[name] in message
 
     main, stop, remove = ACTIONS.keys()
     workspace = package / '下载对话'
