@@ -16,13 +16,31 @@ def gallery_menu(item):
     return {f'第 {i} 张': i for i in indices}
 
 
+def numbered(item):
+    """仅在本作品内编号，同一份序列同时供表单和纯文字客户端使用。"""
+    number = 0
+    for o in item['options']:
+        number += 1
+        yield number, o, False
+        if item['cover_available'] and o['kind'] == 'video':
+            number += 1
+            yield number, o, True
+
+
+def number_public_options(item):
+    # 只标注已移除内部地址的回执。图片勾选始终使用图集原序号。
+    for number, option, with_cover in numbered(item):
+        option['with_cover_number' if with_cover else 'menu_number'] = number
+
+
 def choices(item):
     menu = {CANCEL: None}
-    for o in item['options']:
-        variants = [False, True] if item['cover_available'] and o['kind'] == 'video' else [False]
-        for with_cover in variants:
-            label = o['label'] + (' + 另存封面' if with_cover else '')
-            menu[f'{len(menu)} · {label}'] = (o['option_id'], with_cover)
+    for number, option, with_cover in numbered(item):
+        label = option['label']
+        if with_cover:
+            tag, separator, rest = label.partition(' · ')
+            label = tag + ' + 另存封面' + separator + rest
+        menu[f'{number} · {label}'] = (option['option_id'], with_cover)
     return menu
 
 

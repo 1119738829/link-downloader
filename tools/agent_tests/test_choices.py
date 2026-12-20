@@ -20,6 +20,61 @@ class Compatibility(TestCase):
 
 
 class Choices(Harness):
+    async def test_text_numbers_match_form_and_cover(self):
+        menus = []
+
+        async def answer(ctx, params):
+            field = params.requested_schema['properties']['choice']
+            self.assertNotIn('default', field)
+            menus.append(field['enum'])
+            return ElicitResult(action='accept', content={'choice': field['enum'][0]})
+
+        async with self.client(elicitation_callback=answer) as client:
+            offer = await self.inspect(client, '/video')
+            item, = offer['items']
+            self.assertIn('choose_download', offer['next_step'])
+            self.assertEqual([o['menu_number'] for o in item['options']], [1, 3, 5, 6, 7])
+            self.assertEqual([o['with_cover_number'] for o in item['options'] if 'with_cover_number' in o], [2, 4])
+            args = dict(inspection_id=offer['inspection_id'], item_id=item['item_id'])
+            reply = await self.call(client, 'choose_download', **args)
+            self.assertEqual(reply['status'], 'not_submitted')
+            self.assertEqual(reply['reason'], 'no_download')
+            self.assertIn('暂不下载', reply['message'])
+            self.assertEqual((await self.call(client, 'recent_downloads'))['jobs'], [])
+        entries, = menus
+        self.assertEqual(len(entries), 8)
+        for pos, label in enumerate(entries):
+            self.assertTrue(label.startswith(f'{pos} · '))
+        for o in item['options']:
+            label = entries[o['menu_number']]
+            self.assertIn(o['label'], label)
+            self.assertNotIn('另存封面', label)
+            if o['kind'] == 'video':
+                combined = entries[o['with_cover_number']]
+                self.assertIn(str(o['quality']) + 'p + 另存封面', combined[:24])
+        async with self.client(mode='legacy') as plain:
+            fallback = await self.call(plain, 'choose_download', **args)
+            self.assertEqual(fallback['status'], 'awaiting_choice')
+            self.assertEqual(fallback['item'], item)
+            self.assertFalse((self.root/'files').exists())
+
+    async def test_multiple_works_before_format_and_declined_form(self):
+        async def decline(ctx, params):
+            return ElicitResult(action='decline')
+
+        async with self.client(mode='legacy', elicitation_callback=decline) as client:
+            offer = await self.inspect(client, '/two')
+            self.assertIn('先选作品', offer['next_step'])
+            self.assertEqual([i['options'][0]['menu_number'] for i in offer['items']], [1, 1])
+            silent, = offer['items'][1]['options']
+            self.assertNotIn('with_cover_number', silent)
+            self.assertIn('无音轨', silent['label'])
+            reply = await self.call(client, 'choose_download', inspection_id=offer['inspection_id'],
+                                    item_id=offer['items'][1]['item_id'])
+            self.assertEqual(reply['status'], 'not_submitted')
+            self.assertEqual(reply['reason'], 'form_closed')
+            self.assertEqual((await self.call(client, 'recent_downloads'))['jobs'], [])
+
     async def test_offer_expires_while_selecting(self):
         async def answer(ctx, params):
             label = next(v for v in params.requested_schema['properties']['choice']['enum'] if '1080p' in v)

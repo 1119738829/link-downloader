@@ -81,10 +81,17 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
                 has_audio = a['acodec'] != 'none'
                 label = option.label.removesuffix(' · 暂不支持提取此音轨') if option.res else '视频 · 分辨率未知'
                 ext = video_ext(v.get('vcodec'), a['acodec'])
+                # 窄菜单先展示档位和无声提示，完整尺寸及编码仍保留在同一选项中。
+                tag, _, details = label.removesuffix(' · 无音轨').partition(' · ')
+                parts = [tag]
+                if not has_audio:
+                    parts.append('无音轨')
+                parts.append(ext.upper())
                 if v.get('width') and v.get('height'):
-                    label = f'{v["width"]}×{v["height"]} · {ext.upper()} · {label}'
-                if not has_audio and '无音轨' not in label:
-                    label += ' · 无音轨'
+                    parts.append(f'{v["width"]}×{v["height"]}')
+                if details:
+                    parts.append(details)
+                label = ' · '.join(parts)
                 add('video', safe_label(label), selected, width=v.get('width', 0), height=v.get('height', 0),
                     has_audio=has_audio, quality=option.res, video_codec=v.get('vcodec', ''),
                     audio_codec=a['acodec'], output_format=ext)
