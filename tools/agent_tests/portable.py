@@ -1,6 +1,7 @@
 """以隔离用户目录验收便携包。默认不联网，--public 使用 MDN 样本，--hls 使用 CC0 分片。"""
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import shutil
@@ -144,9 +145,39 @@ async def hls_sample(client, root):
     return job['job_id']
 
 
-async def test(folder, root, public, hls=False):
+async def check_simultaneous_start(package, root):
+    """两个 SDK 模式同时第一次开库，不提交任何下载，也不触碰日常账户。"""
+    with tempfile.TemporaryDirectory(prefix='双端-', dir=root) as directory:
+        folder = Path(directory)
+        params = StdioServerParameters(command=str(package/'1-开始使用.exe'), args=['serve'],
+                                       cwd=folder, env=isolated_env(folder))
+        ready = asyncio.Barrier(2)
+
+        async def connect(mode):
+            async with Client(params, mode=mode, read_timeout_seconds=20) as client:
+                assert {t.name for t in (await client.list_tools()).tools} == TOOLS
+                await ready.wait()
+                for _ in range(3):
+                    data = (await client.call_tool('recent_downloads', {})).structured_content
+                    assert data['status'] == 'ok' and not data['jobs'] and not data['independent']
+
+        async with asyncio.timeout(35), asyncio.TaskGroup() as group:
+            for mode in ('auto', 'legacy'):
+                group.create_task(connect(mode))
+        db = folder/'local/LinkDownloaderAgent/agent.db'
+        assert db.is_file()
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            assert conn.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+            assert conn.execute('SELECT count(*) FROM jobs').fetchone()[0] == 0
+
+
+async def test(folder, root, public, hls=False, pairs=0):
     package = root / '中文 便携助手'
     verify_package(folder, package)
+    for _ in range(pairs):
+        await check_simultaneous_start(package, root)
+    if pairs:
+        print('并发首次连接', pairs, '对，空队列和数据库完整性通过')
     env = isolated_env(root)
 
     def run(name, *args, error=None):
@@ -227,11 +258,15 @@ def main():
     parser.add_argument('package', type=Path)
     parser.add_argument('--public', action='store_true')
     parser.add_argument('--hls', action='store_true')
+    parser.add_argument('--parallel-starts', type=int, default=0, help='并发首次创建数据库的轮数，每轮两端同时启动')
     args = parser.parse_args()
+    if not 0 <= args.parallel_starts <= 30:
+        parser.error('并发冷启动轮数允许 0 到 30。')
     if not __debug__:
         parser.error('验收不能关闭断言。')
     with tempfile.TemporaryDirectory(prefix='ld portable ', dir=ROOT.parent) as directory:
-        asyncio.run(test(args.package.resolve(strict=True), Path(directory), args.public, args.hls))
+        asyncio.run(test(args.package.resolve(strict=True), Path(directory), args.public, args.hls,
+                         args.parallel_starts))
 
 
 if __name__ == '__main__':
