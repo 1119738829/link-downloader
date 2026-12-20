@@ -20,6 +20,55 @@ class Compatibility(TestCase):
 
 
 class Choices(Harness):
+    async def test_offer_expires_while_selecting(self):
+        async def answer(ctx, params):
+            label = next(v for v in params.requested_schema['properties']['choice']['enum'] if '1080p' in v)
+            self.execute('UPDATE offers SET expires=0')
+            return ElicitResult(action='accept', content={'choice': label})
+
+        for mode in ('legacy', '2026-07-28'):
+            with self.subTest(mode=mode):
+                async with self.client(mode=mode, elicitation_callback=answer) as client:
+                    doc = await self.inspect(client)
+                    outcome = await self.call(client, 'choose_download', inspection_id=doc['inspection_id'],
+                                              item_id=doc['items'][0]['item_id'])
+                    self.assertEqual(outcome.get('code'), 'expired', outcome)
+                    self.assertFalse((await self.call(client, 'recent_downloads'))['jobs'])
+                    self.assertFalse((self.root/'files').exists())
+
+    async def test_conversation_closes_with_unanswered_form(self):
+        showing = asyncio.Event()
+
+        async def unanswered(ctx, params):
+            showing.set()
+            await asyncio.Event().wait()
+
+        async with self.client(mode='legacy', elicitation_callback=unanswered) as client:
+            doc = await self.inspect(client)
+            request = asyncio.create_task(self.call(client, 'choose_download', inspection_id=doc['inspection_id'],
+                                                    item_id=doc['items'][0]['item_id']))
+            await asyncio.wait_for(showing.wait(), timeout=8)
+            request.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await request
+        async with self.client() as restored:
+            self.assertFalse((await self.call(restored, 'recent_downloads'))['jobs'])
+            self.assertEqual(self.site.requests['/high.mp4', False], 0)
+            self.assertFalse((self.root/'files').exists())
+
+    async def test_client_returns_a_choice_outside_the_list(self):
+        async def invalid(ctx, params):
+            return ElicitResult(action='accept', content={'choice': 'sample-secret'})
+
+        async with self.client(mode='legacy', elicitation_callback=invalid) as client:
+            doc = await self.inspect(client)
+            async with asyncio.timeout(14):
+                reply = await self.call(client, 'choose_download', inspection_id=doc['inspection_id'],
+                                        item_id=doc['items'][0]['item_id'])
+            self.assertIn(reply['status'], ['error', 'not_submitted'])
+            self.assertFalse((await self.call(client, 'recent_downloads'))['jobs'])
+            self.assertFalse((self.root/'files').exists())
+
     async def test_multiple_images_no_default(self):
         actions = ['none', 'first', 'subset', 'all']
 

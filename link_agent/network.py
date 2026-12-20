@@ -55,6 +55,37 @@ class Document(io.BytesIO):
         return self.headers.get(name, default)
 
 
+class TransferReader(io.RawIOBase):
+    """在套接字层处理短超时，不让已超时的 SocketIO 缓冲区继续参与 HTTP 解析。"""
+    def __init__(self, sock, original, check, timeout):
+        self.sock = sock
+        # http.client 收到 Connection: close 的响应头后会先放掉连接。
+        # 保留原文件对象的引用直到正文读完，确保套接字的生命周期不变。
+        self.original = original
+        self.check = check
+        self.timeout = timeout
+        self.sock.settimeout(min(.3, timeout))
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        deadline = time.monotonic() + self.timeout
+        while True:
+            self.check()
+            try:
+                return self.sock.recv_into(buffer)
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    raise
+
+    def close(self):
+        try:
+            self.original.close()
+        finally:
+            super().close()
+
+
 def public_ip(value):
     address = ipaddress.ip_address(value)
     if address.version == 6:
@@ -111,6 +142,7 @@ class Network:
         self.read_remaining = read_budget
         self.plan_remaining = 8 * 1024**2
         self.ssl = None
+        self.interruptible = check is not None
 
     def valid(self, url):
         return validate(url, self.sample_origin)
@@ -134,11 +166,18 @@ class Network:
                         self.ssl = ssl.create_default_context()
                     sock = self.ssl.wrap_socket(sock, server_hostname=host)
                 conn = http.client.HTTPConnection(host, port=port, timeout=self.timeout)
+                if self.interruptible:
+                    conn.response_class = self.transfer_response
                 conn.sock = sock
                 return conn
             except OSError:
                 sock.close()
         raise Problem('network', NETWORK)
+
+    def transfer_response(self, sock, *args, **kwargs):
+        response = http.client.HTTPResponse(sock, *args, **kwargs)
+        response.fp = io.BufferedReader(TransferReader(sock, response.fp, self.check, self.timeout))
+        return response
 
     @contextlib.contextmanager
     def open(self, url, *, referer='', span='', method='GET', data=None, headers=None, raw_status=False,

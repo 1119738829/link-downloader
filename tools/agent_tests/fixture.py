@@ -141,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             if route == '/slow.mp4' and not requested:
                 for i in range(0, len(body), source.packet):
                     self.wfile.write(body[i:i + source.packet])
+                    if not i and (pause := source.pause):
+                        pause.wait(15)
                     time.sleep(source.delay)
             else:
                 self.wfile.write(body)
@@ -175,6 +177,7 @@ def sample_site(folder):
         site.short = set()
         site.delay = 0.09
         site.packet = 8192
+        site.pause = None
         site.version = 1
         thread = threading.Thread(target=site.serve_forever, daemon=True)
         thread.start()

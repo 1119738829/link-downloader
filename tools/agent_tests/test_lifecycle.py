@@ -2,12 +2,31 @@
 import asyncio
 import json
 import sys
+import threading
 
 from .fixture import NO_WINDOW, streams
 from .test_mcp import Harness
 
 
 class Lifecycle(Harness):
+    async def test_cancel_when_the_connection_stalls(self):
+        pause = threading.Event()
+        self.site.pause = pause
+        try:
+            async with self.client() as client:
+                doc = await self.inspect(client, '/delay')
+                job = await self.call(client, 'start_download', **self.choice(doc))
+                await self.wait_some_bytes(client, job)
+                await asyncio.sleep(.4)
+                await self.call(client, 'cancel_download', job_id=job['job_id'])
+                outcome = await self.call(client, 'get_status', job_id=job['job_id'], wait_seconds=3)
+                self.assertEqual(outcome['status'], 'canceled', outcome)
+                self.assertFalse(list((self.root/'files').glob('**/*')))
+                self.assertEqual(self.site.requests['/slow.mp4', False], 1)
+        finally:
+            pause.set()
+            self.site.pause = None
+
     async def test_queue_positions_and_cancel_before_transfer(self):
         async with self.client() as client:
             await self.independent(client)

@@ -164,7 +164,7 @@ class Codex:
         assert same['duplicate'] and same['job_id'] == job['job_id']
         assert list(dest.rglob('*.mp4')) == [path]
         print('Codex 对接便携包的取消、540p 选择、视频与音轨、重复提交通过', receipt['bytes'])
-        return job['job_id']
+        return job['job_id'], doc
 
     async def exercise(self, output, origin, media):
         doc = await self.call('inspect_media', text=origin + '/video')
@@ -211,7 +211,7 @@ async def check_codex(args, env, root, project, site):
             assert (await client.call('recent_downloads'))['jobs'] == []
             if not args.public:
                 return
-            key = await client.exercise_public(root)
+            key, offer = await client.exercise_public(root)
         elif args.lab:
             from tools.agent_tests.lab import ORIGIN
             samples = project.parent/'自制样本'
@@ -226,6 +226,16 @@ async def check_codex(args, env, root, project, site):
         print('Codex 断开并重连后核对通过')
     if not args.exe and not args.lab:
         await codex_disconnect(exe, env, root, project, site, args.sustain)
+    if args.repeat_cancel:
+        for _ in range(args.repeat_cancel):
+            async with process(env, project, exe, 'app-server', '--stdio') as proc:
+                client = Codex(proc)
+                assert await client.discover(project) == TOOLS
+                for _ in range(3):
+                    assert (await client.choose(offer, 'public-cancel'))['status'] == 'not_submitted'
+                prior, = (await client.call('recent_downloads'))['jobs']
+                assert prior['job_id'] == key and prior['status'] == 'completed'
+        print('重复冷启动次数', args.repeat_cancel, '表单取消次数', 3 * args.repeat_cancel, '新增任务 0')
 
 
 async def delayed_reconnect(env, project, command, earlier, sustain, offer):
@@ -391,12 +401,15 @@ def main():
     parser.add_argument('--exe', type=Path, help='验证正式入口的本地测试构建，默认只查发现和连接')
     parser.add_argument('--lab', action='store_true', help='建立临时离线验收目录并检查同一套自制素材')
     parser.add_argument('--public', action='store_true', help='用 Codex 经本地测试构建验收固定的 MDN 教学样本')
+    parser.add_argument('--repeat-cancel', type=int, default=0, help='对同一条公开样本重复冷启动，每次取消三次')
     parser.add_argument('--sustain', type=int, default=0, help='低速传输 60 至 2400 秒，超过 1920 秒核对真实过期')
     args = parser.parse_args()
     if not (args.codex or args.claude) or not __debug__:
         parser.error('请指定要测试的客户端，且不要禁用断言。')
     if args.public and not (args.codex and args.exe):
         parser.error('--public 需要同时指定 --codex 和 --exe。')
+    if args.repeat_cancel and not (args.public and 1 <= args.repeat_cancel <= 30):
+        parser.error('--repeat-cancel 只用于 --public，设为 1 到 30。')
     if args.lab and (args.exe or args.sustain):
         parser.error('--lab 不能同时用于便携包或低速传输验收。')
     if args.sustain and (not args.codex or args.exe or not 60 <= args.sustain <= 2400):
