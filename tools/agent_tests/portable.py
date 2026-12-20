@@ -20,10 +20,9 @@ if __name__ == '__main__' and not __package__:
 from link_agent.launcher import ACTIONS
 from link_agent.runtime import check_local
 from tools.agent_tests.clients import TOOLS, isolated_env
-from tools.agent_tests.fixture import NO_WINDOW, ROOT, streams
+from tools.agent_tests.fixture import NO_WINDOW, PUBLIC_SAMPLE, ROOT, streams
 
 PAGE = 'https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html'
-DIRECT = 'https://developer.mozilla.org/shared-assets/videos/flower.mp4'
 
 
 def verify_package(folder, copy=None):
@@ -92,7 +91,7 @@ async def public_sample(client, root):
     assert actual['streams'][0]['height'] == 540
     assert 4.9 <= float(actual['format']['duration']) <= 5.2
     assert (await call(client, 'start_download', **selection))['job_id'] == job['job_id']
-    doc = await call(client, 'inspect_media', text=DIRECT)
+    doc = await call(client, 'inspect_media', text=PUBLIC_SAMPLE)
     item, = doc['items']
     choice = next(o for o in item['options'] if o['kind'] == 'mp3')
     audio = await call(client, 'start_download', inspection_id=doc['inspection_id'],

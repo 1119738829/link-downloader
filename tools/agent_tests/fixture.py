@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'ffmpeg'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+PUBLIC_SAMPLE = 'https://developer.mozilla.org/shared-assets/videos/flower.mp4'
 
 
 def ffmpeg(folder, *args):
