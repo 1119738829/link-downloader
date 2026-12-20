@@ -59,7 +59,7 @@ def check_login_controls(package, root, env):
     from app import secure_store
     from link_agent.local_login import site_login, state_path
     from link_agent.runtime import Runtime
-    from tools.agent_tests.test_local_login import BILI, TOKEN, YOUTUBE
+    from tools.agent_tests.test_local_login import BILI, TOKEN, X, YOUTUBE
 
     share, load, status, off = LOGIN_ACTIONS.keys()
     desktop = root / 'roaming' / 'VideoDownloader'
@@ -69,6 +69,8 @@ def check_login_controls(package, root, env):
     app.write_bytes(encrypted)
     source = root / '独立文件.txt'
     source.write_bytes(YOUTUBE)
+    other = root / '第二个网站.txt'
+    other.write_bytes(X)
     rt = Runtime(root/'local'/STATE_DIR, root/'untouched', ())
 
     def run(name, *args, expect=0):
@@ -77,22 +79,27 @@ def check_login_controls(package, root, env):
         assert result.returncode == expect, (name, result.returncode)
         msg = (package / '登录状态.txt').read_bytes()
         assert not result.stderr
-        assert all(s not in result.stdout + msg for s in (TOKEN.encode(), str(source).encode(), b'SAPISID'))
+        assert all(s not in result.stdout + msg for s in
+                   (TOKEN.encode(), str(source).encode(), str(other).encode(), b'SAPISID', b'auth_token'))
         return json.loads(result.stdout)
     assert not site_login(rt, '哔哩哔哩')
     assert run(share)['status'] == 'login-share'
     assert site_login(rt, '哔哩哔哩')[0].value == TOKEN
-    assert run(load, source)['status'] == 'login-import'
+    assert run(load, source, other)['status'] == 'login-import'
     assert site_login(rt, 'YouTube')[0].value == TOKEN
-    assert 'YouTube' in run(status)['message']
+    assert site_login(rt, 'X')[0].value == TOKEN
+    summary = run(status)['message']
+    assert 'YouTube' in summary and 'X' in summary
     assert source.read_bytes() == YOUTUBE and TOKEN.encode() not in state_path(rt).read_bytes()
     bad = root/'错误格式.txt'
     bad.write_bytes(b'invalid')
-    assert run(load, bad, expect=1)['status'] == 'error'
+    prior = state_path(rt).read_bytes()
+    assert run(load, source, bad, expect=1)['status'] == 'error'
+    assert state_path(rt).read_bytes() == prior
     assert site_login(rt, 'YouTube')[0].value == TOKEN
     assert run(off)['status'] == 'login-off'
     assert not state_path(rt).exists() and not site_login(rt, '哔哩哔哩')
-    assert app.read_bytes() == encrypted and source.read_bytes() == YOUTUBE
+    assert app.read_bytes() == encrypted and source.read_bytes() == YOUTUBE and other.read_bytes() == X
     assert not (package/'下载对话').exists()
     print('独立登录入口、加密、只读复用、错误文件保护和停用通过')
 

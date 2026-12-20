@@ -21,7 +21,7 @@ def main():
                 selected = choose()
                 if not selected:
                     return 0
-                args = [selected]
+                args = selected
             args = [action, *args]
         elif not args:
             args = [ACTIONS.get(name, 'serve')]

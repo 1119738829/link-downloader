@@ -154,27 +154,55 @@ class Network:
         self.ssl = None
         self.interruptible = check is not None
         self._private = set()
+        self._media_ids = {}
 
-    def protect(self, value):
+    def protect(self, value, site='', name=''):
         # 防止服务端把登录值回显到跳转、媒体 URL、文件名或结果。短的布尔/偏好值不可作特征。
         if value and len(value) >= 8:
+            # B 站播放地址由站点生成，可能附带账号和设备标识。它们不具备登录能力，
+            # 仅允许在对应 CDN 的同名查询字段内使用。凭据本身不适用这项规则。
+            if site == '哔哩哔哩' and name == 'DedeUserID' and value.isdecimal():
+                self._media_ids[value] = 'mid'
+                return
+            if site == '哔哩哔哩' and name.lower() in ('buvid3', 'buvid4') and re.fullmatch(
+                    r'[a-zA-Z0-9_.-]{8,128}', value):
+                self._media_ids[value] = 'buvid'
+                return
             self._private.add(value)
             if '%' in value:
                 self._private.add(unquote(value))
 
-    def check_private(self, text):
-        if not self._private or not isinstance(text, str):
+    def check_private(self, text, *, secrets_only=False):
+        if not (self._private or self._media_ids) or not isinstance(text, str):
             return
         for _ in range(3):
-            if any(value in text for value in self._private):
+            if any(value in text for value in tuple(self._private)):
                 raise Problem('privacy', '资源中包含敏感登录数据，已停止处理。')
+            if not secrets_only and any(value in text for value in tuple(self._media_ids)):
+                # 拒绝当前地址。其他独立、已核验的官方来源仍可用。
+                raise Problem('media_identity', '此来源包含不应转发的标识，已拒绝该地址。')
             if '%' not in text:
                 break
             text = unquote(text)
 
     def valid(self, url):
-        self.check_private(url)
-        return validate(url, self.sample_origin)
+        u = validate(url, self.sample_origin)
+        if self._media_ids and self.bili_cdn(u):
+            # 只对核对用的副本去掉精确匹配的 ID。原 URL 不改写、不回传，不把登录头传到 CDN。
+            self.check_private(url, secrets_only=True)
+            parts = []
+            for part in u.query.split('&'):
+                key, _, raw = part.partition('=')
+                if self._media_ids.get(unquote(raw)) != key:
+                    parts.append(part)
+            self.check_private(u._replace(query='&'.join(parts)).geturl())
+        else:
+            self.check_private(url)
+        return u
+
+    @staticmethod
+    def bili_cdn(u):
+        return u.scheme == 'https' and u.hostname.endswith(('.bilivideo.com', '.bilivideo.cn'))
 
     def connection(self, u):
         port = u.port or (443 if u.scheme == 'https' else 80)
@@ -216,7 +244,7 @@ class Network:
 
     @contextlib.contextmanager
     def open(self, url, *, referer='', span='', method='GET', data=None, headers=None, raw_status=False,
-             metadata_limit=0, site_session=None):
+             metadata_limit=0, site_session=None, playback=None):
         if method not in ('GET', 'HEAD', 'POST') or (method == 'POST' and not isinstance(data, bytes)):
             raise Problem('method', '不支持这个站点的请求方式。')
         sent = {'User-Agent': 'LinkDownloader/1.0', 'Accept': '*/*', 'Accept-Encoding': 'identity',
@@ -225,11 +253,20 @@ class Network:
             name = key.title()
             if name in ('Accept', 'Content-Type', 'Accept-Language') and isinstance(value, str):
                 sent[name] = value
-        if referer:
-            sent['Referer'] = origin_referer(self.valid(referer).geturl())
+        page = self.valid(referer) if referer else None
+        if page:
+            sent['Referer'] = origin_referer(page.geturl())
             if not site_session:
-                from .site_session import media_headers
+                from .site_session import media_headers, media_referer
                 sent.update(media_headers(sent['Referer']))
+                # 独立下载进程不读登录。也从站点原始资源地址识别这两个字段，阻止跨域重定向回显。
+                if sent['Referer'] == 'https://www.bilibili.com/':
+                    initial = self.valid(url)
+                    if self.bili_cdn(initial):
+                        for pair in initial.query.split('&'):
+                            field, _, value = pair.partition('=')
+                            if field in ('mid', 'buvid'):
+                                self.protect(unquote(value), '哔哩哔哩', 'DedeUserID' if field == 'mid' else 'buvid3')
         if span:
             if not re.fullmatch(r'bytes=[0-9]{1,15}-[0-9]{0,15}', span):
                 raise Problem('range', '不支持这个媒体区间。')
@@ -246,6 +283,10 @@ class Network:
             try:
                 conn = self.connection(u)
                 extra = site_session.headers(u, headers, hop == 0, method) if site_session else {}
+                if playback and not hop and not site_session:
+                    extra.update(playback.headers(u, page, method))
+                elif page and not site_session and (ref := media_referer(u, page)):
+                    extra['Referer'] = ref
                 if site_session and metadata_limit and not span and method != 'HEAD':
                     extra['Accept-Encoding'] = 'gzip, deflate'
                 conn.request(method, target, body=data, headers={**sent, **extra})

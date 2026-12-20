@@ -92,7 +92,10 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
                 if details:
                     parts.append(details)
                 label = ' · '.join(parts)
-                add('video', safe_label(label), selected, width=v.get('width', 0), height=v.get('height', 0),
+                fields = {}
+                if info.get('extractor_key') == 'BiliBili' and v.get('format'):
+                    fields['quality_name'] = safe_label(tag)
+                add('video', safe_label(label), selected, **fields, width=v.get('width', 0), height=v.get('height', 0),
                     has_audio=has_audio, quality=option.res, video_codec=v.get('vcodec', ''),
                     audio_codec=a['acodec'], output_format=ext)
             elif option.kind == 'audio' and a['acodec'] != 'none':

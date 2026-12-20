@@ -4,12 +4,12 @@ import re
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
 
-# 登录域和访客域分开。短链、图片、播放器、CDN 不在登录目标中。
+# 登录域和访客域分开。第三方短链、图片及媒体 CDN 不在登录目标中。
 PORTALS = {
     '哔哩哔哩': ('bilibili.com', 'www.bilibili.com', 'api.bilibili.com'),
     'YouTube': ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'),
     'X': ('x.com', 'api.x.com', 'twitter.com', 'api.twitter.com'),
-    '抖音': ('douyin.com', 'www.douyin.com', 'm.douyin.com'),
+    '抖音': ('douyin.com', 'www.douyin.com', 'm.douyin.com', 'v.douyin.com'),
     '小红书': ('xiaohongshu.com', 'www.xiaohongshu.com'),
     '快手': ('kuaishou.com', 'www.kuaishou.com'),
     'TikTok': ('tiktok.com', 'www.tiktok.com'),
@@ -27,6 +27,7 @@ MEDIA_ORIGINS = {
     '小红书': 'https://www.xiaohongshu.com/',
     '快手': 'https://www.kuaishou.com/',
     'YouTube': 'https://www.youtube.com/',
+    'TikTok': 'https://www.tiktok.com/',
     'X': 'https://x.com/',
 }
 
@@ -38,6 +39,15 @@ def media_headers(origin):
     from app.extractors import DESKTOP_UA, MOBILE_UA
 
     return {'User-Agent': MOBILE_UA if origin == MEDIA_ORIGINS['抖音'] else DESKTOP_UA}
+
+
+def media_referer(target, page):
+    """遵循 TikTok 提取器对公开作品页的引用要求。绝不转发分享参数或登录。"""
+    if (target.scheme == 'https' and target.hostname.endswith(('.tiktok.com', '.tiktokcdn.com',
+                                                               '.tiktokcdn-us.com', '.tiktokcdn-eu.com'))
+            and page.hostname == 'www.tiktok.com' and login_route('TikTok', page, 'GET')):
+        return page._replace(query='', fragment='').geturl()
+    return ''
 
 
 def x_query(u):
@@ -62,6 +72,9 @@ def login_route(site, u, method):
         return False
     if site == 'X':
         return bool(x_query(u) and '/graphql/' in u.path)
+    if site == '抖音' and u.hostname == 'v.douyin.com':
+        # 原软件在官方分享入口提交同域记录。后续 iesdouyin.com 是另一个域，只使用访客会话。
+        return method == 'GET' and not u.query and bool(re.fullmatch(r'/[\w-]{5,32}/?', u.path))
     if site == 'YouTube':
         return bool((u.path == '/watch' and re.fullmatch(r'[\w-]{11}', parse_qs(u.query).get('v', [''])[0]))
                     or re.fullmatch(r'/(?:shorts|embed|live)/[\w-]{11}/?', u.path))
@@ -85,11 +98,11 @@ def login_route(site, u, method):
 
 def direct_site(site, url):
     u = urlsplit(url)
-    # 短链本身不附带登录。仅允许由这些固定入口选中的解析器使用相应站点的只读请求。
+    # 只允许由固定入口选中的解析器使用相应站点的只读请求。目标仍由 login_route 逐跳限制。
     return u.scheme == 'https' and u.hostname in PORTALS.get(site, ()) + {
         '小红书': ('xhslink.com', 'xhslink.cn', 'www.xhslink.com', 'www.xhslink.cn'),
         'YouTube': ('youtu.be',), 'X': ('www.x.com', 'www.twitter.com', 'mobile.twitter.com'),
-        '抖音': ('v.douyin.com',), 'TikTok': ('vm.tiktok.com', 'vt.tiktok.com'),
+        'TikTok': ('vm.tiktok.com', 'vt.tiktok.com'),
     }.get(site, ())
 
 
@@ -115,6 +128,7 @@ class SiteSession:
         jar.set_policy(Policy(self.hosts))
         self.local = False
         self.protect = None
+        self.playback = None
 
     def authorize(self, network, cookies):
         if cookies:
@@ -122,7 +136,7 @@ class SiteSession:
             self.protect = network.protect
             for cookie in cookies:
                 self.jar.set_cookie(cookie)
-                network.protect(cookie.value)
+                network.protect(cookie.value, self.site, cookie.name)
 
     def scoped(self, u):
         return u.scheme == 'https' and u.hostname in self.hosts
@@ -130,10 +144,13 @@ class SiteSession:
     def receive(self, u, response):
         # 先接收再处理重定向。不能把响应头复制给提取结果或 MCP。
         if self.scoped(u) and len(self.jar) < 256 and response.getheader('Set-Cookie'):
-            self.jar.extract_cookies(response, Request(u.geturl()))
+            request = Request(u.geturl())
+            if self.playback:
+                self.playback.receive(u, response, self.jar, request)
+            self.jar.extract_cookies(response, request)
             if self.protect:
                 for cookie in self.jar:
-                    self.protect(cookie.value)
+                    self.protect(cookie.value, self.site, cookie.name)
 
     def headers(self, u, source, first, method):
         result = {}

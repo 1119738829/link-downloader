@@ -72,7 +72,12 @@ class Transfer:
     def copy(self, source, dest, phase, limit=MAX_BYTES):
         self.check()
         span = source.get('span', '')
-        with self.net.open(source['url'], referer=source.get('referer', ''), span=span) as (response, _):
+        playback = None
+        if '_playback' in source:
+            from .tiktok_media import Playback
+            playback = Playback.restore(self.net, source['_playback'])
+        with self.net.open(source['url'], referer=source.get('referer', ''), span=span,
+                           playback=playback) as (response, _):
             size = response.getheader('Content-Length')
             expected = source.get('filesize')
             etag = source.get('etag')

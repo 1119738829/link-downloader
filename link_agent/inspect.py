@@ -188,7 +188,7 @@ def cover_ref(net, url, base):
     return None
 
 
-def direct(runtime, net, url, ref, head, size, etag):
+def direct(runtime, net, url, ref, head, size, etag, playback=None):
     from app.extractors import mp4_info_range
 
     prefix = head
@@ -196,7 +196,7 @@ def direct(runtime, net, url, ref, head, size, etag):
         extra = mp4_info_range(head, size)
         if extra and extra[1] >= extra[0]:
             start, end = extra
-            with net.open(url, referer=ref, span=f'bytes={start}-{end}') as (r, _):
+            with net.open(url, referer=ref, span=f'bytes={start}-{end}', playback=playback) as (r, _):
                 if r.status == 206 and r.getheader('Content-Range', '').startswith(f'bytes {start}-'):
                     tail = net.read(r, end - start + 1, prefix=True)
                     head = (head if start == len(head) else head[:int.from_bytes(head[:4])]) + tail
@@ -237,8 +237,11 @@ class Inspector:
             self.warnings.append('有图片无法核实。仅能选择列出的原序号，不能直接保存全部。')
         return checked
 
-    def read(self, url, ref='', *, page=False):
-        with self.net.open(url, span=f'bytes=0-{HEADER-1}', referer=ref, metadata_limit=MAX_PAGE) as (r, final):
+    def read(self, url, ref='', *, page=False, playback=None):
+        with self.net.open(url, span=f'bytes=0-{HEADER-1}', referer=ref, metadata_limit=MAX_PAGE,
+                           playback=playback) as (r, final):
+            if playback and final != url:
+                playback = None
             mime = r.getheader('Content-Type', '').split(';')[0].strip().lower()
             head = self.net.read(r, HEADER, prefix=True)
             etag, size = r.getheader('ETag'), content_size(r)
@@ -280,7 +283,10 @@ class Inspector:
                 return self.html(final, text, nested=bool(ref))
             if page and not media and mime.startswith('image/'):
                 raise Problem('image', '站点返回的不是支持的图片。')
-        return [direct(self.runtime, self.net, final, ref, head, size, etag)]
+        stream = direct(self.runtime, self.net, final, ref, head, size, etag, playback)
+        if playback:
+            stream['_playback'] = playback.pack()
+        return [stream]
 
     def html(self, url, text, nested):
         from .sites import site_name
@@ -347,6 +353,10 @@ class Inspector:
     def inspect(self, text):
         if not isinstance(text, str) or len(text) > 16000:
             raise Problem('input', '分享内容过长，请只发送需要解析的链接。')
+        if re.search(r'(?im)^(?:[ \t]*(?:cookie|set-cookie|authorization|proxy-authorization)\s*[:：]'
+                     r'|#(?: Netscape HTTP Cookie File|HttpOnly_)|\S+\t(?:TRUE|FALSE)\t/[^\n]*\t)'
+                     r'|\b(?:SESSDATA|SAPISID|auth_token|sid_tt|web_session|sessionid)=\S{8,}', text):
+            raise Problem('privacy', '输入可能包含登录资料，已停止。请只提供公开作品链接，在本机单独管理登录。')
         urls = share_urls(text)
         if not 1 <= len(urls) <= 5:
             raise Problem('input', '请提供 1 到 5 个公开媒体链接或包含链接的分享文案。')

@@ -11,6 +11,7 @@ from yt_dlp.networking.exceptions import HTTPError
 from link_agent.inspect import Inspector
 from link_agent.runtime import Problem, Runtime
 from link_agent.site_reader import Reader
+from link_agent.sites import bili_quality, to_item
 
 WATCH = 'https://www.youtube.com/watch?v=AAAAAAAAAAA'
 X_POST = 'https://x.com/i/api/graphql/sample-id/TweetResultByRestId'
@@ -104,6 +105,17 @@ class Session(TestCase):
             self.assertEqual(dns.call_count, 1)
             conn.close()
 
+    def test_official_media_receives_no_account_or_query_on_each_hop(self):
+        self.wire.queue(302, ['Location: https://external.example.org/asset'])
+        self.wire.queue()
+        page = 'https://www.tiktok.com/@test/video/123456'
+        with self.insp.net.open('https://video.tiktokcdn.com/test.mp4', referer=page + '?private=abc',
+                                headers={'Cookie': 'test=never'}):
+            pass
+        self.assertEqual(self.wire.sent[0]['Referer'], page)
+        self.assertEqual(self.wire.sent[1]['Referer'], 'https://www.tiktok.com/')
+        self.assertFalse(any('Cookie' in h for h in self.wire.sent))
+
     def test_rejection_status_is_not_a_generic_parser_error(self):
         self.wire.queue(412, data=b'ignore this secret response')
         with Reader(self.insp, '哔哩哔哩') as reader, self.assertRaises(Problem) as caught:
@@ -126,3 +138,33 @@ class Session(TestCase):
                 reader.urlopen('https://www.douyin.com/video/123')
             with self.assertRaisesRegex(Problem, '429'):
                 reader.urlopen(Request(stream.url + '2', headers=stream.headers))
+
+    def test_bili_tiers_with_same_dimensions_and_no_invented_upgrade(self):
+        formats = [dict(width=1920, height=1080, quality=tier, fps=60 if tier == 116 else 30,
+                        url=f'https://test.bilivideo.com/{tier}', format='untrusted')
+                   for tier in (80, 112, 116, 120)]
+        def probe(url, ref):
+            if url.endswith('120'):
+                raise Problem('media', '不可用')
+            return [dict(width=1920, height=1080, vcodec='h264', acodec='aac', ext='mp4',
+                         fps=59.94 if url.endswith('116') else 30,
+                         filesize=1234, protocol='https', url=url, referer=ref)]
+        self.insp.read = probe
+        item = to_item(self.insp, {'formats': formats}, '哔哩哔哩', 'https://www.bilibili.com/video/BV1234567890')
+        labels = [o['quality_name'] for o in item['options'] if o['kind'] == 'video']
+        self.assertEqual(labels, ['1080P 60帧', '1080P 高码率', '1080P'])
+        stream = dict(width=1280, height=720, vcodec='h264')
+        bili_quality(formats[1], stream)
+        self.assertNotIn('quality', stream)
+        bili_quality(dict(formats[3], width=1280, height=720), stream)
+        self.assertNotIn('quality', stream)
+        self.assertNotIn('format', stream)
+        slow = dict(width=1920, height=1080, vcodec='h264', fps=30)
+        bili_quality(formats[2], slow)
+        self.assertNotIn('quality', slow)
+
+    def test_actual_frame_rate_is_checked_without_trusting_the_title(self):
+        from link_agent.media import frame_rate
+        self.assertEqual(frame_rate({'avg_frame_rate': '60000/1001'}), 59.94)
+        self.assertEqual(frame_rate({'avg_frame_rate': '0/0', 'r_frame_rate': '60/1'}), 60)
+        self.assertEqual(frame_rate({'avg_frame_rate': 'N/A', 'r_frame_rate': '90000/1'}), 0)

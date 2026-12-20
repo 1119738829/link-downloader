@@ -42,6 +42,9 @@ class Reader(YoutubeDL):
             'ffmpeg_location': str(inspector.runtime.home / '.disabled'),
         }, auto_init=False)
         self.session = SiteSession(site, self.cookiejar)
+        if site == 'TikTok':
+            from .tiktok_media import PagePlayback
+            self.session.playback = PagePlayback(self.network, self.params['http_headers']['User-Agent'])
 
     def urlopen(self, req):
         if isinstance(req, str):
@@ -113,6 +116,11 @@ class Reader(YoutubeDL):
                 raise Problem('access', VERIFY) from None
             if re.search(r'could not authenticate|invalid credentials|not authenticated|expired cookies', str(exc), re.I):
                 raise Problem('access', AUTH) from None
+            if self.session.site == 'TikTok':
+                if re.search(r'blocked from accessing|permission to view|private', str(exc), re.I):
+                    raise Problem('access', 'TikTok 没有允许访问此作品，请在网站确认可见性。') from None
+                if re.search(r'video not available|not available in your', str(exc), re.I):
+                    raise Problem('unavailable', 'TikTok 提示此作品当前不可用，无法核实视频和图片。') from None
             if re.search(r'log.?in|sign.?in|cookies?|private|登录|验证|私密', str(exc), re.I):
                 raise Problem('access', LOGIN) from None
             if re.search(r'\bdrm\b|protected|加密', str(exc), re.I):

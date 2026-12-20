@@ -3,6 +3,7 @@ import json
 import math
 import subprocess
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 from app import ffmpeg_runner
@@ -45,9 +46,21 @@ def input_args(path, fmt=None):
     return [*args, '-i', str(path)]
 
 
+def frame_rate(track):
+    for field in ('avg_frame_rate', 'r_frame_rate'):
+        try:
+            value = float(Fraction(track.get(field) or '0'))
+        except (ValueError, ZeroDivisionError, OverflowError, TypeError):
+            continue
+        if 0 < value <= 240:
+            return round(value, 3)
+    return 0
+
+
 def probe(runtime, path, fmt=None):
     cmd = [runtime.binary('ffprobe'), '-v', 'error', '-max_alloc', '134217728',
-           '-show_entries', 'stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:format=duration',
+           '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate:'
+                            'stream_disposition=attached_pic:format=duration',
            '-of', 'json', *input_args(path, fmt)]
     try:
         result = subprocess.run(cmd, capture_output=True, input=b'',
@@ -64,9 +77,10 @@ def probe(runtime, path, fmt=None):
             raise Problem('media', BAD_MEDIA)
         if video and not (0 < video.get('width', 0) <= 16384 and 0 < video.get('height', 0) <= 16384):
             raise Problem('media', BAD_MEDIA)
+        rate = frame_rate(video)
         return dict(width=video.get('width', 0), height=video.get('height', 0),
                     vcodec=video.get('codec_name', 'none'), acodec=audio.get('codec_name', 'none'),
-                    duration=round(duration, 3))
+                    duration=round(duration, 3), **({'fps': rate} if rate else {}))
     except subprocess.TimeoutExpired:
         raise Problem('timeout', '检查音视频轨道超时。') from None
     except (OSError, ValueError, KeyError, TypeError):
@@ -124,6 +138,8 @@ def render(runtime, paths, stage, option, progress, stopped):
     for expected, source in zip(option.get('_streams', []), sources):
         if any(expected.get(k) and expected[k] != source[k] for k in ('vcodec', 'acodec', 'width', 'height')):
             raise Problem('changed', CHANGED)
+        if expected.get('quality') in (74, 116) and not 50 <= source.get('fps', 0) <= 65:
+            raise Problem('changed', CHANGED)
         if expected.get('parts') and source['duration'] < expected['duration'] * .98 - .25:
             raise Problem('incomplete', '分片时长不足，已停止保存。')
     video, audio = sources[0], sources[-1]
@@ -166,6 +182,8 @@ def render(runtime, paths, stage, option, progress, stopped):
     actual = probe(runtime, dest)
     if kind == 'video':
         if any(video[k] != actual[k] for k in ('vcodec', 'width', 'height')):
+            raise Problem('changed', CHANGED)
+        if option.get('_streams', [{}])[0].get('quality') in (74, 116) and not 50 <= actual.get('fps', 0) <= 65:
             raise Problem('changed', CHANGED)
     elif actual['vcodec'] != 'none':
         raise Problem('conversion', '成品仍有视频轨，已停止。')

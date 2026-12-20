@@ -10,6 +10,7 @@ from yt_dlp.networking import Request
 from app import secure_store
 from link_agent.inspect import Inspector
 from link_agent.local_login import change, parse_rows, site_login, state_path
+from link_agent.login_picker import files
 from link_agent.runtime import Problem, Runtime
 from link_agent.site_reader import Reader
 from link_agent.site_session import direct_site, login_route
@@ -35,6 +36,17 @@ class LocalLogin(TestCase):
         env = mock.patch.dict(os.environ, APPDATA=str(self.desktop.parent))
         env.start()
         self.addCleanup(env.stop)
+
+    def test_reject_accidental_secrets_before_network_or_model_reply(self):
+        inspector = Inspector(self.rt)
+        with mock.patch.object(inspector, 'link') as link:
+            for prefix in [YOUTUBE.decode(), 'Cookie: example=' + TOKEN, 'Authorization: Bearer ' + TOKEN,
+                           '只需要 MP3\nsessionid=' + TOKEN]:
+                with self.assertRaises(Problem) as error:
+                    inspector.inspect(prefix + '\n' + WATCH)
+                self.assertEqual(error.exception.code, 'privacy')
+                self.assertNotIn(TOKEN, str(error.exception))
+            link.assert_not_called()
 
     def test_read_only_and_per_request_refresh(self):
         app_file = self.desktop / 'cookies' / 'site_youtube.com.bin'
@@ -113,6 +125,41 @@ class LocalLogin(TestCase):
         with self.assertRaises(Problem):
             change(self.rt, 'login-import', source=self.export)
 
+    def test_batch_is_all_or_nothing_and_the_dialog_returns_full_paths(self):
+        second = self.root / '另一个网站.txt'
+        self.assertEqual(files(str(self.export) + '\0\0'), [str(self.export)])
+        selected = files('\0'.join([str(self.root), self.export.name, second.name, '', '']))
+        self.assertEqual(selected, [str(self.export), str(second)])
+        self.assertFalse(files(str(self.root) + '\0..\\unexpected.txt\0\0'))
+        second.write_bytes(X)
+        change(self.rt, 'login-import', source=selected)
+        before = state_path(self.rt).read_bytes()
+        for platform in ('YouTube', 'X'):
+            self.assertEqual(site_login(self.rt, platform)[0].value, TOKEN)
+        for failure in (YOUTUBE, b'not-a-cookie', YOUTUBE + X):
+            second.write_bytes(failure)
+            with self.assertRaises(Problem) as cm:
+                change(self.rt, 'login-import', source=selected)
+            self.assertNotIn(str(self.export), str(cm.exception))
+            self.assertNotIn(TOKEN, str(cm.exception))
+            self.assertEqual(before, state_path(self.rt).read_bytes())
+
+    def test_first_party_shortlink_never_shares_login_with_landing_domain(self):
+        raw = YOUTUBE.replace(b'youtube', b'douyin').replace(b'SAPISID', b'sessionid')
+        insp = Inspector(self.rt)
+        wire = Transport()
+        insp.net.connection = wire.connection
+        wire.queue(302, ['Location: https://www.iesdouyin.com/share/video/123/'])
+        wire.queue()
+        wire.queue()
+        with Reader(insp, '抖音') as reader:
+            reader.session.authorize(insp.net, parse_rows(raw)[1])
+            reader.urlopen('https://v.douyin.com/abcDeF12/')
+            reader.urlopen('https://v.douyin.com/abcDeF12/?next=untrusted')
+        self.assertIn(TOKEN, wire.sent[0]['Cookie'])
+        self.assertNotIn('Cookie', wire.sent[1])
+        self.assertNotIn('Cookie', wire.sent[2])
+
     def test_scope_and_redirects(self):
         insp = Inspector(self.rt)
         wire = Transport()
@@ -147,3 +194,29 @@ class LocalLogin(TestCase):
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual(len(wire.sent), 1)
         self.assertEqual(wire.sent[0]['Cookie'], 'auth_token=' + TOKEN)
+
+    def test_bili_identifiers_are_only_allowed_in_the_two_bound_cdn_fields(self):
+        net = Inspector(self.rt).net
+        net.protect(TOKEN, '哔哩哔哩', 'SESSDATA')
+        net.protect('123456789', '哔哩哔哩', 'DedeUserID')
+        net.protect('sample-device', '哔哩哔哩', 'buvid3')
+        base = 'https://media.bilivideo.com/content.m4s'
+        valid = base + '?mid=123456789&buvid=sample-device'
+        self.assertEqual(net.valid(valid).geturl(), valid)
+        for invalid in (valid.replace('https:', 'http:'), valid.replace('.com/', '.com.bad.example/'),
+                        valid.replace('mid=', 'other='), valid.replace('buvid=', 'mid='),
+                        valid.replace('content', 'sample-device'), valid + '&x=sample%2Ddevice',
+                        valid + '&mid=' + TOKEN, valid + '&buvid=' + TOKEN):
+            with self.assertRaises(Problem):
+                net.valid(invalid)
+        for exposed in (valid, '123456789', 'sample-device', TOKEN):
+            with self.assertRaises(Problem):
+                net.check_private(exposed)
+        worker = Inspector(self.rt).net
+        wire = Transport()
+        worker.connection = wire.connection
+        wire.queue(302, ['Location: https://cdn.example.org/asset?mid=123456789'])
+        with self.assertRaises(Problem), worker.open(valid, referer='https://www.bilibili.com/'):
+            pass
+        self.assertEqual(len(wire.sent), 1)
+        self.assertNotIn('Cookie', wire.sent[0])

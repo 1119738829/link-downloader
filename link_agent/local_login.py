@@ -13,6 +13,7 @@ from app import login_check, secure_store
 
 from .runtime import Problem, check_local
 from .site_session import PORTALS
+from .tiktok_media import NAME as PLAYBACK_NAME
 from .workspace import MANIFEST, current, replace
 
 LIMIT = 256 * 1024
@@ -48,7 +49,8 @@ def parse_rows(raw, site=None):
             other = True
             continue
         # 部分浏览器导出匿名的无名记录。绝不把它的值当作请求头字段，也不影响其他有效记录。
-        if not name:
+        # 短期播放标记只属于签发它的那一次作品请求。绝不从导出文件或原软件导入。
+        if not name or owner == 'TikTok' and name == PLAYBACK_NAME:
             continue
         if (include not in ('TRUE', 'FALSE') or secure not in ('TRUE', 'FALSE')
                 or domain.startswith('.') and include != 'TRUE'
@@ -111,6 +113,25 @@ def read_export(path):
     return parse_rows(read_regular(path, LIMIT))
 
 
+def prepare_import(source):
+    sources = source if isinstance(source, (list, tuple)) else (source,)
+    if not sources or len(sources) > len(PORTALS) or not all(sources):
+        raise Problem('login_file', BAD_EXPORT)
+    batch = {}
+    for number, item in enumerate(sources, 1):
+        try:
+            site, cookies = read_export(Path(item))
+        except (Problem, OSError, ValueError) as exc:
+            detail = str(exc) if isinstance(exc, Problem) else BAD_EXPORT
+            code = exc.code if isinstance(exc, Problem) else 'login_file'
+            raise Problem(code, f'第 {number} 个文件未导入。{detail}本次未更改任何登录。') from None
+        if site in batch:
+            raise Problem('login_duplicate', f'选中了多个 {site} 文件。请为每个网站选一份，本次未更改任何登录。')
+        # 每站独立加密。不保存源路径，整个批次成功后才会一次替换。
+        batch[site] = crypt(secure_store.dump_cookies(cookies).encode(), True).hex()
+    return batch
+
+
 def crypt(data, protect):
     if os.name != 'nt':
         raise Problem('platform', '本地登录需要 Windows 用户加密保护。')
@@ -169,13 +190,10 @@ def change(runtime, action, *, source=None):
             state['desktop'] = str(root)
             message = '已开启只读复用。下次解析时读取对应网站的登录。单独导入的同站文件优先。'
         elif action == 'login-import':
-            if not source:
-                raise Problem('login_file', BAD_EXPORT)
-            site, cookies = read_export(Path(source))
-            # 每站独立加密。原软件的登录只读，不保存副本。
-            raw = secure_store.dump_cookies(cookies).encode()
-            state['imports'][site] = crypt(raw, True).hex()
-            message = f'已加密导入 {site} 的记录。下次解析生效，登录有效性由网站决定。原文件未删除。'
+            batch = prepare_import(source)
+            state['imports'].update(batch)
+            sites = '、'.join(batch)
+            message = f'已加密导入 {sites} 的记录。下次解析生效，登录有效性由网站决定。原文件未删除。'
         elif action == 'login-status':
             share = '已开启' if state['desktop'] else '已关闭'
             sites = '、'.join(sorted(state['imports'])) or '无'
@@ -201,8 +219,9 @@ def site_login(runtime, site):
         root = check_local(Path(state['desktop']))
         if root.name != 'VideoDownloader':
             raise Problem('login_settings', BROKEN)
-        path = (root / 'bilibili.bin' if site == '哔哩哔哩'
-                else root / 'cookies' / f'site_{PORTALS[site][0]}.bin')
+        path = root / 'cookies' / f'site_{PORTALS[site][0]}.bin'
+        if site == '哔哩哔哩' and check_local(root / 'bilibili.bin').exists():
+            path = root / 'bilibili.bin'
         if not check_local(path).exists():
             return []
         data = read_regular(path, LIMIT + 4096)

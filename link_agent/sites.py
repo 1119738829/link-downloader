@@ -23,6 +23,29 @@ SITES = {
     'Reddit': ('reddit.com', 'redd.it'),
 }
 
+# 只映射实际拉到的 DASH 格式编号。网页列出的权益或可购买的清晰度不能生成下载选项。
+BILI_FORMATS = {
+    6: '240P', 16: '360P', 32: '480P', 64: '720P', 74: '720P 60帧', 80: '1080P',
+    112: '1080P 高码率', 116: '1080P 60帧', 120: '4K', 125: 'HDR 真彩',
+    126: '杜比视界', 127: '8K',
+}
+
+
+def bili_quality(fmt, stream):
+    """沿用桌面版按官方画质分组的规则，但不能把声称的分辨率套到另一个实测流上。"""
+    tier = fmt.get('quality')
+    if (type(tier) is not int or tier not in BILI_FORMATS or stream.get('vcodec') == 'none'
+            or not stream.get('height') or not stream.get('width')
+            or any(fmt.get(k) != stream[k] for k in ('width', 'height'))):
+        return
+    if (tier in (74, 116) and not 50 <= (stream.get('fps') or 0) <= 65
+            or tier == 120 and max(stream['width'], stream['height']) < 3800
+            or tier == 127 and max(stream['width'], stream['height']) < 7600):
+        return
+    stream.update(quality=tier, format=BILI_FORMATS[tier])
+    if fmt.get('dynamic_range') in ('DV', 'HDR10'):
+        stream['dynamic_range'] = fmt['dynamic_range']
+
 
 def site_name(url):
     host = (urlsplit(url).hostname or '').rstrip('.')
@@ -79,11 +102,12 @@ def candidates(fmt):
     return [fmt.get('vd_verified_url'), url, *(fmt.get('url_candidates') or [])[:2]]
 
 
-def checked_formats(inspector, info, ref):
+def checked_formats(inspector, info, ref, playback=None):
     streams, seen = [], set()
     last = None
     entries = info.get('formats') or [info]
     truncated = len(entries) > 256
+    bili = ref == 'https://www.bilibili.com/'
     # 先看高分辨率、独立音轨，再看其他候选。对过多同类编码先各取一种。
     def rank(f):
         def number(field):
@@ -93,8 +117,16 @@ def checked_formats(inspector, info, ref):
     ordered = sorted((f for f in entries[:256] if isinstance(f, dict) and f.get('protocol') != 'mhtml'),
                      key=rank, reverse=True)
     primary, rest, keys = [], [], set()
+    verified_sizes = set()
+
+    def playback_size(fmt):
+        # TikTok 的同一清晰度会分配多条地址。只在首个有声版本实测成功后忽略其同档备选。
+        if not playback or not fmt.get('height') or not fmt.get('width'):
+            return None
+        return fmt['width'], fmt['height'], fmt.get('fps'), fmt.get('dynamic_range')
+
     for fmt in ordered:
-        key = rank(fmt)[:2]
+        key = playback_size(fmt) or (*rank(fmt)[:2], fmt.get('quality') if bili else None)
         (rest if key in keys else primary).append(fmt)
         keys.add(key)
     lock = threading.Lock()
@@ -111,7 +143,8 @@ def checked_formats(inspector, info, ref):
                     return [], Problem('limited', LIMITED)
                 seen.add(url)
             try:
-                values = inspector.read(url, ref)
+                ticket = playback.issue(url, ref) if playback else None
+                values = inspector.read(url, ref, playback=ticket) if ticket else inspector.read(url, ref)
             except Problem as exc:
                 if exc.code == 'privacy' or 'HTTP 429' in str(exc):
                     raise
@@ -138,6 +171,8 @@ def checked_formats(inspector, info, ref):
                 truncated = True
                 break
             batch = [queue.pop(0)]
+            if playback_size(batch[0]) in verified_sizes:
+                continue
             if parallel(batch[0]):
                 while queue and len(batch) < min(3, 18 - len(seen)) and parallel(queue[0]):
                     batch.append(queue.pop(0))
@@ -147,10 +182,18 @@ def checked_formats(inspector, info, ref):
                     last = issue
                 for stream in values:
                     if len(values) == 1:
+                        size = playback_size(fmt)
+                        if (size and size[:2] == (stream.get('width'), stream.get('height'))
+                                and stream.get('vcodec') != 'none' and stream.get('acodec') != 'none'):
+                            verified_sizes.add(size)
                         for k in ('fps', 'tbr', 'abr', 'language_preference'):
                             number = fmt.get(k)
+                            if k == 'fps' and (stream.get(k) or bili):
+                                continue
                             if isinstance(number, (float, int)) and -100 <= number <= 10**7:
                                 stream[k] = number
+                        if bili:
+                            bili_quality(fmt, stream)
                     stream['format_id'] = str(len(streams) + 1)
                     streams.append(stream)
     if not streams and last and not info.get('vd_gallery'):
@@ -160,9 +203,9 @@ def checked_formats(inspector, info, ref):
     return streams[:MAX_TRACKS]
 
 
-def to_item(inspector, info, site, url):
+def to_item(inspector, info, site, url, playback=None):
     from app.core.gallery import gallery_items
-    from .site_session import MEDIA_ORIGINS
+    from .site_session import MEDIA_ORIGINS, login_route
 
     if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
         raise Problem('live', LIVE)
@@ -174,8 +217,12 @@ def to_item(inspector, info, site, url):
         raise Problem('gallery', '图集超过本地助手一次支持的数量。')
     # 不把短链接、分享参数或账号页地址带进媒体计划。
     ref = MEDIA_ORIGINS.get(site) or origin_referer(url)
+    if site == 'TikTok' and login_route(site, urlsplit(url), 'GET'):
+        ref = urlsplit(url)._replace(query='', fragment='').geturl()
     images = inspector.gallery([img['url'] for img in gallery_items(info)], ref)
-    formats = checked_formats(inspector, info, ref)
+    formats = checked_formats(inspector, info, ref, playback)
+    if (site == 'TikTok' and not images and formats and all(f.get('vcodec') == 'none' for f in formats)):
+        inspector.warnings.append('TikTok 只核实到音频，可能是配乐。未取得可用的视频画面。')
     if not formats and not images:
         if site == 'YouTube':
             from .site_reader import NO_FORMATS
@@ -184,7 +231,10 @@ def to_item(inspector, info, site, url):
     thumb = info.get('thumbnail') or next((f.get('url') for f in reversed(info.get('thumbnails') or [])
                                           if f.get('url')), None)
     cover = cover_ref(inspector.net, thumb, ref) if not images else None
-    return media_item(info.get('title') or site, formats, cover, images, site)
+    extra = {}
+    if site == '哔哩哔哩' and all(f.get('format') for f in formats if f.get('vcodec') != 'none'):
+        extra['extractor_key'] = 'BiliBili'
+    return media_item(info.get('title') or site, formats, cover, images, site, extra=extra)
 
 
 def extract(inspector, url, depth=0, *, allow_login=False):
@@ -194,7 +244,7 @@ def extract(inspector, url, depth=0, *, allow_login=False):
     if depth > 2:
         raise Problem('site', NO_MEDIA)
     from .site_reader import NO_INFO, Reader
-    from .site_session import direct_site
+    from .site_session import direct_site, login_route
 
     if site == '哔哩哔哩' and urlsplit(url).hostname in ('b23.tv', 'bili2233.cn'):
         with inspector.net.open(url, span='bytes=0-2047') as (_, final):
@@ -227,15 +277,22 @@ def extract(inspector, url, depth=0, *, allow_login=False):
             try:
                 if entry.get('_type') in ('url', 'url_transparent'):
                     target = entry.get('url')
-                    inspector.net.valid(target)
+                    dest = inspector.net.valid(target)
                     if site_name(target) != site or url == target:
                         raise Problem('site', NO_INFO)
-                    items.extend(extract(inspector, target, depth+1) or [])
+                    # TikTok 的短链提取器只用 HEAD 定位作品。只把本人发来的官方短链
+                    # 解析为同站规范作品页时保留授权，网页嵌入和其他递归不继承。
+                    original = urlsplit(url)
+                    canonical = (allow_login and site == 'TikTok' and original.scheme == 'https'
+                                 and (original.hostname in ('vm.tiktok.com', 'vt.tiktok.com')
+                                      or original.hostname == 'www.tiktok.com' and original.path.startswith('/t/'))
+                                 and login_route(site, dest, 'GET'))
+                    items.extend(extract(inspector, target, depth+1, allow_login=canonical) or [])
                 else:
                     if reader.session.local:
                         # 不让登录后的页面标题、用户名或账号信息进入会话和默认文件名。
                         entry = dict(entry, title=f'{site} 作品')
-                    items.append(to_item(inspector, entry, site, url))
+                    items.append(to_item(inspector, entry, site, url, reader.session.playback))
             except Problem as exc:
                 last = exc
             if len(items) >= MAX_ITEMS:

@@ -16,6 +16,8 @@ def parse_timeout(text):
         return 135
     if re.search(r'\b(?:youtube(?:-nocookie)?\.com|youtu\.be)\b', text, re.I):
         return 90
+    if re.search(r'\btiktok(?:v)?\.com\b', text, re.I):
+        return 75
     return 42
 
 
@@ -32,14 +34,19 @@ def encode_result(answer, limit=MAX_RESULT):
 
 def parse_child(runtime):
     from app import proc_job
+    from .catalog import public
     from .inspect import Inspector
+    from .store import Store
 
     proc_job.install()
     try:
         text = json.loads(sys.stdin.buffer.read(120000))
         inspector = Inspector(runtime)
-        raw = encode_result(inspector.inspect(text))
-        inspector.net.check_private(raw.decode('utf-8'))
+        catalog = inspector.inspect(text)
+        inspector.net.check_private(encode_result(catalog).decode('utf-8'), secrets_only=True)
+        inspector.net.check_private(encode_result(public(catalog)).decode('utf-8'))
+        # 签名媒体地址只在本机解析进程里写入加密的短期记录。进程间管道也仅传公开选项。
+        raw = encode_result(Store(runtime).remember(catalog))
     except Problem as exc:
         raw = encode_result(exc.result())
     except (TimeoutError, ConnectionError):
@@ -66,7 +73,9 @@ def inspect_remote(store, text):
         doc = json.loads(raw)
         if doc.get('status') == 'error':
             raise Problem(doc['code'], doc['message'])
-        return store.remember(doc)
+        if doc.get('status') != 'ready' or not isinstance(doc.get('items'), list):
+            raise Problem('parser', '解析进程没有返回可用的选项。')
+        return doc
     except (ValueError, OSError):
         raise Problem('parser', '无法启动解析器或保存短期选项，请检查本机程序目录。') from None
 
@@ -75,9 +84,9 @@ def dispatch(runtime, args, *, package=None):
     logging.disable(logging.CRITICAL)
     if args and args[0].startswith('login-'):
         from .launcher import LOGIN_ACTIONS, manage
-        if args[0] not in LOGIN_ACTIONS.values() or len(args) > (2 if args[0] == 'login-import' else 1):
+        if args[0] not in LOGIN_ACTIONS.values() or args[0] != 'login-import' and len(args) != 1:
             return 2
-        return manage(runtime, args[0], package, source=args[1] if len(args) == 2 else None)
+        return manage(runtime, args[0], package, source=args[1:])
     if len(args) == 1 and args[0] in ('prepare', 'start', 'stop', 'disconnect'):
         from .launcher import manage
         return manage(runtime, args[0], package)
