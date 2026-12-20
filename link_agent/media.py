@@ -87,9 +87,22 @@ def check_image(runtime, path):
         ext = sniff_ext(f.read(32))
     if ext not in IMAGE_TYPES:
         raise Problem('image', '网站未返回受支持的原图或封面。')
-    meta = probe(runtime, path, 'mov' if ext in ('avif', 'heic') else 'image2pipe')
+    fmt = 'mov' if ext in ('avif', 'heic') else 'image2pipe'
+    meta = probe(runtime, path, fmt)
     if meta['vcodec'] != IMAGE_TYPES[ext] or meta['acodec'] != 'none':
         raise Problem('image', '图片内容与文件格式不符。')
+    # 仅能识别宽高的残缺 JPEG 也能通过探测。实际解码首帧到空输出，保留原文件字节。
+    cmd = [runtime.binary('ffmpeg'), '-nostdin', '-hide_banner', '-v', 'error', '-xerror',
+           '-abort_on', 'empty_output', '-threads', '1', '-max_alloc', '268435456',
+           '-max_pixels', '64000000', '-err_detect', 'explode', *input_args(path, fmt),
+           '-map', '0:v:0', '-frames:v', '1', '-f', 'null', '-']
+    try:
+        result = subprocess.run(cmd, timeout=15, input=b'', stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        raise Problem('timeout', '核对图片超时，未交付文件。') from None
+    if result.returncode:
+        raise Problem('image', '无法完整解码图片，已停止保存。')
     return ext, meta
 
 

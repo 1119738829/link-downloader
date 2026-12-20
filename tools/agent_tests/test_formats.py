@@ -28,6 +28,9 @@ class Formats(Harness):
         for ext in ('jpg', 'webp', 'gif', 'avif'):
             ffmpeg(folder, '-i', '1.png', '-frames:v', '1', '-threads', '2', 'still.' + ext)
             cls.site.media['/file-' + ext + '.png'] = (folder/('still.' + ext)).read_bytes()
+        ffmpeg(folder, '-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1', '-threads', '1', 'photo.jpg')
+        payload = (folder/'photo.jpg').read_bytes()
+        cls.site.media['/cut.jpg'] = payload[:len(payload)//2]
         for path in folder.iterdir():
             if path.name.startswith(('tone.', 'motion.', 'vertical.')):
                 cls.site.media['/' + path.name] = path.read_bytes()
@@ -86,3 +89,13 @@ class Formats(Harness):
                     image, = await self.finished(client, job)
                     self.assertEqual(image.suffix, '.' + ext)
                     self.assertEqual(image.read_bytes(), self.site.media[route])
+
+    async def test_corrupt_image_with_plausible_header(self):
+        async with self.client() as client:
+            # 服务器对截断的 JPEG 给出了与实际传输相符的 Content-Length，FFprobe 也能读到宽高。
+            doc = await self.inspect(client, '/cut.jpg')
+            job = await self.call(client, 'start_download', **self.choice(doc, 'gallery'), images=[1])
+            outcome = await self.wait_job(client, job)
+            self.assertEqual(outcome['status'], 'failed')
+            self.assertEqual(outcome['code'], 'image')
+            self.assertFalse(list((self.root/'files').glob('**/*')))
