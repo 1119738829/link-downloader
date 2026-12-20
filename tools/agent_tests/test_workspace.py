@@ -32,7 +32,11 @@ class Workspace(unittest.TestCase):
         self.assertIn('choose_download', (a / 'SKILL.md').read_text('utf-8'))
         self.assertIn('link-downloader', (a / 'agents/openai.yaml').read_text('utf-8'))
         for name in ['AGENTS.md', 'CLAUDE.md']:
-            self.assertIn('链接', (self.project/name).read_text('utf-8'))
+            rules = (self.project/name).read_text('utf-8')
+            for term in ('链接', 'inspect_media', 'choose_download', 'menu_number', 'with_cover_number',
+                         'not_submitted', 'get_status'):
+                self.assertIn(term, rules)
+            self.assertNotIn('sample.invalid', rules)
 
     def test_idempotent_moved_folder_and_disconnect(self):
         configure(self.project, self.command)

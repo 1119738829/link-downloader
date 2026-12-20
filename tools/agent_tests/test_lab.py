@@ -6,16 +6,44 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from mcp import Client, StdioServerParameters
 from mcp_types import ElicitResult
 
 from . import lab
+from link_agent.runtime import Problem
 from .clients import TOOLS, isolated_env
 from .fixture import NO_WINDOW, streams
 
 
 class Lab(unittest.IsolatedAsyncioTestCase):
+    def test_refresh_does_not_change_commands_or_foreign_content(self):
+        with tempfile.TemporaryDirectory(prefix='ld 离线刷新 ') as tmp:
+            root = Path(tmp)
+            project = root/lab.PROJECT
+            with self.assertRaises(Problem):
+                lab.refresh(root)
+            lab.workspace.configure(project, lab.command(root), rules='旧版说明')
+            paths = [project/n for n in ('.mcp.json', '.codex/config.toml')]
+            before = [(p.stat().st_mtime_ns, p.read_bytes()) for p in paths]
+            mine = project/'手工记录.txt'
+            mine.write_bytes(b'keep')
+            lab.refresh(root)
+            self.assertEqual(before, [(p.stat().st_mtime_ns, p.read_bytes()) for p in paths])
+            self.assertEqual(mine.read_bytes(), b'keep')
+            for name in ('AGENTS.md', 'CLAUDE.md'):
+                text = (project/name).read_text('utf-8')
+                self.assertIn('choose_download', text)
+                self.assertIn('sample.invalid', text)
+            with patch.object(lab, 'command', return_value=('other.exe',)):
+                with self.assertRaises(Problem):
+                    lab.refresh(root)
+            (project/'CLAUDE.md').write_bytes(b'mine')
+            with self.assertRaises(Problem):
+                lab.refresh(root)
+            self.assertEqual((project/'CLAUDE.md').read_bytes(), b'mine')
+
     async def test_no_console_local_workspace(self):
         with tempfile.TemporaryDirectory(prefix='ld 仅测试 ') as tmp:
             base = Path(tmp)

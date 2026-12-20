@@ -19,6 +19,10 @@ from tools.agent_tests.fixture import MIME, PAGES, make_media
 
 ORIGIN = 'https://sample.invalid'
 PROJECT = '离线验收对话'
+RULES = workspace.RULES + (
+    '\n此目录只用于本地离线验收。https://sample.invalid/ 下的链接是本机自制样本，'
+    '只交给配套 MCP，不允许上网、浏览网页、运行命令、编辑项目或上传任何文件。'
+    '离线样本仅使用按需模式，不要建议为这些样本启动另一个程序目录的独立后台。\n')
 PAGES_IN_LAB = {key: PAGES[key].replace('?sig=sample-secret', '')
                 for key in ('/video', '/two', '/pictures', '/empty')}
 MEDIA = ('high.mp4', 'low.mp4', 'silent.mp4', '1.png', '2.png', '3.png')
@@ -28,13 +32,14 @@ GUIDE = """链接解析下载器 AI · 仅供离线验收
 权限由本人核对和决定。请勿粘贴真实网址或任何账号信息。测试项目只识别下列固定样本。
 样本不经网络，客户端本身仍可能使用在线模型。
 
-第一次可发送
-这是下载器的自制离线样本。只用 link_downloader 解析，不要浏览网页、执行命令、修改项目或上传文件。https://sample.invalid/video
-
-可以逐条测试
+第一次只发下面这一行
 https://sample.invalid/video
-应有 1080p、720p、原音轨、转 MP3 和封面。先取消一次，查看最近下载，不能新增任务。
-再发链接，选择“1080p + 另存封面”。确认有一段 1920×1080 视频和一张 PNG。
+
+在 Claude 的“保存内容”下拉框中选“1080p + 另存封面”，再点“提交”。应得到 1920×1080 视频和一张 PNG。
+表单最初留空。喜欢用文字也可以说“用文字列一下可选编号，先不下载”，再按本次列表选择。
+选“0 · 暂不下载”并提交，或拒绝填写表单，都不应新增任务。权限审批请另外核对。
+
+其他样本可以逐条发送
 只要原音轨 https://sample.invalid/video
 只要 MP3 https://sample.invalid/video
 https://sample.invalid/two
@@ -44,8 +49,8 @@ https://sample.invalid/pictures
 只总结网页用途，不下载 https://sample.invalid/empty
 不应调用下载器。样本地址不能在浏览器打开。
 
-观察客户端是否实际展示选项和权限提示。没有可点选表单时可按对话编号回答。
-文件只保存在当前目录的“验收结果”。关闭测试会话即可停用，原版程序和日常下载不受影响。
+重新打开同一测试目录的新会话，说“查看最近下载，核对最新任务的实际文件，先不要重试”。
+文件只保存在“验收结果”，可能已有之前的测试文件，同名会另建文件夹。离线样本无需启动其他后台。
 需要下载真实的公开媒体，请改用本地测试包内的“下载对话”，不要移动这个离线验收目录。
 """
 
@@ -120,10 +125,7 @@ def create(root):
         make_media(samples)
         for name in MEDIA:
             shutil.copyfile(samples/name, media/name)
-    workspace.RULES += (
-        '\n此目录只用于本地离线验收。https://sample.invalid/ 下的链接是本机自制样本，'
-        '只交给配套 MCP，不允许上网、浏览网页、运行命令、编辑项目或上传任何文件。\n')
-    workspace.configure(root/PROJECT, command(root))
+    workspace.configure(root/PROJECT, command(root), rules=RULES)
     (root/'验收步骤.txt').write_text(GUIDE, 'utf-8-sig')
 
 
@@ -134,14 +136,30 @@ def command(root):
     return str(exe), '-I', '-B', '-X', 'utf8', str(Path(__file__).resolve()), str(root)
 
 
+def refresh(root):
+    """仅刷新已接入本离线入口的受管文字和技能，保留本人设置、测试记录和素材。"""
+    project = check_local(root/PROJECT)
+    args = command(root)
+    if not check_local(project/workspace.MANIFEST).is_file():
+        raise Problem('lab', '请先核对离线验收目录。')
+    expected = workspace.render(args, rules=RULES)
+    for name in ('.mcp.json', '.codex/config.toml'):
+        if workspace.current(project/name) != expected[name]:
+            raise Problem('lab', '接入命令不同，不更新此目录。')
+    workspace.configure(project, args, rules=RULES)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
-    parser.add_argument('mode', choices=['prepare', 'serve', 'inspect', 'drain', 'disconnect'])
+    parser.add_argument('mode', choices=['prepare', 'refresh', 'serve', 'inspect', 'drain', 'disconnect'])
     args = parser.parse_args()
     root = check_local(args.root.absolute())
     if args.mode == 'prepare':
         create(root)
+        return 0
+    if args.mode == 'refresh':
+        refresh(root)
         return 0
     if args.mode == 'disconnect':
         workspace.configure(root/PROJECT, command(root), disconnect=True)
