@@ -1,0 +1,147 @@
+"""只把已收进私有目录的普通文件交给本地媒体工具。强制解复用器，禁用网络协议。"""
+import json
+import math
+import subprocess
+import tempfile
+from pathlib import Path
+
+from app import ffmpeg_runner
+
+from .runtime import NO_WINDOW, Problem
+
+BAD_MEDIA = '收到的内容不是支持的完整媒体，或站点返回了网页。'
+CHANGED = '资源、画质或音轨在解析后发生变化，已停止。请重新解析并选择。'
+IMAGE_TYPES = {'jpg': 'mjpeg', 'png': 'png', 'webp': 'webp', 'gif': 'gif', 'avif': 'av1', 'heic': 'hevc'}
+
+
+def demux(header):
+    if header[4:8] in (b'ftyp', b'moov', b'free', b'mdat', b'styp'):
+        return 'mov'
+    if header.startswith(b'\x1a\x45\xdf\xa3'):
+        return 'matroska'
+    if len(header) >= 377 and header[0] == header[188] == header[376] == 0x47:
+        return 'mpegts'
+    if header.startswith(b'FLV'):
+        return 'flv'
+    if header.startswith(b'RIFF') and header[8:12] == b'WAVE':
+        return 'wav'
+    if header.startswith(b'OggS'):
+        return 'ogg'
+    if header.startswith(b'fLaC'):
+        return 'flac'
+    if header.startswith(b'ID3') or (len(header) >= 2 and header[0] == 255 and header[1] & 224 == 224):
+        return 'aac' if header[0] == 255 and header[1] & 6 == 0 else 'mp3'
+    raise Problem('media', BAD_MEDIA)
+
+
+def input_args(path, fmt=None):
+    if not fmt:
+        with path.open('rb') as f:
+            fmt = demux(f.read(512))
+    args = ['-protocol_whitelist', 'file', '-f', fmt]
+    if fmt == 'mov':
+        args += ['-enable_drefs', '0', '-use_absolute_path', '0']
+    return [*args, '-i', str(path)]
+
+
+def probe(runtime, path, fmt=None):
+    cmd = [runtime.binary('ffprobe'), '-v', 'error', '-max_alloc', '134217728',
+           '-show_entries', 'stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:format=duration',
+           '-of', 'json', *input_args(path, fmt)]
+    try:
+        result = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+                                timeout=12, creationflags=NO_WINDOW)
+        if result.returncode:
+            raise Problem('media', BAD_MEDIA)
+        data = json.loads(result.stdout)
+        tracks = data['streams']
+        video = next((s for s in tracks if s['codec_type'] == 'video'
+                      and not s.get('disposition', {}).get('attached_pic')), {})
+        audio = next((s for s in tracks if s['codec_type'] == 'audio'), {})
+        duration = float(data.get('format', {}).get('duration') or 0)
+        if not (video or audio) or not math.isfinite(duration) or duration < 0:
+            raise Problem('media', BAD_MEDIA)
+        if video and not (0 < video.get('width', 0) <= 16384 and 0 < video.get('height', 0) <= 16384):
+            raise Problem('media', BAD_MEDIA)
+        return dict(width=video.get('width', 0), height=video.get('height', 0),
+                    vcodec=video.get('codec_name', 'none'), acodec=audio.get('codec_name', 'none'),
+                    duration=round(duration, 3))
+    except subprocess.TimeoutExpired:
+        raise Problem('timeout', '检查音视频轨道超时。') from None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Problem('media', BAD_MEDIA) from None
+
+
+def probe_bytes(runtime, data):
+    with tempfile.NamedTemporaryFile(dir=runtime.home, suffix='.probe', delete_on_close=False) as f:
+        f.write(data)
+        f.close()
+        return probe(runtime, Path(f.name))
+
+
+def check_image(runtime, path):
+    from app.core import sniff_ext
+
+    with path.open('rb') as f:
+        ext = sniff_ext(f.read(32))
+    if ext not in IMAGE_TYPES:
+        raise Problem('image', '网站未返回受支持的原图或封面。')
+    meta = probe(runtime, path, 'mov' if ext in ('avif', 'heic') else 'image2pipe')
+    if meta['vcodec'] != IMAGE_TYPES[ext] or meta['acodec'] != 'none':
+        raise Problem('image', '图片内容与文件格式不符。')
+    return ext, meta
+
+
+def original_audio_ext(codec):
+    if codec.startswith('pcm_'):
+        return 'wav'
+    return {'aac': 'm4a', 'alac': 'm4a', 'mp3': 'mp3', 'opus': 'opus', 'vorbis': 'ogg',
+            'flac': 'flac'}.get(codec, 'mka')
+
+
+def render(runtime, paths, target_dir, option, progress, stopped):
+    """原音轨只复制。视频根据编码选封装，不降画质、不以别的档位代替。"""
+    sources = [probe(runtime, path) for path in paths]
+    video, audio = sources[0], sources[-1]
+    kind = option['kind']
+    has_audio = audio['acodec'] != 'none'
+    if (kind != 'video' or option['has_audio']) and not has_audio:
+        raise Problem('no_audio', '源文件没有所选音轨，无法提取。')
+    if kind == 'video':
+        if video['vcodec'] == 'none' or any(option.get(k) and option[k] != video[k] for k in ('width', 'height')):
+            raise Problem('changed', CHANGED)
+        if has_audio != option['has_audio']:
+            raise Problem('changed', CHANGED)
+        ext = ('mp4' if video['vcodec'] in ('h264', 'hevc', 'av1', 'mpeg4')
+               and audio['acodec'] in ('aac', 'none', 'alac', 'mp3', 'ac3', 'eac3') else 'mkv')
+        mapping = ['-map', '0:V:0'] + (['-map', f'{len(paths)-1}:a:0'] if has_audio else [])
+        codec = ['-c', 'copy']
+    else:
+        ext = 'mp3' if kind == 'mp3' else original_audio_ext(audio['acodec'])
+        mapping = ['-map', '0:a:0', '-vn']
+        codec = ['-c:a', 'libmp3lame', '-q:a', '0'] if kind == 'mp3' else ['-c:a', 'copy']
+    name = {'video': '视频', 'audio': '原音轨', 'mp3': '音频'}[kind]
+    dest = target_dir / f'{name}.{ext}'
+    cmd = [str(runtime.binary('ffmpeg')), '-nostdin', '-hide_banner', '-v', 'error', '-xerror',
+           '-abort_on', 'empty_output', '-n', '-max_alloc', '268435456']
+    for path in paths:
+        cmd += input_args(path)
+    cmd += [*mapping, '-map_metadata', '-1', '-map_chapters', '-1', *codec]
+    if ext in ('m4a', 'mp4'):
+        cmd += ['-movflags', '+faststart', '-strict', 'unofficial']
+    try:
+        ffmpeg_runner.run_ffmpeg(cmd, render_path=str(dest), duration=video['duration'],
+                                 on_progress=progress, should_stop=stopped)
+    except RuntimeError:
+        raise Problem('conversion', 'FFmpeg 处理失败，请检查源文件是否完整及磁盘空间。') from None
+    actual = probe(runtime, dest)
+    if kind == 'video':
+        if any(video[k] != actual[k] for k in ('vcodec', 'width', 'height')):
+            raise Problem('changed', CHANGED)
+    elif actual['vcodec'] != 'none':
+        raise Problem('conversion', '成品仍有视频轨，已停止。')
+    if actual['acodec'] != ('mp3' if kind == 'mp3' else audio['acodec']):
+        raise Problem('changed', CHANGED)
+    if not actual['duration'] or (video['duration'] and actual['duration'] < video['duration'] * .98 - .25):
+        raise Problem('incomplete', '成品时长异常，已停止保存。')
+    return dest, actual

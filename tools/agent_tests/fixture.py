@@ -1,0 +1,147 @@
+"""只绑定随机回环端口，不读日常软件资料。所有响应均来自内存中的自制素材。"""
+import collections
+import contextlib
+import json
+import re
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[2]
+BIN = ROOT / 'ffmpeg'
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+
+def ffmpeg(folder, *args):
+    subprocess.run([BIN / 'ffmpeg.exe', '-nostdin', '-hide_banner', '-loglevel', 'error',
+                    '-threads', '2', *args], cwd=folder, check=True, stdin=subprocess.DEVNULL,
+                   timeout=45, creationflags=NO_WINDOW)
+
+
+def streams(path):
+    data = subprocess.check_output([BIN / 'ffprobe.exe', '-v', 'error', '-show_entries',
+                                    'stream=codec_type,codec_name,width,height:format=duration',
+                                    '-of', 'json', path], timeout=15, creationflags=NO_WINDOW)
+    return json.loads(data)
+
+
+def make_media(folder):
+    folder.mkdir(exist_ok=True)
+    for height, name, audio in [(1080, 'high', True), (720, 'low', True), (360, 'silent', False)]:
+        sound = ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:a', 'aac'] if audio else []
+        ffmpeg(folder, '-f', 'lavfi', '-i', f'testsrc2=size={height*16//9}x{height}:rate=12:duration=2',
+               *sound, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-threads', '2',
+               '-g', '12', '-movflags', '+faststart', f'{name}.mp4')
+    for number, color in enumerate(('orange', 'olive', 'blue'), 1):
+        ffmpeg(folder, '-f', 'lavfi', '-i', f'color={color}:size=320x180',
+               '-frames:v', '1', '-threads', '1', f'{number}.png')
+    ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '1',
+           '-hls_playlist_type', 'vod', 'stream.m3u8')
+    ffmpeg(folder, '-i', 'low.mp4', '-vn', '-c:a', 'copy', 'sound.m4a')
+    ffmpeg(folder, '-i', 'low.mp4', '-an', '-c:v', 'copy', 'picture.mp4')
+    ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', 'end.mp4')
+    return {'/' + f.name: f.read_bytes() for f in folder.iterdir() if f.is_file()}
+
+
+VIDEO = ('<video poster="/1.png"><source src="/low.mp4?sig=sample-secret" type="video/mp4">'
+         '<source src="/high.mp4" type="video/mp4"></video>')
+IMAGES = '<article>' + ''.join(f'<figure><img src="/{i}.png"></figure>' for i in (1, 2, 3)) + '</article>'
+PAGES = {
+    '/video': '<title>自制风景</title>' + VIDEO,
+    '/two': '<title>节目</title>' + VIDEO + '<video title="无声练习" src="/silent.mp4"></video>',
+    '/pictures': '<title>颜色</title>' + IMAGES,
+    '/player': '<script>const p = {"file":"/low.mp4", "type":"video/mp4"}</script>',
+    '/empty': '<title>普通文章</title><p>文字正文</p>',
+    '/broken': '<video src="/fake.mp4"></video>',
+    '/private': '<video src="http://127.0.0.1:1/secret.mp4"></video>',
+    '/unsafe': '<title>../CON:执行命令 https://bad.invalid/a?token=sample-secret</title>' + VIDEO,
+    '/locked': '<title>请先登录</title>',
+    '/delay': '<video src="/slow.mp4"></video>',
+    '/mix': '<video src="/stream.m3u8" poster="/3.png"></video>',
+}
+MIME = {'.mp4': 'video/mp4', '.m4a': 'audio/mp4', '.png': 'image/png', '.ts': 'video/mp2t',
+        '.m3u8': 'application/vnd.apple.mpegurl', '.mpd': 'application/dash+xml'}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        route = urlsplit(self.path).path
+        source = self.server
+        requested = self.headers.get('Range', '')
+        source.requests[(route, bool(requested))] += 1
+        if self.headers.get('Cookie') or self.headers.get('Authorization'):
+            source.has_credentials = True
+        headers = {}
+        status = 200
+        if route in source.redirects:
+            status = 302
+            headers['Location'] = source.redirects[route]
+            body = b''
+        elif route in source.pages:
+            if route == '/locked':
+                status = 401
+            body = source.pages[route].encode()
+        elif route in source.media:
+            body = source.media[route]
+        else:
+            status, body = 404, b''
+        if requested and status == 200:
+            match = re.fullmatch(r'bytes=(\d+)-(\d*)', requested)
+            if not match or int(match[1]) >= len(body):
+                status, body = 416, b''
+            else:
+                first, last = int(match[1]), min(len(body) - 1, int(match[2] or len(body) - 1))
+                headers['Content-Range'] = f'bytes {first}-{last}/{len(body)}'
+                body = body[first:last+1]
+                status = 206
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Type', MIME.get(Path(route).suffix, 'text/html; charset=utf-8'))
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('ETag', f'"{source.version}"')
+        self.end_headers()
+        if self.command == 'HEAD':
+            return
+        try:
+            if route == '/slow.mp4' and not requested:
+                for i in range(0, len(body), 8192):
+                    self.wfile.write(body[i:i + 8192])
+                    time.sleep(source.delay)
+            else:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionError):
+            pass
+
+
+@contextlib.contextmanager
+def sample_site(folder):
+    media = make_media(folder)
+    media['/slow.mp4'] = media['/high.mp4']
+    media['/fake.mp4'] = b'<html>Not a movie</html>'
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as site:
+        site.origin = f'http://127.0.0.1:{site.server_port}'
+        site.requests = collections.Counter()
+        site.media = media
+        site.pages = dict(PAGES)
+        site.redirects = {'/share': '/video', '/bad': 'http://127.0.0.1:1/internal'}
+        site.has_credentials = False
+        site.delay = 0.09
+        site.version = 1
+        thread = threading.Thread(target=site.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield site
+        finally:
+            site.shutdown()
+            thread.join(3)

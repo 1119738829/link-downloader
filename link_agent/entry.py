@@ -1,0 +1,61 @@
+"""命令入口只接受固定模式。MCP 标准输出保留给协议，解析器输出由父进程检查。"""
+import json
+import logging
+import subprocess
+import sys
+
+from .runtime import Problem
+
+
+def parse_child(runtime):
+    from app import proc_job
+    from .inspect import Inspector
+
+    proc_job.install()
+    try:
+        text = json.loads(sys.stdin.buffer.read(120000))
+        answer = Inspector(runtime).inspect(text)
+    except Problem as exc:
+        answer = exc.result()
+    except (TimeoutError, ConnectionError):
+        answer = Problem('network', '网络请求未完成，请稍后再试。').result()
+    except Exception:
+        answer = Problem('parse', '解析未完成，请检查链接和网站访问条件。').result()
+    sys.stdout.buffer.write(json.dumps(answer, ensure_ascii=False, allow_nan=False).encode('utf-8'))
+    return 0
+
+
+def inspect_remote(store, text):
+    try:
+        with store.runtime.child('inspect', stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL) as proc:
+            try:
+                raw, _ = proc.communicate(json.dumps(text, ensure_ascii=False).encode('utf-8'), timeout=42)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise Problem('timeout', '解析超过 42 秒，已停止。请提供具体作品链接。') from None
+        if proc.returncode or len(raw) > 8 * 1024 * 1024:
+            raise Problem('parser', '解析进程退出或资源清单过大。')
+        doc = json.loads(raw)
+        if doc.get('status') == 'error':
+            raise Problem(doc['code'], doc['message'])
+        return store.remember(doc)
+    except (ValueError, OSError):
+        raise Problem('parser', '无法启动解析器或保存短期选项，请检查本机程序目录。') from None
+
+
+def dispatch(runtime, args):
+    logging.disable(logging.CRITICAL)
+    runtime.prepare()
+    if args == ['inspect']:
+        return parse_child(runtime)
+    if args in (['drain'], ['independent']):
+        from .worker import run_queue
+        return run_queue(runtime, independent=args[0] == 'independent')
+    if not args or args == ['serve']:
+        from .server import make_server
+        from .store import Store
+        make_server(Store(runtime)).run()
+        return 0
+    return 2

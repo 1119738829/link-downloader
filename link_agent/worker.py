@@ -1,0 +1,232 @@
+"""串行处理本机队列。只有转码等短期子进程跟随当前执行器退出。"""
+import ctypes
+import hashlib
+import http.client
+import os
+import time
+
+from app import proc_job
+
+from .media import CHANGED, check_image, render
+from .network import NETWORK, Network
+from .output import Stage
+from .runtime import Problem
+from .store import ACTIVE, Store, lookup, unseal
+
+MAX_BYTES = 64 * 1024**3
+MAX_IMAGE = 32 * 1024**2
+
+
+class Transfer:
+    def __init__(self, store, key):
+        self.store = store
+        self.runtime = store.runtime
+        self.key = key
+        self.stage = None
+        self.next_check = self.next_report = 0
+        self.received = self.total = 0
+        self.net = Network(self.runtime, check=self.check, limit=30000)
+        self.deadline = time.monotonic() + 12 * 3600
+
+    def stopped(self):
+        now = time.monotonic()
+        if now > self.deadline:
+            raise Problem('timeout', '本次下载超过 12 小时，已停止。')
+        if now < self.next_check:
+            return False
+        self.next_check = now + .15
+        with self.store.db() as db:
+            return lookup(db, self.key)['status'] == 'canceling'
+
+    def check(self):
+        if self.stopped():
+            raise InterruptedError()
+
+    def report(self, phase, progress=None, *, force=False):
+        if force or time.monotonic() >= self.next_report:
+            self.next_report = time.monotonic() + .25
+            if progress is None and self.total:
+                progress = min(89, self.received * 89 / self.total)
+            self.store.update(self.key, bytes=self.received, total=self.total, phase=phase,
+                              progress=None if progress is None else round(progress, 1))
+
+    def copy(self, source, dest, phase, limit=MAX_BYTES):
+        self.check()
+        with self.net.open(source['url'], referer=source.get('referer', '')) as (response, _):
+            size = response.getheader('Content-Length')
+            expected = source.get('filesize')
+            etag = source.get('etag')
+            if response.status != 200 or (etag and etag != response.getheader('ETag')):
+                raise Problem('changed', CHANGED)
+            if size is not None and (not size.isdecimal() or len(size) > 15 or int(size) > limit):
+                raise Problem('too_large', '媒体超过单次允许的大小。')
+            if size is not None and expected and expected != int(size):
+                raise Problem('changed', CHANGED)
+            count = 0
+            digest = hashlib.sha256()
+            left = source.get('head_size', 0)
+            while True:
+                self.check()
+                block = response.read1(128 * 1024)
+                if not block:
+                    break
+                count += len(block)
+                self.received += len(block)
+                if count > limit or self.received > MAX_BYTES:
+                    raise Problem('too_large', '本次下载超过允许的大小。')
+                if left:
+                    digest.update(block[:left])
+                    left = max(0, left - len(block))
+                    if not left and digest.hexdigest() != source['head_sha256']:
+                        raise Problem('changed', CHANGED)
+                dest.write(block)
+                self.report(phase)
+            if left or not count or (size is not None and count != int(size)) or (expected and count != expected):
+                raise Problem('incomplete', '媒体传输中断或大小不符，未保存不完整文件。')
+
+    def image(self, source, name):
+        temp = self.stage.work / (name + '.bin')
+        with self.stage.create(temp) as f:
+            self.copy(source, f, '保存' + name, MAX_IMAGE)
+        ext, meta = check_image(self.runtime, temp)
+        path = self.stage.ready / f'{name}.{ext}'
+        os.rename(temp, path)
+        self.stage.add(path, meta)
+
+    def execute(self, plan):
+        option = plan['option']
+        streams = option.get('_streams') or []
+        if streams and all(s.get('filesize') for s in streams):
+            self.total = sum(s['filesize'] for s in streams)
+        self.stage = Stage(self.store, self.key)
+        try:
+            if streams:
+                paths = []
+                for i, source in enumerate(streams):
+                    path = self.stage.work / f'part-{i}.bin'
+                    with self.stage.create(path) as f:
+                        for part in source.get('parts') or [source]:
+                            self.copy(part, f, '下载中')
+                    paths.append(path)
+                self.store.update(self.key, status='processing', phase='处理音视频', progress=90,
+                                  bytes=self.received, total=self.total)
+                path, meta = render(self.runtime, paths, self.stage.ready, option,
+                                    lambda p: self.report('处理音视频', 90 + p * 8), self.stopped)
+                self.stage.add(path, meta)
+            if plan['cover']:
+                self.image(plan['cover'], '封面')
+            for ordinal, (index, image) in enumerate(plan['images'], 1):
+                self.image(image, f'图片_{index:02d}')
+                self.report('保存图片', 98 * ordinal / len(plan['images']), force=True)
+            self.check()
+            self.report('核对成品', 99, force=True)
+            self.stage.publish(plan['title'])
+        finally:
+            self.stage.close()
+
+
+def in_windows_job():
+    answer = ctypes.c_int()
+    ok = ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(-1), None, ctypes.byref(answer))
+    return not ok or bool(answer.value)
+
+
+def handle(store, row):
+    key = row['id']
+    failure = None
+    try:
+        if row['expires'] <= time.time():
+            raise Problem('expired', '下载排队时间过长，请重新解析。')
+        Transfer(store, key).execute(unseal(row['plan']))
+    except InterruptedError:
+        failure = Problem('canceled', '任务已取消。')
+    except Problem as exc:
+        failure = exc
+    except (http.client.HTTPException, ConnectionError, TimeoutError):
+        failure = Problem('network', NETWORK)
+    except OSError:
+        failure = Problem('disk', '无法读写下载目录，请检查本机剩余空间、路径和文件占用。')
+    except Exception:
+        failure = Problem('worker', '处理媒体时出现异常，未确认保存。请重新查询本机任务。')
+    if failure:
+        with store.db(True) as db:
+            state = lookup(db, key)['status']
+            if state == 'publishing':
+                from .output import recover_publish
+                recover_publish(store.runtime, db, lookup(db, key))
+            elif state == 'canceling' or failure.code == 'canceled':
+                db.execute("UPDATE jobs SET status='canceled',updated=?,phase='已取消',plan=NULL WHERE id=?",
+                           (time.time(), key))
+            elif state != 'completed':
+                db.execute("UPDATE jobs SET status='failed',updated=?,code=?,message=?,phase='失败' WHERE id=?",
+                           (time.time(), failure.code, str(failure), key))
+
+
+def run_queue(runtime, independent=False):
+    store = Store(runtime)
+    with store.execution_lock() as acquired:
+        if not acquired:
+            return 2
+        store.recover_locked()
+        proc_job.install()
+        with store.db(True) as db:
+            db.execute("INSERT INTO runner(id,independent,in_job) VALUES(1,?,?)", (independent, in_windows_job()))
+        idle = time.monotonic()
+        try:
+            while True:
+                with store.db(True) as db:
+                    worker = db.execute('SELECT * FROM runner').fetchone()
+                    job = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
+                    if job:
+                        db.execute("UPDATE jobs SET status='running',updated=?,phase='准备下载' WHERE id=?",
+                                   (time.time(), job['id']))
+                    elif worker['stop'] or time.monotonic() - idle > (43200 if worker['independent'] else 1.0):
+                        db.execute('DELETE FROM runner')
+                        return 0
+                if job:
+                    handle(store, job)
+                    idle = time.monotonic()
+                else:
+                    time.sleep(.25)
+        finally:
+            with store.db(True) as db:
+                db.execute('DELETE FROM runner')
+
+
+def launch(store, independent=False):
+    # 用无名临时文件隔开 MCP 管道，也兼容 NUL 不可用的电脑。
+    import tempfile
+    with tempfile.TemporaryFile(dir=store.runtime.home) as empty:
+        return store.runtime.child('independent' if independent else 'drain',
+                                   stdin=empty, stdout=empty, stderr=empty)
+
+
+def handoff(store, key):
+    """先持久化再接单，跨进程确认队列有消费者。进程在启动中消失也留可查询的记录。"""
+    proc = None
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        with store.db() as db:
+            state = lookup(db, key)['status']
+            runner = db.execute('SELECT * FROM runner').fetchone()
+        if state not in ACTIVE:
+            break
+        if runner:
+            with store.execution_lock() as free:
+                if not free:
+                    break
+                store.recover_locked()
+            continue
+        if proc is None or proc.poll() is not None:
+            if proc and proc.returncode != 2:
+                break
+            try:
+                proc = launch(store)
+            except OSError:
+                break
+        time.sleep(.08)
+    with store.db(True) as db:
+        if not db.execute('SELECT 1 FROM runner').fetchone():
+            db.execute("UPDATE jobs SET status='interrupted',code='startup',phase='未接单',"
+                       "message='后台下载进程未能启动。可以按任务号重试。' WHERE id=? AND status='queued'", (key,))
+    return store.status(key)

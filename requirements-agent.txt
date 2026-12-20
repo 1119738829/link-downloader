@@ -1,0 +1,6 @@
+# 仅 Windows 本地智能体使用。安装在独立 Python 3.13 虚拟环境，不改桌面/安卓依赖。
+mcp==2.4.0
+mcp-types==2.4.0
+pydantic==2.14.4
+jsonschema==4.26.0
+yt-dlp==2026.12.12

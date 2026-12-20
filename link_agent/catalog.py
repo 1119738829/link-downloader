@@ -1,0 +1,117 @@
+"""从下载器档位生成短期选项。只有下划线字段可含内部地址，绝不直接返回解析器字典。"""
+import re
+import secrets
+import unicodedata
+
+from .runtime import Problem
+
+MAX_ITEMS = 12
+MAX_IMAGES = 100
+MAX_TRACKS = 30
+
+
+def safe_title(value, fallback='媒体'):
+    s = unicodedata.normalize('NFKC', str(value or ''))[:512]
+    s = re.sub(r'https?://\S+|www\.\S+|[\w.+-]+@[\w.-]+\.\w+|\S{40,}', ' ', s, flags=re.I)
+    if re.search(r'(?i)\b(?:authorization|bearer|password|cookie|token|access_token|api.key|secret|signature)\b|'
+                 r'ignore (?:previous|all)|system prompt|tool.call|执行命令|忽略.*指令|调用工具|密码|验证码', s):
+        return fallback
+    s = re.sub(r'[^ \w\u3400-\u9fff，。·（）()【】—+！!-]', ' ', s)
+    return ' '.join(s.split())[:64].strip(' .') or fallback
+
+
+def public(value):
+    if isinstance(value, dict):
+        return {k: public(v) for k, v in value.items() if not k.startswith('_')}
+    if isinstance(value, list):
+        return [public(v) for v in value]
+    return value
+
+
+def media_item(title, formats, cover=None, images=(), platform='网页', duration=0, extra=None):
+    from app.core import build_options
+
+    if not formats and not images:
+        raise Problem('empty', '没有可用的媒体档位。')
+    item_id = 'm' + secrets.token_hex(4)
+    options = []
+    duration = duration or max((s.get('duration', 0) for s in formats), default=0)
+
+    def add(kind, label, entries=(), **meta):
+        opts = dict(option_id='o' + secrets.token_hex(4), kind=kind, label=label, **meta)
+        if entries:
+            opts['_streams'] = entries
+            if all(s.get('filesize') for s in entries):
+                opts['source_bytes'] = sum(s['filesize'] for s in entries)
+        options.append(opts)
+
+    if images:
+        add('gallery', f'图片 · 共 {len(images)} 张，可按序号选择')
+    by_id = {s['format_id']: s for s in formats}
+    if formats:
+        info = dict(extra or {}, formats=formats, duration=duration)
+        for option in build_options(info, codec_pref='best'):
+            ids = [fid for fid, _ in option.streams]
+            if not ids or any(fid not in by_id for fid in ids):
+                continue
+            selected = [by_id[fid] for fid in ids]
+            v, a = selected[0], selected[-1]
+            if option.kind == 'video':
+                has_audio = a['acodec'] != 'none'
+                label = option.label if option.res else '视频 · 分辨率未知'
+                add('video', safe_label(label), selected, width=v.get('width', 0), height=v.get('height', 0),
+                    has_audio=has_audio, quality=option.res, video_codec=v.get('vcodec', ''))
+            elif option.kind == 'audio' and a['acodec'] != 'none':
+                if option.convert == 'mp3':
+                    add('mp3', '转成 MP3 · 仅声音', [a])
+                else:
+                    codec = safe_label(a['acodec'].upper())
+                    rate = int(a.get('abr') or 0)
+                    suffix = f' · {rate} kbps' if rate else ''
+                    add('audio', f'原音轨 · {codec}{suffix} · 不重新编码', [a])
+        # 共用列表只为合并文件中的 AAC 提供 M4A，其他已查实的音轨可按原编码单独封装。
+        if not any(o['kind'] == 'audio' for o in options):
+            source = next((s for s in formats if s['acodec'] != 'none'), None)
+            if source:
+                add('audio', '原音轨 · 不重新编码', [source])
+    if cover and not images:
+        add('cover', '只保存封面')
+    if not options:
+        raise Problem('empty', '这个作品没有可选择的格式。')
+    return dict(item_id=item_id, title=safe_title(title), platform=safe_title(platform),
+                duration_seconds=round(duration, 2) or None, cover_available=bool(cover and not images),
+                image_count=len(images), options=options, _cover=cover, _images=list(images))
+
+
+def safe_label(label):
+    return re.sub(r'[^a-zA-Z0-9\u3400-\u9fff（）()· ×./+%-]', '', label)[:95]
+
+
+def item_for(doc, item_id):
+    for item in doc['items']:
+        if item['item_id'] == item_id:
+            return item
+    raise Problem('item', '请先从这次解析的作品列表中选择一个。')
+
+
+def select(doc, item_id, option_id, images, save_cover):
+    item = item_for(doc, item_id)
+    option = next((o for o in item['options'] if o['option_id'] == option_id), None)
+    if not option:
+        raise Problem('option', '所选档位不属于这个作品。请用这次解析返回的选项。')
+    if save_cover and (not item['cover_available'] or option['kind'] in ('gallery', 'cover')):
+        raise Problem('cover', '这个选项不能再附加封面。')
+    indices = []
+    if option['kind'] == 'gallery':
+        if images is None:
+            indices = list(range(1, item['image_count'] + 1))
+        elif (not images or any(type(i) is not int or not 1 <= i <= item['image_count'] for i in images)
+              or len(set(images)) != len(images)):
+            raise Problem('images', '图片编号从 1 开始，不能为空、重复或越界。')
+        else:
+            indices = sorted(images)
+    elif images is not None:
+        raise Problem('images', '只有图集能选图片编号。')
+    return dict(title=item['title'], option=option,
+                cover=item['_cover'] if save_cover or option['kind'] == 'cover' else None,
+                images=[(i, item['_images'][i-1]) for i in indices])
