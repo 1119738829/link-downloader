@@ -9,7 +9,7 @@ import socket
 import ssl
 import time
 import zlib
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from .runtime import Problem
 
@@ -151,8 +151,27 @@ class Network:
         self.plan_remaining = 8 * 1024**2
         self.ssl = None
         self.interruptible = check is not None
+        self._private = set()
+
+    def protect(self, value):
+        # 防止服务端把登录值回显到跳转、媒体 URL、文件名或结果。短的布尔/偏好值不可作特征。
+        if value and len(value) >= 8:
+            self._private.add(value)
+            if '%' in value:
+                self._private.add(unquote(value))
+
+    def check_private(self, text):
+        if not self._private or not isinstance(text, str):
+            return
+        for _ in range(3):
+            if any(value in text for value in self._private):
+                raise Problem('privacy', '资源中包含敏感登录数据，已停止处理。')
+            if '%' not in text:
+                break
+            text = unquote(text)
 
     def valid(self, url):
+        self.check_private(url)
         return validate(url, self.sample_origin)
 
     def connection(self, u):
@@ -222,7 +241,7 @@ class Network:
             conn = None
             try:
                 conn = self.connection(u)
-                extra = site_session.headers(u, headers, hop == 0) if site_session else {}
+                extra = site_session.headers(u, headers, hop == 0, method) if site_session else {}
                 if site_session and metadata_limit and not span and method != 'HEAD':
                     extra['Accept-Encoding'] = 'gzip, deflate'
                 conn.request(method, target, body=data, headers={**sent, **extra})

@@ -27,7 +27,9 @@ def parse_child(runtime):
     proc_job.install()
     try:
         text = json.loads(sys.stdin.buffer.read(120000))
-        raw = encode_result(Inspector(runtime).inspect(text))
+        inspector = Inspector(runtime)
+        raw = encode_result(inspector.inspect(text))
+        inspector.net.check_private(raw.decode('utf-8'))
     except Problem as exc:
         raw = encode_result(exc.result())
     except (TimeoutError, ConnectionError):
@@ -60,6 +62,11 @@ def inspect_remote(store, text):
 
 def dispatch(runtime, args, *, package=None):
     logging.disable(logging.CRITICAL)
+    if args and args[0].startswith('login-'):
+        from .launcher import LOGIN_ACTIONS, manage
+        if args[0] not in LOGIN_ACTIONS.values() or len(args) > (2 if args[0] == 'login-import' else 1):
+            return 2
+        return manage(runtime, args[0], package, source=args[1] if len(args) == 2 else None)
     if len(args) == 1 and args[0] in ('prepare', 'start', 'stop', 'disconnect'):
         from .launcher import manage
         return manage(runtime, args[0], package)

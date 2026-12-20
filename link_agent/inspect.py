@@ -336,7 +336,7 @@ class Inspector:
         from .sites import extract
 
         self.net.valid(url)
-        site_items = extract(self, url)
+        site_items = extract(self, url, allow_login=not ref)
         if site_items is not None:
             return site_items
         values = self.read(url, ref, page=True)

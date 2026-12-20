@@ -10,9 +10,21 @@ def main():
     from link_agent.runtime import default_runtime
 
     args = sys.argv[1:]
-    if not args and getattr(sys, 'frozen', False):
-        from link_agent.launcher import ACTIONS
-        args = [ACTIONS.get(Path(sys.executable).stem, 'serve')]
+    if getattr(sys, 'frozen', False):
+        from link_agent.launcher import ACTIONS, LOGIN_ACTIONS
+        name = Path(sys.executable).stem
+        if name in LOGIN_ACTIONS:
+            action = LOGIN_ACTIONS[name]
+            if action == 'login-import' and not args:
+                # 只有本人双击这个独立入口才显示系统选文件窗口。拖放、命令行和 MCP 均无窗口。
+                from link_agent.login_picker import choose
+                selected = choose()
+                if not selected:
+                    return 0
+                args = [selected]
+            args = [action, *args]
+        elif not args:
+            args = [ACTIONS.get(name, 'serve')]
     return dispatch(default_runtime(), args)
 
 

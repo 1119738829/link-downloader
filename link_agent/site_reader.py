@@ -10,7 +10,7 @@ from yt_dlp.utils import DownloadError, ExtractorError
 
 from .network import ACCESS_DENIED, LOGIN
 from .runtime import Problem
-from .site_session import SiteSession
+from .site_session import SiteSession, login_route
 
 NO_INFO = '站点没有返回可核实的作品。请提供单个公开作品的完整分享链接。'
 MAX_PAGE = 5 * 1024 * 1024
@@ -50,6 +50,8 @@ class Reader(YoutubeDL):
                     or host not in ('www.youtube.com', 'youtubei.googleapis.com', 'music.youtube.com',
                                     'www.instagram.com', 'i.instagram.com', 'api.x.com',
                                     'api.twitter.com', 'www.tiktok.com')):
+                raise Problem('method', NO_INFO)
+            if self.session.local and not login_route(self.session.site, self.network.valid(req.url), 'POST'):
                 raise Problem('method', NO_INFO)
         elif req.data is not None:
             raise Problem('method', NO_INFO)

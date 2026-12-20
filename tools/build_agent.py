@@ -15,7 +15,7 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from link_agent.launcher import ACTIONS  # noqa: E402
+from link_agent.launcher import ACTIONS, LOGIN_ACTIONS  # noqa: E402
 from link_agent.runtime import check_local  # noqa: E402
 
 
@@ -97,7 +97,7 @@ def main():
     plain = '\n'.join(line.lstrip('# ') for line in guide if not line.startswith('> '))
     (folder / '先读我.txt').write_text(plain.replace('\n\n\n', '\n\n').strip() + '\n', encoding='utf-8-sig')
     exe = folder / 'LinkDownloaderAgent.exe'
-    for name in ACTIONS:
+    for name in {**ACTIONS, **LOGIN_ACTIONS}:
         shutil.copyfile(exe, folder / f'{name}.exe')
     exe.unlink()
     records = []

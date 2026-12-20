@@ -11,6 +11,8 @@ from .worker import EXECUTOR_BUSY, launch
 from .workspace import configure, current, replace
 
 ACTIONS = {'1-开始使用': 'start', '2-停止后台': 'stop', '3-断开接入': 'disconnect'}
+LOGIN_ACTIONS = {'4-复用原软件登录': 'login-share', '5-导入登录文件': 'login-import',
+                 '6-查看登录设置': 'login-status', '7-停用登录并清除导入': 'login-off'}
 MESSAGES = {
     'prepared': '已准备好“下载对话”文件夹。用 Codex 或 Claude Code 打开该文件夹。长任务建议先双击“1-开始使用”。',
     'independent': '已准备好“下载对话”文件夹，独立后台正在运行。连续空闲 12 小时后会退出。',
@@ -20,6 +22,7 @@ MESSAGES = {
     'disconnected': '已撤下专用接入，重新打开客户端后生效。后台完成队列后退出，个人文件和下载记录保留。',
 }
 HEADER = '链接解析下载器 AI · 最近一次本地操作\r\n'
+LOGIN_HEADER = '链接解析下载器 AI · 最近一次本地登录操作\r\n'
 
 
 def flag_worker(store, stop):
@@ -84,23 +87,30 @@ def apply(runtime, action, package):
     return 'stopping' if state == 'stopping' else 'stopped'
 
 
-def manage(runtime, action, package=None):
+def manage(runtime, action, package=None, *, source=None):
     package = package or (Path(sys.executable).parent if FROZEN else ROOT / 'build' / 'agent-local')
+    local = action in LOGIN_ACTIONS.values()
     try:
         check_local(package).mkdir(parents=True, exist_ok=True)
-        runtime.prepare()
-        state = apply(runtime, action, package)
-        result = dict(status=state, message=MESSAGES[state])
+        if local:
+            from .local_login import change
+            # 在 prepare 隔离 APPDATA 前处理单独的本地操作。不会启动 MCP 或后台。
+            result = dict(status=action, message=change(runtime, action, source=source))
+        else:
+            runtime.prepare()
+            state = apply(runtime, action, package)
+            result = dict(status=state, message=MESSAGES[state])
     except Problem as exc:
         result = exc.result()
     except Exception:
         result = Problem('setup', '未能完成操作，请检查程序目录是否完整、可写，或是否有其他进程占用。').result()
     # 只更新专用状态文件，不启动记事本、资源管理器或命令行窗口。
     with contextlib.suppress(Problem, OSError):
-        path = package / '助手状态.txt'
+        path = package / ('登录状态.txt' if local else '助手状态.txt')
+        header = LOGIN_HEADER if local else HEADER
         before = current(path)
-        if before is None or before.startswith(HEADER.encode('utf-8-sig')):
-            text = HEADER + time.strftime('%Y-%m-%d %H:%M:%S') + '\r\n' + result['message'] + '\r\n'
+        if before is None or before.startswith(header.encode('utf-8-sig')):
+            text = header + time.strftime('%Y-%m-%d %H:%M:%S') + '\r\n' + result['message'] + '\r\n'
             replace(path, before, text.encode('utf-8-sig'))
     if sys.stdout:
         sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode() + b'\n')

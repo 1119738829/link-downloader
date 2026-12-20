@@ -1,6 +1,7 @@
 """一次提取、一个平台的 HTTP 会话。普通网页、下载、FFmpeg 都没有此能力。"""
 import http.cookiejar
 import re
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
 
 # 登录域和访客域分开。短链、图片、播放器、CDN 不在登录目标中。
@@ -50,6 +51,48 @@ def youtube_query(u):
             and u.path in ('/youtubei/v1/player', '/youtubei/v1/next'))
 
 
+def login_route(site, u, method):
+    """仅允许已知提取器读取作品。即使是同站域名也不能附带登录去访问账户或随意写接口。"""
+    if (u.scheme != 'https' or u.hostname not in PORTALS.get(site, ())
+            or not re.fullmatch(r'/[\w./@-]*', u.path, re.ASCII) or '..' in u.path or '//' in u.path):
+        return False
+    if method == 'POST':
+        return site == 'YouTube' and youtube_query(u)
+    if method not in ('GET', 'HEAD'):
+        return False
+    if site == 'X':
+        return bool(x_query(u) and '/graphql/' in u.path)
+    if site == 'YouTube':
+        return bool((u.path == '/watch' and re.fullmatch(r'[\w-]{11}', parse_qs(u.query).get('v', [''])[0]))
+                    or re.fullmatch(r'/(?:shorts|embed|live)/[\w-]{11}/?', u.path))
+    if site == '哔哩哔哩':
+        if u.hostname == 'api.bilibili.com':
+            return u.path in ('/x/web-interface/nav', '/x/web-interface/wbi/view/detail',
+                              '/x/player/wbi/playurl', '/x/player/wbi/v2', '/x/player/v2',
+                              '/x/player/pagelist', '/x/web-interface/view')
+        return bool(re.fullmatch(r'/(?:video/(?:[Bb][Vv]\w+|[Aa][Vv]\d+)|opus/\d+|audio/au\d+)/?', u.path))
+    patterns = {
+        '小红书': r'/(?:explore|discovery/item|user/profile/[\da-f]+)/[\da-f]{24}/?',
+        '抖音': r'/(?:share/)?(?:video|note|slides)/\d+/?',
+        '快手': r'/short-video/[\w-]+/?',
+        'TikTok': r'/@[\w.-]+/(?:video|photo)/\d+/?',
+        'Instagram': r'/(?:p|reel|tv)/[\w-]+/?|/api/v1/media/\d+/info/?',
+        'Reddit': r'/(?:r/[\w-]+/)?comments/[\w-]+(?:/[\w-]*)?/?(?:\.json)?',
+        'Vimeo': r'/\d+/?',
+    }
+    return bool(site in patterns and re.fullmatch(patterns[site], u.path))
+
+
+def direct_site(site, url):
+    u = urlsplit(url)
+    # 短链本身不附带登录。仅允许由这些固定入口选中的解析器使用相应站点的只读请求。
+    return u.scheme == 'https' and u.hostname in PORTALS.get(site, ()) + {
+        '小红书': ('xhslink.com', 'xhslink.cn', 'www.xhslink.com', 'www.xhslink.cn'),
+        'YouTube': ('youtu.be',), 'X': ('www.x.com', 'www.twitter.com', 'mobile.twitter.com'),
+        '抖音': ('v.douyin.com',), 'TikTok': ('vm.tiktok.com', 'vt.tiktok.com'),
+    }.get(site, ())
+
+
 class Policy(http.cookiejar.DefaultCookiePolicy):
     def __init__(self, hosts):
         super().__init__(strict_ns_domain=self.DomainStrictNonDomain)
@@ -70,6 +113,16 @@ class SiteSession:
         self.hosts = PORTALS.get(site, ()) + VISITORS.get(site, ())
         self.jar = jar
         jar.set_policy(Policy(self.hosts))
+        self.local = False
+        self.protect = None
+
+    def authorize(self, network, cookies):
+        if cookies:
+            self.local = True
+            self.protect = network.protect
+            for cookie in cookies:
+                self.jar.set_cookie(cookie)
+                network.protect(cookie.value)
 
     def scoped(self, u):
         return u.scheme == 'https' and u.hostname in self.hosts
@@ -78,14 +131,20 @@ class SiteSession:
         # 先接收再处理重定向。不能把响应头复制给提取结果或 MCP。
         if self.scoped(u) and len(self.jar) < 256 and response.getheader('Set-Cookie'):
             self.jar.extract_cookies(response, Request(u.geturl()))
+            if self.protect:
+                for cookie in self.jar:
+                    self.protect(cookie.value)
 
-    def headers(self, u, source, first):
+    def headers(self, u, source, first, method):
         result = {}
         if safe_value(source.get('User-Agent')):
             result['User-Agent'] = source['User-Agent']
         if source.get('Sec-Fetch-Mode') == 'navigate':
             result['Sec-Fetch-Mode'] = 'navigate'
         if not self.scoped(u):
+            return result
+        if self.local and u.hostname in PORTALS[self.site] and (
+                not first or not login_route(self.site, u, method)):
             return result
         # 每跳重新按 HTTPS、域、路径、过期时间选择。绝不沿用上一跳的请求头。
         value = self.jar.get_cookie_header(u.geturl())
@@ -108,4 +167,6 @@ class SiteSession:
         for key in allowed:
             if safe_value(source.get(key)):
                 result[key] = source[key]
+                if self.protect and key in ('Authorization', 'X-Csrf-Token', 'X-Guest-Token'):
+                    self.protect(source[key])
         return result

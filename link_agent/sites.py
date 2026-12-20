@@ -152,24 +152,31 @@ def to_item(inspector, info, site, url):
     return media_item(info.get('title') or site, formats, cover, images, site)
 
 
-def extract(inspector, url, depth=0):
+def extract(inspector, url, depth=0, *, allow_login=False):
     site = site_name(url)
     if not site:
         return None
     if depth > 2:
         raise Problem('site', NO_MEDIA)
     from .site_reader import NO_INFO, Reader
+    from .site_session import direct_site
 
     if site == '哔哩哔哩' and urlsplit(url).hostname in ('b23.tv', 'bili2233.cn'):
         with inspector.net.open(url, span='bytes=0-2047') as (_, final):
             if site_name(final) != site or final == url:
                 raise Problem('site', NO_INFO)
-            return extract(inspector, final, depth+1)
+            return extract(inspector, final, depth+1, allow_login=allow_login and urlsplit(url).scheme == 'https')
     cls = next((ie for ie in extractor_classes(site) if ie.suitable(url)), None)
     if not cls:
         return None
     items = []
     with Reader(inspector, site) as reader:
+        if allow_login and direct_site(site, url):
+            from .local_login import site_login
+            try:
+                reader.session.authorize(inspector.net, site_login(inspector.runtime, site))
+            except Problem:
+                inspector.warnings.append('本地登录不可用，本次以访客身份解析。可在本机重新登录或导入。')
         if site == '哔哩哔哩':
             from yt_dlp.extractor.bilibili import BiliBiliDynamicIE
             reader.add_info_extractor(BiliBiliDynamicIE())
@@ -190,6 +197,9 @@ def extract(inspector, url, depth=0):
                         raise Problem('site', NO_INFO)
                     items.extend(extract(inspector, target, depth+1) or [])
                 else:
+                    if reader.session.local:
+                        # 不让登录后的页面标题、用户名或账号信息进入会话和默认文件名。
+                        entry = dict(entry, title=f'{site} 作品')
                     items.append(to_item(inspector, entry, site, url))
             except Problem as exc:
                 last = exc
