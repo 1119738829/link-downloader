@@ -51,3 +51,9 @@ pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='LinkDownloader', icon='app/icon.ico',
           console=False, upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, name='链接解析下载器', upx=False)
+
+# 安装版与免安装版共用脚本和 PYZ。只有安装版入口使用按版本隔离的运行库。
+import shutil  # noqa: E402
+installed = EXE(pyz, a.scripts, [], exclude_binaries=True, name='InstalledEntry', icon='app/icon.ico',
+                contents_directory='_internal-' + os.environ['LD_INSTALL_VERSION'], console=False, upx=False)
+shutil.copyfile(installed.name, os.path.join(DISTPATH, 'installed-entry.exe'))

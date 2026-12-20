@@ -147,6 +147,27 @@ def verify(path, stamp):
         raise ValueError(f'不是本次的打包产物：{path.name}')
 
 
+def installation_manifest(folder, entry, manifest):
+    """按安装后的相对路径计算清单。安装器切换入口前逐一核对，包括用户点过跳过的文件。"""
+    files = {'entry.new': require(entry)}
+    for name in ('_internal', 'ffmpeg'):
+        source = folder / name
+        for path in sorted(source.rglob('*')):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(source if name == '_internal' else folder)
+            key = str(rel).replace('/', '\\')
+            if key in files or key == 'installed-files.sha256' or '\n' in key or '\r' in key:
+                raise ValueError(f'安装文件名冲突：{key}')
+            files[key] = path
+    with manifest.open('w', encoding='utf-8-sig', newline='\n') as out:
+        for key, path in files.items():
+            with path.open('rb') as f:
+                digest = hashlib.file_digest(f, 'sha256').hexdigest()
+            out.write(f'{digest} {key}\n')
+    return manifest
+
+
 def build(work, out, stamp, compiler, files):
     setup, portable, apk = outputs(out, version())
     assets = work / 'assets'
@@ -155,7 +176,7 @@ def build(work, out, stamp, compiler, files):
     subprocess.run(['go', 'build', '-buildvcs=true', '-tags', 'nowebtorrent,purego_utp,nosqlite', '-trimpath',
                     '-ldflags', '-s -w', '-o', work / 'pan-engine.exe', './cmd/pan-engine'], cwd=ROOT / 'pan', check=True)
     subprocess.run([sys.executable, '-m', 'PyInstaller', 'build.spec', '--distpath', out, '--workpath', work / 'pyi'],
-                   cwd=ROOT, env={**os.environ, 'LD_BUILD': str(work)}, check=True)
+                   cwd=ROOT, env={**os.environ, 'LD_BUILD': str(work), 'LD_INSTALL_VERSION': version()}, check=True)
     folder = out / FOLDER_NAME
     require(folder / EXE_NAME)
     require(folder / '_internal/pan-engine.exe')
@@ -164,7 +185,10 @@ def build(work, out, stamp, compiler, files):
         shutil.copyfile(ROOT / 'ffmpeg' / name, folder / 'ffmpeg' / name)
     if find_personal(folder):
         raise ValueError('发现个人数据，停止打包')
+    entry = out / 'installed-entry.exe'
+    manifest = installation_manifest(folder, entry, work / 'installed-files.sha256')
     subprocess.run([compiler, '/Q', f'/DAppVersion={version()}', f'/DSrcDir={folder}', f'/DBuildStamp={setup_stamp(stamp)}',
+                    f'/DInstalledExe={entry}', f'/DManifest={manifest}',
                     f'/O{setup.parent}', 'installer.iss'], cwd=ROOT, check=True)
     verify(setup, stamp)
     notices.check_installer(setup)

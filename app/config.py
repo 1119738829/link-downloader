@@ -365,7 +365,8 @@ def exe_name(name):
 
 
 def ffmpeg_dir():
-    for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
+    # 安装版使用和当前入口同版本的工具。旧版的 ffmpeg 留给回退时使用。
+    for d in (os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg'), os.path.join(ROOT, 'ffmpeg')):
         if os.path.isfile(os.path.join(d, exe_name('ffmpeg'))):
             return d
     return None

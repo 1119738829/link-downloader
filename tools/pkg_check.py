@@ -228,6 +228,17 @@ def check_exe(folder):
 
 
 def check_setup(path):
+    from PyInstaller.archive.readers import CArchiveReader
+    entry = os.path.join(DIST, 'installed-entry.exe')
+    if os.path.exists(entry):
+        original = CArchiveReader(os.path.join(FOLDER, 'LinkDownloader.exe'))
+        installed = CArchiveReader(entry)
+        if (f'pyi-contents-directory _internal-{VER}' not in installed.options or
+                set(original.toc) != set(installed.toc) or
+                any(original.extract(k) != installed.extract(k) for k in original.toc)):
+            found.append('安装版入口  运行库版本不对或与免安装版代码不一致')
+    elif os.path.exists(os.path.join(FOLDER, 'LinkDownloader.exe')) and tuple(map(int, VER.split('.'))) >= (2, 9, 3):
+        found.append('没有本次安装版入口文件')
     with open(path, 'rb') as f:
         look('setup.exe', f.read())
     if os.path.getmtime(path) < os.path.getmtime(os.path.join(FOLDER, 'LinkDownloader.exe')):
@@ -266,6 +277,10 @@ def check_zip(path):
 def check_dir(folder):
     """装好的那份和 dist 里的一样不一样"""
     want, got = tree(FOLDER), tree(folder)
+    if os.path.exists(os.path.join(DIST, 'installed-entry.exe')) and not os.path.samefile(folder, FOLDER):
+        prefix = f'_internal-{VER}/'
+        want = {prefix + k.removeprefix('_internal/'): v for k, v in want.items() if k != 'LinkDownloader.exe'}
+        want['LinkDownloader.exe'] = os.path.join(DIST, 'installed-entry.exe')
     diff = [k for k in want if k not in got or open(want[k], 'rb').read() != open(got[k], 'rb').read()]
     print(f'{folder}：应有 {len(want)} 个文件，{len(want) - len(diff)} 个一样；多出来的 {sorted(set(got) - set(want))[:8]}')
     if diff:

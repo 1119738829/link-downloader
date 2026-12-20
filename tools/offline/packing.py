@@ -140,6 +140,7 @@ class BuildReleaseTest(unittest.TestCase):
                 (folder / '_internal').mkdir(parents=True)
                 (folder / '_internal/pan-engine.exe').write_bytes(b'engine')
                 (folder / pack.EXE_NAME).write_bytes(b'exe')
+                (folder.parent / 'installed-entry.exe').write_bytes(b'entry')
             if args[0] == self.root / 'iscc.exe':
                 raise subprocess.CalledProcessError(1, args)
         with patch.object(pack.subprocess, 'run', side_effect=simulate) as run, patch('builtins.print'), \
@@ -147,6 +148,18 @@ class BuildReleaseTest(unittest.TestCase):
             self.assertEqual(pack.main(), 1)
             self.assertEqual(run.call_count, 3)
             make_zip.assert_not_called()
+
+    def test_installed_files_redirection_and_digest(self):
+        folder = self.root / 'staged'
+        for group in ('_internal', 'ffmpeg'):
+            (folder / group).mkdir(parents=True)
+            (folder / group / (group + '.exe')).write_bytes(b'file')
+        entry = self.root / 'entry'
+        entry.write_bytes(b'test')
+        path = pack.installation_manifest(folder, entry, self.root / 'files.sha256')
+        files = dict(line.split(' ', 1)[::-1] for line in path.read_text(encoding='utf-8-sig').splitlines())
+        self.assertEqual(set(files), {'entry.new', '_internal.exe', r'ffmpeg\ffmpeg.exe'})
+        self.assertEqual(files['entry.new'], '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08')
 
     def test_manual_zip_cannot_overwrite_old_files(self):
         import make_portable_zip as mpz

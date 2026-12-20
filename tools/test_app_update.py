@@ -584,5 +584,77 @@ class DownloadPackage(unittest.TestCase):
         self.assertEqual((os.listdir(self.dir.name), self.asked), ([], []))
 
 
+
+class InstallHere(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from app import install_update as installer
+        self.installer = installer
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.base / '中文 跨盘 [我的安装目录]'
+        self.root.mkdir()
+        self.exe = self.root / 'LinkDownloader.exe'
+        self.exe.write_bytes(b'old')
+        self.launcher = self.base / 'LinkDownloader-9.9.9-windows-setup.exe'
+        self.launcher.write_bytes(b'new')
+        self.digest = hashlib.sha256(b'new').hexdigest()
+        self.enterContext(mock.patch.object(sys, 'frozen', True, create=True))
+        self.enterContext(mock.patch.object(sys, 'executable', str(self.exe)))
+        self.spawn = self.enterContext(mock.patch.object(installer.subprocess, 'Popen'))
+        self.enterContext(mock.patch.object(installer.proc_job, 'detached'))
+        self.dat = self.root / 'unins001.dat'
+        self.uninstall = self.dat.with_suffix('.exe')
+        self.uninstall.write_bytes(b'other')
+        self.dat.write_bytes(b'Inno Setup Uninstall Log (b) 64-bit'.ljust(64, b'\0') + installer.APP_ID.encode() + b'\0')
+
+    def test_uses_running_executable_even_with_stale_registration(self):
+        self.assertEqual(self.installer.directory(), self.root)
+        self.installer.launch(self.launcher, self.digest)
+        args, = self.spawn.call_args.args
+        self.assertIn('/DIR=' + str(self.root), args)
+        self.assertIn('/LDUPDATE=' + str(self.root), args)
+        self.assertIn('/WAITPID=' + str(os.getpid()), args)
+        self.assertIn('/SILENT', args)
+        self.assertEqual(self.exe.read_bytes(), b'old')
+
+    def test_portable_source_and_foreign_uninstaller(self):
+        with mock.patch.object(sys, 'frozen', False):
+            self.assertIsNone(self.installer.directory())
+        self.dat.write_bytes(b'not this app')
+        self.assertIsNone(self.installer.directory())
+        self.dat.unlink()
+        self.assertIsNone(self.installer.directory())
+        with self.assertRaisesRegex(RuntimeError, '安装位置'):
+            self.installer.launch(self.launcher, self.digest)
+        self.spawn.assert_not_called()
+
+    def test_same_installation_identity_as_setup(self):
+        from pathlib import Path
+        setup = (Path(__file__).resolve().parents[1] / 'installer.iss').read_text(encoding='utf-8-sig')
+        self.assertIn('AppId={' + self.installer.APP_ID + '\n', setup)
+        self.assertIn('CloseApplications=no', setup)
+        self.assertNotIn('[InstallDelete]', setup)
+        self.assertNotIn("KillArgs('')", setup)
+        self.assertIn('GetCustomSetupExitCode', setup)
+
+    def test_recheck_before_launch_and_refuse_unwritable_target(self):
+        self.launcher.write_bytes(b'changed')
+        with self.assertRaisesRegex(RuntimeError, '校验'):
+            self.installer.launch(self.launcher, self.digest)
+        self.launcher.write_bytes(b'new')
+        with mock.patch.object(tempfile, 'TemporaryFile', side_effect=PermissionError):
+            with self.assertRaisesRegex(RuntimeError, '写入'):
+                self.installer.launch(self.launcher, self.digest)
+        self.spawn.assert_not_called()
+        self.assertEqual(self.exe.read_bytes(), b'old')
+
+    def test_no_fallback_if_spawn_fails(self):
+        self.spawn.side_effect = OSError('busy')
+        with mock.patch.object(os, 'startfile', create=True) as fallback, self.assertRaises(OSError):
+            self.installer.launch(self.launcher, self.digest)
+        fallback.assert_not_called()
+        self.spawn.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

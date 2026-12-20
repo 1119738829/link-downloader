@@ -1011,6 +1011,57 @@ class QrImportTest(unittest.TestCase):
 
 @needs('PySide6')
 class MirrorTargetTest(unittest.TestCase):
+    def test_pending_update_wait_and_cancel(self):
+        from app import update_ui
+        from unittest.mock import Mock
+        dlg = Mock(_run=1, _busy=True)
+        dlg._busy_count.return_value = 2
+        dlg._on_done = lambda *args: update_ui.UpdateDialog._on_done(dlg, *args)
+        with patch.object(update_ui.QTimer, 'singleShot') as timer:
+            dlg._on_done(1, 'setup', '')
+            dlg._finished.assert_not_called()
+            later = timer.call_args.args[-1]
+            update_ui.UpdateDialog._later(dlg)
+            dlg._busy_count.return_value = 0
+            later()
+            dlg._finished.assert_called_once_with('', 'cancel')
+            dlg._on_done(dlg._run, 'setup', '')
+            dlg._finished.assert_called_with('setup', '')
+
+    def test_install_after_saving_all_queues(self):
+        from unittest.mock import Mock
+        from app import update_mixin, install_update, task_store
+        win = update_mixin.UpdateMixin()
+        win.manager = Mock(tasks=[Mock(status=s) for s in (core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED)])
+        win._pan_counts = Mock(return_value={'running': 1, 'queued': 1})
+        win.cloud = Mock()
+        win.cloud.pending.return_value = 1
+        win.settings = Mock()
+        win._quit, win._append_log = Mock(), Mock()
+        rel = {'digest': 'a' * 64, 'version': '9.0.0'}
+        self.assertEqual(win._update_busy_count(), 6)
+        with patch.object(update_mixin.ui, 'alert'), patch.object(task_store, 'save') as save, \
+                patch.object(install_update, 'launch') as launch:
+            win._install_update('test', rel)
+            save.assert_not_called()
+            win.manager.tasks = win.manager.tasks[-1:]
+            win._pan_counts.return_value = {'running': 0, 'queued': 0}
+            win.cloud.pending.return_value = 0
+            save.side_effect = OSError('disk full')
+            win._install_update('test', rel)
+            save.side_effect = None
+            win.cloud.checkpoint.return_value = False
+            win._install_update('test', rel)
+            launch.assert_not_called()
+            win.cloud.checkpoint.return_value = True
+            launch.side_effect = OSError('busy')
+            win._install_update('test', rel)
+            win._quit.assert_not_called()
+            launch.side_effect = None
+            win._install_update('test', rel)
+            launch.assert_called_with('test', rel['digest'])
+            win._quit.assert_called_once()
+
     def test_no_digest(self):
         from app import update_ui
         from unittest import mock
