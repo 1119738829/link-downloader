@@ -86,6 +86,10 @@ class Formats(Harness):
                     route = '/file-' + ext + '.png'
                     doc = await self.inspect(client, route)
                     job = await self.call(client, 'start_download', **self.choice(doc, 'gallery'), images=[1])
+                    job = await self.wait_job(client, job)
+                    self.assertNotIn('fps', job['files'][0])
+                    if ext != 'gif':
+                        self.assertNotIn('duration', job['files'][0])
                     image, = await self.finished(client, job)
                     self.assertEqual(image.suffix, '.' + ext)
                     self.assertEqual(image.read_bytes(), self.site.media[route])

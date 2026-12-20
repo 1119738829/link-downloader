@@ -363,17 +363,24 @@ class Inspector:
         for url in urls:
             self.net.valid(url)
         items = []
+        failures = []
         last = None
         for number, url in enumerate(urls, 1):
+            start = len(self.warnings)
             try:
                 batch = self.link(url)
                 items.extend(dict(item, link_index=number, position=i) for i, item in enumerate(batch, 1))
             except Problem as exc:
                 last = exc
-                self.warnings.append(f'第 {number} 个链接：{exc}')
+                failures.append(dict(link_index=number, code=exc.code, message=str(exc)))
+                self.warnings.append(str(exc))
+            if len(urls) > 1:
+                self.warnings[start:] = [f'第 {number} 个链接，{message}' for message in self.warnings[start:]]
             if len(items) >= MAX_ITEMS:
                 self.warnings.append(f'最多列出前 {MAX_ITEMS} 个作品。')
                 break
         if not items:
+            if len(failures) > 1:
+                raise Problem('batch', '\n'.join(self.warnings))
             raise last or Problem('empty', NO_MEDIA)
-        return dict(items=items[:MAX_ITEMS], warnings=self.warnings)
+        return dict(items=items[:MAX_ITEMS], warnings=self.warnings, **({'link_errors': failures} if failures else {}))

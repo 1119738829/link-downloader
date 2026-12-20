@@ -41,6 +41,23 @@ class Web(Harness):
             self.assertEqual(self.site.requests['/', True], 0)
             self.assertFalse(self.site.has_credentials)
 
+    async def test_report_each_failed_link_while_preserving_success_indices(self):
+        async with self.client() as client:
+            rejected = self.site.origin + '/auth'
+            missing = self.site.origin + '/missing.mp4'
+            text = '\n'.join((rejected, self.site.origin + '/low.mp4', missing))
+            response = await self.call(client, 'inspect_media', text=text)
+            self.assertEqual([i['link_index'] for i in response['items']], [2])
+            self.assertEqual([f['link_index'] for f in response['link_errors']], [1, 3])
+            self.assertEqual(response['link_errors'][0]['code'], 'access')
+            self.assertIn('第 3 个链接', response['warnings'][-1])
+            self.assertIn('不能拿其他作品代替', response['next_step'])
+            blocked = await self.call(client, 'inspect_media', text=rejected + '\n' + missing)
+            self.assertEqual(blocked['code'], 'batch')
+            self.assertIn('第 1 个链接', blocked['message'])
+            self.assertIn('第 2 个链接', blocked['message'])
+            self.assertFalse((await self.call(client, 'recent_downloads'))['jobs'])
+
     async def test_metadata_and_real_player_grouped(self):
         async with self.client() as client:
             doc = await self.inspect(client, '/duplicate')

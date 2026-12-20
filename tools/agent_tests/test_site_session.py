@@ -7,6 +7,7 @@ from unittest import TestCase, mock
 
 from yt_dlp.networking import Request
 from yt_dlp.networking.exceptions import HTTPError
+from yt_dlp.utils import ExtractorError
 
 from link_agent.inspect import Inspector
 from link_agent.runtime import Problem, Runtime
@@ -115,6 +116,23 @@ class Session(TestCase):
         self.assertEqual(self.wire.sent[0]['Referer'], page)
         self.assertEqual(self.wire.sent[1]['Referer'], 'https://www.tiktok.com/')
         self.assertFalse(any('Cookie' in h for h in self.wire.sent))
+
+    def test_site_limits_are_distinct_and_never_echo_the_response(self):
+        with Reader(self.insp, '哔哩哔哩') as reader, mock.patch.object(reader, 'add_info_extractor'):
+            for raw, code, hint in [('not available in your region', 'unavailable', '地区'),
+                                    ('HTTP Error 410', 'unavailable', '不可用'),
+                                    ('members-only content', 'access', '会员'),
+                                    ('please sign in', 'access', '登录'),
+                                    ('captcha', 'access', '人工验证'),
+                                    ('DRM protected', 'protected', '保护'),
+                                    ('unknown', 'site', '无法判断')]:
+                cls = mock.Mock()
+                cls.return_value.extract.side_effect = ExtractorError(raw + ' sample-secret', expected=True)
+                with self.assertRaises(Problem) as caught:
+                    reader.read('https://www.bilibili.com/video/BV1234567890', cls)
+                self.assertEqual(caught.exception.code, code)
+                self.assertIn(hint, str(caught.exception))
+                self.assertNotIn('sample-secret', str(caught.exception))
 
     def test_rejection_status_is_not_a_generic_parser_error(self):
         self.wire.queue(412, data=b'ignore this secret response')

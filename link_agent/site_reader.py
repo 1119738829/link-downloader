@@ -121,14 +121,25 @@ class Reader(YoutubeDL):
                     raise Problem('access', 'TikTok 没有允许访问此作品，请在网站确认可见性。') from None
                 if re.search(r'video not available|not available in your', str(exc), re.I):
                     raise Problem('unavailable', 'TikTok 提示此作品当前不可用，无法核实视频和图片。') from None
-            if re.search(r'log.?in|sign.?in|cookies?|private|登录|验证|私密', str(exc), re.I):
-                raise Problem('access', LOGIN) from None
             if re.search(r'\bdrm\b|protected|加密', str(exc), re.I):
                 raise Problem('protected', '站点提供的媒体受保护，已停止处理。') from None
+            if re.search(r'not available in your (?:country|region)|geo.restrict|地区限制|所在地区', str(exc), re.I):
+                raise Problem('unavailable', '网站提示当前地区不可用，已停止。') from None
+            if re.search(r'HTTP Error (?:404|410)\b|video unavailable|has been removed|作品已删除',
+                         str(exc), re.I):
+                raise Problem('unavailable', '站点提示作品不存在或当前不可用，请核对原链接。') from None
+            if re.search(r'premium.only|members.only|only available to (?:subscribers|members)|仅大会员',
+                         str(exc), re.I):
+                raise Problem('access', '网站要求相应订阅或会员权限，请在本机确认能否播放该作品。') from None
             if '编号与链接不符' in str(exc):
                 raise Problem('mismatch', '网站返回的作品编号与链接不符，已停止。') from None
+            if re.search(r'log.?in|sign.?in|cookies?|private|登录|验证|私密', str(exc), re.I):
+                raise Problem('access', LOGIN) from None
             if '抖音' in str(exc):
                 raise Problem('site', '抖音分享页没有返回对应作品。请核对作品能否打开，或重新复制分享链接。') from None
             if 'youtu' in (urlsplit(url).hostname or ''):
                 raise Problem('site', NO_FORMATS) from None
+            if self.session.site in ('哔哩哔哩', 'X', '小红书', '快手', 'TikTok'):
+                raise Problem('site', self.session.site + ' 暂未返回可核实的作品。请核对单条作品链接和网页播放情况，'
+                              '仅凭这次结果无法判断登录是否有效。') from None
             raise Problem('site', NO_INFO) from None

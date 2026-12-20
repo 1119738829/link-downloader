@@ -77,6 +77,9 @@ def make_server(store):
         for item in doc['items']:
             forms.number_public_options(item)
         doc['next_step'] = ASK_FORMAT if len(doc['items']) == 1 else ASK_ITEM
+        if doc.get('link_errors'):
+            doc['next_step'] = ('先说明哪些链接失败及各自原因。核对用户指定的链接序号，不能拿其他作品代替。'
+                                + doc['next_step'])
         return result(doc)
 
     def ask(ctx: Context, inspection_id, item_id):

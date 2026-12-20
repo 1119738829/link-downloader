@@ -105,6 +105,10 @@ def check_image(runtime, path):
     meta = probe(runtime, path, fmt)
     if meta['vcodec'] != IMAGE_TYPES[ext] or meta['acodec'] != 'none':
         raise Problem('image', '图片内容与文件格式不符。')
+    # 静态图片解复用器会填入默认帧率。不要把它当作视频帧率展示给用户。
+    meta.pop('fps', None)
+    if ext != 'gif':
+        meta.pop('duration', None)
     # 仅能识别宽高的残缺 JPEG 也能通过探测。实际解码首帧到空输出，保留原文件字节。
     cmd = [runtime.binary('ffmpeg'), '-nostdin', '-hide_banner', '-v', 'error', '-xerror',
            '-abort_on', 'empty_output', '-threads', '1', '-max_alloc', '268435456',
