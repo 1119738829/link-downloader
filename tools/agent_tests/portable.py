@@ -1,4 +1,4 @@
-"""以隔离用户目录验收便携包。默认不联网，--public 仅使用 MDN 公开教学样本。"""
+"""以隔离用户目录验收便携包。默认不联网，--public 使用 MDN 样本，--hls 使用 CC0 分片。"""
 import argparse
 import asyncio
 import hashlib
@@ -125,7 +125,26 @@ async def public_sample(client, root):
     return job['job_id']
 
 
-async def test(folder, root, public):
+async def hls_sample(client, root):
+    # 来源和使用许可见 https://loremfile.dev/hls/ 。固定 10 秒的两档 H.264/AAC 点播。
+    doc = await call(client, 'inspect_media', text='https://loremfile.dev/hls/multi-bitrate/master.m3u8')
+    assert doc['status'] == 'ready', doc.get('message')
+    item, = doc['items']
+    videos = {o['height']: o for o in item['options'] if o['kind'] == 'video'}
+    assert set(videos) == {360, 720} and 9.8 <= item['duration_seconds'] <= 10.3
+    assert all(o['has_audio'] for o in videos.values())
+    print('真实点播档位', sorted(videos), '秒', item['duration_seconds'])
+    request = dict(inspection_id=doc['inspection_id'], item_id=item['item_id'],
+                   option_id=videos[720]['option_id'], confirmed=True)
+    job = await call(client, 'start_download', **request)
+    actual = await complete(client, job, root)
+    assert [s['codec_name'] for s in actual['streams']] == ['h264', 'aac']
+    assert (actual['streams'][0]['width'], actual['streams'][0]['height']) == (1280, 720)
+    assert 9.8 <= float(actual['format']['duration']) <= 10.3
+    return job['job_id']
+
+
+async def test(folder, root, public, hls=False):
     package = root / '中文 便携助手'
     verify_package(folder, package)
     env = isolated_env(root)
@@ -179,6 +198,8 @@ async def test(folder, root, public):
             assert (await call(client, 'recent_downloads'))['independent']
             if public:
                 key = await public_sample(client, root)
+            if hls:
+                key = await hls_sample(client, root)
         async with Client(params, read_timeout_seconds=35) as client:
             assert (await call(client, 'recent_downloads'))['independent']
             if key:
@@ -205,11 +226,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('package', type=Path)
     parser.add_argument('--public', action='store_true')
+    parser.add_argument('--hls', action='store_true')
     args = parser.parse_args()
     if not __debug__:
         parser.error('验收不能关闭断言。')
     with tempfile.TemporaryDirectory(prefix='ld portable ', dir=ROOT.parent) as directory:
-        asyncio.run(test(args.package.resolve(strict=True), Path(directory), args.public))
+        asyncio.run(test(args.package.resolve(strict=True), Path(directory), args.public, args.hls))
 
 
 if __name__ == '__main__':
