@@ -175,6 +175,71 @@ async def check_codex(exe, env, root, project, site, packaged):
         assert await client.discover(project) == TOOLS
         assert (await client.call('get_status', job_id=key))['status'] == 'completed'
         print('Codex 断开并重连后核对通过')
+    await codex_disconnect(exe, env, root, project, site)
+
+
+async def codex_disconnect(exe, env, root, project, site):
+    """直接退出 app-server，分别记录按需和独立执行器在真实客户端关闭后的状态。"""
+    command = json.loads((project/'.mcp.json').read_bytes())['mcpServers'][SERVER]
+    assert str(HOST) in command['args']
+
+    async def control(action):
+        args = [command['command'], *command['args'][:-1], action]
+        result = await asyncio.to_thread(subprocess.run, args, cwd=project, env=env, input=b'',
+                                         capture_output=True, creationflags=NO_WINDOW, timeout=25, check=True)
+        return json.loads(result.stdout)['status']
+
+    @contextlib.asynccontextmanager
+    async def connection():
+        async with process(env, project, exe, 'app-server', '--stdio') as proc:
+            client = Codex(proc)
+            assert await client.discover(project) == TOOLS
+            yield client
+
+    for mode in ('on_demand', 'independent'):
+        before = site.requests['/slow.mp4', False]
+        site.delay = .07
+        try:
+            if mode == 'independent':
+                async with asyncio.timeout(10):
+                    while await control('start') == 'busy':
+                        await asyncio.sleep(.5)
+            async with connection() as client:
+                offer = await client.call('inspect_media', text=site.origin + '/delay')
+                media, = offer['items']
+                option = next(o for o in media['options'] if o['kind'] == 'video')
+                job = await client.call('start_download', inspection_id=offer['inspection_id'],
+                                        item_id=media['item_id'], option_id=option['option_id'], confirmed=True)
+                key = job['job_id']
+                async with asyncio.timeout(10):
+                    while job['status'] in ('queued', 'running') and not job['bytes_received']:
+                        await asyncio.sleep(.2)
+                        job = await client.call('get_status', job_id=key)
+                assert job['status'] == 'running' and job['bytes_received'] > 0 and job['execution'] == mode
+            async with connection() as client:
+                job = await client.call('get_status', job_id=key)
+                interrupted = job['status'] == 'interrupted'
+                print('Codex 传输中退出后查询', mode, job['status'], '第一次提交开始时已接收数据')
+                if interrupted:
+                    assert mode == 'on_demand' and job['can_retry']
+                    site.delay = .01
+                    job = await client.call('retry_download', job_id=key, attempt=job['attempt'], confirmed=True)
+                async with asyncio.timeout(40):
+                    while job['status'] in ('queued', 'running', 'processing', 'publishing'):
+                        job = await client.call('get_status', job_id=key, wait_seconds=3)
+                assert job['status'] == 'completed' and job['attempt'] == 1 + int(interrupted)
+                path = Path(job['files'][0]['path'])
+                assert (root/'test/files') in path.resolve().parents
+                assert streams(path)['streams'][0]['height'] == 1080
+                assert site.requests['/slow.mp4', False] - before == 1 + int(interrupted)
+                print('Codex 跨进程文件核对通过', mode, '尝试次数', job['attempt'])
+        finally:
+            if mode == 'independent':
+                await control('stop')
+                async with connection() as client:
+                    async with asyncio.timeout(12):
+                        while (await client.call('recent_downloads'))['independent']:
+                            await asyncio.sleep(.25)
 
 
 async def check_claude(exe, env, project, site):
