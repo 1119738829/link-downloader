@@ -1,0 +1,172 @@
+"""以隔离用户目录验收便携包。默认不联网，--public 仅使用 MDN 公开教学样本。"""
+import argparse
+import asyncio
+import hashlib
+import json
+import shutil
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from mcp import Client, StdioServerParameters
+
+if __name__ == '__main__' and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from link_agent.launcher import ACTIONS
+from link_agent.runtime import check_local
+from tools.agent_tests.clients import TOOLS, isolated_env
+from tools.agent_tests.fixture import NO_WINDOW, ROOT, streams
+
+PAGE = 'https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html'
+DIRECT = 'https://developer.mozilla.org/shared-assets/videos/flower.mp4'
+
+
+def verify_package(folder, copy=None):
+    """只复制清单所列的构建文件，排除接入后可能产生的配置、记录和用户文件。"""
+    entries = (folder/'文件校验.sha256').read_text('utf-8').splitlines()
+    if not entries:
+        raise ValueError('没有构建文件。')
+    for line in entries:
+        digest, name = line.split('  ', 1)
+        source = check_local(folder/name)
+        if folder not in source.parents:
+            raise ValueError('构建清单指向目录之外。')
+        with source.open('rb') as f:
+            assert hashlib.file_digest(f, 'sha256').hexdigest() == digest
+        if copy:
+            dest = check_local(copy/name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+    for name in ACTIONS:
+        with (folder/(name+'.exe')).open('rb') as f:
+            f.seek(60)
+            pe = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe)
+            assert f.read(4) == b'PE\0\0'
+            f.seek(pe + 24 + 68)
+            assert struct.unpack('<H', f.read(2))[0] == 2
+    print('文件哈希和无窗口子系统核对通过', len(entries))
+
+
+async def call(client, tool, **args):
+    reply = await client.call_tool(tool, args)
+    doc = reply.structured_content
+    assert isinstance(doc, dict), '协议没有结构化结果'
+    print(tool, doc.get('status'), doc.get('code', ''))
+    return doc
+
+
+async def complete(client, job, root):
+    async with asyncio.timeout(75):
+        while job['status'] in ('queued', 'running', 'processing', 'publishing', 'canceling'):
+            job = await call(client, 'get_status', job_id=job['job_id'], wait_seconds=4)
+    assert job['status'] == 'completed', job.get('message')
+    info, = job['files']
+    path = Path(info['path'])
+    assert root/'user/Downloads/链接解析下载器 AI' in path.resolve().parents
+    assert path.stat().st_size == info['bytes']
+    actual = streams(path)
+    print(path.name, path.stat().st_size, [track['codec_name'] for track in actual['streams']])
+    return actual
+
+
+async def public_sample(client, root):
+    doc = await call(client, 'inspect_media', text='公开教学网页 ' + PAGE)
+    assert doc['status'] == 'ready', doc.get('message')
+    found = [(item, choice) for item in doc['items'] for choice in item['options']
+             if choice['kind'] == 'video' and choice.get('video_codec') == 'h264']
+    assert found, '公开示例网页没有返回预期视频'
+    item, choice = found[0]
+    assert (choice['width'], choice['height']) == (960, 540)
+    selection = dict(inspection_id=doc['inspection_id'], item_id=item['item_id'],
+                     option_id=choice['option_id'], confirmed=True)
+    job = await call(client, 'start_download', **selection)
+    assert job.get('execution') == 'independent' or job['status'] == 'completed'
+    actual = await complete(client, job, root)
+    assert [s['codec_name'] for s in actual['streams']] == ['h264', 'aac']
+    assert actual['streams'][0]['height'] == 540
+    assert 4.9 <= float(actual['format']['duration']) <= 5.2
+    assert (await call(client, 'start_download', **selection))['job_id'] == job['job_id']
+    doc = await call(client, 'inspect_media', text=DIRECT)
+    item, = doc['items']
+    choice = next(o for o in item['options'] if o['kind'] == 'mp3')
+    audio = await call(client, 'start_download', inspection_id=doc['inspection_id'],
+                       item_id=item['item_id'], option_id=choice['option_id'], confirmed=True)
+    assert [s['codec_name'] for s in (await complete(client, audio, root))['streams']] == ['mp3']
+    return job['job_id']
+
+
+async def test(folder, root, public):
+    package = root / '中文 便携助手'
+    verify_package(folder, package)
+    env = isolated_env(root)
+
+    def run(name, *args):
+        result = subprocess.run([package/(name+'.exe'), *args], cwd=package, env=env, input=b'',
+                                capture_output=True, creationflags=NO_WINDOW, timeout=24)
+        print(name, args, result.returncode, '输出字节', len(result.stdout), '错误字节', len(result.stderr))
+        assert not result.returncode
+        assert (package/'助手状态.txt').is_file()
+
+    main, stop, remove = ACTIONS.keys()
+    run(main, 'prepare')
+    workspace = package / '下载对话'
+    server = json.loads((workspace/'.mcp.json').read_bytes())['mcpServers']['link_downloader']
+    assert server['command'] == str(package/(main+'.exe'))
+    assert server['args'] == ['serve']
+    params = StdioServerParameters(command=server['command'], args=server['args'], cwd=workspace, env=env)
+    db = root/'local/LinkDownloaderAgent/agent.db'
+    key = None
+    try:
+        async with asyncio.timeout(45):
+            async with Client(params, read_timeout_seconds=35) as client:
+                assert {t.name for t in (await client.list_tools()).tools} == TOOLS
+                result = await call(client, 'recent_downloads')
+                assert not result['independent'] and result['jobs'] == [] and db.exists()
+                blocked = await call(client, 'inspect_media', text='http://127.0.0.1/test.mp4')
+                assert blocked.get('code') == 'blocked_url', blocked.get('code')
+        run(main)
+        async with Client(params, read_timeout_seconds=62) as client:
+            assert (await call(client, 'recent_downloads'))['independent']
+            if public:
+                key = await public_sample(client, root)
+        async with Client(params, read_timeout_seconds=35) as client:
+            assert (await call(client, 'recent_downloads'))['independent']
+            if key:
+                assert (await call(client, 'get_status', job_id=key))['status'] == 'completed'
+    finally:
+        run(stop)
+        if db.exists():
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                with sqlite3.connect(db) as conn:
+                    idle = not conn.execute('SELECT id FROM runner').fetchall()
+                conn.close()
+                if idle:
+                    break
+                await asyncio.sleep(.25)
+            assert idle
+        run(remove)
+        assert not (workspace/'.mcp.json').exists()
+    assert not (root/'roaming/VideoDownloader').exists()
+    print('便携包隔离验收通过')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('package', type=Path)
+    parser.add_argument('--public', action='store_true')
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error('验收不能关闭断言。')
+    with tempfile.TemporaryDirectory(prefix='ld portable ', dir=ROOT.parent) as directory:
+        asyncio.run(test(args.package.resolve(strict=True), Path(directory), args.public))
+
+
+if __name__ == '__main__':
+    main()
