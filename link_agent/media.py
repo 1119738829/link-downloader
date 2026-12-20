@@ -100,6 +100,11 @@ def original_audio_ext(codec):
             'flac': 'flac'}.get(codec, 'mka')
 
 
+def video_ext(vcodec, acodec):
+    return ('mp4' if vcodec in ('h264', 'hevc', 'av1', 'mpeg4')
+            and acodec in ('aac', 'none', 'alac', 'mp3', 'ac3', 'eac3') else 'mkv')
+
+
 def render(runtime, paths, stage, option, progress, stopped):
     """原音轨只复制。视频根据编码选封装，不降画质、不以别的档位代替。"""
     sources = [probe(runtime, path) for path in paths]
@@ -118,14 +123,16 @@ def render(runtime, paths, stage, option, progress, stopped):
             raise Problem('changed', CHANGED)
         if has_audio != option['has_audio']:
             raise Problem('changed', CHANGED)
-        ext = ('mp4' if video['vcodec'] in ('h264', 'hevc', 'av1', 'mpeg4')
-               and audio['acodec'] in ('aac', 'none', 'alac', 'mp3', 'ac3', 'eac3') else 'mkv')
+        ext = video_ext(video['vcodec'], audio['acodec'])
         mapping = ['-map', '0:V:0'] + (['-map', f'{len(paths)-1}:a:0'] if has_audio else [])
         codec = ['-c', 'copy']
     else:
         ext = 'mp3' if kind == 'mp3' else original_audio_ext(audio['acodec'])
         mapping = ['-map', '0:a:0', '-vn']
-        codec = ['-c:a', 'libmp3lame', '-q:a', '0'] if kind == 'mp3' else ['-c:a', 'copy']
+        convert = kind == 'mp3' and audio['acodec'] != 'mp3'
+        codec = ['-c:a', 'libmp3lame', '-q:a', '0'] if convert else ['-c:a', 'copy']
+    if option.get('output_format', ext) != ext:
+        raise Problem('changed', CHANGED)
     name = {'video': '视频', 'audio': '原音轨', 'mp3': '音频'}[kind]
     dest = stage.ready / f'{name}.{ext}'
     cmd = [str(runtime.binary('ffmpeg')), '-nostdin', '-hide_banner', '-v', 'error', '-xerror',

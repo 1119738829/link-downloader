@@ -40,6 +40,15 @@ class Formats(Harness):
                     ('tone.mp3', '.mp3', 'mp3'), ('tone.wav', '.wav', 'pcm_s16le')]:
                 with self.subTest(source=source):
                     doc = await self.inspect(client, '/' + source)
+                    option = next(o for o in doc['items'][0]['options'] if o['kind'] == 'audio')
+                    self.assertEqual(option.get('output_format'), ext[1:])
+                    self.assertEqual(option.get('audio_codec'), codec)
+                    if codec == 'mp3':
+                        self.assertEqual(len(doc['items'][0]['options']), 1)
+                        self.assertIn('不重新编码', option['label'])
+                    else:
+                        mp3 = next(o for o in doc['items'][0]['options'] if o['kind'] == 'mp3')
+                        self.assertEqual(mp3['output_format'], 'mp3')
                     self.assertFalse(any('暂不支持提取' in o['label'] for o in doc['items'][0]['options']))
                     job = await self.call(client, 'start_download', **self.choice(doc, 'audio'))
                     path, = await self.finished(client, job)
@@ -58,6 +67,8 @@ class Formats(Harness):
                     doc = await self.inspect(client, '/' + name)
                     option, = [o for o in doc['items'][0]['options'] if o['kind'] == 'video']
                     self.assertEqual(option['quality'], min(dims))
+                    self.assertEqual(option.get('output_format'), ext[1:])
+                    self.assertIn(f'{dims[0]}×{dims[1]}', option['label'])
                     job = await self.call(client, 'start_download', **self.choice(doc))
                     path, = await self.finished(client, job)
                     actual = streams(path)['streams']

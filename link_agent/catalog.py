@@ -31,6 +31,7 @@ def public(value):
 
 def media_item(title, formats, cover=None, images=(), platform='网页', duration=0, extra=None):
     from app.core import build_options
+    from .media import original_audio_ext, video_ext
 
     if not formats and not images:
         raise Problem('empty', '没有可用的媒体档位。')
@@ -45,6 +46,16 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
             if all(s.get('filesize') for s in entries):
                 opts['source_bytes'] = sum(s['filesize'] for s in entries)
         options.append(opts)
+
+    def original_audio(source):
+        codec = source['acodec']
+        ext = original_audio_ext(codec)
+        rate = int(source.get('abr') or 0)
+        suffix = f' · {rate} kbps' if rate else ''
+        name = safe_label(codec.upper())
+        if name != ext.upper():
+            name += ' · ' + ext.upper()
+        add('audio', f'原音轨 · {name}{suffix} · 不重新编码', [source], audio_codec=codec, output_format=ext)
 
     available = [i for i, ref in enumerate(images, 1) if ref]
     if images and len(available) != len(images):
@@ -69,23 +80,27 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
                     a = v
                 has_audio = a['acodec'] != 'none'
                 label = option.label.removesuffix(' · 暂不支持提取此音轨') if option.res else '视频 · 分辨率未知'
+                ext = video_ext(v.get('vcodec'), a['acodec'])
+                if v.get('width') and v.get('height'):
+                    label = f'{v["width"]}×{v["height"]} · {ext.upper()} · {label}'
                 if not has_audio and '无音轨' not in label:
                     label += ' · 无音轨'
                 add('video', safe_label(label), selected, width=v.get('width', 0), height=v.get('height', 0),
-                    has_audio=has_audio, quality=option.res, video_codec=v.get('vcodec', ''))
+                    has_audio=has_audio, quality=option.res, video_codec=v.get('vcodec', ''),
+                    audio_codec=a['acodec'], output_format=ext)
             elif option.kind == 'audio' and a['acodec'] != 'none':
                 if option.convert == 'mp3':
-                    add('mp3', '转成 MP3 · 仅声音', [a])
+                    if a['acodec'] != 'mp3':
+                        add('mp3', '转成 MP3 · 仅声音', [a], audio_codec='mp3', output_format='mp3')
+                    elif not any(o['kind'] == 'audio' and o['audio_codec'] == 'mp3' for o in options):
+                        original_audio(a)
                 else:
-                    codec = safe_label(a['acodec'].upper())
-                    rate = int(a.get('abr') or 0)
-                    suffix = f' · {rate} kbps' if rate else ''
-                    add('audio', f'原音轨 · {codec}{suffix} · 不重新编码', [a])
+                    original_audio(a)
         # 共用列表只为合并文件中的 AAC 提供 M4A，其他已查实的音轨可按原编码单独封装。
         if not any(o['kind'] == 'audio' for o in options):
             source = next((s for s in formats if s['acodec'] != 'none'), None)
             if source:
-                add('audio', f'原音轨 · {safe_label(source["acodec"].upper())} · 不重新编码', [source])
+                original_audio(source)
     if cover and not images:
         add('cover', '只保存封面')
     if not options:
@@ -97,7 +112,7 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
 
 
 def safe_label(label):
-    return re.sub(r'[^a-zA-Z0-9\u3400-\u9fff（）()· ×./+%-]', '', label)[:95]
+    return re.sub(r'[^a-zA-Z0-9_\u3400-\u9fff（）()· ×./+%-]', '', label)[:95]
 
 
 def item_for(doc, item_id):
