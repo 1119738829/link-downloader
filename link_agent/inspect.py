@@ -1,17 +1,43 @@
 """只读取网页和有限的样本、索引及清单。普通网页保留 <video> 与各自 source 的对应关系。"""
 import hashlib
 import html
+import json
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, media_item
-from .media import IMAGE_TYPES, probe_bytes
+from .media import IMAGE_TYPES, demux, probe_bytes
 from .network import LOGIN, NO_MEDIA, Network
 from .runtime import Problem
 
 HEADER = 96 * 1024
 MAX_PAGE = 3 * 1024 * 1024
+SHARE_URL = re.compile(r'https?://[^\s"<>“”‘’【】（）。，；、！？：]+', re.I)
+LIMITED = '部分来源无法核实，只列出已查到的选项。'
+
+
+def share_urls(text):
+    from app.core import extract_urls
+
+    def encode_url(match):
+        url = match[0]
+        if '\\' in url or any(ord(c) < 32 for c in url):
+            raise Problem('blocked_url', '分享链接含有不安全的字符。')
+        if url.isascii():
+            return url
+        try:
+            parts = urlsplit(url)
+            host = parts.netloc.encode('idna').decode('ascii')
+            return quote(parts._replace(netloc=host).geturl(), safe="/%:@?&=,+;!$()~*[]-._'#")
+        except (ValueError, UnicodeError):
+            raise Problem('input', '链接字符无效，请复制完整的公开链接。') from None
+
+    return extract_urls(SHARE_URL.sub(encode_url, text))
+
+
+def strings(value):
+    return [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v.strip()]
 
 
 class Page(HTMLParser):
@@ -21,6 +47,8 @@ class Page(HTMLParser):
         self.title = ''
         self.poster = ''
         self.groups = []
+        self.metadata = []
+        self.jsonld = False
         self.images = []
         self.current = None
         self.embeds = []
@@ -29,7 +57,9 @@ class Page(HTMLParser):
 
     def handle_starttag(self, tag, pairs):
         a = dict(pairs)
-        src = a.get('src') or a.get('data-src')
+        src = a.get('data-src') or a.get('src')
+        if tag == 'script':
+            self.jsonld = (a.get('type') or '').lower().strip() == 'application/ld+json'
         if tag == 'title':
             self.in_title = True
         if tag in ('article', 'figure', 'main'):
@@ -41,7 +71,7 @@ class Page(HTMLParser):
             self.current['urls'].append(src)
         if tag == 'img' and src and (self.article or 'gallery' in (a.get('class') or '')):
             self.images.append(src)
-        if tag == 'iframe' and src:
+        if tag in ('iframe', 'embed') and src:
             self.embeds.append(src)
         if tag == 'meta' and a.get('content'):
             prop, value = a.get('property') or a.get('name'), a['content']
@@ -50,9 +80,13 @@ class Page(HTMLParser):
             if prop in ('og:image', 'twitter:image'):
                 self.poster = value
             if prop in ('og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player:stream'):
-                self.groups.append(dict(label=None, cover=None, urls=[value]))
+                self.metadata.append(dict(label=None, cover=None, urls=[value]))
+            if a.get('itemprop') in ('contentUrl', 'contentURL'):
+                self.metadata.append(dict(label=None, cover=None, urls=[value]))
 
     def handle_endtag(self, tag):
+        if tag == 'script':
+            self.jsonld = False
         if tag == 'title':
             self.in_title = False
         if tag in ('article', 'figure', 'main'):
@@ -63,26 +97,54 @@ class Page(HTMLParser):
     def handle_data(self, data):
         if self.in_title and len(self.title) < 512:
             self.title += data
+        if self.jsonld and len(data) <= 512 * 1024:
+            try:
+                self.structured(json.loads(data))
+            except (ValueError, RecursionError):
+                pass
+
+    def structured(self, block, depth=0):
+        if depth > 5 or len(self.metadata) >= MAX_ITEMS:
+            return
+        if isinstance(block, list):
+            for node in block[:MAX_ITEMS]:
+                self.structured(node, depth+1)
+        elif isinstance(block, dict):
+            kinds = strings(block.get('@type'))
+            if 'VideoObject' in kinds or 'AudioObject' in kinds:
+                urls = strings(block.get('contentUrl') or block.get('contentURL'))
+                if urls:
+                    title = next(iter(strings(block.get('name'))), None)
+                    cover = next(iter(strings(block.get('thumbnailUrl'))), None)
+                    self.metadata.append(dict(label=title, cover=cover, urls=urls))
+                else:
+                    self.embeds.extend(strings(block.get('embedUrl'))[:1])
+            for key in ('@graph', 'video', 'audio', 'mainEntity', 'itemListElement', 'item'):
+                if key in block:
+                    self.structured(block[key], depth+1)
 
     def candidates(self, text):
         from app.page_sniff import find_in_html
 
         seen = set()
-        groups = self.groups[:MAX_ITEMS]
+        groups = [g for g in self.groups + self.metadata if g['urls']][:MAX_ITEMS]
         if not any(g['urls'] for g in groups):
             groups = [dict(label=None, cover=None, urls=[u]) for u, *_ in find_in_html(text, self.url)[:MAX_ITEMS]]
-        for index, group in enumerate(groups, 1):
+        unique = []
+        for group in groups:
             urls = []
             for raw in group['urls'][:12]:
-                u = urljoin(self.url, raw)
+                try:
+                    u = urldefrag(urljoin(self.url, raw)).url
+                except ValueError:
+                    continue
                 if u not in seen:
                     seen.add(u)
                     urls.append(u)
             if urls:
-                title = group['label'] or self.title or '网页媒体'
-                if len(groups) > 1:
-                    title = f'{title} · {index}'
-                yield title, urls, group['cover'] or self.poster
+                unique.append((group['label'] or self.title or '网页媒体', urls, group['cover'] or self.poster))
+        for index, (title, urls, cover) in enumerate(unique, 1):
+            yield f'{title} · {index}' if len(unique) > 1 else title, urls, cover
 
 
 def content_size(response):
@@ -165,7 +227,15 @@ class Inspector:
                 except UnicodeError:
                     raise Problem('manifest', segments.UNSUPPORTED) from None
                 return segments.parse(self.runtime, self.net, final, ref, text)
-            if mime.startswith(('text/', 'application/xhtml')) or head.lstrip().startswith(b'<'):
+            if page:
+                from app.core import sniff_ext
+                if sniff_ext(head[:32]) in IMAGE_TYPES:
+                    return [media_item('图片', [], images=[verified_image(final, ref, head, size, etag)])]
+            try:
+                media = demux(head)
+            except Problem:
+                media = None
+            if not media and (mime.startswith(('text/', 'application/xhtml')) or head.lstrip().startswith(b'<')):
                 if not page:
                     raise Problem('media', NO_MEDIA)
                 if r.status == 206 and (not size or size > len(head)):
@@ -178,13 +248,18 @@ class Inspector:
                 except (LookupError, UnicodeError):
                     text = head.decode('utf-8', errors='replace')
                 return self.html(final, text, nested=bool(ref))
-            if page and mime.startswith('image/'):
-                return [media_item('图片', [], images=[verified_image(final, ref, head, size, etag)])]
+            if page and not media and mime.startswith('image/'):
+                raise Problem('image', '站点返回的不是支持的图片。')
         return [direct(self.runtime, self.net, final, ref, head, size, etag)]
 
     def html(self, url, text, nested):
+        from .sites import site_name
+
         page = Page(url)
         page.feed(text)
+        if re.search(r'请先登录|安全验证|人机验证|captcha|sign in to (?:continue|view)|^log.?in\b',
+                     page.title.strip(), re.I):
+            raise Problem('access', LOGIN)
         items = []
         last = None
         for title, sources, poster in page.candidates(text):
@@ -193,21 +268,28 @@ class Inspector:
                 try:
                     parts = self.read(src, url)
                     for source in parts:
+                        if 'parts' not in source and source['vcodec'] != 'none' and source['acodec'] == 'none':
+                            source['silent'] = True
                         formats.append(dict(source, format_id=str(len(formats) + 1)))
                 except Problem as exc:
                     last = exc
             if formats:
                 cover = cover_ref(self.net, poster, url)
                 items.append(media_item(title, formats, cover))
-        if not items and not nested:
-            for raw in page.embeds[:3]:
-                inner = urljoin(url, raw)
-                if urlsplit(inner).hostname == urlsplit(url).hostname and inner != url:
-                    try:
+        if not nested:
+            for raw in list(dict.fromkeys(page.embeds))[:3]:
+                try:
+                    inner = urldefrag(urljoin(url, raw)).url
+                    embedded = site_name(inner) in ('YouTube', 'Vimeo', '哔哩哔哩')
+                    if (urlsplit(inner).hostname == urlsplit(url).hostname or embedded) and inner != url:
                         items.extend(self.link(inner, url))
-                    except Problem as exc:
-                        last = exc
-        if not items and page.images and not page.groups:
+                except Problem as exc:
+                    last = exc
+                except ValueError:
+                    continue
+                if len(items) >= MAX_ITEMS:
+                    break
+        if not items and page.images and not page.groups and not page.metadata:
             refs = [image_ref(self.net, raw, url) for raw in dict.fromkeys(page.images)]
             if not all(refs):
                 raise Problem('gallery', '图集中包含不受支持的地址，无法可靠地保留原序号。')
@@ -220,6 +302,8 @@ class Inspector:
             if re.search(r'请先登录|安全验证|人机验证|captcha|sign in to (?:continue|view)', text[:20000], re.I):
                 raise Problem('access', LOGIN)
             raise Problem('empty', NO_MEDIA)
+        if last and LIMITED not in self.warnings:
+            self.warnings.append(LIMITED)
         return items
 
     def link(self, url, ref=''):
@@ -235,11 +319,9 @@ class Inspector:
         return values
 
     def inspect(self, text):
-        from app.core import extract_urls
-
         if not isinstance(text, str) or len(text) > 16000:
             raise Problem('input', '分享内容过长，请只发送需要解析的链接。')
-        urls = extract_urls(text)
+        urls = share_urls(text)
         if not 1 <= len(urls) <= 5:
             raise Problem('input', '请提供 1 到 5 个公开媒体链接或包含链接的分享文案。')
         for url in urls:
@@ -248,7 +330,8 @@ class Inspector:
         last = None
         for number, url in enumerate(urls, 1):
             try:
-                items.extend(self.link(url))
+                batch = self.link(url)
+                items.extend(dict(item, link_index=number, position=i) for i, item in enumerate(batch, 1))
             except Problem as exc:
                 last = exc
                 self.warnings.append(f'第 {number} 个链接：{exc}')
