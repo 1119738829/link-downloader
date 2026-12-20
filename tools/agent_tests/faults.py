@@ -1,6 +1,23 @@
-"""仅在测试入口显式启用，在下载进程中制造指定故障。"""
+"""仅在测试入口显式启用，在本轮的服务或下载进程中制造指定故障。"""
 import os
+import threading
+import time
 from pathlib import Path
+
+
+def disconnect_server(base):
+    """只让当前测试服务在发出信号后退出一次，不按进程号结束任何程序。"""
+    if (base/'service-exited').exists():
+        (base/'service-restarted').touch()
+        return
+
+    def wait():
+        for _ in range(600):
+            if (base/'exit-service').exists():
+                (base/'service-exited').touch()
+                os._exit(73)
+            time.sleep(.1)
+    threading.Thread(target=wait, daemon=True).start()
 
 
 def install(base):

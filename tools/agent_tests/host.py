@@ -18,4 +18,7 @@ if __name__ == '__main__':
     if sys.argv[3:] in (['drain'], ['independent']):
         from tools.agent_tests import faults
         faults.install(base)
+    if sys.argv[3:] == ['serve'] and (base/'disconnect-once').is_file():
+        from tools.agent_tests import faults
+        faults.disconnect_server(base)
     raise SystemExit(dispatch(runtime, sys.argv[3:], package=base / '程序'))

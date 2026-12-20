@@ -385,7 +385,17 @@ async def codex_disconnect(exe, env, root, project, site, sustain):
                             await asyncio.sleep(.25)
 
 
-async def check_claude(exe, env, project, site):
+def verify_claude_tools(server):
+    assert server.get('status') == 'connected'
+    tools = {t['name']: t.get('annotations', {}) for t in server.get('tools', [])}
+    assert set(tools) == TOOLS
+    assert {k for k, v in tools.items() if v.get('readOnly')} == {'inspect_media', 'get_status', 'recent_downloads'}
+    assert {k for k, v in tools.items() if v.get('destructive')} == {'cancel_download'}
+    assert {k for k, v in tools.items() if v.get('openWorld')} == {
+        'inspect_media', 'choose_download', 'start_download', 'retry_download'}
+
+
+async def check_claude(exe, env, project, site, fixture=None):
     from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions
 
     env = dict(env, ANTHROPIC_BASE_URL=site.origin)
@@ -394,23 +404,53 @@ async def check_claude(exe, env, project, site):
     assert SERVER.encode() in result.stdout
     print('Claude Code 项目 MCP 检测到待审批' if b'Pending approval' in result.stdout
           else 'Claude Code 已发现项目 MCP，请核对客户端权限')
+    if fixture:
+        fixture.mkdir(exist_ok=True)
+        (fixture/'disconnect-once').touch(exist_ok=False)
     options = ClaudeAgentOptions(cwd=str(project), cli_path=exe, tools=['Skill'], mcp_servers=project/'.mcp.json',
                                  strict_mcp_config=True, setting_sources=['project'],
                                  extra_args={'no-session-persistence': None, 'permission-prompts': 'none'})
     with patch.dict(os.environ, env, clear=True):
-        async with asyncio.timeout(35):
+        async with asyncio.timeout(50):
             async with ClaudeSDKClient(options) as client:
+                async def state():
+                    report = await client.get_mcp_status()
+                    return next((s for s in report['mcpServers'] if s['name'] == SERVER), {})
+
                 init = await client.get_server_info()
                 assert any(s.get('name') == 'link-downloader' for s in init.get('commands', []))
                 for _ in range(32):
-                    report = await client.get_mcp_status()
-                    server = next((s for s in report['mcpServers'] if s['name'] == SERVER), {})
+                    server = await state()
                     if server.get('status') in ('connected', 'failed'):
                         break
                     await asyncio.sleep(.25)
-                assert server.get('status') == 'connected'
-                assert {t['name'] for t in server.get('tools', [])} == TOOLS
-                print('Claude Code', init.get('claude_code_version'), '临时配置发现 Skill 和全部工具')
+                verify_claude_tools(server)
+                print('Claude Code', init.get('claude_code_version'), '临时配置发现 Skill 和全部工具，注解核对通过')
+                if fixture:
+                    (fixture/'exit-service').touch(exist_ok=False)
+                    reconnected = False
+                    seen = []
+                    for index in range(72):
+                        await asyncio.sleep(.25)
+                        server = await state()
+                        status = server.get('status')
+                        if not seen or seen[-1] != status:
+                            seen.append(status)
+                        if status == 'connected' and (fixture/'service-restarted').exists():
+                            break
+                        # 当前 CLI 可能缓存着已退出服务的 connected。只在收到本轮退出凭证后
+                        # 发送一次 SDK 重连请求，不改任何权限和信任状态。
+                        if (not reconnected and (fixture/'service-exited').is_file()
+                                and not (fixture/'service-restarted').exists() and
+                                (status in ('failed', 'disconnected') or (index >= 11 and status == 'connected'))):
+                            print('已确认本轮服务退出，重连前客户端报告', status)
+                            await client.reconnect_mcp_server(SERVER)
+                            reconnected = True
+                    assert (fixture/'service-exited').is_file(), '本轮服务没有记录退出'
+                    assert (fixture/'service-restarted').is_file(), seen
+                    verify_claude_tools(server)
+                    print('Claude Code 独立测试服务中断后重新发现全部工具', seen,
+                          'SDK 请求重连' if reconnected else '客户端自动重连')
 
 
 async def packaged_background(args, env, root, site):
@@ -464,7 +504,7 @@ async def run(args):
             if args.codex:
                 await check_codex(args, env, root, project, site)
             if args.claude:
-                await check_claude(args.claude, env, project, site)
+                await check_claude(args.claude, env, project, site, None if args.exe or args.lab else root/'test')
             assert not site.has_credentials
             if args.exe:
                 assert (root/'local/LinkDownloaderAgent/agent.db').is_file()
