@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, media_item
-from .media import probe_bytes
+from .media import IMAGE_TYPES, probe_bytes
 from .network import LOGIN, NO_MEDIA, Network
 from .runtime import Problem
 
@@ -91,12 +91,33 @@ def content_size(response):
 
 
 def image_ref(net, url, base):
-    if not url:
+    if not url or not isinstance(url, str):
         return None
     try:
         return {'url': net.valid(urljoin(base, html.unescape(url))).geturl(), 'referer': base}
     except (Problem, ValueError):
         return None
+
+
+def verified_image(url, ref, head, size, etag):
+    from app.core import sniff_ext
+
+    if sniff_ext(head[:32]) not in IMAGE_TYPES:
+        raise Problem('image', '站点返回的不是支持的图片。')
+    return dict(url=url, referer=ref, filesize=size, etag=etag or '', head_size=len(head),
+                head_sha256=hashlib.sha256(head).hexdigest())
+
+
+def cover_ref(net, url, base):
+    ref = image_ref(net, url, base)
+    if ref:
+        try:
+            with net.open(ref['url'], span='bytes=0-511', referer=base) as (r, final):
+                prefix = net.read(r, 512, prefix=True)
+                return verified_image(final, base, prefix, content_size(r), r.getheader('ETag'))
+        except (Problem, OSError):
+            return None
+    return None
 
 
 def direct(runtime, net, url, ref, head, size, etag):
@@ -158,7 +179,7 @@ class Inspector:
                     text = head.decode('utf-8', errors='replace')
                 return self.html(final, text, nested=bool(ref))
             if page and mime.startswith('image/'):
-                return [media_item('图片', [], images=[dict(url=final, referer=ref)])]
+                return [media_item('图片', [], images=[verified_image(final, ref, head, size, etag)])]
         return [direct(self.runtime, self.net, final, ref, head, size, etag)]
 
     def html(self, url, text, nested):
@@ -176,7 +197,7 @@ class Inspector:
                 except Problem as exc:
                     last = exc
             if formats:
-                cover = image_ref(self.net, poster, url)
+                cover = cover_ref(self.net, poster, url)
                 items.append(media_item(title, formats, cover))
         if not items and not nested:
             for raw in page.embeds[:3]:
@@ -202,7 +223,12 @@ class Inspector:
         return items
 
     def link(self, url, ref=''):
+        from .sites import extract
+
         self.net.valid(url)
+        site_items = extract(self, url)
+        if site_items is not None:
+            return site_items
         values = self.read(url, ref, page=True)
         if values and 'options' not in values[0]:
             return [media_item('直链媒体', values, platform='直链')]

@@ -7,10 +7,12 @@ if __name__ == '__main__':
     sys.path.insert(0, str(script.parents[2]))
     from link_agent.entry import dispatch
     from link_agent.runtime import Runtime
+    from tools.agent_tests.mock_sites import install
 
     port, sandbox = sys.argv[1:3]
     base = Path(sandbox).resolve()
     runtime = Runtime(base / 'db', base / 'files',
                       (sys.executable, '-I', '-B', str(script), port, str(base)),
                       sample_origin=f'http://127.0.0.1:{int(port)}')
+    install(runtime.sample_origin)
     raise SystemExit(dispatch(runtime, sys.argv[3:]))

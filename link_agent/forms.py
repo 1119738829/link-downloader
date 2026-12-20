@@ -44,7 +44,9 @@ def decode(item, data):
     if option['kind'] == 'gallery':
         if not numbers:
             return None
-        if numbers != '全部':
+        if numbers == '全部':
+            indices = list(range(1, item['image_count'] + 1))
+        else:
             if not re.fullmatch(r'[1-9][0-9]{0,2}(?:\s*[,，、]\s*[1-9][0-9]{0,2})*', numbers):
                 raise Problem('images', '请填写“全部”或逗号分隔的图片序号。')
             indices = [int(x) for x in re.split('[,，、]', numbers)]

@@ -1,0 +1,112 @@
+"""自制页面经过项目站点提取器和真正的 stdio 工具。所有外部网络由测试入口截断。"""
+import json
+
+from .fixture import streams
+from .mock_sites import BILI_SHORT, KUAISHOU, NOTE, NOTE_ID, SHORT, XHS_SHORT
+from .test_mcp import Harness
+
+
+class Sites(Harness):
+    def setUp(self):
+        super().setUp()
+        addr = self.site.origin
+        self.note = dict(title='自制相册', type='normal', imageList=[
+            dict(urlDefault=f'{addr}/{i}.png', width=320, height=180) for i in (1, 2, 3)])
+        self.douyin = dict(aweme_id='987654321', desc='自制分享视频', video=dict(
+            height=2160, width=3840, play_addr=dict(url_list=[addr + '/low.mp4?sig=sample-secret']),
+            cover=dict(url_list=[addr + '/2.png'])))
+        self.ks = dict(caption='快手测试', photoUrl=addr + '/high.mp4', coverUrl=addr + '/1.png',
+                       width=4000, height=2000)
+        self.update()
+
+    def update(self):
+        def page(js, data):
+            return '<html><script>window.' + js + '=' + json.dumps(data, ensure_ascii=False) + ';</script></html>'
+        self.site.pages['/xhs'] = page('__INITIAL_STATE__', dict(note=dict(
+            noteDetailMap={NOTE_ID: dict(note=self.note)})))
+        self.site.pages['/douyin'] = page('_ROUTER_DATA', dict(loaderData={
+            'post': dict(videoInfoRes=dict(item_list=[self.douyin]))}))
+        self.site.pages['/ks'] = page('__APOLLO_STATE__', dict(defaultClient={
+            'VisionVideoDetailPhoto:test_media': self.ks}))
+        pics = [dict(url=f'//media.example.org/{i}.png@480w.webp') for i in (1, 2, 3)]
+        self.site.pages['/bili'] = page('__INITIAL_STATE__', dict(detail=dict(modules=[
+            dict(module_top=dict(display=dict(album=dict(pics=pics)))),
+            dict(module_content=dict(paragraphs=[dict(pic=dict(pics=pics))]))])))
+
+    async def test_bilibili_gallery_and_explicit_all(self):
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=BILI_SHORT)
+            self.assertEqual(doc.get('status'), 'ready', doc)
+            item, = doc['items']
+            self.assertEqual((item['platform'], item['image_count']), ('哔哩哔哩', 3))
+            choice = self.choice(doc, 'gallery')
+            omitted = await self.call(client, 'start_download', **choice)
+            self.assertEqual(omitted.get('code'), 'images')
+            self.assertFalse((self.root / 'files').exists())
+            job = await self.call(client, 'start_download', **choice, images=[1, 2, 3])
+            self.assertEqual(len(await self.finished(client, job)), 3)
+
+    async def test_site_cover_not_an_image(self):
+        self.ks['coverUrl'] = self.site.origin + '/fake.mp4'
+        self.update()
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=KUAISHOU)
+            self.assertEqual(doc.get('status'), 'ready', doc)
+            self.assertFalse(doc['items'][0]['cover_available'])
+
+    async def test_site_requires_human(self):
+        self.site.pages['/xhs'] = '<title>安全验证</title>'
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=NOTE)
+            self.assertEqual(doc.get('code'), 'access', doc)
+            self.assertEqual(self.site.requests['/xhs', False], 1)
+
+    async def test_short_video_and_cover(self):
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=f'自制分享 {SHORT} 复制查看！')
+            self.assertEqual(doc.get('status'), 'ready', doc)
+            item, = doc['items']
+            self.assertEqual(item['platform'], '抖音')
+            self.assertEqual([o['height'] for o in item['options'] if o['kind'] == 'video'], [720])
+            job = await self.call(client, 'start_download', **self.choice(doc, cover=True))
+            video, cover = await self.finished(client, job)
+            self.assertEqual(streams(video)['streams'][0]['height'], 720)
+            self.assertEqual(cover.read_bytes(), self.site.media['/2.png'])
+            self.assertFalse(self.site.has_credentials)
+
+    async def test_site_gallery(self):
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=XHS_SHORT)
+            self.assertEqual(doc.get('status'), 'ready', doc)
+            item, = doc['items']
+            self.assertEqual((item['platform'], item['image_count']), ('小红书', 3))
+            job = await self.call(client, 'start_download', **self.choice(doc, 'gallery'), images=[1, 3])
+            paths = await self.finished(client, job)
+            self.assertEqual([p.read_bytes() for p in paths],
+                             [self.site.media[f'/{i}.png'] for i in (1, 3)])
+            self.assertFalse(self.site.has_credentials)
+
+    async def test_two_platforms_and_codecs(self):
+        self.note['type'] = 'video'
+        self.note['video'] = dict(media=dict(stream=dict(h264=[
+            dict(masterUrl=self.site.origin + '/silent.mp4', width=2048, height=1024, audioCodec='aac')])))
+        self.update()
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=f'1 {NOTE}  2 {KUAISHOU}')
+            self.assertEqual(doc.get('status'), 'ready', doc)
+            self.assertEqual([i['platform'] for i in doc['items']], ['小红书', '快手'])
+            first, second = doc['items']
+            self.assertNotIn('mp3', [o['kind'] for o in first['options']])
+            self.assertEqual(next(o['height'] for o in first['options'] if o['kind'] == 'video'), 360)
+            self.assertEqual(next(o['height'] for o in second['options'] if o['kind'] == 'video'), 1080)
+
+    async def test_mismatched_post_and_internal_image(self):
+        self.douyin['aweme_id'] = '999'
+        self.note['imageList'][1] = dict(urlDefault='http://127.0.0.1:1/private')
+        self.update()
+        async with self.client() as client:
+            for link in [SHORT, NOTE]:
+                doc = await self.call(client, 'inspect_media', text=link)
+                self.assertEqual(doc['status'], 'error', doc)
+                self.assertNotIn('items', doc)
+            self.assertFalse(self.site.has_credentials)

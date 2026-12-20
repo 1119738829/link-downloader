@@ -64,7 +64,7 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
                     selected = [v]
                     a = v
                 has_audio = a['acodec'] != 'none'
-                label = option.label if option.res else '视频 · 分辨率未知'
+                label = option.label.removesuffix(' · 暂不支持提取此音轨') if option.res else '视频 · 分辨率未知'
                 if not has_audio and '无音轨' not in label:
                     label += ' · 无音轨'
                 add('video', safe_label(label), selected, width=v.get('width', 0), height=v.get('height', 0),
@@ -81,7 +81,7 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
         if not any(o['kind'] == 'audio' for o in options):
             source = next((s for s in formats if s['acodec'] != 'none'), None)
             if source:
-                add('audio', '原音轨 · 不重新编码', [source])
+                add('audio', f'原音轨 · {safe_label(source["acodec"].upper())} · 不重新编码', [source])
     if cover and not images:
         add('cover', '只保存封面')
     if not options:
@@ -111,9 +111,7 @@ def select(doc, item_id, option_id, images, save_cover):
         raise Problem('cover', '这个选项不能再附加封面。')
     indices = []
     if option['kind'] == 'gallery':
-        if images is None:
-            indices = list(range(1, item['image_count'] + 1))
-        elif (not images or any(type(i) is not int or not 1 <= i <= item['image_count'] for i in images)
+        if (not images or any(type(i) is not int or not 1 <= i <= item['image_count'] for i in images)
               or len(set(images)) != len(images)):
             raise Problem('images', '图片编号从 1 开始，不能为空、重复或越界。')
         else:
