@@ -161,13 +161,13 @@ def collection_switch(key, source):
 
 def collection_more(key, source, cursor, urls):
     """只返回增量。切换或停止前的请求即使晚到，也不能改写选集或推进页码。"""
-    from app import bili_lists
+    from app import collection
     col = results.collection(key) or {}
-    src = next((s for s in col.get('sources', []) if s['key'] == source and s.get('kind') == '投稿视频'), None)
+    src = next((s for s in col.get('sources', []) if s['key'] == source and s.get('kind') in ('投稿视频', '作者作品')), None)
     if not src:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
     try:
-        entries, state = bili_lists.post_page(src, json.loads(cursor), set(urls.splitlines()), proxy=bridge._settings().proxy)
+        entries, state = collection.post_page(src, json.loads(cursor), set(urls.splitlines()), proxy=bridge._settings().proxy)
     except Exception as e:  # noqa: BLE001
         return json.dumps({'error': _bili_error(e)}, ensure_ascii=False)
     return json.dumps({'entries': entries, 'posts': state}, ensure_ascii=False)
@@ -208,6 +208,8 @@ def _playlist_result(raw_info, url, s, logger):
     if col:
         col['platform'] = bridge._core.platform_name(raw_info)
         _list_record(col, url)
+        if col.get('posts'):
+            return {'playlist': _list_sheet(col)}
         col['label'], col['summary'] = collection.kind_label(col), collection.summary(col)
     out = {}
     if videos:

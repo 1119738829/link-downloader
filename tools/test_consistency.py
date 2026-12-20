@@ -464,6 +464,7 @@ class EngineTest(unittest.TestCase):
 
 # 没带上，但只在电脑上走得到的：哪个函数里 → 用到谁
 PC_ONLY = {
+    ('douyin_posts._Page.__init__', 'webpage'),  # 手机上的同一页由 PageFetcher 管理
     ('browser.Browser.__init__', 'stdio'),   # 安卓用系统 WebView，不启动电脑版浏览器
     ('browser.open_plain', 'stdio'),
     ('danmaku._work_dir', 'render_files'),   # 手机自己烧录弹幕

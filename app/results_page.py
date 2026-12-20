@@ -638,7 +638,7 @@ class ResultsPage:
                 return bili_lists.switch(c, key, proxy)
 
             def post_loader(source, cursor, seen):
-                return bili_lists.post_page(source, cursor, seen, proxy=proxy)
+                return collection.post_page(source, cursor, seen, proxy=proxy)
         else:
             loader = post_loader = None
         dlg = EpisodeDialog(col, {r.url for r in self.rows.values()}, self, loader=loader, post_loader=post_loader)
@@ -647,7 +647,8 @@ class ResultsPage:
         n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True,
                               playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')})
         tip = '，解析完自动下载' if dlg.auto_download else ''
-        self.notify(f'已加入 {n} 个视频{tip}' if n else '选中的视频都已经在列表里了', 'ok' if n else 'info')
+        what = '作品' if col['kind'] == '抖音主页' else '视频'
+        self.notify(f'已加入 {n} 个{what}{tip}' if n else f'选中的{what}都已经在列表里了', 'ok' if n else 'info')
 
     def _open_collection(self, token):
         row = self.rows.get(token)

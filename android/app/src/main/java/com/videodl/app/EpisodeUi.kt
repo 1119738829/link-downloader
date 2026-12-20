@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,7 +69,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
             TopBar("选集", { vm.episodeSheet = null })
             val grouped = sheet.episodeCount > 0 && episodes.any { it.group.isNotEmpty() }
             Text("${sheet.kind}：${sheet.title.ifEmpty { "未命名" }}" + when {
-                    sheet.sources.size > 1 || sheet.posts != null && sheet.source.startsWith("up:") -> ""
+                    sheet.sources.size > 1 || sheet.posts != null && sheet.isPosts -> ""
                     grouped -> "（${sheet.episodeCount} 集，展开分P后共 ${episodes.size} 个）"
                     else -> "（共 ${episodes.size} 个）"
                 },
@@ -93,7 +95,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     }
                 }
             }
-            sheet.posts?.takeIf { sheet.source.startsWith("up:") && !sheet.switching }?.let { page ->
+            sheet.posts?.takeIf { sheet.isPosts && !sheet.switching }?.let { page ->
                 val total = page.optInt("total")
                 val message = sheet.postMessage.ifEmpty { page.optString("note") }
                 Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
@@ -150,11 +152,14 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                         .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (e.group.isNotEmpty()) Spacer(Modifier.width(14.dp))           // 分P：缩进一点，看得出属于上面那一集
                         Checkbox(checked = on, onCheckedChange = { set(e, it) }, enabled = ok(e))
+                        if (e.thumbnail.isNotBlank()) AsyncImage(e.thumbnail, null, contentScale = ContentScale.Crop,
+                            modifier = Modifier.padding(end = 8.dp).size(44.dp, 52.dp).clip(RoundedCornerShape(6.dp)))
                         Column(Modifier.weight(1f)) {
                             Text(if (e.group.isNotEmpty() || sheet.kind == "短剧") e.title else "${if (e.no > 0) e.no else e.index + 1}. ${e.title}",
                                 fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 color = if (have || e.invalid) P.text3 else P.text)
-                            val meta = listOfNotNull(fmtDuration(e.duration).ifEmpty { null },
+                            val meta = listOfNotNull(if (e.image) "图文" else if (sheet.isDouyin) "视频" else null,
+                                e.date.ifEmpty { null }, fmtDuration(e.duration).ifEmpty { null },
                                 if (e.index == sheet.current) "▶ 当前" else null, if (e.url in known) "已在列表里" else null,
                                 if (e.invalid) "已失效" else null)
                             if (meta.isNotEmpty()) Text(meta.joinToString(" · "), fontSize = 12.sp, color = P.text3)
@@ -178,7 +183,8 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                PrimaryButton(if (count > 0) "加入解析（$count）" else "请勾选要下载的视频", Modifier.fillMaxWidth(), enabled = count > 0) {
+                PrimaryButton(if (count > 0) "加入解析（$count）" else if (sheet.isDouyin) "请勾选要下载的作品" else "请勾选要下载的视频",
+                    Modifier.fillMaxWidth(), enabled = count > 0) {
                     vm.addEpisodes(inOrder(), autoDl, res)
                 }
             }

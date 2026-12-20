@@ -59,7 +59,7 @@ CLOSED = {'iqiyi.com': '爱奇艺', 'iq.com': '爱奇艺', 'v.qq.com': '腾讯�
 _PAGES = [
     ('x.com', r'(?:home|explore|notifications|messages|search|settings|i/bookmarks|i/flow)\b.*|', r'(?!i/)\w{1,15}(?:/(?:media|likes|with_replies|highlights))?', '推文'),
     ('instagram.com', r'(?:explore|direct|accounts)\b.*|', r'[\w.]+(?:/(?:reels|tagged))?', '帖子'),
-    ('douyin.com', r'(?:jingxuan|follow|friend|discover|recommend|hot|channel)\b.*|', r'user/[^/]+', '视频'),
+    ('douyin.com', r'(?:jingxuan|follow|friend|discover|recommend|hot|channel)\b.*|', None, '视频'),
     ('kuaishou.com', r'(?:new-reco|brilliant|follow|search)\b.*|', r'(?:profile|u|user)/[^/]+', '视频'),
     ('xiaohongshu.com', r'explore|login|search_result.*|', r'user/profile/[^/]+', '笔记'),
     ('bilibili.com', r'index\.html|', None, '视频'),
@@ -196,6 +196,10 @@ def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.ch
             known['x'] = check(key, settings, saved=bool(saved and saved(key)), log=log) if key else None
         return known['x']
 
+    if msg.startswith('抖音主页'):
+        if '登录' in msg:
+            return Why(msg, '请在软件里登录抖音，再粘贴一次主页链接。', LOGIN, 'douyin.com')
+        return Why(msg)
     if core.YUANBAO_PAGE in raw:
         old = '过期' in msg
         return Why('腾讯元宝的登录过期了' if old else '解析视频号，要先登录一次腾讯元宝',

@@ -42,7 +42,8 @@ data class CollectionInfo(val kind: String, val title: String, val current: Int,
 /** invalid：B站 收藏夹里已经失效（被删 / 下架）的视频，灰着显示、不能勾 */
 /** group：B站 合集里有分P的那一集的标题（这一行是其中一个分P），no：第几集，p：第几P（见 app/collection.py） */
 data class Episode(val index: Int, val url: String, val title: String, val duration: Double, val invalid: Boolean = false,
-                   val group: String = "", val no: Int = 0, val p: Int = 0, val playlet: String = "")
+                   val group: String = "", val no: Int = 0, val p: Int = 0, val playlet: String = "",
+                   val thumbnail: String = "", val date: String = "", val image: Boolean = false)
 /** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换 */
 data class EpisodeSource(val key: String, val label: String, val count: Int)
 data class HistoryRecord(val id: Long, val title: String, val platform: String, val quality: String, val uri: String,
@@ -135,6 +136,8 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
                    val episodeCount: Int = 0) {      // B站 合集一共几集（有分P展开时和 episodes 的个数不一样）
     var episodes by mutableStateOf(episodes)
     var source by mutableStateOf(source)
+    val isDouyin get() = source.startsWith("douyin:")
+    val isPosts get() = isDouyin || source.startsWith("up:")
     var switching by mutableStateOf(false)
     internal var posts by mutableStateOf<org.json.JSONObject?>(null)
     internal var postRows = episodes

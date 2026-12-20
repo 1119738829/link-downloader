@@ -24,6 +24,7 @@ _ARGS = ('--disable-extensions', '--disable-sync', '--disable-component-update',
 _lock = threading.Lock()        # 一次只开一个网页
 _browser = None
 _timer = None
+_posts = set()
 
 
 def available():
@@ -51,7 +52,8 @@ def _close():
 def _idle():
     if _lock.acquire(blocking=False):       # 正好又在用：那一次用完会重新计时
         try:
-            _close()
+            if not _posts:
+                _close()
         finally:
             _lock.release()
 
@@ -126,6 +128,51 @@ def _load(b, url, marks, timeout):
             cdp.call('Target.closeTarget', {'targetId': tid}, timeout=3)
         except browser.BrowserError:
             pass
+
+
+class PostsTab:
+    """单个主页在独立的临时浏览器环境中翻页，不改登录窗口或其他作者的会话。"""
+    def __init__(self, url, cookies, observer):
+        with _lock:
+            self.cdp = _get().cdp
+            self.context = self.cdp.call('Target.createBrowserContext', {'disposeOnDetach': True})['browserContextId']
+            _posts.add(self.context)
+        try:
+            if cookies:
+                values = [dict(name=c.name, value=c.value, url=url, path=c.path or '/', secure=bool(c.secure),
+                               httpOnly=c.has_nonstandard_attr('HttpOnly'), **({'domain': c.domain} if c.domain_specified else {}))
+                          for c in cookies if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com')]
+                if values:
+                    self.cdp.call('Storage.setCookies', {'browserContextId': self.context, 'cookies': values})
+            tid = self.cdp.call('Target.createTarget', {'url': 'about:blank', 'browserContextId': self.context})['targetId']
+            self.sid = self.cdp.call('Target.attachToTarget', {'targetId': tid, 'flatten': True})['sessionId']
+            self.cdp.call('Network.enable', {}, self.sid)
+            self.cdp.call('Network.setBlockedURLs', {'urls': _BLOCK}, self.sid)
+            self.cdp.call('Page.enable', {}, self.sid)
+            self.cdp.call('Page.addScriptToEvaluateOnNewDocument', {'source': observer}, self.sid)
+            self.cdp.call('Page.navigate', {'url': url}, self.sid)
+        except Exception:
+            self.closePosts('')
+            raise
+
+    def readPosts(self, key, script):
+        result = self.cdp.call('Runtime.evaluate', {'expression': script, 'returnByValue': True}, self.sid)
+        return result['result'].get('value', '')
+
+    def closePosts(self, key):
+        global _timer
+        try:
+            self.cdp.call('Target.disposeBrowserContext', {'browserContextId': self.context}, timeout=3)
+        except browser.BrowserError:
+            pass
+        with _lock:
+            _posts.discard(self.context)
+            if not _posts and _browser is not None:
+                if _timer is not None:
+                    _timer.cancel()
+                _timer = threading.Timer(IDLE, _idle)
+                _timer.daemon = True
+                _timer.start()
 
 
 def shutdown():

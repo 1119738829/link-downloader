@@ -223,8 +223,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
             self.assertEqual(len(asked), 1)
             self.assertEqual(ie._real_extract('https://v.douyin.com/b')['title'], '标题')
             self.assertEqual(len(asked), 3)
-            with self.assertRaisesRegex(ex.ExtractorError, '不是作品'):
-                ie._real_extract('https://v.douyin.com/c')
+            self.assertEqual(ie._real_extract('https://v.douyin.com/c')['ie_key'], 'DouyinUser')
             self.assertEqual(ie._real_extract('https://v.douyin.com/d')['ie_key'], 'DouyinMix')
 
     def test_selected_work(self):
@@ -238,7 +237,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
         wrong = dict(aweme_id='111', desc='其他作品')
         target = dict(aweme_id='123', desc='目标作品')
         body = self.DATA % json.dumps(dict(item_list=[wrong, target]))
-        self.assertEqual(explain.page_kind(author), 'user')
+        self.assertEqual(explain.page_kind(author), '')
         self.assertFalse(ex.DouyinShareIE.suitable(author))
         self.assertFalse(ex.DouyinShareIE.suitable(author + '?aweme_id=123wrong'))
         self.assertIsNone(ex.DouyinShareIE.work_id(link + '?from=/video/111'))
@@ -268,8 +267,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
             for landing in (author, 'https://www.iesdouyin.com/share/playlet/detail/99/'):
                 ie._download_webpage_handle = mock.Mock(return_value=(body, types.SimpleNamespace(url=landing)))
                 if landing == author:
-                    with self.assertRaisesRegex(ex.ExtractorError, '不是作品'):
-                        ie._real_extract(link)
+                    self.assertEqual(ie._real_extract(link)['ie_key'], 'DouyinUser')
                 else:
                     self.assertEqual(ie._real_extract(link)['ie_key'], 'DouyinMix')
 
@@ -653,6 +651,172 @@ class BiliSeasonPagesTest(unittest.TestCase):
         self.assertEqual(collection._page_of('https://b23.tv/abc', {'webpage_url': 'https://www.bilibili.com/video/BV1/?p=3'}), '3')
         self.assertEqual(collection._page_of('https://www.bilibili.com/video/BV1/?p=2', {'id': 'BV1_p9'}), '2')
         self.assertEqual(collection._page_of('https://b23.tv/abc', {}), '1')
+
+
+@needs('yt_dlp')
+class DouyinPostsTest(unittest.TestCase):
+    HOME = 'https://www.douyin.com/user/fake_writer'
+
+    def setUp(self):
+        self.ex = core.yt().extractors
+        self.enterContext(mock.patch.object(self.ex, '_douyin_pace', self.ex._Pace(20, 4)))
+
+    def test_urls(self):
+        from app import explain
+        self.assertIsNone(explain.wrong_page(self.HOME))
+        ie = self.ex.DouyinUserIE
+        for url in [self.HOME, self.HOME + '?tab=post', 'https://www.iesdouyin.com/share/user/fake_writer/?from=share']:
+            self.assertTrue(ie.suitable(url))
+            self.assertTrue(core.needs_queue(url))
+            self.assertEqual(core.extract_urls('分享作者主页 ' + url + ' 。'), [url])
+        for url in [self.HOME + '?modal_id=812', self.HOME + '?aweme_id=bad', self.HOME + '/likes',
+                    self.HOME.replace('www.', 'other.'), 'https://www.douyin.com/video/812']:
+            self.assertFalse(ie.suitable(url))
+
+    @staticmethod
+    def row(i, image=False):
+        return dict(id=str(i), author='fake_writer', title='作品 ' + str(i), image=image,
+                    cover='https://img.example.invalid/a.jpg', duration=12100, time=1704067200)
+
+    def test_pages_and_stop(self):
+        from app import collection, douyin_posts as posts
+        first = dict(name='作者', total=8, more=True, items=[self.row(1), self.row(2, True), self.row(1)])
+        following = dict(more=True, items=[self.row(2), self.row(3), dict(self.row(4), author='someone_else')])
+        blocked = dict(block='verify', items=[])
+        with mock.patch.object(posts, 'read', side_effect=[first, following, blocked]) as read:
+            col = self.home()
+            self.assertEqual(col['platform'], '抖音')
+            self.assertEqual(col['title'], '作者')
+            self.assertIn('2 / 8', collection.summary(col))
+            a, b = col['entries']
+            self.assertEqual((a['id'], a['duration'], a['date']), ('1', 12.1, '2024-01-01'))
+            self.assertTrue(a['thumbnail'].startswith('https://'))
+            self.assertEqual(b['url'], 'https://www.douyin.com/note/2')
+            self.assertTrue(b['image'])
+            self.assertIsNone(b['duration'])
+            src, state = col['sources'][0], col['posts']
+            self.assertEqual(state['next'], 2)
+            seen = {a['url'], b['url']}
+            rows, page = collection.post_page(src, state, seen)
+            self.assertEqual([r['id'] for r in rows], ['3'])
+            self.assertEqual((len(seen), state['next'], len(col['entries'])), (2, 2, 2))
+            seen.add(rows[0]['url'])
+            rows, end = collection.post_page(src, page, seen)
+            self.assertEqual((rows, end['next']), ([], 0))
+            self.assertIn('验证', end['note'])
+            self.assertEqual(collection.post_page(src, end, seen), ([], end))
+            self.assertEqual(read.call_count, 3)
+
+    def home(self):
+        from app import collection
+        opts = dict(quiet=True, extract_flat='in_playlist', logger=core._Logger())
+        info = core.extract(opts, self.HOME)
+        return collection.from_playlist(info)
+
+    def test_incomplete_empty_private_and_login(self):
+        from app import douyin_posts as posts
+        for payload, expected in [(dict(items=[], more=False), '没有公开作品'),
+                                  (dict(items=[], block='login'), '登录'),
+                                  (dict(items=[], block='private'), '私密')]:
+            with mock.patch.object(posts, 'read', return_value=payload):
+                with self.assertRaisesRegex(Exception, expected):
+                    self.home()
+        for block, expected in [('login', '登录'), ('', '公开'), ('limit', '频繁')]:
+            with mock.patch.object(posts, 'read', return_value=dict(items=[self.row(1)], total=9, block=block, more=False)):
+                col = self.home()
+                self.assertEqual(col['posts']['next'], 0)
+                self.assertIn(expected, col['posts']['note'])
+                self.assertEqual(len(col['entries']), 1)
+
+    def test_repeated_page_stops(self):
+        from app import collection, douyin_posts as posts
+        with mock.patch.object(posts, 'read', return_value=dict(items=[self.row(1)], total=9, more=True)):
+            col = self.home()
+            rows, page = collection.post_page(col['sources'][0], col['posts'], {col['entries'][0]['url']})
+            self.assertFalse(rows)
+            self.assertEqual(page['next'], 0)
+            self.assertIn('没有新作品', page['note'])
+
+    def test_android_sheet_and_continue(self):
+        from app import douyin_posts as posts
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as bridge
+        import parse_results
+        payload = dict(name='作者', items=[self.row(6, True)], more=True)
+        with mock.patch.object(posts, 'read', side_effect=[payload, dict(items=[self.row(7)], more=False)]), \
+                mock.patch.object(bridge, '_core', core), mock.patch.object(bridge, '_settings', core_settings):
+            opts = dict(quiet=True, extract_flat='in_playlist', logger=core._Logger())
+            info = core.extract(opts, self.HOME)
+            sheet = bridge._playlist_result(info, self.HOME, None, None)['playlist']
+            self.addCleanup(parse_results.release_result, sheet['key'])
+            self.assertEqual(sheet['posts']['next'], 2)
+            self.assertTrue(sheet['entries'][0]['image'])
+            result = json.loads(bridge.collection_more(sheet['key'], sheet['source'], json.dumps(sheet['posts']),
+                                                       sheet['entries'][0]['url']))
+            self.assertEqual(result['entries'][0]['id'], '7')
+            self.assertEqual(result['posts']['next'], 0)
+            self.assertEqual(len(sheet['entries']), 1)
+
+    def test_late_result_replayed(self):
+        self._replay(True)
+
+    @needs('PySide6')
+    def test_dialog_stop_continue_and_choose_mixed(self):
+        import os
+        import time
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtWidgets import QApplication, QWidget
+        import shiboken6
+        from app import douyin_posts as posts
+        from app.episode_dialog import EpisodeDialog
+        app = QApplication.instance() or QApplication([])
+        parent = QWidget()
+        parent.thumbs = mock.Mock()
+        parent.thumbs.get.return_value = QPixmap(36, 36)
+        self.addCleanup(shiboken6.delete, parent)
+        with mock.patch.object(posts, 'read', return_value=dict(items=[self.row(1), self.row(2)], more=True)):
+            col = self.home()
+        def page(source, state, seen):
+            return posts._parse(source['uid'], state['session'], state['next'], dict(items=[self.row(3, True)]), seen)
+        dlg = EpisodeDialog(col, parent=parent, post_loader=page)
+        dlg.show()
+        app.processEvents()
+        self.assertFalse(dlg.list.item(0).icon().isNull())
+        dlg._toggle(dlg.list.item(1))
+        dlg.all_posts.click()
+        dlg.stop.click()
+        self.assertEqual(len(dlg.entries), 2)
+        dlg.more.click()
+        end = time.monotonic() + 3
+        while dlg._reading and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(.01)
+        self.assertEqual(len(dlg.entries), 3)
+        self.assertEqual(dlg.list.item(1).checkState(), Qt.Checked)
+        self.assertIn('图文', dlg.list.item(2).text())
+        dlg._toggle(dlg.list.item(2))
+        dlg.ok.click()
+        self.assertEqual([e['id'] for e in dlg.selected], ['2', '3'])
+
+    def test_late_final_page_replayed(self):
+        self._replay(False)
+
+    def _replay(self, more):
+        from app import douyin_posts as posts
+        tab = mock.Mock()
+        tab.readPosts.side_effect = [json.dumps(dict(items=[self.row(i)], more=i == 1 or more)) for i in (1, 2)]
+        with mock.patch.object(posts, 'phone', tab):
+            rows, first = posts.first('fake_writer', {})
+            self.addCleanup(posts._close, first['session'])
+            seen = {rows[0]['url']}
+            ignored = posts.more('fake_writer', first, seen)
+            self.assertEqual(posts.more('fake_writer', first, seen), ignored)
+            self.assertEqual(tab.readPosts.call_count, 2)
+            self.assertEqual(first['next'], 2)
+            if not more:
+                tab.closePosts.assert_called_once()
 
 
 @needs('yt_dlp')

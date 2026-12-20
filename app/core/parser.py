@@ -100,6 +100,9 @@ class Parser:
                 if wanted and not wanted():
                     return
                 msg, raw = core.friendly_error(e, url)
+                if '抖音主页' in raw:
+                    on_error(url, msg, raw)
+                    return
                 # 网络偶发超时 / 断连、服务器一时出错：自动再试一次
                 if attempt == 1 and core.worth_retry(msg, raw):
                     self.log('warning', f'解析 {url} 网络错误，重试中：{raw[:120]}')

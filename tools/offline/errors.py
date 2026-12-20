@@ -99,7 +99,7 @@ class ExplainTest(unittest.TestCase):
         for url, kind in (('https://x.com/', 'home'), ('https://x.com/home', 'home'), ('https://twitter.com/elonmusk', 'user'), ('https://x.com/elonmusk/media', 'user'),
                           ('https://x.com/a/status/1', ''), ('https://x.com/i/status/1', ''), ('https://x.com/i/broadcasts/1abc', ''), ('https://www.douyin.com/', 'home'),
                           ('https://www.douyin.com/?recommend=1', 'home'), ('https://www.douyin.com/jingxuan?modal_id=123', ''), ('https://www.douyin.com/user/MS4?modal_id=7', ''),
-                          ('https://www.douyin.com/user/MS4', 'user'), ('https://www.douyin.com/video/1', ''), ('https://v.douyin.com/abc/', ''),
+                          ('https://www.douyin.com/user/MS4', ''), ('https://www.douyin.com/video/1', ''), ('https://v.douyin.com/abc/', ''),
                           ('https://www.instagram.com/instagram/', 'user'), ('https://www.instagram.com/p/C0/', ''), ('https://www.instagram.com/reel/C0/', ''),
                           ('https://www.xiaohongshu.com/explore', 'home'), ('https://www.xiaohongshu.com/explore/65f0', ''), ('https://www.bilibili.com/', 'home'),
                           ('https://space.bilibili.com/1', ''), ('https://www.bilibili.com/video/BV1', ''), ('https://weibo.com/u/1', 'user'), ('https://weibo.com/tv/show/1', ''),
@@ -120,12 +120,13 @@ class ExplainTest(unittest.TestCase):
         def offline(self, url, *a, **k):
             raise RuntimeError('联网了')
         with mock.patch.object(core.yt().YoutubeDL, 'extract_info', offline), mock.patch.object(core, 'folder_cookies', lambda: []):
-            for url in ('https://x.com/NASA', 'https://x.com/', 'https://twitter.com/elonmusk/media', 'https://www.douyin.com/', 'https://www.douyin.com/user/MS4',
+            for url in ('https://x.com/NASA', 'https://x.com/', 'https://twitter.com/elonmusk/media', 'https://www.douyin.com/',
                         'https://www.kuaishou.com/profile/3x', 'https://www.xiaohongshu.com/explore', 'https://www.xiaohongshu.com/user/profile/65f0', 'https://www.bilibili.com/'):
                 with self.assertRaisesRegex(Exception, 'Unsupported URL') as got:
                     core.extract(opts, url)
                 self.assertTrue(self.why(url, str(got.exception)).dead, url)
-            for url in ('https://x.com/a/status/1', 'https://weibo.com/u/2066652961', 'https://www.youtube.com/', 'https://space.bilibili.com/1', 'https://abc.com/'):
+            for url in ('https://x.com/a/status/1', 'https://weibo.com/u/2066652961', 'https://www.youtube.com/', 'https://space.bilibili.com/1', 'https://abc.com/',
+                        'https://www.douyin.com/user/MS4'):
                 with self.assertRaisesRegex(RuntimeError, '联网了'):
                     core.extract(opts, url)
 

@@ -33,6 +33,53 @@ import java.util.concurrent.TimeUnit
  */
 class PageFetcher(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
+    private val posts = mutableMapOf<String, WebView>()   // 只在主线程读写，Python 在末页或闲置后关闭
+
+    /** 使用系统 WebView 的真实身份和软件里已有的登录。不改浏览器标识，不点登录或验证弹窗。 */
+    fun openPosts(key: String, url: String, observer: String): Boolean {
+        val done = CountDownLatch(1)
+        var opened = false
+        main.post {
+            runCatching {
+                val client = object : Client() {
+                    override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean =
+                        r.url.scheme != "https" || r.url.host !in setOf("www.douyin.com", "www.iesdouyin.com", "m.douyin.com")
+                }
+                val v = web(client)
+                posts[key] = v
+                v.layout(0, 0, 1080, 1280)
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(v, observer, setOf(
+                        "https://www.douyin.com", "https://m.douyin.com", "https://www.iesdouyin.com"))
+                }
+                v.loadUrl(url)
+                opened = true
+            }
+            done.countDown()
+        }
+        if (done.await(5, TimeUnit.SECONDS) && opened) return true
+        closePosts(key)
+        return false
+    }
+
+    fun readPosts(key: String, script: String): String {
+        val done = CountDownLatch(1)
+        var answer = ""
+        main.post {
+            val v = posts[key]
+            if (v == null) done.countDown() else runCatching {
+                v.evaluateJavascript(script) {
+                    answer = runCatching { JSONTokener(it).nextValue() as? String }.getOrNull().orEmpty()
+                    done.countDown()
+                }
+            }.onFailure { done.countDown() }
+        }
+        return if (done.await(3, TimeUnit.SECONDS)) answer else ""
+    }
+
+    fun closePosts(key: String) {
+        main.post { posts.remove(key)?.let { v -> runCatching { v.stopLoading(); v.destroy() } } }
+    }
 
     /** 打开 url（电脑版网页），等源码里 marks（一行一段）都有了就返回源码；timeoutMs 内没有返回空的。一次只开一个。 */
     @JvmOverloads       // Python 那边只传前两个

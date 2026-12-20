@@ -860,7 +860,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 一次只读一页。离开选集、换来源或停止后，正在返回的这一页不再写入。 */
     fun readPosts(sheet: EpisodeSheet, all: Boolean) {
-        if (episodeSheet !== sheet || sheet.reader != null || sheet.switching || !sheet.source.startsWith("up:")) return
+        if (episodeSheet !== sheet || sheet.reader != null || sheet.switching || !sheet.isPosts) return
         val source = sheet.source
         sheet.postMessage = ""
         val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -891,10 +891,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             page.put("posts", state)
                         }
                         val total = state.optInt("total")
-                        card.listInfo = "投稿已读 ${sheet.episodes.size}" + (if (total > 0) " / $total" else "") + " 个"
+                        card.listInfo = (if (sheet.isDouyin) "作品" else "投稿") + "已读 ${sheet.episodes.size}" +
+                            (if (total > 0) " / $total" else "") + " 个"
                     }
                     if (!all || state.optInt("next") == 0) break
-                    delay(500)
+                    delay(if (sheet.isDouyin) 4000L else 500L)
                 } while (true)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

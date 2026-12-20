@@ -172,7 +172,8 @@ _page_watch = None                   # 后台打开网页、自动播放，看�
 def set_page_fetcher(f):
     """App 启动时由 Kotlin 传入 PageFetcher：用隐藏的网页组件打开网页，拿源码（抖音实况图）、找视频地址（没有专门解析器的网站）"""
     global _page_watch
-    from app import sniffer
+    from app import douyin_posts, sniffer
+    douyin_posts.phone = f
     _core.page_fetch = lambda url, marks: f.fetch(url, '\n'.join(marks)) or None
     _page_watch = lambda url, note=None: json.loads(f.watch(url, sniffer.AUTOPLAY_JS, 25000, note))
 
