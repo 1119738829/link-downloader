@@ -101,17 +101,30 @@ class Store:
         self.runtime = runtime
         self.path = check_local(runtime.home / 'agent.db')
         self.lock = check_local(runtime.home / 'executor.lock')
-        with self.db() as db:
-            db.execute('PRAGMA journal_mode=WAL')
-            db.executescript(SCHEMA)
+        # 两个新连接若同时从读锁升级以首次开启 WAL，SQLite 为避免死锁可能直接
+        # 返回 BUSY。先关闭当前连接释放锁，再在原有等待上限内重做幂等建表。
+        deadline = time.monotonic() + 6
+        while True:
+            try:
+                with self.db(timeout=max(0, deadline - time.monotonic())) as db:
+                    db.execute('PRAGMA journal_mode=WAL').fetchone()
+                    db.executescript(SCHEMA)
+                break
+            except sqlite3.OperationalError as exc:
+                if (getattr(exc, 'sqlite_errorcode', 0) & 0xff) != sqlite3.SQLITE_BUSY:
+                    raise
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Problem('busy', '本机任务数据库仍被占用，请稍后重新连接。') from None
+                time.sleep(min(.05, left))
         self.prune()
 
     @contextlib.contextmanager
-    def db(self, write=False):
+    def db(self, write=False, *, timeout=6):
         check_local(self.path)
         for suffix in ('-wal', '-shm', '-journal'):
             check_member(self.path.with_name(self.path.name + suffix))
-        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None, timeout=6)) as db:
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None, timeout=timeout)) as db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA trusted_schema=OFF')
             db.execute('PRAGMA foreign_keys=ON')

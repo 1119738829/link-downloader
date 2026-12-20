@@ -13,8 +13,9 @@ class Launcher(Harness):
         result = await asyncio.to_thread(subprocess.run, [sys.executable, *self.args, action],
                                          cwd=self.root, input=b'', capture_output=True, timeout=25,
                                          creationflags=NO_WINDOW)
-        self.assertEqual(result.returncode, 0, (action, result.returncode))
-        return json.loads(result.stdout)
+        reply = json.loads(result.stdout or b'{}')
+        self.assertEqual(result.returncode, 0, (action, result.returncode, reply.get('code')))
+        return reply
 
     async def stop_if_needed(self):
         if self.database.exists():

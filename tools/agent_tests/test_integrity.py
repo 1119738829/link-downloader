@@ -1,7 +1,10 @@
 """只使用测试目录创建连接点或硬链接。检查不会沿它们读写别处。"""
 import _winapi
+import concurrent.futures
 import os
+import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -22,6 +25,52 @@ class Filesystem(unittest.TestCase):
         self.other = self.root/'other'
         self.other.mkdir()
         self.runtime = Runtime(self.data, self.root/'out', ())
+
+    def test_first_database_open_in_parallel(self):
+        # MCP 与双击启动器可能碰巧在同一时刻首次切换 SQLite 日志模式。
+        def start(runtime, barrier):
+            barrier.wait(timeout=5)
+            return Store(runtime)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            for index in range(24):
+                folder = self.data/str(index)
+                folder.mkdir()
+                runtime = Runtime(folder, self.runtime.output, ())
+                barrier = threading.Barrier(2)
+                starts = [pool.submit(start, runtime, barrier) for _ in range(2)]
+                for result in starts:
+                    with result.result(timeout=12).db() as db:
+                        self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+                        self.assertEqual(db.execute('PRAGMA quick_check').fetchone()[0], 'ok')
+                        self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0], 0)
+
+    def test_initialization_only_retries_busy(self):
+        busy = sqlite3.OperationalError('fixture')
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        connect = sqlite3.connect
+        count = 0
+
+        def first_busy(*args, **kwargs):
+            nonlocal count
+            count += 1
+            if count == 1:
+                raise busy
+            return connect(*args, **kwargs)
+
+        with patch('sqlite3.connect', side_effect=first_busy):
+            self.assertEqual(Store(self.runtime).recent()['jobs'], [])
+        with patch('sqlite3.connect', side_effect=sqlite3.OperationalError('other')) as blocked:
+            with self.assertRaises(sqlite3.OperationalError):
+                Store(self.runtime)
+            self.assertEqual(blocked.call_count, 1)
+        # 假设一次连接已经用完原有等待时间，不得再无限重复。
+        with patch('link_agent.store.time.monotonic', side_effect=[1, 1, 8]), \
+                patch('sqlite3.connect', side_effect=busy) as occupied:
+            with self.assertRaises(Problem) as exc:
+                Store(self.runtime)
+            self.assertEqual(exc.exception.code, 'busy')
+            self.assertEqual(occupied.call_count, 1)
 
     def test_config_does_not_follow_junction(self):
         project = self.root/'workspace'
