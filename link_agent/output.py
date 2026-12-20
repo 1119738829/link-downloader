@@ -62,7 +62,25 @@ def matches(folder, records):
 
 
 def files(folder, records):
-    return [dict(path=str(folder / r['name']), bytes=r['stamp'][2], **r['info']) for r in records]
+    return [dict(path=str(folder / r['name']), bytes=r['stamp'][2], _stamp=r['stamp'], **r['info'])
+            for r in records]
+
+
+def verify_files(runtime, records):
+    """交付成功是历史事实，当前文件可能已被用户移走或更改。只核对本机身份和属性。"""
+    for record in records:
+        path = Path(record['path'])
+        stamp = record.pop('_stamp', None)
+        record['availability'] = 'unverified'
+        if not stamp or path.parent.parent != runtime.output:
+            continue
+        try:
+            record['availability'] = 'available' if identity(path) == stamp else 'changed'
+        except FileNotFoundError:
+            record['availability'] = 'missing'
+        except (OSError, Problem):
+            continue
+    return records
 
 
 def recover_publish(runtime, db, job):

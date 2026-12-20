@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS jobs(
     phase TEXT NOT NULL DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
     progress REAL, code TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', result BLOB, pending BLOB);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(status, created);
+CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS staging(id TEXT PRIMARY KEY, journal BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS runner(
     id INTEGER PRIMARY KEY CHECK(id=1), independent INTEGER NOT NULL, in_job INTEGER NOT NULL, stop INTEGER DEFAULT 0);
@@ -50,7 +51,7 @@ def lookup(db, job_id):
     return job
 
 
-def summary(job, runner=None):
+def summary(job, runner=None, *, runtime=None):
     state = job['status']
     doc = dict(job_id=job['id'], status=state, attempt=job['attempt'], phase=job['phase'],
                bytes_received=job['bytes'], total_bytes=job['total'] or None, percent=job['progress'],
@@ -66,7 +67,12 @@ def summary(job, runner=None):
                                  '长任务建议使用独立下载模式。断开后可用任务号查询。')
             doc['windows_job'] = bool(runner['in_job'])
     if state == 'completed':
-        doc.update(files=unseal(job['result']), percent=100)
+        doc.update(percent=100)
+        if runtime is not None:
+            from .output import verify_files
+            doc['files'] = verify_files(runtime, unseal(job['result']))
+            if any(f['availability'] != 'available' for f in doc['files']):
+                doc['notice'] = '曾经交付成功，但原位置的文件已移动、更改或无法核对。不会自动重下或覆盖。'
     if state in ('interrupted', 'failed'):
         doc['can_retry'] = bool(job['plan'] and job['expires'] > time.time() and
                                 job['code'] not in ('changed', 'access', 'blocked_url', 'media', 'missing_output'))
@@ -88,6 +94,7 @@ class Store:
         with contextlib.closing(sqlite3.connect(self.path, isolation_level=None, timeout=6)) as db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('PRAGMA foreign_keys=ON')
             if write:
                 db.execute('BEGIN IMMEDIATE')
             with db:
@@ -136,6 +143,10 @@ class Store:
             key = 'd_' + secrets.token_hex(12)
             db.execute("INSERT INTO jobs(id,selection,status,created,updated,expires,plan) VALUES(?,?,'queued',?,?,?,?)",
                        (key, fingerprint, now, now, now + JOB_TTL, seal(plan)))
+            choice = plan['option']
+            receipt = {k: choice[k] for k in ('kind', 'height', 'width', 'has_audio') if k in choice}
+            receipt.update(cover=bool(plan['cover']), image_count=len(plan['images']))
+            db.execute('INSERT INTO receipts VALUES(?,?)', (key, seal(receipt)))
             return key, True
 
     def cancel(self, key):
@@ -198,16 +209,24 @@ class Store:
     def status(self, key):
         self.reconcile()
         with self.db() as db:
-            return summary(lookup(db, key), db.execute('SELECT * FROM runner').fetchone())
+            doc = summary(lookup(db, key), db.execute('SELECT * FROM runner').fetchone(), runtime=self.runtime)
+            return self.with_selection(db, doc)
+
+    @staticmethod
+    def with_selection(db, doc):
+        row = db.execute('SELECT data FROM receipts WHERE id=?', (doc['job_id'],)).fetchone()
+        if row:
+            with contextlib.suppress(Problem):
+                doc['selection'] = unseal(row[0])
+        return doc
 
     def recent(self):
         self.reconcile()
         self.prune()
         with self.db() as db:
             worker = db.execute('SELECT * FROM runner').fetchone()
-            jobs = [summary(job, worker) for job in db.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT 15')]
-        for job in jobs:
-            job.pop('files', None)
+            jobs = [self.with_selection(db, summary(job, worker))
+                    for job in db.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT 15')]
         return dict(status='ok', independent=bool(worker and worker['independent']), jobs=jobs)
 
     def update(self, key, **changes):

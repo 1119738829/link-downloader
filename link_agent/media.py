@@ -99,7 +99,7 @@ def original_audio_ext(codec):
             'flac': 'flac'}.get(codec, 'mka')
 
 
-def render(runtime, paths, target_dir, option, progress, stopped):
+def render(runtime, paths, stage, option, progress, stopped):
     """原音轨只复制。视频根据编码选封装，不降画质、不以别的档位代替。"""
     sources = [probe(runtime, path) for path in paths]
     for expected, source in zip(option.get('_streams', []), sources):
@@ -126,17 +126,20 @@ def render(runtime, paths, target_dir, option, progress, stopped):
         mapping = ['-map', '0:a:0', '-vn']
         codec = ['-c:a', 'libmp3lame', '-q:a', '0'] if kind == 'mp3' else ['-c:a', 'copy']
     name = {'video': '视频', 'audio': '原音轨', 'mp3': '音频'}[kind]
-    dest = target_dir / f'{name}.{ext}'
+    dest = stage.ready / f'{name}.{ext}'
     cmd = [str(runtime.binary('ffmpeg')), '-nostdin', '-hide_banner', '-v', 'error', '-xerror',
-           '-abort_on', 'empty_output', '-n', '-max_alloc', '268435456']
+           '-abort_on', 'empty_output', '-y', '-max_alloc', '268435456']
     for path in paths:
         cmd += input_args(path)
     cmd += [*mapping, '-map_metadata', '-1', '-map_chapters', '-1', *codec]
     if ext in ('m4a', 'mp4'):
         cmd += ['-movflags', '+faststart', '-strict', 'unofficial']
     try:
-        ffmpeg_runner.run_ffmpeg(cmd, render_path=str(dest), duration=video['duration'],
-                                 on_progress=progress, should_stop=stopped)
+        # 唯一允许写的目标是刚以 xb 独占创建并登记的空暂存文件。保留 Windows 句柄，
+        # 防止转码期间被移走或替换。成品目录从不传给 FFmpeg。
+        with stage.create(dest):
+            ffmpeg_runner.run_ffmpeg(cmd, render_path=str(dest), duration=video['duration'],
+                                     on_progress=progress, should_stop=stopped)
     except RuntimeError:
         raise Problem('conversion', 'FFmpeg 处理失败，请检查源文件是否完整及磁盘空间。') from None
     actual = probe(runtime, dest)

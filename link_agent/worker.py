@@ -9,7 +9,7 @@ from app import proc_job
 
 from .media import CHANGED, check_image, render
 from .network import NETWORK, Network
-from .output import Stage
+from .output import Stage, owner
 from .runtime import Problem
 from .store import ACTIVE, Store, lookup, unseal
 
@@ -93,6 +93,7 @@ class Transfer:
             self.copy(source, f, '保存' + name, MAX_IMAGE)
         ext, meta = check_image(self.runtime, temp)
         path = self.stage.ready / f'{name}.{ext}'
+        self.stage.remember(path, owner(temp.stat()))
         os.rename(temp, path)
         self.stage.add(path, meta)
 
@@ -117,7 +118,7 @@ class Transfer:
                     paths.append(path)
                 self.store.update(self.key, status='processing', phase='处理音视频', progress=90,
                                   bytes=self.received, total=self.total)
-                path, meta = render(self.runtime, paths, self.stage.ready, option,
+                path, meta = render(self.runtime, paths, self.stage, option,
                                     lambda p: self.report('处理音视频', 90 + p * 8), self.stopped)
                 self.stage.add(path, meta)
             if plan['cover']:

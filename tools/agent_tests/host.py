@@ -15,4 +15,7 @@ if __name__ == '__main__':
                       (sys.executable, '-I', '-B', str(script), port, str(base)),
                       sample_origin=f'http://127.0.0.1:{int(port)}')
     install(runtime.sample_origin)
+    if sys.argv[3:] in (['drain'], ['independent']):
+        from tools.agent_tests import faults
+        faults.install(base)
     raise SystemExit(dispatch(runtime, sys.argv[3:], package=base / '程序'))
