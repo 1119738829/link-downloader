@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from .runtime import FROZEN, ROOT, Problem, check_local
+from .runtime import FROZEN, ROOT, Problem, check_local, verify_media
 from .store import Store
 from .worker import launch
 from .workspace import configure, current, replace
@@ -51,12 +51,24 @@ def begin(store):
     raise Problem('startup', '接入目录已准备，独立后台未能确认启动。请检查本机运行限制或稍后再试。')
 
 
+def check_components():
+    verify_media()
+    try:
+        from .sites import SITES, extractor_classes
+        from .site_reader import Reader
+
+        # 只加载本地代码，验证打包后按需导入的模块可用，不发起访问。
+        if not Reader or not all(extractor_classes(site) for site in SITES):
+            raise ImportError()
+    except Exception:
+        raise Problem('parser', '分享链接解析组件加载失败，请核对整套程序文件。') from None
+
+
 def apply(runtime, action, package):
     project = package / '下载对话'
     if action in ('start', 'prepare'):
         check_local(runtime.output)
-        runtime.binary('ffprobe')
-        runtime.binary('ffmpeg')
+        check_components()
         configure(project, runtime.command)
         return 'prepared' if action == 'prepare' else begin(Store(runtime))
     if action == 'disconnect':

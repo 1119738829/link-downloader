@@ -8,6 +8,7 @@ skill = root / 'skills' / 'link-downloader'
 datas = [
     (str(skill / 'SKILL.md'), 'skills/link-downloader'),
     (str(skill / 'agents/openai.yaml'), 'skills/link-downloader/agents'),
+    (str(root / 'tools/ffmpeg.json'), 'manifest'),
 ]
 for package in ('mcp', 'mcp-types', 'yt-dlp', 'pydantic', 'jsonschema', 'opentelemetry-api'):
     datas += copy_metadata(package)

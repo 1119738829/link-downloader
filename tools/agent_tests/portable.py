@@ -105,16 +105,31 @@ async def test(folder, root, public):
     verify_package(folder, package)
     env = isolated_env(root)
 
-    def run(name, *args):
+    def run(name, *args, error=None):
         result = subprocess.run([package/(name+'.exe'), *args], cwd=package, env=env, input=b'',
                                 capture_output=True, creationflags=NO_WINDOW, timeout=24)
         print(name, args, result.returncode, '输出字节', len(result.stdout), '错误字节', len(result.stderr))
-        assert not result.returncode
+        if error:
+            assert result.returncode == 1 and json.loads(result.stdout)['code'] == error
+            assert not result.stderr
+        else:
+            assert not result.returncode
         assert (package/'助手状态.txt').is_file()
 
     main, stop, remove = ACTIONS.keys()
-    run(main, 'prepare')
     workspace = package / '下载对话'
+    # 损坏测试仅针对清单复制出来的临时包。在执行受损组件之前必须能拒绝启动。
+    component, = (package/'_internal/ffmpeg').glob('swscale-*.dll')
+    backup = component.read_bytes()
+    with component.open('r+b') as f:
+        f.write(bytes([backup[0] ^ 1]))
+    try:
+        run(main, 'prepare', error='media_tools')
+        assert '媒体组件' in (package/'助手状态.txt').read_text('utf-8-sig')
+        assert not workspace.exists()
+    finally:
+        component.write_bytes(backup)
+    run(main, 'prepare')
     server = json.loads((workspace/'.mcp.json').read_bytes())['mcpServers']['link_downloader']
     assert server['command'] == str(package/(main+'.exe'))
     assert server['args'] == ['serve']

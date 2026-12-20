@@ -1,10 +1,13 @@
 """程序位置、私有目录及进程边界。路径只能由本机入口指定。"""
 import ctypes
+import hashlib
+import json
 import os
 import stat
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +46,32 @@ def check_local(path):
     return path
 
 
+@lru_cache(maxsize=32)
+def media_digest(path, identity):
+    # 每个进程中只对同一个文件版本计算一次；重命名替换或改写后重新核对。
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def verify_media(root=ROOT):
+    """在调用之前核验整套 FFmpeg，避免丢 DLL 时进入 Windows 的加载错误窗口。"""
+    manifest = root / ('manifest' if FROZEN else 'tools') / 'ffmpeg.json'
+    try:
+        expected = json.loads(check_local(manifest).read_bytes())['sha256']
+        if not isinstance(expected, dict) or not {'ffmpeg.exe', 'ffprobe.exe'} <= expected.keys():
+            raise ValueError()
+        for name, digest in expected.items():
+            if Path(name).name != name or not name or name in ('.', '..'):
+                raise ValueError()
+            path = check_local(root / 'ffmpeg' / name)
+            info = path.stat()
+            identity = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+            if not stat.S_ISREG(info.st_mode) or media_digest(path, identity) != digest:
+                raise ValueError()
+    except (OSError, ValueError, TypeError, KeyError):
+        raise Problem('media_tools', '媒体组件缺失或损坏。请恢复整套程序文件，包含 FFmpeg 及其动态库。') from None
+
+
 @dataclass(frozen=True)
 class Runtime:
     home: Path
@@ -68,6 +97,8 @@ class Runtime:
         os.environ['APPDATA'] = str(scratch.parent)
 
     def binary(self, name):
+        if FROZEN:
+            verify_media()
         path = check_local(ROOT / 'ffmpeg' / (name + '.exe'))
         if not path.is_file():
             raise Problem('missing_ffmpeg', '缺少 FFmpeg 或 FFprobe，请使用完整的智能体程序目录。')
