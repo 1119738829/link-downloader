@@ -42,7 +42,7 @@ def recover_staging(runtime, db):
             work = runtime.output / info['work']
             if work.parent != runtime.output or not work.name.startswith('.work-' + key[2:10] + '-'):
                 continue
-            if work.exists():
+            if check_local(work).exists():
                 cleanup(work, info['dir_id'], info['owned'])
             db.execute('DELETE FROM staging WHERE id=?', (key,))
         except (OSError, Problem):
@@ -93,8 +93,11 @@ def recover_publish(runtime, db, job):
                    (seal(files(folder, records)), time.time(), job['id']))
     else:
         # 不能确认是否交付时保留现场，并避免重试生成第二套文件。
-        missing = folder.exists()
-        code, message = ('missing_output', '保存时发生中断，同名文件已改变，请手动核对输出目录。') if missing else (
+        try:
+            uncertain = check_local(folder).exists()
+        except (OSError, Problem):
+            uncertain = True
+        code, message = ('missing_output', '保存时发生中断，原位置无法确认，请手动核对输出目录。') if uncertain else (
             'interrupted', INTERRUPTED)
         db.execute("UPDATE jobs SET status='interrupted',code=?,message=?,updated=?,phase='已中断' WHERE id=?",
                    (code, message, time.time(), job['id']))

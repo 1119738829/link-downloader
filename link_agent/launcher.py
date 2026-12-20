@@ -54,6 +54,7 @@ def begin(store):
 def apply(runtime, action, package):
     project = package / '下载对话'
     if action in ('start', 'prepare'):
+        check_local(runtime.output)
         runtime.binary('ffprobe')
         runtime.binary('ffmpeg')
         configure(project, runtime.command)

@@ -10,7 +10,7 @@ import time
 from app.secure_store import dpapi
 
 from .catalog import public, select
-from .runtime import Problem, check_local
+from .runtime import Problem, check_local, check_member
 
 OFFER_TTL = 30 * 60
 JOB_TTL = 24 * 3600
@@ -91,6 +91,9 @@ class Store:
 
     @contextlib.contextmanager
     def db(self, write=False):
+        check_local(self.path)
+        for suffix in ('-wal', '-shm', '-journal'):
+            check_member(self.path.with_name(self.path.name + suffix))
         with contextlib.closing(sqlite3.connect(self.path, isolation_level=None, timeout=6)) as db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA trusted_schema=OFF')
@@ -110,6 +113,7 @@ class Store:
                        (now - HISTORY_TTL,))
 
     def remember(self, catalog):
+        self.reconcile()
         now = time.time()
         key = 'p_' + secrets.token_hex(12)
         with self.db(True) as db:
@@ -117,7 +121,13 @@ class Store:
             if db.execute('SELECT count(*) FROM offers').fetchone()[0] >= 100:
                 raise Problem('busy', '短期解析记录已满，请稍后再试。')
             db.execute('INSERT INTO offers VALUES(?,?,?)', (key, now + OFFER_TTL, seal(catalog)))
-        return dict(status='ready', inspection_id=key, expires_in_seconds=OFFER_TTL, **public(catalog))
+            runner = db.execute('SELECT independent,stop FROM runner').fetchone()
+        ready = bool(runner and runner['independent'] and runner['stop'] <= 0)
+        result = dict(status='ready', inspection_id=key, expires_in_seconds=OFFER_TTL,
+                      independent=ready, **public(catalog))
+        if not ready:
+            result['notice'] = '当前按需执行。若要关掉对话后继续长下载，建议先从程序目录双击“1-开始使用”。'
+        return result
 
     def offer(self, key, db=None):
         if db is None:
@@ -136,6 +146,7 @@ class Store:
             old = db.execute('SELECT id FROM jobs WHERE selection=?', (fingerprint,)).fetchone()
             if old:
                 return old[0], False
+            check_local(self.runtime.output)
             plan = select(self.offer(inspection_id, db), item_id, option_id, images, save_cover)
             if db.execute("SELECT count(*) FROM jobs WHERE status='queued'").fetchone()[0] >= 20:
                 raise Problem('busy', '下载队列已满，请等待前面的任务完成。')
@@ -168,6 +179,7 @@ class Store:
                 return False
             if not summary(job).get('can_retry'):
                 raise Problem('retry', '任务无法直接重试，请先查询状态。原选择失效时需要重新解析。')
+            check_local(self.runtime.output)
             db.execute("UPDATE jobs SET status='queued',updated=?,attempt=attempt+1,code='',message='',"
                        "progress=NULL,phase='',bytes=0,total=0 WHERE id=?", (time.time(), key))
         return True
@@ -175,7 +187,7 @@ class Store:
     @contextlib.contextmanager
     def execution_lock(self):
         # Windows 在进程消失时释放文件区域锁。无需按可能已被系统复用的进程号终止进程。
-        with self.lock.open('a+b') as f:
+        with check_local(self.lock).open('a+b') as f:
             f.seek(0)
             try:
                 msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)

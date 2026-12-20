@@ -23,18 +23,23 @@ class Problem(Exception):
         return {'status': 'error', 'code': self.code, 'message': str(self)}
 
 
+def check_member(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)):
+        raise Problem('unsafe_path', '目录或文件包含链接或重解析点，请使用普通本地目录。')
+
+
 def check_local(path):
     if not path.is_absolute() or '..' in path.parts or str(path).startswith('\\\\'):
         raise Problem('unsafe_path', '需要本机的绝对目录。')
     if os.name == 'nt' and ctypes.windll.kernel32.GetDriveTypeW(str(path.anchor)) != 3:
         raise Problem('unsafe_path', '请使用本机固定磁盘。')
     for item in (*reversed(path.parents), path):
-        try:
-            info = item.lstat()
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise Problem('unsafe_path', '目录包含链接或重解析点，请使用普通本地目录。')
+        check_member(item)
     return path
 
 
@@ -47,7 +52,7 @@ class Runtime:
 
     def prepare(self):
         check_local(self.home).mkdir(parents=True, exist_ok=True)
-        check_local(self.output)
+        # 成品目录可能已被移走。仍允许查历史，只在实际访问前校验它。
         os.environ['YTDLP_NO_PLUGINS'] = '1'
         # app.config 导入时会迁移旧配置。只给本进程一个空配置，阻止该行为和日常资料访问。
         scratch = check_local(self.home / 'isolated' / 'VideoDownloader')
@@ -63,7 +68,7 @@ class Runtime:
         os.environ['APPDATA'] = str(scratch.parent)
 
     def binary(self, name):
-        path = ROOT / 'ffmpeg' / (name + '.exe')
+        path = check_local(ROOT / 'ffmpeg' / (name + '.exe'))
         if not path.is_file():
             raise Problem('missing_ffmpeg', '缺少 FFmpeg 或 FFprobe，请使用完整的智能体程序目录。')
         return path

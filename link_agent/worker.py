@@ -25,6 +25,7 @@ class Transfer:
         self.stage = None
         self.next_check = self.next_report = 0
         self.received = self.total = 0
+        self.progress = None
         self.net = Network(self.runtime, check=self.check, limit=30000)
         self.deadline = time.monotonic() + 12 * 3600
 
@@ -43,12 +44,14 @@ class Transfer:
             raise InterruptedError()
 
     def report(self, phase, progress=None, *, force=False):
+        if progress is None and self.total:
+            progress = min(89, self.received * 89 / self.total)
+        if progress is not None:
+            self.progress = round(max(self.progress or 0, progress), 1)
         if force or time.monotonic() >= self.next_report:
             self.next_report = time.monotonic() + .25
-            if progress is None and self.total:
-                progress = min(89, self.received * 89 / self.total)
             self.store.update(self.key, bytes=self.received, total=self.total, phase=phase,
-                              progress=None if progress is None else round(progress, 1))
+                              progress=self.progress)
 
     def copy(self, source, dest, phase, limit=MAX_BYTES):
         self.check()
@@ -100,8 +103,13 @@ class Transfer:
     def execute(self, plan):
         option = plan['option']
         streams = option.get('_streams') or []
-        if streams and all(s.get('filesize') for s in streams):
-            self.total = sum(s['filesize'] for s in streams)
+        resources = [*streams, *(image for _, image in plan['images'])]
+        if plan['cover']:
+            resources.append(plan['cover'])
+        if resources and all(s.get('filesize') for s in resources):
+            self.total = sum(s['filesize'] for s in resources)
+            if self.total > MAX_BYTES:
+                raise Problem('too_large', '媒体超过单次允许的大小。')
         self.stage = Stage(self.store, self.key)
         try:
             if streams:
@@ -116,7 +124,8 @@ class Transfer:
                             if not self.total and len(parts) > 1:
                                 self.report(phase, (i + index / len(parts)) * 89 / len(streams))
                     paths.append(path)
-                self.store.update(self.key, status='processing', phase='处理音视频', progress=90,
+                self.progress = 90
+                self.store.update(self.key, status='processing', phase='处理音视频', progress=self.progress,
                                   bytes=self.received, total=self.total)
                 path, meta = render(self.runtime, paths, self.stage, option,
                                     lambda p: self.report('处理音视频', 90 + p * 8), self.stopped)

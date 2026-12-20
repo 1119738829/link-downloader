@@ -17,4 +17,14 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        code = main()
+    except Exception:
+        # 无窗口构建不得因启动失败弹出含本机路径的 Python 回溯窗口。
+        if sys.stderr is not None:
+            try:
+                sys.stderr.write('Link Downloader could not start. Check the local installation and data directory.\n')
+            except (ValueError, OSError):
+                pass
+        code = 1
+    raise SystemExit(code)
