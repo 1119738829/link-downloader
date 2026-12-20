@@ -15,11 +15,12 @@ from .runtime import Problem
 
 MAX_URL = 8192
 REDIRECTS = (301, 302, 303, 307, 308)
-LOGIN = '网站要求登录、人工验证或拒绝了访问。请在浏览器自行确认权限，助手不会使用登录资料。'
+LOGIN = '网站要求登录或人工验证。请在本机确认访问权限，不要把登录资料发到聊天中。'
 ACCESS_DENIED = {
-    401: '站点要求身份验证（HTTP 401）。已停止，助手不会读取你的登录资料。',
+    401: '站点要求身份验证（HTTP 401）。请在本机检查登录状态。',
     403: '站点拒绝访问这项资源（HTTP 403）。请核对是否允许公开下载。',
     407: '网络代理要求身份验证（HTTP 407）。已停止，助手不会索取代理账号。',
+    412: '站点拒绝了当前请求（HTTP 412）。请稍后重试，不能据此判定未登录。',
     429: '站点限制了请求频率（HTTP 429）。已停止，请稍后再试。',
     451: '服务器报告该内容受到访问限制（HTTP 451）。已停止。',
 }
@@ -171,8 +172,13 @@ class Network:
                 if u.scheme == 'https':
                     if self.ssl is None:
                         self.ssl = ssl.create_default_context()
+                        # 与标准 HTTPSConnection 一致，明确本机只解析 HTTP/1.1。
+                        self.ssl.set_alpn_protocols(['http/1.1'])
                     sock = self.ssl.wrap_socket(sock, server_hostname=host)
-                conn = http.client.HTTPConnection(host, port=port, timeout=self.timeout)
+                    # socket 已经直连并完成 TLS。使用正确的默认端口生成 Host，避免额外的 :443。
+                    conn = http.client.HTTPSConnection(host, port=port, timeout=self.timeout, context=self.ssl)
+                else:
+                    conn = http.client.HTTPConnection(host, port=port, timeout=self.timeout)
                 if self.interruptible:
                     conn.response_class = self.transfer_response
                 conn.sock = sock
@@ -188,7 +194,7 @@ class Network:
 
     @contextlib.contextmanager
     def open(self, url, *, referer='', span='', method='GET', data=None, headers=None, raw_status=False,
-             metadata_limit=0):
+             metadata_limit=0, site_session=None):
         if method not in ('GET', 'HEAD', 'POST') or (method == 'POST' and not isinstance(data, bytes)):
             raise Problem('method', '不支持这个站点的请求方式。')
         sent = {'User-Agent': 'LinkDownloader/1.0', 'Accept': '*/*', 'Accept-Encoding': 'identity',
@@ -199,11 +205,14 @@ class Network:
                 sent[name] = value
         if referer:
             sent['Referer'] = origin_referer(self.valid(referer).geturl())
+            if not site_session:
+                from .site_session import media_headers
+                sent.update(media_headers(sent['Referer']))
         if span:
             if not re.fullmatch(r'bytes=[0-9]{1,15}-[0-9]{0,15}', span):
                 raise Problem('range', '不支持这个媒体区间。')
             sent['Range'] = span
-        for _ in range(6):
+        for hop in range(6):
             self.check()
             self.limit -= 1
             if self.limit < 0:
@@ -213,7 +222,10 @@ class Network:
             conn = None
             try:
                 conn = self.connection(u)
-                conn.request(method, target, body=data, headers=sent)
+                extra = site_session.headers(u, headers, hop == 0) if site_session else {}
+                if site_session and metadata_limit and not span and method != 'HEAD':
+                    extra['Accept-Encoding'] = 'gzip, deflate'
+                conn.request(method, target, body=data, headers={**sent, **extra})
                 response = conn.getresponse()
             except Problem:
                 if conn:
@@ -224,6 +236,8 @@ class Network:
                     conn.close()
                 raise Problem('network', NETWORK) from None
             with contextlib.closing(conn), response:
+                if site_session:
+                    site_session.receive(u, response)
                 if response.status in REDIRECTS:
                     location = response.getheader('Location', '')
                     if not location or (method == 'POST' and response.status in (307, 308)):

@@ -10,6 +10,7 @@ from yt_dlp.utils import DownloadError, ExtractorError
 
 from .network import ACCESS_DENIED, LOGIN
 from .runtime import Problem
+from .site_session import SiteSession
 
 NO_INFO = '站点没有返回可核实的作品。请提供单个公开作品的完整分享链接。'
 MAX_PAGE = 5 * 1024 * 1024
@@ -23,17 +24,19 @@ class Quiet:
 
 
 class Reader(YoutubeDL):
-    def __init__(self, inspector):
+    def __init__(self, inspector, site):
         self.network = inspector.net
         self.last_issue = None
+        self.rejected = set()
         super().__init__({
             'quiet': True, 'logger': Quiet(), 'no_warnings': True, 'noprogress': True,
             'simulate': True, 'skip_download': True, 'noplaylist': True, 'playlistend': 12,
             'cachedir': False, 'proxy': '', 'extract_flat': 'in_playlist', 'extractor_retries': 0,
-            'socket_timeout': 7, 'ignore_no_formats_error': True,
+            'socket_timeout': 7, 'ignore_no_formats_error': False,
             'js_runtimes': {}, 'remote_components': set(),
             'ffmpeg_location': str(inspector.runtime.home / '.disabled'),
         }, auto_init=False)
+        self.session = SiteSession(site, self.cookiejar)
 
     def urlopen(self, req):
         if isinstance(req, str):
@@ -51,12 +54,22 @@ class Reader(YoutubeDL):
         elif req.data is not None:
             raise Problem('method', NO_INFO)
         span = req.headers.get('Range', '')
-        # 不把页面、插件或解析器提供的 Cookie、Authorization、代理、证书选项转给网络层。
+        if req.url in self.rejected:
+            raise HTTPError(Response(io.BytesIO(), req.url, {}, 403, 'Forbidden'))
+        # 合并内置默认头和提取器自己的请求头，网络层再逐跳按白名单选择。
+        headers = self.params['http_headers'].copy()
+        headers.update(req.headers)
         with self.network.open(req.url, referer=req.headers.get('Referer', ''), span=span,
-                               method=req.method, data=req.data, headers=req.headers,
+                               method=req.method, data=req.data, headers=headers, site_session=self.session,
                                raw_status=True, metadata_limit=MAX_PAGE) as (r, final):
             if r.status in ACCESS_DENIED:
                 self.last_issue = Problem('access', ACCESS_DENIED[r.status])
+                if (r.status == 403 and self.session.site == '抖音' and span and req.method == 'GET'
+                        and host == 'aweme.snssdk.com' and urlsplit(req.url).path == '/aweme/v1/play/'):
+                    # 原提取器用 fatal=False 逐档探测。跳过被拒的可选档，重复调用就地失败。
+                    # 作品页拒绝、登录、验证、限流等仍立即停止。
+                    self.rejected.add(req.url)
+                    raise HTTPError(Response(io.BytesIO(), req.url, {}, 403, 'Forbidden'))
                 raise self.last_issue
             cap = 256 * 1024 if r.status >= 400 else MAX_PAGE
             data = b'' if req.method == 'HEAD' else self.network.read(r, cap, prefix=bool(span))
@@ -95,6 +108,8 @@ class Reader(YoutubeDL):
                 raise Problem('protected', '站点提供的媒体受保护，已停止处理。') from None
             if '编号与链接不符' in str(exc):
                 raise Problem('mismatch', '网站返回的作品编号与链接不符，已停止。') from None
+            if '抖音' in str(exc):
+                raise Problem('site', '抖音分享页没有返回对应作品。请核对作品能否打开，或重新复制分享链接。') from None
             if 'youtu' in (urlsplit(url).hostname or ''):
-                raise Problem('site', 'YouTube 未提供可验证的公开格式。助手不启用外部脚本或账号。') from None
+                raise Problem('site', 'YouTube 没有返回可核实的音视频格式。请检查链接及播放条件。') from None
             raise Problem('site', NO_INFO) from None

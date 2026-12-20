@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, MAX_TRACKS, media_item
 from .inspect import LIMITED, cover_ref
-from .network import LOGIN, NO_MEDIA
+from .network import LOGIN, NO_MEDIA, origin_referer
 from .runtime import Problem
 from .segments import LIVE, PROTECTED
 
@@ -128,6 +128,7 @@ def checked_formats(inspector, info, ref):
 
 def to_item(inspector, info, site, url):
     from app.core.gallery import gallery_items
+    from .site_session import MEDIA_ORIGINS
 
     if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
         raise Problem('live', LIVE)
@@ -137,15 +138,17 @@ def to_item(inspector, info, site, url):
         raise Problem('access', LOGIN)
     if len(info.get('vd_gallery') or []) > MAX_IMAGES:
         raise Problem('gallery', '图集超过本地助手一次支持的数量。')
-    images = inspector.gallery([img['url'] for img in gallery_items(info)], url)
-    formats = checked_formats(inspector, info, url)
+    # 不把短链接、分享参数或账号页地址带进媒体计划。
+    ref = MEDIA_ORIGINS.get(site) or origin_referer(url)
+    images = inspector.gallery([img['url'] for img in gallery_items(info)], ref)
+    formats = checked_formats(inspector, info, ref)
     if not formats and not images:
         if site == 'YouTube':
-            raise Problem('site', 'YouTube 未返回可核实的公开格式。助手不启用外部脚本、浏览器或账号。')
+            raise Problem('site', 'YouTube 没有返回可核实的音视频格式。请检查链接及播放条件。')
         raise Problem('empty', NO_MEDIA)
     thumb = info.get('thumbnail') or next((f.get('url') for f in reversed(info.get('thumbnails') or [])
                                           if f.get('url')), None)
-    cover = cover_ref(inspector.net, thumb, url) if not images else None
+    cover = cover_ref(inspector.net, thumb, ref) if not images else None
     return media_item(info.get('title') or site, formats, cover, images, site)
 
 
@@ -166,7 +169,7 @@ def extract(inspector, url, depth=0):
     if not cls:
         return None
     items = []
-    with Reader(inspector) as reader:
+    with Reader(inspector, site) as reader:
         if site == '哔哩哔哩':
             from yt_dlp.extractor.bilibili import BiliBiliDynamicIE
             reader.add_info_extractor(BiliBiliDynamicIE())
@@ -194,6 +197,6 @@ def extract(inspector, url, depth=0):
                 break
         if not items:
             raise reader.last_issue or last or Problem('site', NO_INFO)
-        if last and LIMITED not in inspector.warnings:
+        if (last or reader.last_issue) and LIMITED not in inspector.warnings:
             inspector.warnings.append(LIMITED)
         return items
