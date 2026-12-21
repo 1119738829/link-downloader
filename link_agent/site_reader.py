@@ -15,6 +15,8 @@ from .site_session import SiteSession, login_route
 NO_INFO = '站点没有返回可核实的作品。请提供单个公开作品的完整分享链接。'
 VERIFY = '网站要求人工验证，已停止。请本人在网站确认能否播放，勿向聊天发送验证码或登录文件。'
 AUTH = '网站未接受当前访问身份。请在本机确认登录或重新导入该网站的文件，不要发到聊天。'
+WEB_ONLY = ('抖音分享页只返回浏览器加载检查，未返回作品数据，已停止。'
+            '普通浏览器可能正常播放，无需反复导入登录文件。')
 NO_FORMATS = 'YouTube 没有返回可核实的音视频格式。请检查链接及播放条件。'
 MAX_PAGE = 5 * 1024 * 1024
 
@@ -93,6 +95,12 @@ class Reader(YoutubeDL):
                     r'验证码中间页|请先登录|人机验证|<title>[^<]*(?:安全验证|sign in|login|captcha)',
                     data[:8192].decode('utf-8', errors='ignore'), re.I)):
                 self.last_issue = Problem('access', LOGIN)
+                raise self.last_issue
+            if (self.session.site == '抖音' and req.method == 'GET' and not span
+                    and urlsplit(final).hostname in ('iesdouyin.com', 'www.iesdouyin.com', 'm.iesdouyin.com')
+                    and len(data) < 65536 and b'_ROUTER_DATA' not in data and b'<script' in data.lower()
+                    and b'challenge' in data.lower() and b'location.reload' in data):
+                self.last_issue = Problem('browser_check', WEB_ONLY)
                 raise self.last_issue
             return response
 

@@ -244,7 +244,7 @@ class Network:
 
     @contextlib.contextmanager
     def open(self, url, *, referer='', span='', method='GET', data=None, headers=None, raw_status=False,
-             metadata_limit=0, site_session=None, playback=None):
+             metadata_limit=0, site_session=None, playback=None, first_location=False):
         if method not in ('GET', 'HEAD', 'POST') or (method == 'POST' and not isinstance(data, bytes)):
             raise Problem('method', '不支持这个站点的请求方式。')
         sent = {'User-Agent': 'LinkDownloader/1.0', 'Accept': '*/*', 'Accept-Encoding': 'identity',
@@ -309,6 +309,10 @@ class Network:
                     url = urljoin(url, location)
                     if u.scheme == 'https' and urlsplit(url).scheme != 'https':
                         raise Problem('blocked_url', UNSAFE)
+                    if first_location:
+                        # 调用方只从官方短链首跳取得作品编号，不继承跳转参数、登录或响应体。
+                        yield response, self.valid(url).geturl()
+                        return
                     if method == 'POST':
                         method, data = 'GET', None
                         sent.pop('Content-Type', None)

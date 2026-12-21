@@ -36,6 +36,9 @@ def isolated_env(root):
         path = root / directory
         path.mkdir(exist_ok=True)
         env[key] = str(path)
+    # Windows 按 USERPROFILE 查询标准目录。缺少它们时 Chromium 无法区分临时与默认资料目录。
+    for child in ('Local', 'Roaming'):
+        (root/'user/AppData'/child).mkdir(parents=True, exist_ok=True)
     env.update(PATH=os.path.join(os.environ['SystemRoot'], 'System32'), PYTHONUTF8='1',
                PYTHONDONTWRITEBYTECODE='1', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
@@ -297,6 +300,10 @@ async def check_codex(args, env, root, project, site):
         assert await client.discover(project) == TOOLS
         print('Codex 临时配置发现全部工具')
         if args.exe:
+            connection = await client.call('get_status', job_id='connection')
+            assert connection['status'] == 'connected' and connection['assistant_edition'] == 'Windows 登录版'
+            assert connection['supports_local_login'] is True and 'jobs' not in connection
+            print('Codex 连接检查确认 Windows 登录版')
             assert (await client.call('recent_downloads'))['jobs'] == []
             if args.commons:
                 key, choice = await client.exercise_commons()

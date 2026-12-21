@@ -16,7 +16,7 @@ def parse_timeout(text):
         return 135
     if re.search(r'\b(?:youtube(?:-nocookie)?\.com|youtu\.be)\b', text, re.I):
         return 90
-    if re.search(r'\btiktok(?:v)?\.com\b', text, re.I):
+    if re.search(r'\b(?:tiktokv?|(?:ies)?douyin)\.com\b', text, re.I):
         return 75
     return 42
 

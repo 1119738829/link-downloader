@@ -109,7 +109,7 @@ class Runtime:
     def child(self, mode, **kwargs):
         # 不继承 MCP 管道、客户端令牌、代理或任意 Python 模块路径。
         keep = ('SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'SystemDrive',
-                'HOMEDRIVE', 'HOMEPATH', 'ProgramFiles', 'ProgramData', 'COMSPEC', 'PATHEXT')
+                'HOMEDRIVE', 'HOMEPATH', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'COMSPEC', 'PATHEXT')
         env = {k: os.environ[k] for k in keep if k in os.environ}
         env.update(PYINSTALLER_RESET_ENVIRONMENT='1', YTDLP_NO_PLUGINS='1', PYTHONUTF8='1',
                    PATH=os.path.join(os.environ['SystemRoot'], 'System32'))

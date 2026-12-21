@@ -265,7 +265,12 @@ def extract(inspector, url, depth=0, *, allow_login=False):
         if site == '哔哩哔哩':
             from yt_dlp.extractor.bilibili import BiliBiliDynamicIE
             reader.add_info_extractor(BiliBiliDynamicIE())
-        info = reader.read(url, cls)
+        info = None
+        if site == '抖音' and allow_login:
+            from .douyin_page import extract as desktop_page
+            info = desktop_page(inspector.runtime, reader, url)
+        if info is None:
+            info = reader.read(url, cls)
         if not info:
             raise Problem('site', NO_INFO)
         multiple = info.get('_type') in ('multi_video', 'playlist')

@@ -351,6 +351,8 @@ class Inspector:
         return values
 
     def inspect(self, text):
+        from .sites import site_name
+
         if not isinstance(text, str) or len(text) > 16000:
             raise Problem('input', '分享内容过长，请只发送需要解析的链接。')
         if re.search(r'(?im)^(?:[ \t]*(?:cookie|set-cookie|authorization|proxy-authorization)\s*[:：]'
@@ -364,13 +366,20 @@ class Inspector:
             self.net.valid(url)
         items = []
         failures = []
+        paused = set()
         last = None
         for number, url in enumerate(urls, 1):
             start = len(self.warnings)
+            site = site_name(url)
             try:
+                if site in paused:
+                    raise Problem('skipped', f'{site}前一条链接遇到访问限制，本次未再请求同站链接。')
                 batch = self.link(url)
                 items.extend(dict(item, link_index=number, position=i) for i, item in enumerate(batch, 1))
             except Problem as exc:
+                if site and (exc.code == 'browser_check' or
+                             exc.code == 'access' and ('HTTP 429' in str(exc) or '验证' in str(exc))):
+                    paused.add(site)
                 last = exc
                 failures.append(dict(link_index=number, code=exc.code, message=str(exc)))
                 self.warnings.append(str(exc))
