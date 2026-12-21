@@ -141,9 +141,15 @@ class SiteSession:
     def scoped(self, u):
         return u.scheme == 'https' and u.hostname in self.hosts
 
-    def receive(self, u, response):
+    def use_jar(self, u, first, method):
+        # 读取和写入必须使用同一边界。短链跳转的访客响应可能签发同名设备记录，
+        # 不能覆盖独立请求已授权作品页时所用的登录配套记录。专用访客域保持独立。
+        return self.scoped(u) and (not self.local or u.hostname not in PORTALS[self.site]
+                                   or first and login_route(self.site, u, method))
+
+    def receive(self, u, response, first, method):
         # 先接收再处理重定向。不能把响应头复制给提取结果或 MCP。
-        if self.scoped(u) and len(self.jar) < 256 and response.getheader('Set-Cookie'):
+        if self.use_jar(u, first, method) and len(self.jar) < 256 and response.getheader('Set-Cookie'):
             request = Request(u.geturl())
             if self.playback:
                 self.playback.receive(u, response, self.jar, request)
@@ -158,10 +164,7 @@ class SiteSession:
             result['User-Agent'] = source['User-Agent']
         if source.get('Sec-Fetch-Mode') == 'navigate':
             result['Sec-Fetch-Mode'] = 'navigate'
-        if not self.scoped(u):
-            return result
-        if self.local and u.hostname in PORTALS[self.site] and (
-                not first or not login_route(self.site, u, method)):
+        if not self.use_jar(u, first, method):
             return result
         # 每跳重新按 HTTPS、域、路径、过期时间选择。绝不沿用上一跳的请求头。
         value = self.jar.get_cookie_header(u.geturl())

@@ -160,6 +160,49 @@ class LocalLogin(TestCase):
         self.assertNotIn('Cookie', wire.sent[1])
         self.assertNotIn('Cookie', wire.sent[2])
 
+    def test_guest_landing_cannot_replace_authorized_site_context(self):
+        inspector = Inspector(self.rt)
+        wire = Transport()
+        inspector.net.connection = wire.connection
+        short = 'https://xhslink.cn/o/artificial'
+        page = 'https://www.xiaohongshu.com/explore/' + 'a'*24
+        raw = YOUTUBE.replace(b'youtube', b'xiaohongshu').replace(b'SAPISID', b'web_session')
+        raw += b'.xiaohongshu.com\tTRUE\t/\tTRUE\t0\tdevice\tpaired_synthetic_device\n'
+        visitor = ['Set-Cookie: device=guest_device; Domain=.xiaohongshu.com; Path=/; Secure',
+                   'Set-Cookie: guest_only=guest; Domain=.xiaohongshu.com; Path=/; Secure']
+        authorized = ['Set-Cookie: device=updated_by_site; Domain=.xiaohongshu.com; Path=/; Secure']
+        wire.queue(302, ['Location: ' + page])
+        wire.queue(headers=visitor)
+        wire.queue(headers=visitor)
+        wire.queue(headers=authorized)
+        wire.queue()
+        with Reader(inspector, '小红书') as reader:
+            reader.session.authorize(inspector.net, parse_rows(raw)[1])
+            reader.urlopen(short)
+            reader.urlopen('https://www.xiaohongshu.com/account')
+            reader.urlopen(page)
+            reader.urlopen(page)
+        for headers in wire.sent[:3]:
+            self.assertNotIn('Cookie', headers)
+        self.assertIn('device=paired_synthetic_device', wire.sent[3]['Cookie'])
+        self.assertIn(TOKEN, wire.sent[3]['Cookie'])
+        self.assertNotIn('guest', wire.sent[3]['Cookie'])
+        self.assertIn('device=updated_by_site', wire.sent[4]['Cookie'])
+        self.assertNotIn('guest', wire.sent[4]['Cookie'])
+
+    def test_authorized_server_can_expire_current_session(self):
+        inspector = Inspector(self.rt)
+        wire = Transport()
+        inspector.net.connection = wire.connection
+        wire.queue(headers=['Set-Cookie: SAPISID=; Domain=.youtube.com; Path=/; Max-Age=0; Secure'])
+        wire.queue()
+        with Reader(inspector, 'YouTube') as reader:
+            reader.session.authorize(inspector.net, parse_rows(YOUTUBE)[1])
+            reader.urlopen(WATCH)
+            reader.urlopen(WATCH)
+        self.assertIn(TOKEN, wire.sent[0]['Cookie'])
+        self.assertNotIn('Cookie', wire.sent[1])
+
     def test_scope_and_redirects(self):
         insp = Inspector(self.rt)
         wire = Transport()

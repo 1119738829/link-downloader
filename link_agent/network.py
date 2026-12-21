@@ -301,7 +301,7 @@ class Network:
                 raise Problem('network', NETWORK) from None
             with contextlib.closing(conn), response:
                 if site_session:
-                    site_session.receive(u, response)
+                    site_session.receive(u, response, hop == 0, method)
                 if response.status in REDIRECTS:
                     location = response.getheader('Location', '')
                     if not location or (method == 'POST' and response.status in (307, 308)):
