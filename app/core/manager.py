@@ -905,6 +905,8 @@ class DownloadManager:
                if any(p.startswith(f'{base}.{lang}.') for p in task.attachments)]
         if got:
             self.log('info', f'[任务{task.id}] 已保存字幕：' + '、'.join(core.sub_name(lang, lang in autos) for lang in got))
+        if core.LYRICS in got:
+            self._name_lyrics(task, base)
         xml = base + '.danmaku.xml'
         if want_dm and os.path.exists(xml):
             fmt = next((f for f in info.get('formats') or [] if f.get('format_id') == task.option.streams[0][0]),
@@ -958,6 +960,23 @@ class DownloadManager:
                 except (OSError, ValueError):
                     continue
                 task.attachments[path] = 'subtitle'
+
+    @staticmethod
+    def _name_lyrics(task, base):
+        """歌词改成和歌曲同名（去掉中间的「.歌词」）：播放器打开歌曲才会自动找到它"""
+        from ..task_files import _move_new
+        path, dest = f'{base}.{core.LYRICS}.lrc', base + '.lrc'
+        try:
+            task.files.check(path)
+            if dest in task.attachments:            # 暂停后重来，上次已经改过名的
+                task.files.check(dest)
+                os.remove(dest)
+            _move_new(path, dest)
+            task.files.finished(dest, changed=True)
+        except OSError:
+            return              # 没改成也不影响歌曲，歌词还在，只是名字多两个字
+        task.attachments.pop(path)
+        task.attachments[dest] = 'subtitle'
 
     def _finish_extras(self, task, got, autos):
         # 弹幕和字幕已下载，暂停后只恢复本地处理，不重取或覆盖已保存的附件。

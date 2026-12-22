@@ -195,7 +195,8 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PlatformTag(task.platform)
                     val extras = listOfNotNull(if (task.burn) "弹幕版" else null,
-                        if (task.subCount > 0) "+${task.subCount} 个字幕" else null, if (task.coverSaved) "+封面" else null)
+                        if (task.subCount > 0) "+${task.subCount} 个字幕" else null, if (task.lyrics) "+歌词" else null,
+                        if (task.coverSaved) "+封面" else null)
                     Text("  ${task.tag}" + extras.joinToString("") { "  $it" }, color = P.text3, fontSize = 12.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }

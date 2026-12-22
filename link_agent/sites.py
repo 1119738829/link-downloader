@@ -12,6 +12,7 @@ from .segments import LIVE, PROTECTED
 
 NO_LOGIN = '软件里保存的登录用不了，这次按没登录解析。可以在软件「设置 → 网络与登录」里重新登录这个网站。'
 SITES = {
+    '汽水音乐': ('qishui.douyin.com', 'music.douyin.com'),       # 抖音的子域名，要先认它
     '抖音': ('douyin.com', 'iesdouyin.com'),
     '快手': ('kuaishou.com', 'kuaishouapp.com', 'gifshow.com', 'chenzhongtech.com'),
     '小红书': ('xiaohongshu.com', 'rednote.com', 'xhslink.com', 'xhslink.cn'),
@@ -59,6 +60,8 @@ def extractor_classes(site):
 
     if site == '抖音':
         return [project.DouyinShareIE]
+    if site == '汽水音乐':
+        return [project.QishuiTrackIE]
     if site == '快手':
         return [project.KuaishouShareIE]
     if site == '小红书':

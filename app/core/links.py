@@ -98,14 +98,14 @@ def no_link_reason(text):
 
 
 PLATFORM_NAMES = {
-    'Youtube': 'YouTube', 'YoutubeTab': 'YouTube', 'BiliBili': 'B站', 'BilibiliBangumi': 'B站番剧', 'DouyinUser': '抖音',
-    'BiliBiliPlayer': 'B站', 'BilibiliSpaceVideo': 'B站', 'BilibiliOpus': 'B站', 'BiliBiliDynamic': 'B站', 'Twitter': 'X', 'TwitterBroadcast': 'X',
+    'Youtube': 'YouTube', 'YoutubeTab': 'YouTube', 'BiliBili': 'B站', 'BiliBiliBangumi': 'B站番剧', 'DouyinUser': '抖音',
+    'BilibiliCheese': 'B站', 'BilibiliAudio': 'B站', 'BiliBiliPlayer': 'B站', 'BilibiliSpaceVideo': 'B站', 'BilibiliOpus': 'B站', 'BiliBiliDynamic': 'B站', 'Twitter': 'X', 'TwitterBroadcast': 'X',
     'TikTok': 'TikTok', 'TikTokPhoto': 'TikTok', 'DouyinShare': '抖音', 'DouyinMix': '抖音', 'Douyin': '抖音', 'KuaishouShare': '快手',
-    'XiaoHongShuNote': '小红书', 'WeixinChannels': '视频号',
+    'XiaoHongShuNote': '小红书', 'WeixinChannels': '视频号', 'QishuiTrack': '汽水音乐',
     'Instagram': 'Instagram', 'Weibo': '微博', 'WeiboVideo': '微博', 'XiaoHongShu': '小红书',
     'Vimeo': 'Vimeo', 'Facebook': 'Facebook', 'Reddit': 'Reddit', 'Twitch': 'Twitch',
     'BiliLive': 'B站', 'HuyaLive': '虎牙', 'DouyuTV': '斗鱼', 'TwitchStream': 'Twitch', 'TwitchVod': 'Twitch', 'TwitchClips': 'Twitch',
-    'Ixigua': '西瓜视频', 'Youku': '优酷', 'IqiyiIE': '爱奇艺', 'Generic': '网页', 'HTML5MediaEmbed': '网页',
+    'Ixigua': '西瓜视频', 'Youku': '优酷', 'Iqiyi': '爱奇艺', 'Generic': '网页', 'HTML5MediaEmbed': '网页',
 }
 
 

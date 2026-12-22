@@ -107,7 +107,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 // 下过很多种清晰度、好几段的：只写两个，和电脑版一样
                 val had = item.history.map { it.quality }.distinct()
                 if (had.isNotEmpty()) Tag("✓ 已下载 " + had.take(2).joinToString("、") + if (had.size > 2) " 等 ${had.size} 个" else "", P.tintOk, P.ok)
-                if (item.subs.isNotEmpty()) Tag("字幕 " + item.subs.joinToString("/"), P.tintInfo, P.info)
+                if (item.subs.isNotEmpty()) Tag(if (item.subs == listOf("歌词")) "歌词" else "字幕 " + item.subs.joinToString("/"), P.tintInfo, P.info)
                 if (item.danmaku) Tag(if (vm.wantDanmaku) "弹幕版" else "有弹幕", P.tintAccent, P.accent) {
                     vm.toast(if (vm.wantDanmaku) "将生成弹幕版（只保存弹幕版）。不想要可以在输入框的选项里关掉"
                              else "这个视频有弹幕。在输入框的选项里打开「B站弹幕版」可以下载弹幕版")

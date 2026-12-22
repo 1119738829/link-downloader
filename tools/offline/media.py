@@ -1648,10 +1648,47 @@ class SameNameTest(unittest.TestCase):
         video = Path(task.filepath)
         self.assertEqual(task.status, core.DONE, task.error)
         self.assertEqual(video.read_bytes(), self.data['/1.mp4'])
-        want = {str(video.with_suffix(s)): {'.zh.srt': self.INLINE.encode(), '.en.srt': self.REMOTE}[s] for s in suffixes}
+        want = {str(video.with_suffix(s)): self.REMOTE if s in ('.en.srt', '.fr.srt') else self.INLINE.encode() for s in suffixes}
         self.assertEqual({p: Path(p).read_bytes() for p in task.attachments}, want)
         self.assertEqual(sorted(o['path'] for o in task.outputs), sorted([str(video), *want]))
         self.assertEqual(sorted(str(p) for p in self.dest.rglob('*')), sorted([str(video), *want]))
+
+    def test_lyrics_share_song_name(self):
+        """歌词和歌曲同名，不带中间的「歌词」：播放器打开歌曲才会自动找到它。文件夹里别人放的同名歌词不动，这一组一起加编号"""
+        from pathlib import Path
+        lyrics = {core.LYRICS: [{'ext': 'lrc', 'data': self.INLINE}]}
+        task = self.task(1)
+        task.video.info['subtitles'] = lyrics
+        self.manager._download(task)
+        self.assertEqual(task.extras, [core.LYRICS])
+        self._delivered(task, '.lrc')
+        song, theirs = Path(task.filepath), Path(task.filepath).with_suffix('.lrc')
+        song.unlink()
+        theirs.write_bytes(b'mine')
+        again = self.task(1)
+        again.video.info['subtitles'] = lyrics
+        self.manager._download(again)
+        self.assertEqual(Path(again.filepath).name, song.stem + ' (2)' + song.suffix)
+        self.assertEqual({p: Path(p).read_text('utf-8') for p in again.attachments}, {str(Path(again.filepath).with_suffix('.lrc')): self.INLINE})
+        self.assertEqual(theirs.read_bytes(), b'mine')
+
+    def test_lyrics_after_exit_pause(self):
+        """存好歌词、正在下另一种字幕时退出：重开后接着下完，歌词还是和歌曲同名"""
+        task, reached, release = self._inline_subtitle_task()
+        subs = task.video.info['subtitles']
+        task.video.info['subtitles'] = {core.LYRICS: [{'ext': 'lrc', 'data': self.INLINE}], 'fr': subs['en']}
+        self.manager.add(task)
+        try:
+            self.assertTrue(reached.wait(6), task.error)
+            self.manager.pause_for_exit()
+            self.assertTrue(task._settled.wait(4))
+            release.set()
+            task, = self.restart(task)
+            self.manager._download(task)
+        finally:
+            release.set()
+            task._settled.wait(8)
+        self._delivered(task, '.lrc', '.fr.srt')
 
     def test_cancel_removes_inline_subtitle(self):
         for paused_first in (False, True):

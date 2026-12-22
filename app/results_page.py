@@ -748,8 +748,9 @@ class ResultsPage:
         if human or autos:
             names = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
             all_langs = [x for x in (v.info.get('subtitles') or {}) if x not in ('danmaku', 'live_chat')]
-            t = label('字幕 ' + '/'.join(names), 'tagInfo')
-            t.setToolTip(f'将下载：{"、".join(names)}\n该视频共有 {len(all_langs)} 种人工字幕')
+            t = label(core.subs_label(names), 'tagInfo')
+            t.setToolTip('会另存一份和歌曲同名的 .lrc 歌词，放在一起' if names == [core.LYRICS] else
+                         f'将下载：{"、".join(names)}\n该视频共有 {len(all_langs)} 种人工字幕')
             line.addWidget(t)
         if v.platform == '网页' and row.extra is None:
             sb = Chip('找网页里的其它视频', 'globe', height=24, font_px=12,

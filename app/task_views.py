@@ -114,7 +114,7 @@ class TaskView(Card):
         if task.save_danmaku and s.save_danmaku and core.has_danmaku(task.video.info):
             extras.append('弹幕版' if self._will_burn() else '弹幕')
         if task.save_subs and s.save_subs and any(core.pick_subtitles(task.video.info, s.sub_langs)):
-            extras.append('字幕')
+            extras.append(core.LYRICS if core.LYRICS in task.video.info['subtitles'] else '字幕')
         pick = f' · {len(task.pick)}/{len(task.video.info.get("vd_gallery") or [])} 张' if task.pick else ''   # 图文只选了几张
         return task.tag.replace('] [', ' · ') + pick + ''.join(f' + {x}' for x in extras)
 
@@ -170,7 +170,7 @@ class TaskView(Card):
             subs = [core.sub_name(x) for x in task.extras if x not in ('danmaku', 'burned')]
             burned = 'burned' in task.extras
             only = burned and task.filepath == task.burned_path         # 只留了弹幕版：单独的弹幕文件也删了
-            bits = (['字幕 ' + '/'.join(subs) + ('（在视频里）' if task.subs_embedded else '')] if subs else []) \
+            bits = ([core.subs_label(subs) + ('（在视频里）' if task.subs_embedded else '')] if subs else []) \
                 + (['弹幕'] if 'danmaku' in task.extras and not only else []) \
                 + (['弹幕版视频'] if burned else [])
             parts.append('已存 ' + ' + '.join(bits))

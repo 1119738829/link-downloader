@@ -856,7 +856,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         s = self.settings
         if not s.burn_hint_shown and 'burned' in task.extras and task.filepath == task.burned_path:
             task.hint, shown = 'burned', 'burn_hint_shown'
-        elif not s.sub_hint_shown and not task.subs_embedded and any(x not in ('danmaku', 'burned') for x in task.extras):
+        elif not s.sub_hint_shown and not task.subs_embedded and any(x not in ('danmaku', 'burned', core.LYRICS) for x in task.extras):
             task.hint, shown = 'subs', 'sub_hint_shown'
         else:
             return

@@ -74,6 +74,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     internal val gallery = GalleryProgress { isCancelled }
     var mime = "video/mp4"
     var subCount by mutableStateOf(0)
+    var lyrics by mutableStateOf(false)
     /** 第一次下到字幕：在这个任务下面说明怎么显示（只出现这一次） */
     var subHint by mutableStateOf(false)
     var coverSaved by mutableStateOf(false)
@@ -619,15 +620,17 @@ object DownloadRepo {
                     }
                     // 字幕放进「字幕」文件夹，文件名和视频同名（如 标题 [1080P].zh-CN.srt）：主文件夹里只有视频
                     var subCount = 0
+                    var lyrics = false
                     for (i in 0 until (subs?.length() ?: 0)) {
                         if (stop()) break
                         runCatching {
                             val sub = subs!!.getJSONObject(i)
-                            val saved = Storage.saveExtra(app, File(sub.getString("path")),
-                                "$savedBase.${sub.getString("lang")}.${sub.optString("ext", "srt")}", "application/x-subrip",
+                            val ext = sub.optString("ext", "srt")
+                            val (subName, mime) = Storage.subtitleFile(savedBase, sub.getString("lang"), ext)
+                            val saved = Storage.saveExtra(app, File(sub.getString("path")), subName, mime,
                                 Storage.SUBS_FOLDER, stop, allowWrite)
-                            outputs += SavedOutput.capture(app, saved, "subtitle", sub.optString("ext", "srt"))
-                            subCount++
+                            outputs += SavedOutput.capture(app, saved, "subtitle", ext)
+                            if (ext == "lrc") lyrics = true else subCount++
                         }
                     }
                     val cover = if (task.saveCover && beforeCover(stop) && withContext(Dispatchers.Main) {
@@ -650,6 +653,7 @@ object DownloadRepo {
                         task.done = output.length()
                         task.total = output.length()
                         task.subCount = subCount
+                        task.lyrics = lyrics
                         task.coverSaved = coverOk
                         task.progress = 1f
                         PyBridge.release(task.parseKey)
@@ -657,6 +661,7 @@ object DownloadRepo {
                         val extras = listOfNotNull(
                             if (task.burned) "弹幕版" else null,
                             if (subCount > 0) "$subCount 个字幕" else null,
+                            if (lyrics) "歌词" else null,
                             if (coverOk) "封面" else null,
                         )
                         onMessage?.invoke("✓ 已保存到$where" +

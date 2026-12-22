@@ -395,7 +395,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         guess = '' if any(a.get(k) for k in ('filesize', 'filesize_approx', 'tbr')) else '约 '        # 见 _size
         size = guess + fmt_size(sz) if sz else '' if info.get('is_live') else '大小未知'
         name = _audio_name(a, info)
-        return ' · '.join(x for x in ('仅音频', name, rate, ext if ext != name else '', size) if x)      # 网页里的 .mp3：编码和格式是同一个词
+        return ' · '.join(x for x in ('仅音频', a.get('vd_preview'), name, rate, ext if ext != name else '', size) if x)      # 网页里的 .mp3：编码和格式是同一个词
 
     for a in sorted(special_audios, key=lambda f: -(f.get('tbr') or 0)):
         sz = _size(a, duration)
@@ -442,7 +442,8 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         src = best_audio or min(combined, key=transfer, default=None)
         if src is not None:
             sz = _size(src, duration)
-            options.append(QualityOption(label='仅音频 · 转为 MP3', tag='MP3', format=src.get('format_id') or 'best',
+            options.append(QualityOption(label=' · '.join(x for x in ('仅音频', src.get('vd_preview'), '转为 MP3') if x),
+                                         tag='MP3', format=src.get('format_id') or 'best',
                                          kind='audio', size=sz, streams=[(src.get('format_id'), sz)],
                                          convert='mp3'))
     if not options:

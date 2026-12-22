@@ -559,6 +559,101 @@ class WeixinChannelsTest(unittest.TestCase):
         self.assertNotEqual((site_login.for_url('https://weixin.qq.com/') or site_login.SITES[0]).key, 'tencent.com')
 
 
+@needs('yt_dlp')
+class PlatformNameTest(unittest.TestCase):
+    def test_names_match_extractors(self):
+        """平台名按解析器的名字查：错一个大小写，卡片上就是英文内部名，颜色、分区、「评论」标签也都没有了（番剧就这样错过）"""
+        from yt_dlp.extractor import list_extractor_classes
+        from app.core.links import PLATFORM_NAMES
+        core.yt()
+        keys = {ie.ie_key() for ie in list_extractor_classes()}
+        real = {k.lower(): k for k in keys}
+        self.assertEqual({k: real[k.lower()] for k in PLATFORM_NAMES if k not in keys and k.lower() in real}, {})
+        for key, name in (('BiliBiliBangumi', 'B站番剧'), ('BilibiliCheese', 'B站'), ('BilibiliAudio', 'B站'), ('Iqiyi', '爱奇艺')):
+            self.assertEqual(core.platform_name({'extractor_key': key}), name)
+
+
+@needs('yt_dlp')
+class QishuiTest(unittest.TestCase):
+    """汽水音乐：分享网页里的歌曲数据 → 音频、歌词、封面。免费的歌是整首，要会员的只有一段试听"""
+    SHORT = 'https://qishui.douyin.com/s/AbCdEf12/'
+    PAGE = 'https://music.douyin.com/qishui/share/track?track_id=7000000000000000123'
+    SONG = {'hasCopyright': True, 'status_code': 0, 'track_id': '7000000000000000123', 'kid': '', 'encrypt': False,
+            'url': 'https://v1-luna.douyinvod.com/a/video/tos/x/?br=126&mime_type=audio_mp4', 'duration': 200.5, 'previewStart': 0, 'previewEnd': 200.5,
+            'trackName': '测试 的歌', 'artistName': '甲 / 乙', 'coverURL': 'https://p3-luna.douyinpic.com/img/tos-cn-v/abc~c5_375x375.jpg',
+            'trackInfo': {'artists': [{'name': '甲'}, {'name': '乙'}], 'album': {'name': '专辑'},
+                          'bit_rates': [{'br': 68000, 'size': 1700000}, {'br': 132000, 'size': 3300000}, {'br': 260000, 'size': 6600000}],
+                          'preview': {'bit_rates': [{'br': 68400, 'size': 510000}, {'br': 132400, 'size': 990000}]}},
+            'lyrics': {'lyricType': 'krc', 'sentences': [
+                {'startMs': 0, 'endMs': 3000, 'text': '作曲：甲'}, {'startMs': 61234, 'endMs': 65000, 'text': '第一句'},
+                {'startMs': 65000, 'endMs': 65500, 'text': '  '}, {'startMs': 100000, 'endMs': 104000, 'text': '第二句'}]}}
+
+    @staticmethod
+    def page(song):
+        return ('<html><script>window._SSR_DATA = {"a":1}</script><script>_ROUTER_DATA = '
+                + json.dumps({'loaderData': {'track_layout': None, 'track_page': {'audioWithLyricsOption': song}}}, ensure_ascii=False)
+                + ';</script></html>')
+
+    def run_ie(self, link=SHORT, final=PAGE + '&sec_sharer_id=SECRET', html=None, **changes):
+        song, asked = {**self.SONG, **changes}, []
+
+        def page(ie, url, video_id, note=None, headers=None, **kw):
+            asked.append(url)
+            return self.page(song) if html is None else html, types.SimpleNamespace(url=final)
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(core.yt().extractors.QishuiTrackIE, '_download_webpage_handle', page):
+            return ydl.extract_info(link, download=False), asked
+
+    def test_links(self):
+        ex = core.yt().extractors
+        for url in (self.SHORT, self.PAGE, self.PAGE + '&x=1', 'https://music.douyin.com/qishui/share/playlist?playlist_id=1'):
+            self.assertEqual([ie.__name__ for ie in ex.CUSTOM_EXTRACTORS if ie.suitable(url)], ['QishuiTrackIE'], url)
+        for url in ('https://qishui.douyin.com/', 'https://music.douyin.com/', 'https://v.douyin.com/AbCdEf12/', 'https://qishui.douyin.com.evil.cn/s/AbC/'):
+            self.assertFalse(ex.QishuiTrackIE.suitable(url), url)
+        self.assertEqual(core.extract_urls(f'《测试的歌》@汽水音乐 {self.SHORT}'), [self.SHORT])
+
+    def test_whole_song(self):
+        info, asked = self.run_ie()
+        self.assertEqual(asked, [self.SHORT])                           # 短链接转到的那一页就有数据，不用再请求一次
+        self.assertEqual((info['id'], info['title'], info['uploader'], info['duration'], info['webpage_url']),
+                         ('7000000000000000123', '测试 的歌 - 甲、乙', '甲、乙', 200.5, self.PAGE))      # 分享者的编号不留下
+        self.assertEqual(info['thumbnail'], 'https://p3-luna.douyinpic.com/img/tos-cn-v/abc~c5_1080x1080.jpg')
+        self.assertEqual(core.platform_name(info), '汽水音乐')
+        self.assertEqual([o.label for o in core.build_options(info)], ['仅音频 · AAC · 132 kbps · M4A · 3.1 MB', '仅音频 · 转为 MP3'])
+        for mode in ('zh_orig', 'zh', 'all'):
+            self.assertEqual(core.pick_subtitles(info, mode), (['歌词'], []))
+        self.assertEqual((core.subs_label(['歌词']), core.subs_label(['简中', '英文'])), ('歌词', '字幕 简中/英文'))
+        self.assertEqual(info['subtitles']['歌词'][0]['ext'], 'lrc')
+        self.assertEqual(info['subtitles']['歌词'][0]['data'],
+                         '[ti:测试 的歌]\n[ar:甲、乙]\n[al:专辑]\n[00:00.00]作曲：甲\n[01:01.23]第一句\n[01:40.00]第二句\n')
+        _, asked = self.run_ie(self.PAGE + '&sec_sharer_id=SECRET')
+        self.assertEqual(asked, [self.PAGE])
+
+    def test_preview_only(self):
+        """要会员的歌：网页给的是中间一段。名字和选项里都写明，歌词从这一段的开头算"""
+        info, _ = self.run_ie(previewStart=60, previewEnd=120)
+        self.assertEqual((info['title'], info['duration']), ('测试 的歌 - 甲、乙（试听片段）', 60))
+        self.assertEqual([o.label for o in core.build_options(info)],
+                         ['仅音频 · 试听 1:00 / 整首 3:20 · AAC · 132 kbps · M4A · 967 KB', '仅音频 · 试听 1:00 / 整首 3:20 · 转为 MP3'])
+        self.assertEqual(info['subtitles']['歌词'][0]['data'].splitlines()[3:], ['[00:01.23]第一句', '[00:40.00]第二句'])
+
+    def test_no_lyrics_or_names(self):
+        info, _ = self.run_ie(lyrics={}, trackInfo=None, artistName='-', trackName='')
+        self.assertEqual((info['title'], info.get('subtitles') or {}), ('汽水音乐_7000000000000000123', {}))
+        self.assertEqual([o.label for o in core.build_options(info)][1], '仅音频 · 转为 MP3')           # 大小、码率没写也照常能下
+
+    def test_errors(self):
+        gone = dict(status_code=1000091, hasCopyright=False, url='', trackName='-', artistName='-')
+        for kw, word in ((gone, '听不了'), ({'encrypt': True}, '加了密'), ({'kid': 'abc'}, '加了密'), ({'html': '<html></html>'}, '过一会儿再试'),
+                         ({'final': 'https://music.douyin.com/qishui/share/playlist?playlist_id=1'}, '单曲'),
+                         ({'track_id': '7000000000000000999'}, '过一会儿再试')):
+            with self.assertRaises(Exception) as cm:
+                self.run_ie(**kw)
+            msg, raw = core.friendly_error(cm.exception, self.SHORT)
+            self.assertIn(word, msg, kw)
+            self.assertFalse(core.needs_login(raw), raw)            # 网页上没有登录，别叫人去登录
+
+
 class XiaoHongShuLinkTest(unittest.TestCase):
     """小红书 App 分享出来的短链接换过域名（xhslink.com → xhslink.cn）：都要认，不然会一路跳到登录页，报「暂不支持这个网站」"""
 

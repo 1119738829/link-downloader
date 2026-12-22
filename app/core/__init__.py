@@ -195,6 +195,8 @@ _ALL_SUBS = _subtitles._ALL_SUBS
 _lang_key = _subtitles._lang_key
 _zh_sub = _subtitles._zh_sub
 sub_name = _subtitles.sub_name
+subs_label = _subtitles.subs_label
+LYRICS = _subtitles.LYRICS
 _orig_lang = _subtitles._orig_lang
 pick_subtitles = _subtitles.pick_subtitles
 _CUE_RE = _subtitles._CUE_RE
@@ -255,7 +257,7 @@ __all__ = (
     'name_hls_audio', 'one_list', 'past_bot_check', 'extract', 'QualityOption', 'CODEC_PREFS', 'codec_family',
     'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'GALLERY_TAG', 'is_gallery',
     'gallery_summary', 'short_summary', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'SUB_ZH',
-    'SUB_NAMES', 'sub_name', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'ParsedVideo',
+    'SUB_NAMES', 'LYRICS', 'sub_name', 'subs_label', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'ParsedVideo',
     'needs_queue', 'Parser', 'QUEUED', 'RUNNING', 'MERGING', 'PAUSED', 'DONE', 'EXISTS', 'FAILED', 'CANCELED',
     'STATUS_TEXT', 'DownloadTask', 'gallery_items', 'picked_label', 'gallery_files', 'gallery_paths', 'IMAGE_EXTS',
     'VIDEO_EXTS', 'sniff_ext', 'existing_variant', 'fetch_file', 'LIVE_CUT', 'LIVE_REFUSED', 'DownloadManager',

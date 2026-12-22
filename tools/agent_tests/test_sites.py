@@ -4,7 +4,7 @@ import json
 
 from .fixture import app_login, streams
 from .test_local_login import TOKEN, YOUTUBE
-from .mock_sites import BILI_SHORT, KUAISHOU, NOTE, NOTE_ID, SHORT, XHS_SHORT
+from .mock_sites import BILI_SHORT, KUAISHOU, NOTE, NOTE_ID, SHORT, SONG_SHORT, XHS_SHORT
 from .test_mcp import Harness
 
 
@@ -19,6 +19,8 @@ class Sites(Harness):
             cover=dict(url_list=[addr + '/2.png'])))
         self.ks = dict(caption='快手测试', photoUrl=addr + '/high.mp4', coverUrl=addr + '/1.png',
                        width=4000, height=2000)
+        self.song = dict(track_id='987654321', url=addr + '/sound.m4a', trackName='自制歌曲', artistName='测试', duration=100,
+                         previewStart=20, previewEnd=50, coverURL=addr + '/2.png')
         self.update()
 
     def update(self):
@@ -30,6 +32,7 @@ class Sites(Harness):
             'post': dict(videoInfoRes=dict(item_list=[self.douyin]))}))
         self.site.pages['/ks'] = page('__APOLLO_STATE__', dict(defaultClient={
             'VisionVideoDetailPhoto:test_media': self.ks}))
+        self.site.pages['/song'] = page('_ROUTER_DATA', dict(loaderData=dict(track_page=dict(audioWithLyricsOption=self.song))))
         pics = [dict(url=f'//media.example.org/{i}.png@480w.webp') for i in (1, 2, 3)]
         self.site.pages['/bili'] = page('__INITIAL_STATE__', dict(detail=dict(modules=[
             dict(module_top=dict(display=dict(album=dict(pics=pics)))),
@@ -75,6 +78,22 @@ class Sites(Harness):
             self.assertEqual(streams(video)['streams'][0]['height'], 720)
             self.assertEqual(cover.read_bytes(), self.site.media['/2.png'])
             self.assertFalse(self.site.has_credentials)
+
+    async def test_song_share(self):
+        """汽水音乐用的是抖音的子域名，但不是抖音作品。标题里要说明只有试听片段，下不了的要说出原因"""
+        async with self.client() as client:
+            doc = await self.call(client, 'inspect_media', text=f'《自制歌曲》@汽水音乐 {SONG_SHORT}')
+            self.assertEqual(doc.get('status'), 'ready', doc)
+            item, = doc['items']
+            self.assertEqual((item['platform'], item['title']), ('汽水音乐', '自制歌曲 - 测试(试听片段)'))
+            self.assertNotIn('sample-secret', json.dumps(doc))
+            job = await self.call(client, 'start_download', **self.choice(doc, 'mp3'))
+            song, = await self.finished(client, job)
+            self.assertEqual([s['codec_name'] for s in streams(song)['streams']], ['mp3'])
+            self.song.update(url='')
+            self.update()
+            doc = await self.call(client, 'inspect_media', text=SONG_SHORT)
+            self.assertIn('听不了', doc.get('message', ''), doc)
 
     async def test_site_gallery(self):
         async with self.client() as client:

@@ -30,6 +30,10 @@ object Storage {
     const val DANMAKU_FOLDER = "弹幕数据"
     const val SUBS_FOLDER = "字幕"          // 主文件夹里只放视频（用户要求）
 
+    /** 字幕文件的 (名字, 类型)：「标题.zh-CN.srt」。歌词和歌曲同名，播放器才认；类型不能照字幕写，不然系统会在后面再加上 .srt */
+    internal fun subtitleFile(base: String, lang: String, ext: String) =
+        if (ext == "lrc") "$base.lrc" to mimeOf(ext) else "$base.$lang.$ext" to "application/x-subrip"
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
     fun location(ctx: Context): String = prefs(ctx).getString("save_location", "download") ?: "download"
 

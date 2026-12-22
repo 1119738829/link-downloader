@@ -27,6 +27,13 @@ class StorageTest {
     ) { Storage.safeName(it) }
 
     @Test
+    fun subtitleNames() {
+        // 歌词和歌同名，播放器才找得到；字幕照旧带上语言
+        assertEquals("歌名 - 歌手 [AAC].lrc" to "application/octet-stream", Storage.subtitleFile("歌名 - 歌手 [AAC]", "歌词", "lrc"))
+        assertEquals("标题.zh-CN.srt" to "application/x-subrip", Storage.subtitleFile("标题", "zh-CN", "srt"))
+    }
+
+    @Test
     fun shorterLimit() {
         assertEquals("一二三", Storage.safeName("一二三四五", 3))
         assertEquals("一二", Storage.safeName("一二😀四五", 3))

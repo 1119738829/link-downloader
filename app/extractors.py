@@ -19,6 +19,7 @@ from yt_dlp.networking.exceptions import TransportError
 from yt_dlp.utils import (
     ExtractorError,
     determine_ext,
+    float_or_none,
     int_or_none,
     js_to_json,
     parse_qs,
@@ -1198,7 +1199,81 @@ class WeixinChannelsIE(InfoExtractor):
         return round(float(m.group(1)) * {'': 1, '万': 1e4, '亿': 1e8}[m.group(2)]) if m else None
 
 
-CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinUserIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, BilibiliOpusIE, WeixinChannelsIE)
+class QishuiTrackIE(InfoExtractor):
+    """汽水音乐的单曲。分享网页自己就能放歌，声音、歌词、封面都写在网页里，不加密：不用会员的歌是整首，要会员的只有一段试听。
+    网页上没有登录这回事，所以只有这一份。App 里的缓存是加了密的，不去碰。"""
+    IE_NAME = 'qishui'
+    IE_DESC = '汽水音乐'
+    _VALID_URL = r'https?://(?:qishui\.douyin\.com/s/[\w-]+|music\.douyin\.com/qishui/[^\s#]+)'
+    _HEADERS = {'User-Agent': MOBILE_UA, 'Referer': 'https://music.douyin.com/'}
+    _PAGE = 'https://music.douyin.com/qishui/share/track?track_id='
+
+    @staticmethod
+    def _track_id(url):
+        return traverse_obj(parse_qs(url), ('track_id', 0, {lambda x: x if x.isdigit() else None}))
+
+    def _real_extract(self, url):
+        track_id = self._track_id(url)
+        webpage, urlh = self._download_webpage_handle(
+            self._PAGE + track_id if track_id else url, track_id, '打开分享页', headers=self._HEADERS)
+        track_id = track_id or self._track_id(urlh.url)
+        if not track_id:
+            raise ExtractorError('汽水音乐现在只能解析单曲：在 App 里打开想下载的那首歌，点「分享」→「复制链接」', expected=True)
+        data = self._search_json(r'\b_ROUTER_DATA\s*=', webpage, 'router data', track_id, default={})
+        song = traverse_obj(data, ('loaderData', 'track_page', 'audioWithLyricsOption', {dict})) or {}
+        if str(song.get('track_id')) != track_id:
+            raise ExtractorError('汽水音乐这次没有给出歌曲，过一会儿再试', expected=True)
+        if song.get('encrypt') or song.get('kid'):
+            raise ExtractorError('这首歌加了密，下不了：想留着听，可以用汽水音乐 App 自己的缓存', expected=True)
+        media = url_or_none(song.get('url'))
+        if not media:
+            raise ExtractorError('这首歌在网页上听不了，也就下不了：可能已经下架', expected=True)
+
+        known = lambda x: ' '.join(x.split()).strip('-') or None if isinstance(x, str) else None      # noqa: E731 - 没有名字时写的是「-」
+        track, album = known(song.get('trackName')), traverse_obj(song, ('trackInfo', 'album', 'name', {known}))
+        artists = traverse_obj(song, ('trackInfo', 'artists', ..., 'name', {known})) or [known(song.get('artistName'))]
+        artist = '、'.join(filter(None, artists)) or None
+        full, start, end = (float_or_none(song.get(k)) or 0 for k in ('duration', 'previewStart', 'previewEnd'))
+        length = end - start if end > start else full
+        preview = 0 < length < full - 2             # 差一两秒是取整，不是试听
+        fmt = {'format_id': 'audio', 'url': media, 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'http_headers': self._HEADERS}
+        # 网页给的是哪一档写在音频地址里（br，单位是 1024），大小在这首歌（试听有单独一份）的各档列表里
+        rates = traverse_obj(song, ('trackInfo', *(('preview',) if preview else ()), 'bit_rates', ..., {dict}))
+        rate = int_or_none(traverse_obj(parse_qs(media), ('br', 0)), invscale=1024)
+        if near := rate and min((r for r in rates if int_or_none(r.get('br'))), key=lambda r: abs(int(r['br']) - rate), default=None):
+            fmt.update(abr=int(near['br']) / 1000, filesize_approx=int_or_none(near.get('size')))
+        if preview:
+            fmt['vd_preview'] = '试听 {}:{:02d} / 整首 {}:{:02d}'.format(*divmod(round(length), 60), *divmod(round(full), 60))
+        cover = url_or_none(song.get('coverURL'))
+        lyrics = self._lyrics(song, start if preview else 0, length)
+        head = ''.join(f'[{k}:{v}]\n' for k, v in (('ti', track), ('ar', artist), ('al', album)) if v)
+        return {
+            'id': track_id,
+            'title': (' - '.join(filter(None, (track, artist))) or f'汽水音乐_{track_id}') + ('（试听片段）' if preview else ''),
+            'uploader': artist, 'track': track, 'artist': artist, 'album': album,
+            'duration': length or None,
+            'webpage_url': self._PAGE + track_id,
+            # 网页上用的是小图，同一张图可以要大的
+            'thumbnails': [{'url': re.sub(r'~c5_\d+x\d+', f'~c5_{n}x{n}', cover), 'width': n, 'height': n} for n in (375, 1080)] if cover else [],
+            'formats': [fmt],
+            # 歌词跟着字幕走（core.subtitles.LYRICS）
+            'subtitles': {'歌词': [{'ext': 'lrc', 'data': head + lyrics}]} if lyrics else {},
+        }
+
+    @staticmethod
+    def _lyrics(song, start, length):
+        """歌词 → LRC。试听是从中间截的一段：时间改成从这一段的开头算，外面的不要"""
+        out = ''
+        for s in traverse_obj(song, ('lyrics', 'sentences', ..., {dict})):
+            at, end = ((float_or_none(s.get(k)) or 0) / 1000 - start for k in ('startMs', 'endMs'))
+            text = ' '.join(str(s.get('text') or '').split())
+            if text and end > 0 and at < (length or at + 1):
+                minutes, seconds = divmod(round(max(at, 0) * 100), 6000)
+                out += f'[{minutes:02d}:{seconds // 100:02d}.{seconds % 100:02d}]{text}\n'
+        return out
+
+
+CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinUserIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, BilibiliOpusIE, WeixinChannelsIE, QishuiTrackIE)
 
 
 # 本程序会替换的内核接口。每组一起安装一次；FFmpeg 和 X 各有两个互相依赖的入口。

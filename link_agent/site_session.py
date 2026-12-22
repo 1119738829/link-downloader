@@ -29,6 +29,7 @@ MEDIA_ORIGINS = {
     'YouTube': 'https://www.youtube.com/',
     'TikTok': 'https://www.tiktok.com/',
     'X': 'https://x.com/',
+    '汽水音乐': 'https://music.douyin.com/',
 }
 
 

@@ -12,9 +12,11 @@ SHORT = 'https://v.douyin.com/test_media/'
 XHS_SHORT = 'https://xhslink.com/a/test_media'
 BILI_SHORT = 'https://b23.tv/test_media'
 BILI = 'https://www.bilibili.com/opus/987654321'
+SONG_SHORT = 'https://qishui.douyin.com/s/test_media/'
+SONG = 'https://music.douyin.com/qishui/share/track?track_id=987654321&sec_sharer_id=sample-secret'
 ROUTES = {DOUYIN: ('/douyin', DOUYIN), SHORT: ('/douyin', DOUYIN),
           XHS_SHORT: ('/xhs', NOTE), NOTE: ('/xhs', NOTE), KUAISHOU: ('/ks', KUAISHOU),
-          BILI_SHORT: ('/bili', BILI), BILI: ('/bili', BILI),
+          BILI_SHORT: ('/bili', BILI), BILI: ('/bili', BILI), SONG_SHORT: ('/song', SONG),
           **{f'https://media.example.org/{i}.png': (f'/{i}.png', f'https://media.example.org/{i}.png')
              for i in (1, 2, 3)}}
 

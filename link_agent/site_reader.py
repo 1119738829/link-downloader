@@ -126,6 +126,8 @@ class Reader(YoutubeDL):
                 raise Problem('access', VERIFY) from None
             if re.search(r'could not authenticate|invalid credentials|not authenticated|expired cookies', str(exc), re.I):
                 raise Problem('access', AUTH) from None
+            if self.session.site == '汽水音乐' and not getattr(exc, 'cause', None):
+                raise Problem('site', exc.orig_msg) from None         # 软件自己写的原因，不含地址
             if self.session.site == 'TikTok':
                 if re.search(r'blocked from accessing|permission to view|private', str(exc), re.I):
                     raise Problem('access', 'TikTok 没有允许访问此作品，请在网站确认可见性。') from None
