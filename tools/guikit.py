@@ -349,6 +349,8 @@ INFOS = {           # https://example.com/<名字> 解析出来的样子
                 'vd_gallery': PICTURES, 'subtitles': {}},
     'page': {**VIDEO, 'id': 'p', 'extractor_key': 'Generic', 'extractor': 'generic', 'webpage_url': 'https://abc.com/v/1',
              'comment_count': None, 'subtitles': {}},
+    'douyin': {**VIDEO, 'id': 'd', 'extractor_key': 'DouyinShare', 'webpage_url': 'https://www.douyin.com/video/812', 'comment_count': 1165,
+               'subtitles': {}},
     'live': {**VIDEO, 'id': 'l', 'is_live': True, 'live_status': 'is_live', 'duration': None, 'subtitles': {}},
 }
 SNIFFED = {}            # 'static' / 'dynamic'：在网页里找到哪些视频

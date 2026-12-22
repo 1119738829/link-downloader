@@ -2,7 +2,7 @@
 
 抓取在后台线程里跑（见 comments.py）。窗口不挡主界面：抓的过程中可以关掉窗口，抓完会在主界面提示。
 同一个视频抓过的：再打开窗口直接显示上次的结果（打开网页 / 文件夹），想更新就点「重新抓取」。
-支持 B站、YouTube（YouTube 可以选填官方 API 密钥）。
+支持 B站、YouTube（YouTube 可以选填官方 API 密钥）、抖音（后台浏览器打开网页来看，没有排序和楼中楼可选）。
 """
 import math
 import os
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .ui_kit import wrapped_label as _label
-from . import bilibili, comments
+from . import bilibili, comments, core
 from .ui import Combo, spark_paths
 from .widgets import ElidedLabel
 
@@ -59,7 +59,7 @@ _SCALES = [(50, '前 50 条'), (100, '前 100 条'), (200, '前 200 条'), (500,
 
 
 def summary_text(n_main, n_sub, n_pics=0, stopped=''):
-    msg = f'主评论 {n_main:,} 条、楼中楼 {n_sub:,} 条' + (f'、图片 {n_pics} 张' if n_pics else '')
+    msg = f'主评论 {n_main:,} 条' + (f'、楼中楼 {n_sub:,} 条' if n_sub else '') + (f'、图片 {n_pics} 张' if n_pics else '')
     return f'没有抓完（{stopped}）：{msg}' if stopped else msg
 
 
@@ -70,19 +70,21 @@ class CommentDialog(QDialog):
         super().__init__(win)
         self.win, self.url = win, url
         self.count = int(count or 0)
-        self.yt = comments.platform_of(url) == 'youtube'
-        self.pf = 'YouTube' if self.yt else 'B站'
+        who = comments.platform_of(url)
+        self.yt, self.dy = who == 'youtube', who == 'douyin'
+        self.pf = {'youtube': 'YouTube', 'douyin': '抖音'}.get(who, 'B站')
+        self.saved_as = 'comments_douyin' if self.dy else 'comments'      # 抖音能选的少，单独记，不盖掉 B站的选择
         self.done_info = None             # 抓完 / 上次抓的结果：{files, out_dir, title}
         self.cancel = threading.Event()
         self.running = False
         self.setWindowTitle('抓取评论')
         self.setMinimumWidth(600)
-        saved = comments.Options.from_dict(win.settings.extra.get('comments'))
+        saved = comments.Options.from_dict(win.settings.extra.get(self.saved_as) or ({'sub_mode': 'none', 'max_main': 200} if self.dy else None))
 
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)
         v.setSpacing(8)
-        v.addWidget(_label(f'抓取 {self.pf} 评论', 'sectionTitle'))
+        v.addWidget(_label('抓取抖音评论' if self.dy else f'抓取 {self.pf} 评论', 'sectionTitle'))
         self.title = ElidedLabel(title or url, 'rowLabel')
         v.addWidget(self.title)
         self.sub = _label(self._count_text(), 'rowDesc')
@@ -93,6 +95,14 @@ class CommentDialog(QDialog):
         f = QVBoxLayout(self.form)
         f.setContentsMargins(0, 0, 0, 0)
         f.setSpacing(10)
+
+        def block(row, show):
+            """这个网站没有的选项：整行不显示"""
+            w = QWidget()
+            w.setLayout(row)
+            row.setContentsMargins(0, 0, 0, 0)
+            f.addWidget(w)
+            w.setVisible(show)
 
         if self.yt:                        # YouTube：内置方式（yt-dlp）或官方 API
             self.way = _label('', 'rowDesc')
@@ -107,7 +117,7 @@ class CommentDialog(QDialog):
         self.sort.addItem(f'按热度（和 {self.pf} 默认一样）', 'hot')
         self.sort.addItem('按时间（最新的在前）', 'time')
         self.sort.setCurrentIndex(0 if saved.sort == 'hot' else 1)
-        f.addLayout(self._row('排序', self.sort))
+        block(self._row('排序', self.sort), not self.dy)
 
         self.main = Combo()
         for n, t in _SCALES:
@@ -125,7 +135,9 @@ class CommentDialog(QDialog):
         self.subm.setCurrentIndex(max(0, self.subm.findData(saved.sub_mode)))
         self.sub_n = self._spin(saved.sub_limit or 20)
         self.sub_unit = _label('条（从最早的回复开始）', 'rowDesc', False)
-        f.addLayout(self._row('楼中楼', self.subm, self.sub_n, self.sub_unit))
+        block(self._row('楼中楼', self.subm, self.sub_n, self.sub_unit), not self.dy)
+        if self.dy:
+            f.addWidget(_label('按抖音网页的顺序抓，热门的在前。楼中楼抖音的网页不给看，只会记下每条有几条回复。', 'rowDesc'))
 
         self.images = QCheckBox('保存评论里的图片（不含动图）')
         self.images.setChecked(saved.images)
@@ -133,11 +145,7 @@ class CommentDialog(QDialog):
         self.quality.addItem('压缩（推荐，小很多）', 'compressed')
         self.quality.addItem('原图', 'original')
         self.quality.setCurrentIndex(0 if saved.image_quality != 'original' else 1)
-        img_row = QWidget()
-        img_row.setLayout(self._row('图片', self.images, self.quality))
-        img_row.layout().setContentsMargins(0, 0, 0, 0)
-        img_row.setVisible(not self.yt)               # YouTube 的评论里没有图片
-        f.addWidget(img_row)
+        block(self._row('图片', self.images, self.quality), not self.yt)       # YouTube 的评论里没有图片
         self.avatars = QCheckBox('保存头像（网页里显示，每个只有几 KB）')
         self.avatars.setChecked(saved.avatars)
         f.addLayout(self._row('头像' if self.yt else '', self.avatars))
@@ -165,7 +173,18 @@ class CommentDialog(QDialog):
         v.addSpacing(4)
         self.est = _label('', 'rowDesc')
         v.addWidget(self.est)
-        if not self.yt and not bilibili.is_logged_in():
+        if self.dy and not core.login_saved('douyin.com'):
+            self.login = _label('还没有登录抖音：抖音只给没登录的人看最前面的十来条评论。', 'metaError')
+            self.login_btn = QPushButton('登录抖音')
+            self.login_btn.setObjectName('link')
+            self.login_btn.setCursor(Qt.PointingHandCursor)
+            self.login_btn.clicked.connect(self._login)
+            row = QHBoxLayout()
+            row.addWidget(self.login)
+            row.addWidget(self.login_btn)
+            row.addStretch(1)
+            v.addLayout(row)
+        elif not self.yt and not self.dy and not bilibili.is_logged_in():
             v.addWidget(_label('还没有登录 B站：B站只给没登录的人看前几页评论。左下角头像菜单里扫码登录后能抓完整。',
                                'metaError'))
 
@@ -240,8 +259,14 @@ class CommentDialog(QDialog):
 
     def _count_text(self):
         if self.count:
-            return f'{self.pf} 显示 {self.count:,} 条评论（包括楼中楼）'
+            return f'{self.pf}{"" if self.dy else " "}显示 {self.count:,} 条评论（包括楼中楼）'
         return '评论数开始抓取后才知道'
+
+    def _login(self):
+        def done():
+            self.login.hide()
+            self.login_btn.hide()
+        self.win.login_for_url(self.url, done)
 
     def _update_way(self):
         key = (self.win.settings.yt_api_key or '').strip()
@@ -305,7 +330,9 @@ class CommentDialog(QDialog):
         subs = 0 if o.sub_mode == 'none' else (total - mains) * share
         if o.sub_mode == 'limit':
             subs = min(subs, want * min(o.sub_limit, 8))
-        if self.yt:
+        if self.dy:
+            sec, tail = 8 + want * 0.35, '抖音一次只抓一个作品，翻页时会像人看一样停一下。'
+        elif self.yt:
             sec = 10 + want / 20 * 1.2 + (0 if o.sub_mode == 'none' else want * 0.25 * 1.2 + subs / 10 * 1.2)
             if (self.win.settings.yt_api_key or '').strip():
                 sec = 3 + want / 100 + (0 if o.sub_mode == 'none' else want * 0.1 * 0.4)
@@ -332,7 +359,7 @@ class CommentDialog(QDialog):
         o = self._collect()
         if not o.formats:
             return
-        self.win.settings.extra['comments'] = o.to_dict()
+        self.win.settings.extra[self.saved_as] = o.to_dict()
         self.win._save_settings()
         self.running = True
         self.done_info = None

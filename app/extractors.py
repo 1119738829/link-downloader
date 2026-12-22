@@ -319,24 +319,30 @@ class DouyinShareIE(InfoExtractor):
         m = re.match(cls._VALID_URL, url)
         return m and (m['path_id'] or m['modal'] or m['work'])
 
+    def _land(self, url):
+        """链接 → (作品编号, 打开过的分享页, 转到了哪个网址)。短链接会转到分享页：那一页就是要的数据，不用再请求一次。
+        转到的不是作品（主页、合集）时，编号是空的"""
+        aweme_id = self.work_id(url)
+        if aweme_id:
+            return aweme_id, None, url
+        self._be_visitor()
+        _douyin_pace.wait()
+        page, urlh = self._download_webpage_handle(url, None, '打开短链接', headers=self._HEADERS)
+        return self.work_id(urlh.url), page, urlh.url
+
     def _real_extract(self, url):
-        aweme_id, page = self.work_id(url), None
-        if not aweme_id:            # 短链接会转到分享页：那一页就是要的数据，不用再请求一次
-            self._be_visitor()
-            _douyin_pace.wait()
-            page, urlh = self._download_webpage_handle(url, None, '打开短链接', headers=self._HEADERS)
-            if DouyinUserIE.suitable(urlh.url):
+        aweme_id, page, at = self._land(url)
+        if not aweme_id:
+            if DouyinUserIE.suitable(at):
                 if '验证码中间页' in page or '安全验证' in page[:2000]:
                     _douyin_pace.captcha(found=True)
-                return self.url_result(DouyinUserIE.canonical(urlh.url), DouyinUserIE)
-            if DouyinMixIE.suitable(urlh.url):      # 分享的是合集 / 短剧：列出里面的视频
-                return self.url_result(urlh.url, DouyinMixIE)
-            aweme_id = self.work_id(urlh.url)
-            if not aweme_id:
-                raise ExtractorError('这个抖音链接不是作品，请粘贴作品、合集或作者主页的链接', expected=True)
+                return self.url_result(DouyinUserIE.canonical(at), DouyinUserIE)
+            if DouyinMixIE.suitable(at):      # 分享的是合集 / 短剧：列出里面的视频
+                return self.url_result(at, DouyinMixIE)
+            raise ExtractorError('这个抖音链接不是作品，请粘贴作品、合集或作者主页的链接', expected=True)
 
         item = self._fetch_item(aweme_id, page)
-        title = ' '.join((item.get('desc') or '').split()) or f'抖音_{aweme_id}'     # 文案里的换行合成空格
+        title = self._title(item, aweme_id)
         no = int_or_none(traverse_obj(item, ('playlet_info', 'statis', 'current_episode')))
         if no and no > 0 and str(item.get('aweme_id')) == aweme_id:
             from .collection import playlet_title
@@ -370,6 +376,10 @@ class DouyinShareIE(InfoExtractor):
             'formats': self._extract_formats(aweme_id, video),
         })
         return info
+
+    @staticmethod
+    def _title(item, aweme_id):
+        return ' '.join((item.get('desc') or '').split()) or f'抖音_{aweme_id}'     # 文案里的换行合成空格
 
     @staticmethod
     def _cover(video):

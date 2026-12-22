@@ -739,10 +739,10 @@ class ResultsPage:
             row.dm_tag.setToolTip(tip)
             line.addWidget(row.dm_tag)
         cm_url = v.info.get('webpage_url') or row.url
-        if (v.platform.startswith('B站') or v.platform == 'YouTube') and comments.supported(cm_url):
+        if (v.platform.startswith('B站') or v.platform in ('YouTube', '抖音')) and comments.supported(cm_url):
             n = v.info.get('comment_count') or 0
             cm = Chip((f'评论 {n / 10000:.1f}万'.replace('.0万', '万') if n >= 10000 else f'评论 {n}') if n else '评论', 'chat', height=24, font_px=12,
-                      tip='抓取这个视频的评论区（可以选条数、楼中楼、图片），导出成网页 / Excel / CSV')
+                      tip=f'抓取这个{"作品" if v.platform == "抖音" else "视频"}的评论区（可以选条数、{"" if v.platform == "抖音" else "楼中楼、"}图片），导出成网页 / Excel / CSV')
             cm.clicked.connect(lambda: self.open_comments(cm_url, v.title, v.info.get('comment_count') or 0))
             line.addWidget(cm)
         human, autos = core.pick_subtitles(v.info, self.settings.sub_langs)

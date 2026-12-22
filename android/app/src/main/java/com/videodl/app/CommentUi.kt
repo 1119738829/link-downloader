@@ -151,7 +151,7 @@ private val BILI_RE = Regex("(bilibili\\.com/(video|bangumi/play|list/)|b23\\.tv
     RegexOption.IGNORE_CASE)
 private val YT_RE = Regex("(?:youtube\\.com/(?:watch\\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\\.be/)([0-9A-Za-z_-]{11})")
 
-/** 和 Python 端 comments.platform_of 一致：youtube / bili / "" */
+/** 和 Python 端 comments.platform_of 一致：youtube / bili / ""。抖音的评论只有电脑版能抓，手机上当成抓不了的 */
 fun commentPlatform(url: String): String = when {
     YT_RE.containsMatchIn(url) -> "youtube"
     BILI_RE.containsMatchIn(url) -> "bili"

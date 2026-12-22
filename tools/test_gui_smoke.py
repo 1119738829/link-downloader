@@ -144,15 +144,30 @@ def open_comment():
         kit.look(d, 'comment-failed')
         if d.yt:
             kit.step(d._edit_key, (folder_dialog.TextDialog, lambda t: (t.edit.setText('AIza'), t.accept())))
+        if d.dy:                        # 抖音：没有排序、楼中楼可选；没登录的先登录，登录好了提示就收起来
+            assert [w.isVisibleTo(d) for w in (d.sort, d.subm, d.images, d.login)] == [False, False, True, True]
+            with mock.patch.object(login_ui, 'login', lambda *_: True):
+                d.login_btn.click()
+            assert not d.login.isVisibleTo(d) and not d.login_btn.isVisibleTo(d)
+            saved = WIN.settings.extra
+            assert saved['comments_douyin']['sub_mode'] == 'none' != saved['comments']['sub_mode'], '抖音的选择单独记，不盖掉 B站的'
         d._show_done({'files': {}, 'out_dir': ''}, '上次抓过')
         d.running = True
         d._left()                       # 停止
         d.close()                       # 在后台继续
         d.running = False
         d.show()
-    for url in (kit.VIDEO['webpage_url'], 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'):
+    for url in (kit.VIDEO['webpage_url'], 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', kit.INFOS['douyin']['webpage_url']):
         kit.step(lambda: WIN.open_comments(url, '标题', 243000), (comment_ui.CommentDialog, play))
         kit.clean(url)
+    row, = kit.parse('douyin')          # 抖音的卡片和 B站一样有「评论」，点了打开的是抖音的窗口
+    chip = next(b for b in row.card.findChildren(ui.Chip) if b.text() == '评论 1165')
+    assert '楼中楼' not in chip.toolTip()
+
+    def douyin(d):
+        assert d.dy and d.count == 1165
+        kit.look(d, 'comment-douyin')
+    kit.step(chip.click, (comment_ui.CommentDialog, douyin))
 
 
 @opens('episode_dialog.EpisodeDialog')

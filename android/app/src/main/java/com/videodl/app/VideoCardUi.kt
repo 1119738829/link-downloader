@@ -117,6 +117,10 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 if (canComments) LinkTag(LineIcons.Chat, "评论" + if (item.commentCount > 0) " " + fmtCount(item.commentCount) else "") {
                     vm.openComments(item.url, item.title, item.commentCount)
                 }
+                // 手机上的抖音网页只会叫人打开抖音，不给看评论：显示条数，点了说清楚去哪儿抓
+                if (item.platform == "抖音" && item.commentCount > 0) LinkTag(LineIcons.Chat, "评论 " + fmtCount(item.commentCount)) {
+                    vm.toast("手机上的抖音网页不给看评论。要把评论存下来，请在电脑版里粘贴同一个链接")
+                }
                 item.collection?.let { c ->
                     val pos = when {
                         c.pos.isNotEmpty() -> " ${c.pos}"            // 「4/32 · P4」（合集里有分P时按集算）；抖音合集还没读时也有「2/120」
