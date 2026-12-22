@@ -29,7 +29,7 @@ class Transfer:
         self.runtime = store.runtime
         self.key = key
         self.stage = None
-        self.next_check = self.next_report = self.next_space_check = 0
+        self.next_check = self.next_report = self.next_space_check = self.next_awake = 0
         self.received = self.total = 0
         self.progress = None
         self.net = Network(self.runtime, check=self.check, limit=30000)
@@ -48,6 +48,9 @@ class Transfer:
         if now < self.next_check:
             return False
         self.next_check = now + .15
+        if now >= self.next_awake:
+            self.next_awake = now + 20
+            proc_job.stay_awake()
         with self.store.db() as db:
             if lookup(db, self.key, state_only=True)['status'] == 'canceling':
                 return True

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 from . import (
-    collection, comments, explain, help_guide, APP_NAME, APP_VERSION, avatar, bilibili, browser, core,
+    ai_assistant, collection, comments, explain, help_guide, APP_NAME, APP_VERSION, avatar, bilibili, browser, core,
     core_update, greetings, icons, pan, proc_job, runtime_update, logsafe, task_events, task_store, taskbar, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
@@ -255,6 +255,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._greet_checked = 0.0
         self._awake_at = 0.0            # 上次告诉系统「还在下载，先别睡眠」的时间
         self.taskbar = taskbar.Taskbar(self)
+        self.ai = ai_assistant.Assistant()
         self._failed_seen = set()       # 失败了、用户也看过了的任务：任务栏图标不再为它们变红
         self.page = 'parse'
         self.fresh = False               # 点了「解析新链接」：显示首页，之前的结果暂时收起
@@ -916,6 +917,13 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.tray.messageClicked.connect(self._show_from_tray)
         self.tray.show()
 
+    def _ai_tick(self, asked):
+        """asked：AI 工具请软件接手下载"""
+        try:
+            self.ai.tick(asked)
+        except (OSError, ai_assistant.Problem) as e:        # 对方等一会儿没人接，会自己下
+            self._append_log('warning', f'没能替 AI 工具下载：{type(e).__name__}')
+
     def _show_from_tray(self):
         self.showNormal()
         self.raise_()
@@ -1288,12 +1296,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._really_quit = False
         active = [t for t in self.manager.tasks if t.status in (core.RUNNING, core.MERGING, core.QUEUED)]
         pc = self._pan_counts()
-        n_pan = pc['running'] + pc['queued']
-        if (active or n_pan) and not self._force_quit:
+        n_own, n_ai = len(active) + pc['running'] + pc['queued'], self.ai.pending()
+        if (n_own or n_ai) and not self._force_quit:
             what = '重启' if self._restart_pending else '退出'
-            if not ui.confirm(self, f'还有 {len(active) + n_pan} 个任务没下完，确定{what}吗？',
-                              '已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。' + self._live_note(active),
-                              ok=what, danger=True):
+            notes = (['已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。' + self._live_note(active)] * bool(n_own)
+                     + ['AI 工具让下的会中断，要回到那边让它重试，从头下。'] * bool(n_ai))
+            if not ui.confirm(self, f'还有 {n_own + n_ai} 个任务没下完，确定{what}吗？', '\n'.join(notes), ok=what, danger=True):
                 event.ignore()
                 return
         event.accept()
@@ -1325,7 +1333,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 log.exception('退出时收尾失败：%s', fn)
 
         # 让引擎尽早开始写任务。下面的后台操作都不读写界面控件。
-        jobs = [self.pan.stop]
+        jobs = [self.pan.stop, self.ai.stop]
         if self.cloud:
             jobs.append(self.cloud.flush)
         for name in ('app.browser', 'app.webpage'):
@@ -1443,10 +1451,14 @@ def run(instance=None):
     app.aboutToQuit.connect(win._shutdown)
     win.show()
     if instance is not None:
+        def poll():
+            if instance.activation_requested():
+                win._show_from_tray()
+            win._ai_tick(instance.ai_requested())
         activation_timer = QTimer(win)
-        activation_timer.timeout.connect(
-            lambda: win._show_from_tray() if instance.activation_requested() else None)
+        activation_timer.timeout.connect(poll)
         activation_timer.start(150)
+        QTimer.singleShot(3000, lambda: win._io.submit(win.ai.refresh))
     sys.exit(app.exec())
 
 

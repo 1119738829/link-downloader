@@ -6,8 +6,8 @@ import threading
 import weakref
 
 import shiboken6
-from PySide6.QtCore import QObject, QProcess, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
     QWidget,
@@ -19,11 +19,12 @@ from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
 )
+from .ai_assistant import Problem
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
 
 PAGES = [('general', '常规', 'settings'), ('fonts', '字体', 'type'), ('download', '下载', 'download'), ('danmaku', '字幕与弹幕', 'subtitles'),
          ('notify', '通知', 'bell'), ('network', '网络与登录', 'globe'), ('core', '解析内核', 'cube'),
-         ('about', '关于', 'info')]
+         ('ai', 'AI 助手', 'sparkle'), ('about', '关于', 'info')]
 
 
 def _btn(text, slot, name=''):
@@ -161,6 +162,8 @@ class SettingsPanel(ui.Overlay):
             sa = ui_scroll(col)
             self.stack.addWidget(sa)
             self.pages[key] = sa
+        self._ai_timer = QTimer(self, interval=1500)
+        self._ai_timer.timeout.connect(self._refresh_ai_jobs)
         self._sig = _UpdateSignals()
         self._sig.progress.connect(lambda p: self.update_btn.setText(f'下载中 {p * 100:.0f}%'))
         self._sig.done.connect(self._frozen_update_done)
@@ -197,6 +200,9 @@ class SettingsPanel(ui.Overlay):
         if key == 'network':
             self._check_sites()
             self._check_pans()
+        elif key == 'ai':
+            self.refresh_ai()
+            self._ai_timer.start()
 
     def _section(self, lay, title, first=False):
         if not first:
@@ -1058,6 +1064,90 @@ class SettingsPanel(ui.Overlay):
             self.deno_desc.set_status(f'下载失败：{error[:160]}（请检查网络或代理设置）', error=True)
         else:
             self.win.notify(msg, 'ok')
+
+    # ------------------------------------------------------------ AI 助手
+    def _page_ai(self, lay):
+        self._section(lay, '让 AI 工具帮你下载', first=True)
+        self.ai_box = QHBoxLayout()
+        self.ai_box.setSpacing(6)
+        self.ai_desc = self._row(lay, '对话文件夹', '用 Codex 或 Claude Code 打开这个文件夹，把链接发给它，选好清晰度就会下载到电脑上。'
+                                 '第一次打开时，它会问要不要信任这个文件夹、启用 link_downloader，选允许', self.ai_box)
+        box = QHBoxLayout()
+        box.setSpacing(6)
+        for kind, name in (('claude', 'Claude Code'), ('codex', 'Codex'), ('json', '通用配置')):
+            box.addWidget(_btn(name, lambda k=kind: self._ai_copy(k)))
+        self._row(lay, '在别的文件夹里也能用', '点一下就复制好接入命令，到终端里粘贴，运行一次就行。'
+                  '别的 AI 工具用「通用配置」，贴进它的 MCP 设置里', box)
+        self._section(lay, '下载')
+        self._row(lay, '用软件里的网站登录', '关着时，AI 工具只能下不用登录就能看的内容。打开后，解析时会用你在「网络与登录」里登录过的网站。'
+                  '登录信息只在本机用，不会发给 AI', self._toggle('ai_login'), tip=False)
+        self.ai_files = self._row(lay, '下载的文件', '软件开着时由软件来下，关掉 AI 工具也不会断', _btn('打开文件夹', self._ai_files))
+
+    def refresh_ai(self):
+        """准备过对话文件夹没有：按钮不一样"""
+        ai = self.win.ai
+        ready = ai.ready()
+        self.ai_desc.set_status(ai.folder if ready else '')
+        _empty(self.ai_box)
+        for text, slot, name in ((('打开', self._ai_open, ''), ('复制路径', self._ai_copy_folder, ''), ('移除', self._ai_remove, 'danger'))
+                                 if ready else (('准备并打开', self._ai_open, 'primary'),)):
+            self.ai_box.addWidget(_btn(text, slot, name))
+        self._refresh_ai_jobs()
+
+    def _refresh_ai_jobs(self):
+        if not self.isVisible() or self.stack.currentWidget() is not self.pages['ai']:
+            self._ai_timer.stop()
+            return
+        jobs = self.win.ai.jobs()
+        counts = [(name, sum(jobs.get(k, 0) for k in keys)) for name, *keys in (
+            ('正在下载', 'running', 'processing', 'publishing', 'canceling'), ('排队', 'queued'), ('完成', 'completed'),
+            ('失败', 'failed', 'interrupted'))]
+        lately = ' · '.join(f'{name} {n} 个' for name, n in counts if n)
+        self.ai_files.set_status(f'保存在 {self.win.ai.output()}' + (f'\n最近一天：{lately}' if lately else ''))
+
+    def _ai_open(self):
+        from . import runtime_update
+        try:
+            self.win.ai.prepare()
+        except (OSError, Problem) as e:
+            ui.alert(self.win, '对话文件夹没有准备好', f'{e}\n\n{self.win.ai.folder}')
+            return
+        os.startfile(self.win.ai.folder)
+        self.refresh_ai()
+        proxy, log = (self.s.proxy or '').strip(), self.win.bridge.log.emit
+
+        def work():         # AI 工具只借用软件的 YouTube 组件，自己不下载：先准备好
+            try:
+                if runtime_update.supported():
+                    runtime_update.ensure(proxy=proxy)
+            except Exception as e:  # noqa: BLE001 - 用到时会提示去设置里下载
+                log('info', f'YouTube 组件没有下载成功（{type(e).__name__}）')
+        threading.Thread(target=work, daemon=True, name='deno').start()
+
+    def _ai_copy_folder(self):
+        QGuiApplication.clipboard().setText(self.win.ai.folder)
+        self.win.notify('已复制路径，在 AI 工具里选文件夹时粘贴', 'ok')
+
+    def _ai_copy(self, kind):
+        QGuiApplication.clipboard().setText(self.win.ai.snippet(kind))
+        self.win.notify('已复制，贴进 AI 工具的 MCP 设置里' if kind == 'json' else '已复制，到终端里粘贴，运行一次', 'ok')
+
+    def _ai_remove(self):
+        if not ui.confirm(self.win, '移除对话文件夹？', '只删软件放进去的配置和说明，你自己放的文件、下载好的视频都留着。', ok='移除', danger=True):
+            return
+        try:
+            self.win.ai.remove()
+        except (OSError, Problem) as e:
+            ui.alert(self.win, '没有移除', f'{e}\n\n{self.win.ai.folder}')
+        self.refresh_ai()
+
+    def _ai_files(self):
+        folder = self.win.ai.output()
+        try:
+            os.makedirs(folder, exist_ok=True)
+            os.startfile(folder)
+        except OSError:
+            self.win.notify(f'打不开 {folder}', 'error')
 
     # ------------------------------------------------------------ 谷歌云盘
     def _page_cloud(self, lay):

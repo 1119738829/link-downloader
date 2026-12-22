@@ -1,4 +1,5 @@
 """程序位置、私有目录及进程边界。路径只能由本机入口指定。"""
+import contextlib
 import ctypes
 import hashlib
 import os
@@ -67,6 +68,25 @@ def media_digest(path, identity):
     # 每个进程中只对同一个文件版本计算一次；重命名替换或改写后重新核对。
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+@contextlib.contextmanager
+def execution_lock(path):
+    """谁拿到谁来下载，同一时间只有一个进程。别人占着时得到 False。
+    Windows 在进程消失时释放文件区域锁。无需按可能已被系统复用的进程号终止进程。"""
+    import msvcrt
+    with check_local(path).open('a+b') as f:
+        f.seek(0)
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def quiet_errors():

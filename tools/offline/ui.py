@@ -1036,10 +1036,13 @@ class MirrorTargetTest(unittest.TestCase):
         win._pan_counts = Mock(return_value={'running': 1, 'queued': 1})
         win.cloud = Mock()
         win.cloud.pending.return_value = 1
+        win.ai = Mock()
+        win.ai.pending.return_value = 1         # 软件替 AI 工具下的，还有 AI 工具自己开的下载进程
         win.settings = Mock()
         win._quit, win._append_log = Mock(), Mock()
         rel = {'digest': 'a' * 64, 'version': '9.0.0'}
-        self.assertEqual(win._update_busy_count(), 6)
+        self.assertEqual(win._update_busy_count(), 7)
+        win.ai.pending.assert_called_with(everyone=True)
         with patch.object(update_mixin.ui, 'alert'), patch.object(task_store, 'save') as save, \
                 patch.object(install_update, 'launch') as launch:
             win._install_update('test', rel)
@@ -1047,8 +1050,12 @@ class MirrorTargetTest(unittest.TestCase):
             win.manager.tasks = win.manager.tasks[-1:]
             win._pan_counts.return_value = {'running': 0, 'queued': 0}
             win.cloud.pending.return_value = 0
+            win._install_update('test', rel)        # 只剩 AI 工具在下，也要等
+            save.assert_not_called()
+            win.ai.pending.return_value = 0
             save.side_effect = OSError('disk full')
             win._install_update('test', rel)
+            save.assert_called_once()
             save.side_effect = None
             win.cloud.checkpoint.return_value = False
             win._install_update('test', rel)

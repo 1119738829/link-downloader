@@ -138,7 +138,7 @@ def check_native(archive, platform, expected):
     mobile = platform == 'android'
     root = '' if mobile else '链接解析下载器/'
     generated = ({'lib/arm64-v8a/libpanengine.so'} if mobile else
-                 {'LinkDownloader.exe', '_internal/pan-engine.exe'})
+                 {'LinkDownloader.exe', 'LinkDownloaderMCP.exe', '_internal/pan-engine.exe'})
     actual = {}
 
     def scan(files, parent=''):

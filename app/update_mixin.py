@@ -211,7 +211,7 @@ class UpdateMixin:
     def _update_busy_count(self):
         pc = self._pan_counts()
         active = sum(t.status in (core.RUNNING, core.MERGING, core.QUEUED) for t in self.manager.tasks)
-        return active + pc['running'] + pc['queued'] + (self.cloud.pending() if self.cloud else 0)
+        return active + pc['running'] + pc['queued'] + (self.cloud.pending() if self.cloud else 0) + self.ai.pending(everyone=True)
 
     def _install_update(self, path, rel):
         """退出前再确认任务、安装位置和文件内容。任何一步没通过都留在原版。"""

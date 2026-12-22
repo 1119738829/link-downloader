@@ -2,7 +2,6 @@
 import contextlib
 import hashlib
 import json
-import msvcrt
 import secrets
 import sqlite3
 import time
@@ -11,7 +10,7 @@ from app.secure_store import dpapi
 
 from .catalog import public, select
 from .desktop import app_open, downloads
-from .runtime import Problem, check_local, check_member
+from .runtime import Problem, check_local, check_member, execution_lock
 
 OFFER_TTL = 30 * 60
 JOB_TTL = 24 * 3600
@@ -213,21 +212,8 @@ class Store:
                        "progress=NULL,phase='',bytes=0,total=0 WHERE id=?", (time.time(), key))
         return True
 
-    @contextlib.contextmanager
     def execution_lock(self):
-        # Windows 在进程消失时释放文件区域锁。无需按可能已被系统复用的进程号终止进程。
-        with check_local(self.lock).open('a+b') as f:
-            f.seek(0)
-            try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-            except PermissionError:
-                yield False
-                return
-            try:
-                yield True
-            finally:
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        return execution_lock(self.lock)
 
     def recover_locked(self):
         from .output import recover_publish, recover_staging

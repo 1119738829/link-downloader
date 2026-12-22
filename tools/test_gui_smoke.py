@@ -18,6 +18,8 @@ import dataclasses
 import inspect
 import json
 import os
+import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,13 +36,14 @@ if kit.HAVE_QT:
     from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QGuiApplication, QImage
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit, QSystemTrayIcon
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QLineEdit, QPushButton, QSystemTrayIcon
 
     from app import (
-        app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core, episode_dialog,
-        explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, library_ui, login_check, login_ui, pan, pan_ui,
-        search_panel, section_dialog, settings_dialog, site_login, taskbar, tg_ui, ui, update_ui, widgets,
+        ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
+        episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, library_ui, login_check, login_ui,
+        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, taskbar, tg_ui, ui, update_ui, widgets,
     )
+    from link_agent.runtime import execution_lock
 
 WIN = ENGINE = None
 
@@ -799,6 +802,102 @@ class PageTest(kit.Smoke):
             kit.look(panel, 'cloud-on')
             kit.step(panel._cloud_login_clicked, (ui.Dialog, kit.agree))
             self.assertFalse(WIN.cloud_drive.auth.logged_in)
+
+    def test_settings_ai(self):
+        """设置里的 AI 助手：准备对话文件夹、复制命令、移除，被人改过的文件不覆盖；正在下载几个显示出来"""
+        WIN._open_settings('ai')
+        panel = WIN.settings_panel
+        self.addCleanup(panel.close_panel)
+        folder = pathlib.Path(WIN.ai.folder)
+        self.assertTrue(folder.is_relative_to(config.DATA))                 # 测试时不许碰到真的对话文件夹
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+
+        def buttons():
+            return [b.text() for b in panel.pages['ai'].findChildren(QPushButton) if kit.shown(b)]
+
+        def press(text):
+            kit.press(next(b for b in panel.pages['ai'].findChildren(QPushButton) if kit.shown(b) and b.text() == text))
+        self.assertIn('准备并打开', buttons())
+        kit.OPENED.clear()
+        with mock.patch.object(runtime_update, 'ensure', side_effect=OSError) as ensure:
+            press('准备并打开')
+            kit.spin(lambda: ensure.called, why='顺便准备 YouTube 组件')
+        self.assertIn(('startfile', str(folder)), kit.OPENED)
+        self.assertTrue((folder / '.mcp.json').is_file() and (folder / '.codex' / 'config.toml').is_file())
+        self.assertNotIn('准备并打开', buttons())
+        self.assertEqual(panel.ai_desc._status, str(folder))
+        kit.look(panel, 'ai')
+
+        press('复制路径')
+        self.assertEqual(QGuiApplication.clipboard().text(), str(folder))
+        for name, start in (('Claude Code', 'claude mcp add --scope user link_downloader -- '),
+                            ('Codex', 'codex mcp add link_downloader -- '), ('通用配置', '{')):
+            press(name)
+            self.assertTrue(QGuiApplication.clipboard().text().startswith(start), name)
+
+        rules = folder / 'AGENTS.md'
+        rules.write_text('我改过', encoding='utf-8')
+        for text in ('打开', '移除'):
+            steps = [ui.Dialog] if text == '打开' else [(ui.Dialog, kit.agree), ui.Dialog]
+            kit.OPENED.clear()
+            kit.step(lambda: press(text), *steps)                           # 说一声文件被改过，不覆盖也不删
+            self.assertEqual(rules.read_text(encoding='utf-8'), '我改过')
+            self.assertFalse(kit.OPENED)
+        rules.unlink()
+        press('打开')                                                       # 删掉改过的：重新放一份
+        self.assertIn('link_downloader', rules.read_text(encoding='utf-8'))
+        (folder / '我的笔记.txt').write_text('x', encoding='utf-8')
+        kit.step(lambda: press('移除'), (ui.Dialog, kit.agree))
+        self.assertEqual([p.name for p in folder.iterdir()], ['我的笔记.txt'])
+        self.assertIn('准备并打开', buttons())
+
+        self.assertNotIn('最近一天', panel.ai_files._status)
+        with mock.patch.object(WIN.ai, 'jobs', lambda: {'running': 1, 'queued': 2, 'completed': 3, 'interrupted': 1, 'canceled': 5}):
+            kit.spin(lambda: '最近一天' in panel.ai_files._status, why='正在下载的个数自己更新')
+            self.assertIn('正在下载 1 个 · 排队 2 个 · 完成 3 个 · 失败 1 个', panel.ai_files._status)
+            kit.look(panel, 'ai-jobs')
+
+    def test_ai_downloads(self):
+        """AI 工具请软件下载：启动下载进程，起不来只记日志；没下完时退出要问，也不能装新版本"""
+        started = []
+
+        def start(mode):
+            started.append(mode)
+            if len(started) == 1:
+                raise OSError('没有权限')
+            return types.SimpleNamespace(poll=lambda: None, kill=lambda: started.append('kill'), wait=lambda _t: 0)
+        runtime = dataclasses.replace(WIN.ai.runtime)
+        object.__setattr__(runtime, 'start', start)
+        with mock.patch.object(WIN, 'ai', ai_assistant.Assistant(runtime)):
+            WIN._ai_tick(False)
+            self.assertEqual(started, [])
+            with kit.expect('没能替 AI 工具下载'):
+                WIN._ai_tick(True)
+            WIN._ai_tick(True)
+            WIN._ai_tick(False)
+            self.assertEqual(started, ['app-drain'] * 2)
+            before = WIN._update_busy_count()
+            with mock.patch.object(WIN.ai, 'jobs', lambda: {'running': 1, 'queued': 1, 'completed': 9}):
+                self.assertEqual(WIN._update_busy_count(), before + 2)
+                with mock.patch.object(WIN.ai, 'downloading', lambda: False), tempfile.TemporaryDirectory() as home:
+                    # AI 工具自己在下的：退出软件不影响它，更新软件要等它下完。没人在下时，断电留下的「下载中」不算
+                    object.__setattr__(runtime, 'home', pathlib.Path(home))
+                    lock = runtime.home / 'executor.lock'
+                    self.assertEqual((WIN.ai.pending(), WIN._update_busy_count()), (0, before))
+                    lock.touch()
+                    self.assertEqual((WIN.ai.pending(), WIN._update_busy_count()), (0, before))
+                    with execution_lock(lock) as mine:
+                        self.assertTrue(mine)
+                        self.assertEqual((WIN.ai.pending(), WIN._update_busy_count()), (0, before + 2))
+
+                def asked(d):
+                    said.append(' '.join(x.text() for x in d.findChildren(QLabel)))
+                said = []
+                kit.step(WIN._quit, (ui.Dialog, asked))
+                self.assertFalse(getattr(WIN, '_shutting_down', False))
+                self.assertIn('AI', said[0])
+            WIN.ai.stop()
+            self.assertEqual(started[-1], 'kill')
 
     def test_settings_core(self):
         """设置里的解析内核、YouTube 组件、软件更新：每种结果都显示一遍"""

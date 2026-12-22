@@ -12,12 +12,17 @@
 ; exe 用英文名：exe 文件名是中文时，部分电脑一启动约 5 秒就闪退（GitHub #5、#21），改成英文就好。
 ; 快捷方式、开始菜单、卸载列表里显示的名字照旧是 AppName（中文）
 #define AppExe "LinkDownloader.exe"
+; AI 助手：Codex、Claude Code 启动的是它
+#define McpExe "LinkDownloaderMCP.exe"
 #ifndef SrcDir
 #define SrcDir "dist\链接解析下载器"
 #endif
 #define RuntimeDir "_internal-" + AppVersion
 #ifndef InstalledExe
   #error 缺少本次安装版入口，请用 tools/build_release.py 构建
+#endif
+#ifndef InstalledMcp
+  #error 缺少本次的 AI 助手入口
 #endif
 #ifndef Manifest
   #error 缺少安装文件清单
@@ -72,9 +77,12 @@ Source: "{#Manifest}"; DestDir: "{app}\{#RuntimeDir}"; DestName: "installed-file
 Source: "{#SrcDir}\_internal\*"; DestDir: "{app}\{#RuntimeDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SrcDir}\ffmpeg\*"; DestDir: "{app}\{#RuntimeDir}\ffmpeg"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#InstalledExe}"; DestDir: "{app}\{#RuntimeDir}"; DestName: "entry.new"; Flags: ignoreversion
+Source: "{#InstalledMcp}"; DestDir: "{app}\{#RuntimeDir}"; DestName: "mcp.new"; Flags: ignoreversion
 
 [UninstallDelete]
 Type: files; Name: "{app}\{#AppExe}"
+Type: files; Name: "{app}\{#McpExe}"
+Type: files; Name: "{app}\{#RuntimeDir}\mcp.old"
 Type: files; Name: "{app}\LinkDownloader.previous-{#AppVersion}.exe"
 
 [Icons]
@@ -348,11 +356,27 @@ begin
   Activated := True;
 end;
 
+// AI 工具可能正连着旧的助手。运行中的 exe 不能覆盖，但可以改名：旧的照常用它自己那套运行库，下次连接就是新的。
+// 换不了只影响 AI 助手，旧的还能用，所以不算更新失败。
+procedure ActivateMcp();
+var
+  Target, Fresh, Aside: String;
+begin
+  Target := ExpandConstant('{app}\{#McpExe}');
+  Fresh := ExpandConstant('{app}\{#RuntimeDir}\mcp.new');
+  Aside := ExpandConstant('{app}\{#RuntimeDir}\mcp.old');
+  if IsLink(Target) or IsLink(Aside) then Exit;
+  if MoveFileEx(Fresh, Target, $9) then Exit;
+  if not MoveFileEx(Target, Aside, $9) then Exit;
+  if not MoveFileEx(Fresh, Target, $9) then MoveFileEx(Aside, Target, $8);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then Exit;
   try
     ActivateVersion();
+    ActivateMcp();
   except
     // 这一步 Inno 已完成文件复制，单抛异常仍会报告成功。禁止启动，同时返回非零退出码。
     Log(GetExceptionMessage);

@@ -12,7 +12,7 @@ import tempfile
 from datetime import datetime, timezone
 import zipfile
 
-from make_portable_zip import EXE_NAME, FOLDER_NAME, find_personal, make_zip, version
+from make_portable_zip import EXE_NAME, FOLDER_NAME, MCP_NAME, find_personal, make_zip, version
 from release_check import java
 import notices
 
@@ -138,7 +138,7 @@ def verify(path, stamp):
                     raise ValueError('APK 缺少签名文件')
             else:
                 required = [f'{FOLDER_NAME}/{n}' for n in
-                            (EXE_NAME, '_internal/pan-engine.exe', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe')]
+                            (EXE_NAME, MCP_NAME, '_internal/pan-engine.exe', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe')]
             if not all(sizes.get(n) for n in [marker, *required]) or z.testzip() is not None:
                 raise ValueError(f'文件不完整：{path.name}')
             ok = z.read(marker) == stamp.encode('ascii')
@@ -147,9 +147,9 @@ def verify(path, stamp):
         raise ValueError(f'不是本次的打包产物：{path.name}')
 
 
-def installation_manifest(folder, entry, manifest):
+def installation_manifest(folder, entry, mcp, manifest):
     """按安装后的相对路径计算清单。安装器切换入口前逐一核对，包括用户点过跳过的文件。"""
-    files = {'entry.new': require(entry)}
+    files = {'entry.new': require(entry), 'mcp.new': require(mcp)}
     for name in ('_internal', 'ffmpeg'):
         source = folder / name
         for path in sorted(source.rglob('*')):
@@ -179,16 +179,17 @@ def build(work, out, stamp, compiler, files):
                    cwd=ROOT, env={**os.environ, 'LD_BUILD': str(work), 'LD_INSTALL_VERSION': version()}, check=True)
     folder = out / FOLDER_NAME
     require(folder / EXE_NAME)
+    require(folder / MCP_NAME)
     require(folder / '_internal/pan-engine.exe')
     (folder / 'ffmpeg').mkdir()
     for name in files:
         shutil.copyfile(ROOT / 'ffmpeg' / name, folder / 'ffmpeg' / name)
     if find_personal(folder):
         raise ValueError('发现个人数据，停止打包')
-    entry = out / 'installed-entry.exe'
-    manifest = installation_manifest(folder, entry, work / 'installed-files.sha256')
+    entry, mcp = out / 'installed-entry.exe', out / 'installed-mcp.exe'
+    manifest = installation_manifest(folder, entry, mcp, work / 'installed-files.sha256')
     subprocess.run([compiler, '/Q', f'/DAppVersion={version()}', f'/DSrcDir={folder}', f'/DBuildStamp={setup_stamp(stamp)}',
-                    f'/DInstalledExe={entry}', f'/DManifest={manifest}',
+                    f'/DInstalledExe={entry}', f'/DInstalledMcp={mcp}', f'/DManifest={manifest}',
                     f'/O{setup.parent}', 'installer.iss'], cwd=ROOT, check=True)
     verify(setup, stamp)
     notices.check_installer(setup)

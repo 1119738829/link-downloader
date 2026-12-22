@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from link_agent import desktop, workspace
-from link_agent.runtime import Problem, default_runtime
+from link_agent.runtime import FROZEN, ROOT, Problem, default_runtime, execution_lock
 
 __all__ = ('Assistant', 'Problem')
 
@@ -34,6 +34,9 @@ class Assistant:
 
     def refresh(self):
         """软件更新、换了文件夹以后，对话文件夹里记的程序位置要跟着变。用户改过的不动。"""
+        if FROZEN:              # 更新时正被 AI 工具用着的旧助手，安装器改名留在这里（installer.iss）。还在用就下次再删
+            with contextlib.suppress(OSError):
+                (ROOT / 'mcp.old').unlink(missing_ok=True)
         if self.ready():
             with contextlib.suppress(Problem, OSError):
                 self.prepare()
@@ -86,7 +89,18 @@ class Assistant:
         except (sqlite3.Error, OSError):
             return {}
 
-    def pending(self):
-        """软件正在替它下载、还没下完的有几个"""
-        jobs = self.jobs() if self.downloading() else {}
+    def pending(self, *, everyone=False):
+        """还没下完的有几个。平时只算软件替它下的；更新软件时要连 AI 工具自己在下的一起算，用的是同一套程序文件。"""
+        jobs = self.jobs() if self.downloading() or everyone and self._taken() else {}
         return sum(jobs.get(s, 0) for s in ('queued', 'running', 'processing', 'publishing', 'canceling'))
+
+    def _taken(self):
+        """AI 工具自己开的下载进程正在干活。只看有没有占着那把锁，记录里的状态可能是断电留下的"""
+        lock = self.runtime.home / 'executor.lock'
+        try:
+            if not lock.is_file():
+                return False
+            with execution_lock(lock) as free:
+                return not free
+        except (Problem, OSError):
+            return False
