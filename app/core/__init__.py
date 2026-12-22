@@ -236,6 +236,7 @@ LIVE_CUT = _manager.LIVE_CUT
 LIVE_REFUSED = _manager.LIVE_REFUSED
 _EMBED_EXTS = _manager._EMBED_EXTS
 _IDENTITY_KEYS = _manager._IDENTITY_KEYS
+same_song = _manager.same_song
 _stream_ids = _manager._stream_ids
 _file_size = _manager._file_size
 _sniffed = _manager._sniffed

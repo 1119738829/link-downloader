@@ -390,7 +390,7 @@ SectionDialog	文字	开始时间
 SectionDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
 SectionDialog	文字	清晰度
 SectionDialog	文字	结束时间
-SectionDialog	文字	视频总长 N:N:N。时间可以写成 N:N、N（秒）、N:N:N 或 N分N秒。
+SectionDialog	文字	总长 N:N:N。时间可以写成 N:N、N（秒）、N:N:N 或 N分N秒。
 SectionDialog	输入	例如 N:N
 TaskView	按钮	结束录制（录到的存成 MPN） ¦ 不要了（已经录到的会删掉） ¦ 打开所在文件夹
 TaskView	文字	Np

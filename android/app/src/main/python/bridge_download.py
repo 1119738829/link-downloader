@@ -258,6 +258,7 @@ def _refresh_info(key, opt, callback, strict=False):
             new['_vd_restored'] = old.get('_vd_restored', False)
         else:
             new, _ = bridge._phone_options(new)
+        core.same_song(old, new)
         new.update({k: old[k] for k in core._IDENTITY_KEYS if k in old})
     except fastdl.Cancelled:
         if strict:

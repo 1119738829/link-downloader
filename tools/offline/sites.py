@@ -705,6 +705,56 @@ class QishuiTest(unittest.TestCase):
         self.assertEqual((info['title'], info.get('subtitles') or {}), ('汽水音乐_7000000000000000123', {}))
         self.assertEqual([o.label for o in core.build_options(info)][1], '仅音频 · 转为 MP3')           # 大小、码率没写也照常能下
 
+    WAYS = (('整首还是整首', {}, {}, True), ('试听还是试听', dict(previewStart=60, previewEnd=120), dict(previewStart=60, previewEnd=120), True),
+            ('整首变试听', {}, dict(previewStart=60, previewEnd=120), False), ('试听变整首', dict(previewStart=60, previewEnd=120), {}, False))
+
+    def test_refreshed_song_is_still_the_same(self):
+        """地址过期重新解析，网页这次给的是试听（或者反过来）：不能顶着原来的名字存下来"""
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        man = core.DownloadManager(core_settings, lambda t: None, lambda *a: None)
+        cb = mock.Mock(is_cancelled=lambda: False)
+        for name, was, now, same in self.WAYS:
+            info, fresh = self.run_ie(**was)[0], self.run_ie(**now)[0]
+            opts = core.build_options(info)
+            task = core.DownloadTask(types.SimpleNamespace(info=info, title=info['title'], options=opts), opts[0], _TMP)
+            with mock.patch.object(b, '_core', core):
+                r = b._video_result(dict(info), 'unused', None, core._Logger(), probe=False)
+                self.addCleanup(b.release_result, r['key'])
+                opt = b.results.video(r['key'])[1][0]
+            for where, again in (('电脑', lambda: man._reparse(task, info, core._Logger())), ('手机', lambda: b._refresh_info(r['key'], opt, cb, True))):
+                with self.subTest(name, where=where), mock.patch.object(core, 'extract', lambda *a, **k: dict(fresh)), \
+                        mock.patch.object(core, 'ensure_js_runtime', lambda *a, **k: None), mock.patch.object(b, '_core', core):
+                    if same:
+                        self.assertEqual(again()['title'], info['title'])
+                    else:
+                        with self.assertRaisesRegex(Exception, '长度变了'):
+                            again()
+
+    def test_not_treated_as_douyin(self):
+        """分享网页在抖音的域名下面，可是不用排抖音的队、不用登录抖音，首页也不能说成抖音的"""
+        from app import explain, login_check
+        urls = (self.SHORT, self.PAGE, 'https://v.douyin.com/AbCdEf12/', 'https://www.douyin.com/video/123')
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop('app.extractors', None)                     # 刚打开软件，解析内核还没加载
+            self.assertEqual([core.needs_queue(u) for u in urls], [False, False, True, True])
+        core.yt()
+        self.assertEqual([core.needs_queue(u) for u in urls], [False, False, True, True])
+        self.assertEqual([login_check.key_of(u) for u in urls], ['', '', 'douyin.com', 'douyin.com'])
+        for raw in ('HTTP Error 403: Forbidden', 'HTTP Error 401: Unauthorized', 'please log in'):
+            msg, raw = core.friendly_error(Exception(f'[QishuiTrack] 1: Unable to download webpage: {raw}'), self.PAGE)
+            w = explain.explain(self.PAGE, msg, raw, core_settings(), check=lambda *a, **k: self.fail('问了登录'))
+            self.assertEqual((w.act, w.site), ('', ''), w)
+        for url in ('https://qishui.douyin.com/', 'https://music.douyin.com/'):
+            self.assertRegex(explain.wrong_page(url).text, '汽水音乐的首页.*一首歌')
+            self.assertNotIn('视频', explain.nothing_found(url, core_settings()).text)
+        self.assertIn('抖音的首页', explain.wrong_page('https://www.douyin.com/').text)
+
+    def test_preview_is_not_the_song(self):
+        """下过试听，后来能下整首了：不能说「已经下载过了」"""
+        self.assertEqual([[o.tag for o in core.build_options(self.run_ie(**kw)[0])] for kw in ({}, dict(previewStart=60, previewEnd=120))],
+                         [['音频', 'MP3'], ['试听', '试听 MP3']])
+
     def test_errors(self):
         gone = dict(status_code=1000091, hasCopyright=False, url='', trackName='-', artistName='-')
         for kw, word in ((gone, '听不了'), ({'encrypt': True}, '加了密'), ({'kid': 'abc'}, '加了密'), ({'html': '<html></html>'}, '过一会儿再试'),

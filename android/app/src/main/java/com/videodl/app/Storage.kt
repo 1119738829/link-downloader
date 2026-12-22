@@ -11,8 +11,10 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
+import android.webkit.MimeTypeMap
 import java.io.File
 
 /**
@@ -30,9 +32,14 @@ object Storage {
     const val DANMAKU_FOLDER = "弹幕数据"
     const val SUBS_FOLDER = "字幕"          // 主文件夹里只放视频（用户要求）
 
-    /** 字幕文件的 (名字, 类型)：「标题.zh-CN.srt」。歌词和歌曲同名，播放器才认；类型不能照字幕写，不然系统会在后面再加上 .srt */
+    /** 存好的文件真正叫什么：重名的时候系统会加「 (1)」。问不到是 null */
+    fun nameOf(ctx: Context, uri: Uri): String? = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
+
+    /** 字幕文件的 (名字, 类型)：「标题.zh-CN.srt」。歌词和歌曲同名，播放器才认。有的网站只给 VTT，类型要跟着扩展名走（见 mimeOf） */
     internal fun subtitleFile(base: String, lang: String, ext: String) =
-        if (ext == "lrc") "$base.lrc" to mimeOf(ext) else "$base.$lang.$ext" to "application/x-subrip"
+        (if (ext == "lrc") "$base.lrc" else "$base.$lang.$ext") to mimeOf(ext)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
     fun location(ctx: Context): String = prefs(ctx).getString("save_location", "download") ?: "download"
@@ -70,10 +77,10 @@ object Storage {
     }
 
     /** 视频现在存在哪（给用户看）：「下载/链接解析下载器」「影片/链接解析下载器」「内部存储/Movies/.私密」 */
-    fun describe(ctx: Context): String = tree(ctx)?.let { treeLabel(it) } ?: when (location(ctx)) {
-        "movies" -> "影片/$FOLDER"
-        else -> "下载/$FOLDER"
-    }
+    fun describe(ctx: Context, video: Boolean = true): String = tree(ctx)?.let { treeLabel(it) } ?: folder(location(ctx), video)
+
+    /** 选了「影片」的，只有视频放那里，声音还在「下载」（见 saveMedia） */
+    internal fun folder(location: String, video: Boolean) = (if (location == "movies" && video) "影片" else "下载") + "/$FOLDER"
 
     /** 字幕、弹幕数据存在哪（给用户看，见 saveExtra） */
     fun describeExtra(ctx: Context, subfolder: String): String = (tree(ctx)?.let { treeLabel(it) } ?: "下载/$FOLDER") + "/$subfolder"
@@ -348,10 +355,14 @@ object Storage {
         }
     }
 
+    /**
+     * 扩展名 → 类型。要和系统认的一样，对不上的话系统会改文件名：重名时把「 (1)」加在扩展名后面（「歌名.lrc (1)」，播放器就不认了），
+     * 或者再补一个扩展名（「标题.ts.m2ts」「标题.vtt.srt」）。2026-12-22 在真机上逐个试过
+     */
     fun mimeOf(ext: String): String = when (ext.lowercase()) {
         "mp4", "m4v" -> "video/mp4"
         "webm" -> "video/webm"
-        "ts" -> "video/mp2t"
+        "ts" -> systemMime(ext) ?: "video/mp2t"
         "m4a" -> "audio/mp4"
         "mp3" -> "audio/mpeg"
         "jpg", "jpeg" -> "image/jpeg"
@@ -362,6 +373,9 @@ object Storage {
         "avif" -> "image/avif"
         "mov" -> "video/quicktime"
         "xml" -> "text/xml"
-        else -> "application/octet-stream"
+        "srt" -> "application/x-subrip"
+        else -> systemMime(ext) ?: "application/octet-stream"
     }
+
+    private fun systemMime(ext: String): String? = MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext.lowercase())
 }

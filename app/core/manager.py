@@ -23,6 +23,12 @@ _IDENTITY_KEYS = ('title', 'fulltitle', 'id', 'display_id', 'uploader', 'uploade
                   'creator', 'extractor', 'extractor_key', 'webpage_url', 'original_url')
 
 
+def same_song(old, new):
+    """汽水音乐：地址过期重新解析，这次给的是试听、上次是整首（或者反过来）。名字沿用的是上次的，不能装着别的东西"""
+    if old.get('extractor_key') == 'QishuiTrack' and abs((new.get('duration') or 0) - (old.get('duration') or 0)) > 2:
+        raise core.yt().DownloadError('这首歌网页上能听的长度变了（试听和整首之间），请重新解析一次再下载')
+
+
 def _stream_ids(option):
     return [fid for fid, _ in option.streams or []] + [x for x in re.split(r'[+/]', option.format or '') if x]
 
@@ -892,6 +898,7 @@ class DownloadManager:
             if new.get('extractor_key') != 'DouyinShare' or any(
                     fid not in after or (fid in before and after[fid] != before[fid]) for fid, _ in task.option.streams):
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
+        same_song(old, new)
         new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
         new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})
         with self._lock:

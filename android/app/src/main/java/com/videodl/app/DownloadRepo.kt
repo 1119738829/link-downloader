@@ -630,8 +630,9 @@ object DownloadRepo {
                         task.beginFinishing(expected > 0)
                     }
                     val where = if (task.mime.startsWith("image/")) Storage.describePictures(app).let { if ('「' in it) it else "「$it」" }
-                                else "「${Storage.describe(app)}」"
-                    val savedBase = name.substringBeforeLast('.')
+                                else "「${Storage.describe(app, task.mime.startsWith("video/"))}」"
+                    // 附件和它同名才配得上：同一个再下一次时系统会改名，用改过的
+                    val savedBase = (Storage.nameOf(app, uri) ?: name).substringBeforeLast('.')
                     val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
                     // 自选目录可能是云盘。每次写附件前都重查，不沿用保存主文件时的网络状态。
                     var skippedByNet = false
@@ -690,7 +691,7 @@ object DownloadRepo {
                         val extras = listOfNotNull(
                             if (task.burned) "弹幕版" else null,
                             if (subCount > 0) "$subCount 个字幕" else null,
-                            if (lyrics) "歌词" else null,
+                            if (lyrics) "歌词在里面的「${Storage.SUBS_FOLDER}」文件夹" else null,
                             if (coverOk) "封面" else null,
                         )
                         onMessage?.invoke("✓ 已保存到$where" +

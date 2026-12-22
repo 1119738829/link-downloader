@@ -416,7 +416,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         seen.add(k)
         sz = _size(a, duration)
         abr = a.get('abr') or a.get('tbr')
-        tag = '音频' if a is best_audio else f'{_audio_name(a, info)}{abr:.0f}k' if abr else _audio_name(a, info)
+        tag = ('试听' if a.get('vd_preview') else '音频') if a is best_audio else f'{_audio_name(a, info)}{abr:.0f}k' if abr else _audio_name(a, info)
         options.append(QualityOption(label=audio_label(a, sz), tag=tag, format=a['format_id'], kind='audio', size=sz,
                                      streams=[(a['format_id'], sz)]))
     def transfer(f):
@@ -443,7 +443,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         if src is not None:
             sz = _size(src, duration)
             options.append(QualityOption(label=' · '.join(x for x in ('仅音频', src.get('vd_preview'), '转为 MP3') if x),
-                                         tag='MP3', format=src.get('format_id') or 'best',
+                                         tag='试听 MP3' if src.get('vd_preview') else 'MP3', format=src.get('format_id') or 'best',
                                          kind='audio', size=sz, streams=[(src.get('format_id'), sz)],
                                          convert='mp3'))
     if not options:

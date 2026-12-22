@@ -31,6 +31,14 @@ class StorageTest {
         // 歌词和歌同名，播放器才找得到；字幕照旧带上语言
         assertEquals("歌名 - 歌手 [AAC].lrc" to "application/octet-stream", Storage.subtitleFile("歌名 - 歌手 [AAC]", "歌词", "lrc"))
         assertEquals("标题.zh-CN.srt" to "application/x-subrip", Storage.subtitleFile("标题", "zh-CN", "srt"))
+        assertEquals("标题.en.vtt" to "application/octet-stream", Storage.subtitleFile("标题", "en", "vtt"))      // 真机上是 text/vtt；报成 srt 会存成「.vtt.srt」
+    }
+
+    @Test
+    fun whereFilesGo() {
+        assertEquals("影片/链接解析下载器", Storage.folder("movies", true))
+        assertEquals("下载/链接解析下载器", Storage.folder("movies", false))         // 选了「影片」，声音还是在「下载」
+        assertEquals("下载/链接解析下载器", Storage.folder("download", true))
     }
 
     @Test

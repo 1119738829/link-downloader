@@ -59,7 +59,8 @@ type session struct {
 	dirs     map[string]dirInfo // 文件夹 fs_id -> 路径
 }
 
-// shortID 去掉编号开头的 1 或 5：那是分享的类型，不算编号，百度自己的网页也是去掉再请求。
+// shortID 去掉编号开头的 1 或 5：百度旧版分享页的代码写明那是链接的类型、不算编号，列目录时也去掉；
+// 新版页面里没有看到去掉 5，校验提取码时去不去也没看到。手头没有 5 开头的真分享，还没在真的百度上试过。
 func shortID(full string) string {
 	if strings.HasPrefix(full, "1") || strings.HasPrefix(full, "5") {
 		return full[1:]

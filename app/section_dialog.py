@@ -55,7 +55,7 @@ class SectionDialog(Modal):
         title.setObjectName('sectionTitle')
         title.setWordWrap(True)
         v.addWidget(title)
-        tip = QLabel(f'视频总长 {fmt_time(self.duration)}。时间可以写成 1:23、83（秒）、1:02:03 或 1分23秒。'
+        tip = QLabel(f'总长 {fmt_time(self.duration)}。时间可以写成 1:23、83（秒）、1:02:03 或 1分23秒。'
                      if self.duration else '时间可以写成 1:23、83（秒）、1:02:03 或 1分23秒。')
         tip.setObjectName('hint')
         tip.setWordWrap(True)
@@ -103,7 +103,7 @@ class SectionDialog(Modal):
         if s is None or e is None:
             return None, '时间格式不对'
         if self.duration and e > self.duration + 1:
-            return None, f'结束时间超过了视频总长 {fmt_time(self.duration)}'
+            return None, f'结束时间超过了总长 {fmt_time(self.duration)}'
         if e - s < 1:
             return None, '结束时间要比开始时间晚至少 1 秒'
         return (s, e), ''

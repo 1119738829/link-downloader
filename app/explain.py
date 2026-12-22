@@ -96,6 +96,8 @@ def page_kind(url):
 def wrong_page(url):
     """复制的是首页、个人主页，不是某个视频：说清楚要复制哪种链接。不是这种情况返回 None"""
     kind, (host, path, query) = page_kind(url), _split(url)
+    if kind and host in login_check.QISHUI:
+        return Why('这是汽水音乐的首页，不是某一首歌', '打开想下载的那首歌，点「分享」→「复制链接」，再粘贴到这里。', dead=True)
     key = login_check.key_of(url)
     name = login_check.name_of(key)
     sep = '' if re.match(r'[一-鿿]', name) else ' '
@@ -230,7 +232,7 @@ def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.ch
         return Why(msg, act=SNIFF)
     if msg == core.X_SENSITIVE:
         return _login(url, state(), hidden='No video could be found' in raw)
-    if core.needs_login(raw):
+    if core.needs_login(raw) and key:
         return _login(url, state())
     if msg in (core.OUTDATED_TEXT, core.FORMAT_GONE):
         return Why(core.OUTDATED_TEXT)

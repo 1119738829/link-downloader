@@ -21,7 +21,7 @@ class ParsedVideo:
 
 def needs_queue(url):
     """这个链接要单独排队慢慢解析（抖音，见 extractors.needs_queue）。解析内核还没加载时不为了这个去加载它。"""
-    if 'douyin.com' not in url:
+    if 'douyin.com' not in url or 'qishui.douyin.com/' in url or 'music.douyin.com/' in url:        # 汽水音乐不用排
         return False
     ex = sys.modules.get('app.extractors')
     return ex is None or ex.needs_queue(url)
