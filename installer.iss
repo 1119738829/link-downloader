@@ -12,6 +12,8 @@
 ; exe 用英文名：exe 文件名是中文时，部分电脑一启动约 5 秒就闪退（GitHub #5、#21），改成英文就好。
 ; 快捷方式、开始菜单、卸载列表里显示的名字照旧是 AppName（中文）
 #define AppExe "LinkDownloader.exe"
+; 2.7.0 及以前的 exe 名
+#define OldAppExe "链接解析下载器.exe"
 ; AI 助手：Codex、Claude Code 启动的是它
 #define McpExe "LinkDownloaderMCP.exe"
 #ifndef SrcDir
@@ -128,7 +130,7 @@ begin
             ' | Stop-Process -Force -ErrorAction SilentlyContinue"';
 end;
 
-// 这里只等发起更新的那一个进程自行退出。静默升级不清目录、不改属性、不终止进程。
+// 只等发起更新的那一个进程自行退出，不终止任何进程。静默升级不清目录。
 function OpenProcess(Access: Cardinal; Inherit: Boolean; Pid: Cardinal): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: THandle; Millis: Cardinal): Cardinal;
@@ -139,11 +141,32 @@ function MoveFileEx(Existing, NewName: String; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
 function FileAttributes(Path: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
+function SetFileAttributes(Path: String; Attr: Cardinal): Boolean;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
+function OpenPath(Path: String; Access, Share, Security, Creation, Flags, Template: Cardinal): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CurrentProcessId(): Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessPath(Process: THandle; Flags: Cardinal; Path: String; var Size: Cardinal): Boolean;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+
+const
+  AppKey = '{6F1E3C5A-8B2D-4C7E-9A41-2D5B7E0C9F13}';
+  NotInstalled = '这次没有安装，原来的版本没有动，还能用。';
+
+type
+  // 安装程序是 32 位的，每一项 4 个字节。大小对不上时系统不给，就当作查不到
+  TProcessInfo = record
+    ExitStatus, Peb, Affinity, Priority, Pid, Parent: Cardinal;
+  end;
+
+function QueryProcess(Process: THandle; Kind: Cardinal; var Info: TProcessInfo; Size: Cardinal; var Got: Cardinal): Cardinal;
+  external 'NtQueryInformationProcess@ntdll.dll stdcall';
 
 var
   UpdateDir, OldDigest, Backup, Pending: String;
-  ParentPid: Integer;
-  Activated, CreatedBackup: Boolean;
+  ParentPid: Cardinal;
+  Activated, CreatedBackup, McpComplete: Boolean;
 
 function CanStart(): Boolean;
 begin
@@ -168,6 +191,14 @@ begin
   Result := (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0);
 end;
 
+// 这个文件夹里软件的入口，新旧名字都认。没有就是空的
+function EntryIn(const Dir: String): String;
+begin
+  Result := AddBackslash(Dir) + '{#AppExe}';
+  if not FileExists(Result) then Result := AddBackslash(Dir) + '{#OldAppExe}';
+  if not FileExists(Result) or IsLink(Result) then Result := '';
+end;
+
 function KnownInstall(const Dir: String): Boolean;
 var
   Rec: TFindRec;
@@ -176,7 +207,7 @@ var
 begin
   Result := False;
   Path := AddBackslash(Dir);
-  if not FileExists(Path + '{#AppExe}') or IsLink(Path + '{#AppExe}') then Exit;
+  if EntryIn(Dir) = '' then Exit;
   if not FindFirst(Path + 'unins???.dat', Rec) then Exit;
   try
     repeat
@@ -185,7 +216,7 @@ begin
          (not IsLink(ChangeFileExt(FileName, '.exe'))) and LoadStringFromFile(FileName, Data) then
       begin
         Result := (Pos('Inno Setup Uninstall Log (b) 64-bit', String(Data)) = 1) and
-                  (CompareText(String(Copy(Data, 65, 38)), '{6F1E3C5A-8B2D-4C7E-9A41-2D5B7E0C9F13}') = 0);
+                  (CompareText(String(Copy(Data, 65, 38)), AppKey) = 0);
         if Result then Exit;
       end;
     until not FindNext(Rec);
@@ -194,9 +225,103 @@ begin
   end;
 end;
 
+// 选中的、正在运行的这个文件，是不是一份安装版的入口
+function IsEntry(const Path: String): Boolean;
+begin
+  Result := (Path <> '') and (CompareText(EntryIn(ExtractFileDir(Path)), Path) = 0) and KnownInstall(ExtractFileDir(Path));
+end;
+
+// 是哪一份软件启动了安装程序：往上找两三层（中间隔着解压用的那一层）。它要是已经退出，就查不到
+function Launcher(var Pid: Cardinal): String;
+var
+  H: THandle;
+  Info: TProcessInfo;
+  Size: Cardinal;
+  I: Integer;
+begin
+  Pid := CurrentProcessId();
+  for I := 1 to 4 do
+  begin
+    H := OpenProcess($1000, False, Pid);
+    if H = 0 then Break;
+    try
+      Size := 2000;
+      Result := StringOfChar(#0, Size);
+      if ProcessPath(H, 0, Result, Size) then
+      begin
+        SetLength(Result, Size);
+        if IsEntry(Result) then Exit;
+      end;
+      if QueryProcess(H, 0, Info, 24, Size) <> 0 then Break;
+      Pid := Info.Parent;
+    finally
+      CloseHandle(H);
+    end;
+  end;
+  Result := '';
+  Pid := 0;
+end;
+
+// 选中的可能是桌面图标
+function ShortcutTarget(const Path: String): String;
+var
+  Link: Variant;
+begin
+  Result := Path;
+  if CompareText(ExtractFileExt(Path), '.lnk') <> 0 then Exit;
+  try
+    Link := CreateOleObject('WScript.Shell');
+    Link := Link.CreateShortcut(Path);
+    Result := Link.TargetPath;
+  except
+    Log(GetExceptionMessage);
+  end;
+end;
+
+// 2.9.2 及以前，在软件里点更新时没有告诉安装程序自己装在哪。更新的必须是正在用的那一份，不能猜、不能另装一份：
+// 先看是谁启动的；它已经退出、查不到，就拿登记的位置问一声；登记的也不对，再请用户选。空的 = 不装了
+function FindOldCopy(): String;
+var
+  Dir: String;
+begin
+  Result := Launcher(ParentPid);
+  if Result <> '' then Exit;
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + AppKey + '_is1', 'InstallLocation', Dir) and
+     KnownInstall(RemoveBackslashUnlessRoot(Dir)) then
+  begin
+    Dir := RemoveBackslashUnlessRoot(Dir);
+    case MsgBox('要更新的是这一份吗？' + #13#10#13#10 + EntryIn(Dir) + #13#10#13#10 +
+                '点「是」就开始更新，装好后自动打开。不是这一份就点「否」，自己选。', mbConfirmation, MB_YESNOCANCEL) of
+      IDYES: Result := EntryIn(Dir);
+      IDCANCEL: Exit;
+    end;
+    if Result <> '' then Exit;
+  end
+  else
+  begin
+    Dir := ExpandConstant('{userdesktop}');
+    if MsgBox('没有找到原来的软件装在哪里。' + #13#10#13#10 +
+              '接下来请选出你平时打开的那一份：可以选桌面上的图标，也可以选安装文件夹里的 {#AppExe}。', mbInformation, MB_OKCANCEL) <> IDOK then Exit;
+  end;
+  repeat
+    Result := '';
+    if not GetOpenFileName('请选出你平时打开的那一份（桌面图标也行）', Result, Dir,
+      '软件或者它的图标|{#AppExe};{#OldAppExe};*.lnk', 'exe') then
+    begin
+      Result := '';
+      Exit;
+    end;
+    Result := ShortcutTarget(Result);
+    if IsEntry(Result) then Exit;
+    Dir := ExtractFileDir(Result);
+  until MsgBox('这个不是用安装包装的那一份，没法更新它：' + #13#10#13#10 + Result + #13#10#13#10 + '要重新选吗？',
+               mbError, MB_RETRYCANCEL) <> IDRETRY;
+  Result := '';
+end;
+
 function InitializeSetup(): Boolean;
 var
-  Chosen: String;
+  Old: String;
   I: Integer;
 begin
   Result := False;
@@ -211,20 +336,18 @@ begin
   else if (OldDigest <> '') or (ParentPid <> 0) then Exit
   else if WizardSilent and (ExpandConstant('{param:DIR|}') = '') then
   begin
-    // 老版只传 /SILENT，没有传当前目录。无人值守时直接停，不能猜注册表里的位置。
+    // 没有人看着的安装：没说装在哪就不装
     for I := 1 to ParamCount do
       if (CompareText(ParamStr(I), '/VERYSILENT') = 0) or
          (CompareText(ParamStr(I), '/SUPPRESSMSGBOXES') = 0) then Exit;
-    Chosen := '';
-    if not GetOpenFileName('旧版没有提供安装位置，请选中刚才打开的那一份 {#AppExe}',
-      Chosen, '', '{#AppExe}|{#AppExe}', 'exe') then Exit;
-    UpdateDir := ExtractFileDir(Chosen);
-    if (CompareText(ExtractFileName(Chosen), '{#AppExe}') <> 0) or not KnownInstall(UpdateDir) then
+    Old := FindOldCopy();
+    if Old = '' then
     begin
-      MsgBox('无法确认这份安装，请选中原安装目录里的 {#AppExe}。本次未安装。', mbError, MB_OK);
+      MsgBox(NotInstalled, mbInformation, MB_OK);
       Exit;
     end;
-    OldDigest := GetSHA256OfFile(Chosen);
+    UpdateDir := ExtractFileDir(Old);
+    OldDigest := GetSHA256OfFile(Old);
   end;
   Result := True;
 end;
@@ -258,24 +381,61 @@ begin
   Result := True;
 end;
 
+// 软件还开着，它的 exe 就换不掉。刚退出时杀毒软件也可能还占着，先等几秒再说。用户不想等了返回 True
+function StillOpen(const Exe: String): Boolean;
+var
+  H: THandle;
+  I: Integer;
+begin
+  repeat
+    for I := 1 to 12 do
+    begin
+      H := OpenPath(Exe, $40000000, 7, 0, 3, 0, 0);
+      Result := (H = $FFFFFFFF) and (DLLGetLastError = 32);
+      if H <> $FFFFFFFF then CloseHandle(H);
+      if not Result then Exit;
+      Sleep(250);
+    end;
+  until SuppressibleMsgBox('{#AppName} 还开着，要先退出才能装。' + #13#10#13#10 +
+    '右键点屏幕右下角的托盘图标，选「退出」，再回来点「重试」。', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
+end;
+
+// 给 C 盘腾地方的工具会把文件夹搬走、原处留一个链接。Windows 不让安装程序顺着普通用户建的链接写（448），先找出是哪一层
+function BlockedLink(Path: String): String;
+var
+  H: THandle;
+begin
+  Result := '';
+  while Length(Path) > 3 do
+  begin
+    if IsLink(Path) then
+    begin
+      H := OpenPath(Path, 0, 7, 0, 3, $02000000, 0);
+      if H <> $FFFFFFFF then CloseHandle(H)
+      else if DLLGetLastError = 448 then Result := Path;
+    end;
+    Path := ExtractFileDir(Path);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Dir, Parent, Exe, Stage: String;
+  Dir, Exe, Stage: String;
   H: THandle;
 begin
   Dir := ExpandConstant('{app}');
-  Exe := Dir + '\{#AppExe}';
+  Result := BlockedLink(Dir);
+  if Result <> '' then
+  begin
+    Result := '这个位置是一个链接，Windows 不让安装程序顺着它写文件：' + #13#10 + Result + #13#10#13#10 +
+              '请点「上一步」，直接选文件夹真正所在的位置。';
+    Exit;
+  end;
+  Exe := EntryIn(Dir);
   Stage := Dir + '\{#RuntimeDir}';
   Pending := Stage + '\entry.new';
   Result := '无法确认原安装位置，已停止。请在原目录修复安装。';
   if Dir = ExtractFileDrive(Dir) + '\' then Exit;
-  Parent := Dir;
-  while Length(Parent) > 3 do
-  begin
-    if IsLink(Parent) then Exit;
-    if ExtractFileDir(Parent) = Parent then Break;
-    Parent := ExtractFileDir(Parent);
-  end;
   if UpdateDir <> '' then
   begin
     if (CompareText(Dir, UpdateDir) <> 0) or not KnownInstall(Dir) then Exit;
@@ -297,34 +457,36 @@ begin
     end;
     if CompareText(GetSHA256OfFile(Exe), OldDigest) <> 0 then Exit;
   end;
-  if FileExists(Stage) or IsLink(Stage) or IsLink(Exe) then Exit;
+  if FileExists(Stage) or IsLink(Stage) or IsLink(Dir + '\{#AppExe}') or IsLink(Dir + '\{#OldAppExe}') then Exit;
   Backup := Dir + '\LinkDownloader.previous-{#AppVersion}.exe';
   if IsLink(Backup) then Exit;
+  if Exe <> '' then
+  begin
+    Result := '这个文件夹里放的是免安装版，不能装在一起。请点「上一步」换一个文件夹。设置、历史记录和登录信息都会保留。';
+    if not KnownInstall(Dir) then Exit;
+    Result := '{#AppName} 还开着。退出以后再装。';
+    if StillOpen(Exe) then Exit;
+  end;
   if DirExists(Stage) then
   begin
     Result := '无法确认这个目录里的文件属于本次安装，已停止。请检查安装位置。' + #13#10 + Stage;
-    if not KnownInstall(Dir) or not OwnRuntime(Stage) then Exit;
-    if CompareText(GetSHA256OfFile(Exe), '{#GetSHA256OfFile(InstalledExe)}') = 0 then
-    begin
-      // 同版本修复，保留原来的回退入口。
-      Result := '';
-      Exit;
-    end;
-    // 上次写库时中断，原程序和上次留下的备份都未变化。
-    if FileExists(Backup) and (GetSHA256OfFile(Backup) = GetSHA256OfFile(Exe)) then
-    begin
-      Result := '';
-      Exit;
-    end;
+    if not OwnRuntime(Stage) then Exit;
+    // 同版本修复，保留原来的回退入口。上次写库时中断的，原程序和上次留下的备份都没有变
+    if Exe <> '' then
+      if (CompareText(GetSHA256OfFile(Exe), '{#GetSHA256OfFile(InstalledExe)}') = 0) or
+         (FileExists(Backup) and (GetSHA256OfFile(Backup) = GetSHA256OfFile(Exe))) then
+      begin
+        Result := '';
+        Exit;
+      end;
   end;
   if FileExists(Backup) then
   begin
     Result := '旧版备份位置已被使用，未覆盖。请先移走这个文件：' + #13#10 + Backup;
     Exit;
   end;
-  if FileExists(Exe) then
+  if Exe <> '' then
   begin
-    if not KnownInstall(Dir) then Exit;
     Result := '无法在原安装目录保存旧版。请检查剩余空间和写入权限，再重新更新。';
     if not FileCopy(Exe, Backup, True) then Exit;
     CreatedBackup := True;
@@ -336,28 +498,42 @@ end;
 procedure ActivateVersion();
 var
   List: TArrayOfString;
-  Base, Path: String;
+  Base, Name, Exe: String;
+  Complete: Boolean;
   I: Integer;
 begin
   Base := ExpandConstant('{app}\{#RuntimeDir}\');
   if CompareText(GetSHA256OfFile(Base + 'installed-files.sha256'), '{#GetSHA256OfFile(Manifest)}') <> 0 then
-    RaiseException('安装文件清单不完整，保留原版本。');
+    RaiseException('安装文件清单不完整。');
   if not LoadStringsFromFile(Base + 'installed-files.sha256', List) or (GetArrayLength(List) = 0) then
-    RaiseException('没有读到安装文件清单，保留原版本。');
+    RaiseException('没有读到安装文件清单。');
   for I := 0 to GetArrayLength(List) - 1 do
   begin
-    Path := Base + Copy(List[I], 66, MaxInt);
-    if not FileExists(Path) or (CompareText(GetSHA256OfFile(Path), Copy(List[I], 1, 64)) <> 0) then
-      RaiseException('新文件不完整，保留原版本。请检查磁盘空间和写入权限。');
+    Name := Copy(List[I], 66, MaxInt);
+    Complete := FileExists(Base + Name) and (CompareText(GetSHA256OfFile(Base + Name), Copy(List[I], 1, 64)) = 0);
+    if CompareText(Name, 'mcp.new') = 0 then
+      McpComplete := Complete    // 少了它只是 AI 助手用不了，软件照常更新
+    else if not Complete then
+      RaiseException('这个文件刚装上就不见了或者不完整，多半是被杀毒软件删掉、拦下了：' + #13#10 + Base + Name + #13#10#13#10 +
+                     '把安装文件夹加进杀毒软件的信任，再装一次。没有杀毒软件的话，看看磁盘是不是满了。');
   end;
-  // 同一卷内原子替换入口。旧入口的副本和它原来的整套运行库仍在原目录。
-  if not MoveFileEx(Pending, ExpandConstant('{app}\{#AppExe}'), $9) then
-    RaiseException('切换版本失败。请退出原程序并确认有写入权限后再试。');
+  // 同一卷内原子替换入口。旧入口的副本和它原来的整套运行库仍在原目录。只读的换不掉，先去掉它的只读
+  Exe := ExpandConstant('{app}\{#AppExe}');
+  if FileExists(Exe) and ((FileAttributes(Exe) and 1) <> 0) then SetFileAttributes(Exe, FileAttributes(Exe) and not 1);
+  if not MoveFileEx(Pending, Exe, $9) then
+    RaiseException('新版的程序换不上去：' + SysErrorMessage(DLLGetLastError) + #13#10#13#10 + '请退出软件，再装一次。');
   Activated := True;
+  // 旧名字的入口也要收走（副本已经留好了），不然任务栏上固定的图标打开的还是旧版
+  Exe := ExpandConstant('{app}\{#OldAppExe}');
+  if FileExists(Exe) and not IsLink(Exe) then
+  begin
+    if (FileAttributes(Exe) and 1) <> 0 then SetFileAttributes(Exe, FileAttributes(Exe) and not 1);
+    DeleteFile(Exe);
+  end;
 end;
 
 // AI 工具可能正连着旧的助手。运行中的 exe 不能覆盖，但可以改名：旧的照常用它自己那套运行库，下次连接就是新的。
-// 换不了只影响 AI 助手，旧的还能用，所以不算更新失败。
+// 换不了只影响 AI 助手，旧的还能用，所以不算更新失败。被杀毒软件删掉的，设置里的「AI 助手」会说。
 procedure ActivateMcp();
 var
   Target, Fresh, Aside: String;
@@ -365,13 +541,15 @@ begin
   Target := ExpandConstant('{app}\{#McpExe}');
   Fresh := ExpandConstant('{app}\{#RuntimeDir}\mcp.new');
   Aside := ExpandConstant('{app}\{#RuntimeDir}\mcp.old');
-  if IsLink(Target) or IsLink(Aside) then Exit;
+  if not McpComplete or IsLink(Target) or IsLink(Aside) then Exit;
   if MoveFileEx(Fresh, Target, $9) then Exit;
   if not MoveFileEx(Target, Aside, $9) then Exit;
   if not MoveFileEx(Fresh, Target, $9) then MoveFileEx(Aside, Target, $8);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Tail: String;
 begin
   if CurStep <> ssPostInstall then Exit;
   try
@@ -380,13 +558,30 @@ begin
   except
     // 这一步 Inno 已完成文件复制，单抛异常仍会报告成功。禁止启动，同时返回非零退出码。
     Log(GetExceptionMessage);
-    SuppressibleMsgBox('更新没有完成。' + #13#10 + GetExceptionMessage, mbError, MB_OK, IDOK);
+    if CreatedBackup then Tail := #13#10#13#10 + '原来的版本没有动，还能用。';
+    SuppressibleMsgBox('没有装好。' + #13#10#13#10 + GetExceptionMessage + Tail, mbError, MB_OK, IDOK);
   end;
 end;
 
-procedure DeinitializeSetup();
+// 最后一页 Inno 总是写「安装完成」
+procedure CurPageChanged(CurPageID: Integer);
 begin
-  if not Activated and CreatedBackup and FileExists(Backup) and FileExists(ExpandConstant('{app}\{#AppExe}')) then
-    if GetSHA256OfFile(Backup) = GetSHA256OfFile(ExpandConstant('{app}\{#AppExe}')) then
+  if (CurPageID <> wpFinished) or Activated then Exit;
+  WizardForm.FinishedHeadingLabel.Caption := '没有装好';
+  WizardForm.FinishedLabel.Caption := '请按刚才的提示处理，再装一次。';
+  if CreatedBackup then WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + '原来的版本没有动，还能用。';
+end;
+
+procedure DeinitializeSetup();
+var
+  Exe: String;
+begin
+  if Activated or not CreatedBackup or not FileExists(Backup) then Exit;
+  Exe := EntryIn(ExpandConstant('{app}'));
+  if Exe <> '' then
+    if GetSHA256OfFile(Backup) = GetSHA256OfFile(Exe) then
+    begin
+      SetFileAttributes(Backup, FileAttributes(Backup) and not 1);
       DeleteFile(Backup);
+    end;
 end;

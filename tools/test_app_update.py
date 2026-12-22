@@ -590,7 +590,7 @@ class InstallHere(unittest.TestCase):
         from pathlib import Path
         from app import install_update as installer
         self.installer = installer
-        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.root = self.base / '中文 跨盘 [我的安装目录]'
         self.root.mkdir()
         self.exe = self.root / 'LinkDownloader.exe'
@@ -616,6 +616,19 @@ class InstallHere(unittest.TestCase):
         self.assertIn('/WAITPID=' + str(os.getpid()), args)
         self.assertIn('/SILENT', args)
         self.assertEqual(self.exe.read_bytes(), b'old')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
+    def test_moved_away_with_a_link_left_behind(self):
+        # 「C 盘搬家」以后，软件是从链接那条路启动的
+        import _winapi
+        link = self.base / '原来的位置'
+        for target, exe in ((self.root, link / self.exe.name), (self.base, link / self.root.name / self.exe.name)):
+            _winapi.CreateJunction(str(target), str(link))
+            with mock.patch.object(sys, 'executable', str(exe)):
+                self.assertEqual(self.installer.directory(), self.root)
+                self.installer.launch(self.launcher, self.digest)
+            os.rmdir(link)
+            self.assertIn('/DIR=' + str(self.root), self.spawn.call_args.args[0])
 
     def test_portable_source_and_foreign_uninstaller(self):
         with mock.patch.object(sys, 'frozen', False):

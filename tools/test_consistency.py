@@ -593,7 +593,7 @@ class CoreLayoutTest(unittest.TestCase):
         task_store._snapshot([a])
         self.assertIs(a._slim_info[0], video.info)
         self.assertFalse(hasattr(b, '_slim_info'))
-        self.assertEqual(set(vars(a)) | {'_slot', '_last_emit', '_new_gallery_dir'}, fields)
+        self.assertEqual(set(vars(a)) | {'_slot', '_last_emit'}, fields)
         self.assertIs(task.__eq__, object.__eq__)
         self.assertIs(task.__repr__, object.__repr__)
         self.assertEqual((a.id + 1, 7, False, True), (b.id, b.total, b.save_cover, b._settled.is_set()))

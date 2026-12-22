@@ -23,9 +23,11 @@ def directory():
     exe = Path(sys.executable)
     root = exe.parent
     try:
-        if (not exe.is_absolute() or exe.name.lower() != 'linkdownloader.exe' or not exe.is_file()
-                or _link(exe) or root.resolve(strict=True) != root):
+        if not exe.is_absolute() or exe.name.lower() != 'linkdownloader.exe' or not exe.is_file() or _link(exe):
             return None
+        # 给 C 盘腾地方的工具会把文件夹搬走、原处留个链接。还是同一份，只是安装程序不能顺着链接写，要给它真正的位置
+        if any(map(_link, (root, *root.parents))):
+            root = root.resolve(strict=True)
         for log in root.glob('unins[0-9][0-9][0-9].dat'):
             uninstaller = log.with_suffix('.exe')
             if _link(log) or _link(uninstaller) or not uninstaller.is_file():
