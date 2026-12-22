@@ -99,6 +99,8 @@ def _snapshot(tasks):
                     info['formats'] = [{k: f[k] for k in keys if k in f} for f in slim[1].get('formats', [])]
                 refresh = True
         items.append({
+            # 点了取消、还没停下来：下次打开只清掉半成品，不再列出来
+            'canceled': t._stop == 'cancel' and t.status in (core.RUNNING, core.MERGING),
             'recovery': t.recovery,
             'failed': failed, 'refresh_source': refresh,
             'error': logsafe.redact(t.error)[:1000] if failed else '',
@@ -196,10 +198,10 @@ def _drain():
 
 def save(tasks):
     """立即保存（退出软件时用）。返回保存了几个任务。"""
-    # 退出刚发出暂停时，分段下载还会换一次进度文件。等它交回最终清单，所有任务共用一个时限。
+    # 退出刚发出暂停时，分段下载还会换一次进度文件。等它交回最终清单，所有任务共用一个时限。刚点了取消的，等它自己清完
     deadline = time.monotonic() + 1
     for t in tasks:
-        if t._stop == 'pause':
+        if t._stop in ('pause', 'cancel'):
             t._settled.wait(max(0, deadline - time.monotonic()))
     job = _pending(tasks)
     _persist(job)
@@ -304,6 +306,9 @@ def load():
                 t.pick = tuple(pick)
             t._expected_name = get(it, 'expected_name', '')
             t.files.restore(it.get('files'))
+            if get(it, 'canceled', False):
+                t.files.cleanup()
+                continue
             t._frag.load(it.get('skipped'))
             # 在单条任务的保护范围里试做快照，避免加载成功后阻断整批保存。
             t._slim_info = (info, slim_info(info, option))

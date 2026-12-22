@@ -194,13 +194,14 @@ def _cookie_matches(c, url):
 
 def _cookies_for(url, cookies):
     """这个地址该带哪些 Cookie。cookies 是 http.cookiejar.Cookie 列表（带域名、路径、Secure），
-    逐个按 RFC 6265 的规则匹配；同名的取路径最长的那个。旧的「名字 → 值」字典原样返回。"""
+    逐个按 RFC 6265 的规则匹配；同名的取路径最长的那个。旧的「名字 → 值」字典原样返回。
+    没有名字的是「内容 → None」，requests 会照样只发内容"""
     if not cookies:
         return None
     if isinstance(cookies, dict):
         return dict(cookies)
     picked = {}
-    for c in sorted((c for c in cookies if c.value and _cookie_matches(c, url)), key=lambda c: len(c.path or '/')):
+    for c in sorted((c for c in cookies if c.value != '' and _cookie_matches(c, url)), key=lambda c: len(c.path or '/')):
         picked[c.name] = c.value
     return picked or None
 

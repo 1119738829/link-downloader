@@ -282,6 +282,22 @@ class TaskFiles:
         task.attachments = {targets[p]: k for p, k in task.attachments.items() if p in targets}
         self.cleanup()
 
+    def owns(self, path):
+        """这个文件是本任务下的，后来也没有被动过"""
+        with self._lock:
+            return bool(self._files.get(path)) and self._files[path] == signature(path)
+
+    def release(self, paths):
+        """这些文件归别的任务了：以后取消、清理都不碰"""
+        with self._lock:
+            for path in paths:
+                self._files.pop(path, None)
+
+    def has_temp(self):
+        """「.vd-」临时文件夹里还留着东西。图文的图直接存在用户的文件夹里，不是临时文件"""
+        with self._lock:
+            return any(os.path.dirname(path) in self._dirs for path in self._files)
+
     def remember(self, path):
         with self._lock:
             stamp = signature(path)

@@ -12,7 +12,7 @@ if __name__ == '__main__':
     base = Path(sandbox).resolve()
     runtime = sandbox_runtime(base, int(port))
     install(runtime.sample_origin)
-    if sys.argv[3:] in (['drain'], ['app-drain']):
+    if sys.argv[3:] in (['drain'], ['app-drain'], ['app-resume']):
         from tools.agent_tests import faults
         faults.install(base)
     raise SystemExit(dispatch(runtime, sys.argv[3:]))

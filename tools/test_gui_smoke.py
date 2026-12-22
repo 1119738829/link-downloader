@@ -23,9 +23,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
+import weakref
 from unittest import mock
 
 import guikit as kit
@@ -36,13 +38,14 @@ if kit.HAVE_QT:
     from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QGuiApplication, QImage
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QLineEdit, QPushButton, QSystemTrayIcon
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QSystemTrayIcon
 
     from app import (
         ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
         episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, library_ui, login_check, login_ui,
         pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, taskbar, tg_ui, ui, update_ui, widgets,
     )
+    from link_agent import workspace
     from link_agent.runtime import execution_lock
 
 WIN = ENGINE = None
@@ -369,6 +372,13 @@ def open_pan_login():
     kit.pan_batch('failed', needLogin=True)
     kit.step(lambda: WIN.pan_login('quark'), (pan_ui.QRLoginDialog, lambda d: kit.spin(lambda: not kit.shown(d), why='扫码成功以后自己关掉')))
     assert 'resumeMany' in [m for m, _ in ENGINE.calls]
+    # 二维码还没来就关掉了：来了以后不能再对着看不见的窗口一直查
+    ENGINE.qr, ENGINE.hold = 'waiting', 'startQR'
+    old = []
+    kit.step(lambda: WIN.pan_login('quark'), (pan_ui.QRLoginDialog, old.append))
+    WIN.pan._message.emit(ENGINE.held.pop())
+    kit.spin()
+    assert not (shiboken6.isValid(old[0]) and old[0].timer.isActive()), '关掉以后又查了起来'
 
 
 @opens('pan_ui.CaptchaDialog')
@@ -567,7 +577,7 @@ class DialogTest(kit.Smoke):
                 break
             found |= more
             names |= {full.split('.')[1] for full in more}
-        self.assertEqual(found - {'ui.Overlay'}, set(DIALOGS))
+        self.assertEqual(found - {'ui.Overlay', 'ui.Modal'}, set(DIALOGS))
 
 
 def _dialog_test(fn):
@@ -575,6 +585,8 @@ def _dialog_test(fn):
         kit.SEEN.clear()
         fn()
         self.assertEqual({n for n, f in DIALOGS.items() if f is fn} - kit.SEEN, set(), '登记了，但是没有真的打开')
+        kit.spin()
+        self.assertEqual({type(d).__name__ for d in WIN.findChildren(QDialog)} - {'CommentDialog'}, set(), '关掉了却没有删，要用 ui.Modal')
     return test
 
 
@@ -860,9 +872,13 @@ class PageTest(kit.Smoke):
             return [b.text() for b in panel.pages['ai'].findChildren(QPushButton) if kit.shown(b)]
 
         def press(text):
+            kit.spin(lambda: text in buttons(), why=text)
             kit.press(next(b for b in panel.pages['ai'].findChildren(QPushButton) if kit.shown(b) and b.text() == text))
         self.assertIn('准备并打开', buttons())
         kit.OPENED.clear()
+        with mock.patch.object(WIN.ai, 'prepare', side_effect=ai_assistant.Problem('unsafe_path', '请使用普通本地目录。')):
+            kit.step(lambda: press('准备并打开'), ui.Dialog)
+        self.assertFalse(kit.OPENED)
         with mock.patch.object(runtime_update, 'ensure', side_effect=OSError) as ensure:
             press('准备并打开')
             kit.spin(lambda: ensure.called, why='顺便准备 YouTube 组件')
@@ -879,21 +895,43 @@ class PageTest(kit.Smoke):
             press(name)
             self.assertTrue(QGuiApplication.clipboard().text().startswith(start), name)
 
+        # 改过的文件不覆盖，文件夹照样打开。软件带了新的说明才提一句，不是每次都提
         rules = folder / 'AGENTS.md'
         rules.write_text('我改过', encoding='utf-8')
-        for text in ('打开', '移除'):
-            steps = [ui.Dialog] if text == '打开' else [(ui.Dialog, kit.agree), ui.Dialog]
+        ensure = self.enterContext(mock.patch.object(runtime_update, 'ensure', side_effect=OSError))
+        render = workspace.render
+        for text, hint in ((workspace.RULES, False), ('新的说明', True)):
             kit.OPENED.clear()
-            kit.step(lambda: press(text), *steps)                           # 说一声文件被改过，不覆盖也不删
+            with mock.patch.object(workspace, 'render', lambda command, rules, text=text: render(command, rules=text)):
+                press('打开')
+            self.assertEqual(kit.OPENED, [('startfile', str(folder))])
             self.assertEqual(rules.read_text(encoding='utf-8'), '我改过')
-            self.assertFalse(kit.OPENED)
-        rules.unlink()
-        press('打开')                                                       # 删掉改过的：重新放一份
-        self.assertIn('link_downloader', rules.read_text(encoding='utf-8'))
-        (folder / '我的笔记.txt').write_text('x', encoding='utf-8')
+            self.assertEqual('AGENTS.md 改过' in panel.ai_desc._status, hint)
+        kit.look(panel, 'ai-kept')
+        with mock.patch.object(WIN.ai, 'prepare', side_effect=OSError), kit.expect('说明没有更新'):    # 原来的照样能用
+            kit.OPENED.clear()
+            press('打开')
+            self.assertEqual(kit.OPENED, [('startfile', str(folder))])
+        with mock.patch.object(WIN.ai, 'remove', side_effect=OSError('正被占用')):
+            kit.step(lambda: press('移除'), (ui.Dialog, kit.agree), ui.Dialog)
         kit.step(lambda: press('移除'), (ui.Dialog, kit.agree))
-        self.assertEqual([p.name for p in folder.iterdir()], ['我的笔记.txt'])
+        self.assertEqual([p.name for p in folder.iterdir()], ['AGENTS.md'])
+        self.assertIn('AGENTS.md 改过，留着没有删', WIN.toast._text)
         self.assertIn('准备并打开', buttons())
+        rules.unlink()
+        press('准备并打开')
+        self.assertIn('link_downloader', rules.read_text(encoding='utf-8'))
+        kit.step(lambda: press('移除'), (ui.Dialog, kit.agree))
+        self.assertFalse(folder.exists())
+        kit.spin(lambda: ensure.call_count == 4, why='每次打开都顺便准备 YouTube 组件')
+
+        kit.OPENED.clear()
+        with mock.patch.object(WIN.ai, 'installed', lambda: False):         # 助手被杀毒软件删了：先说清楚，不给用不了的配置
+            for text in ('准备并打开', 'Codex'):
+                QGuiApplication.clipboard().setText('原来的')
+                kit.step(lambda: press(text), ui.Dialog)
+                self.assertEqual(QGuiApplication.clipboard().text(), '原来的')
+        self.assertFalse(kit.OPENED or folder.exists())
 
         self.assertNotIn('最近一天', panel.ai_files._status)
         with mock.patch.object(WIN.ai, 'jobs', lambda: {'running': 1, 'queued': 2, 'completed': 3, 'interrupted': 1, 'canceled': 5}):
@@ -1298,6 +1336,7 @@ class CardTest(kit.Smoke):
         self.assertEqual((left(), WIN.manager.tasks[0].status), (set(states), core.QUEUED))
         for text in ('没下完的 5 个', '下载中 1 个', '等待中 3 个', '已暂停 1 个', '直播', '合并'):
             self.assertIn(text, said[-1])
+        self.assertNotIn('图文', said[-1])
 
         t = board()
         WIN._batch_done, seen = 3, []
@@ -1306,7 +1345,7 @@ class CardTest(kit.Smoke):
             kit.step(WIN._cancel_all, click('取消没下完的'))
         # 正在下的最后取消：先停它的话，空出来的位置马上又开始下一个
         self.assertEqual([c.args[0].video.info['id'] for c in cancel.call_args_list][-1], 'run')
-        self.assertEqual((left(), t['run']._stop), (keep | {'run'}, 'cancel'))
+        self.assertEqual((left(), t['run']._stop, t['merge']._stop, t['rec']._stop), (keep | {'run'}, 'cancel', None, None))
         self.assertEqual(seen, ['已取消 5 个任务'])                          # 不说「全部下载完成」
         t['run'].status = core.CANCELED                                   # 下载线程真的停下来以后
         WIN._on_task_updated(t['run'])
@@ -1354,6 +1393,120 @@ class CardTest(kit.Smoke):
                 kit.spin(lambda: len(WIN.pan_batches) == len(stay), why='批次移除')
             self.assertEqual([s for s, b in batches.items() if b.id in WIN.pan_batches], stay)
             self.assertEqual({c.args[1]['deleteFile'] for c in call.call_args_list if c.args[0] == 'removeMany'}, {False})      # 下好的文件不删
+        # 失败了、过几秒引擎会自己重试的：也算没下完。留着的话，取消、暂停以后它又下起来了
+        retry = lambda: kit.reset() or kit.pan_batch('failed', retryAt=int(time.time() * 1000) + 15000, error='服务器返回 503')       # noqa: E731
+        retry()
+        WIN._pause_all()
+        kit.spin(lambda: {t['status'] for t in WIN.pan.tasks.values()} == {'paused'}, why='等着重试的也暂停')
+        retry()
+        kit.step(WIN._cancel_all, click('全部取消'))
+        kit.spin(lambda: not WIN.pan_batches, why='批次移除')
+
+    def test_comments_in_background(self):
+        """转到后台的评论：再点一次「评论」回到原来的窗口，看得到进度、能停。抖音一次只抓一个：再开一个的时候，把正在抓的那个带到前面"""
+        dialog, asked = comment_ui.CommentDialog, []
+
+        def fetch(f, url):
+            asked.append(url)
+            f.cancel.wait(20)
+            return kit.fake_comments(f)
+        url = kit.INFOS['douyin']['webpage_url']
+        before = {id(d) for d in WIN._comment_dialogs}
+        mine = lambda: [d for d in WIN._comment_dialogs if id(d) not in before]       # noqa: E731
+
+        def first(a):
+            a._start()
+            a.close()                                           # 抓取中关窗口 = 转到后台
+            self.assertTrue(a.running and not a.isVisible())
+            WIN.open_comments('https://m.douyin.com/share/video/812/?from=a', '甲')         # 同一个作品，链接的写法不一样
+            self.assertEqual((mine(), a.isVisible()), ([a], True))
+            a.close()
+
+            def second(b):
+                b._start()
+                self.assertFalse(b.running)
+                self.assertIn('另一个抖音作品', b.status.text())
+                self.assertTrue(a.isVisible() and b.isVisible() and a.b_left.isEnabled())
+                a.b_left.click()                                # 停止
+                kit.spin(lambda: a.done_info is not None, why='停下来，存好已经抓到的')
+                a.close()
+                b._start()                                      # 那个停了，这个就能抓
+                self.assertTrue(b.running)
+                b.b_left.click()
+                kit.spin(lambda: b.done_info is not None, why='第二个也停下来')
+            kit.step(lambda: WIN.open_comments('https://www.douyin.com/video/813', '乙'), (dialog, second))
+        with mock.patch.object(comment_ui.comments.Fetcher, 'fetch', fetch):
+            kit.step(lambda: WIN.open_comments(url, '甲'), (dialog, first))
+        self.assertEqual(asked, [url, 'https://www.douyin.com/video/813'])
+
+    def test_cancel_all_while_adding(self):
+        """网盘、Telegram 的文件正在添加（引擎在读文件夹，还没回话）时点「全部取消」：不能过一会儿又冒出来开始下"""
+        def click(d):
+            said.append(' '.join(x.text() for x in d.findChildren(QLabel)))
+            next(b for b in d.findChildren(QPushButton) if b.text() == '全部取消').click()
+        said = []
+        for make, method, pick in ((kit.pan_card, 'addShareTasks', lambda c: None),
+                                   (kit.tg_card, 'tgDownload', lambda c: c.checked.add(c.items[c.kind][0]['id']))):
+            for late in (False, True):              # late：叫停的时候已经加进来了
+                with self.subTest(method, late=late):
+                    kit.reset()
+                    card = make()
+                    pick(card)
+                    kit.ENGINE.hold = method
+                    card.download()
+                    kit.spin()
+                    reply, = kit.ENGINE.held
+                    with mock.patch.object(WIN, 'notify') as notify:
+                        kit.step(WIN._cancel_all, (ui.Dialog, click))
+                        self.assertIn('正在添加的 1 批网盘文件不再添加', said[-1])
+                        self.assertEqual(kit.ENGINE.stopped, [reply['id']])
+                        kit.ENGINE.hold = ''
+                        kit.step(WIN._cancel_all)                       # 已经取消过了：没有要取消的，不弹窗
+                        if not late:
+                            reply = {'id': reply['id'], 'error': 'context canceled'}
+                        WIN.pan._message.emit(reply)
+                        kit.spin(lambda: not card.adding and not WIN.pan_batches, why='添加的批次移除')
+                    self.assertEqual([c.args[0] for c in notify.call_args_list], ['已取消 1 个任务', '没有要取消的任务'])
+                    self.assertEqual(kit.ENGINE.known.keys() - {t['id'] for t in reply.get('result', {}).get('added', [])}, kit.ENGINE.known.keys())
+                    self.assertTrue(card.dl_btn.isEnabled())            # 还能再点下载
+                    card.download()
+                    kit.spin(lambda: WIN.pan_batches, why='再点一次照常添加')
+
+    def test_cancel_all_keeps_finished_files(self):
+        """清掉失败的：图文里下好的几张、已经下完只差转换的视频都是下好的文件，只移除记录；下到一半的才删。
+        原来 16 张图下好 15 张算失败，一点「清掉」15 张全没了"""
+        def click(text):
+            def act(d):
+                said.append(' '.join(x.text() for x in d.findChildren(QLabel)))
+                next(b for b in d.findChildren(QPushButton) if b.text() == text).click()
+            return ui.Dialog, act
+
+        def make(vid, status, kind='video', temp=True, **k):
+            t = kit.download(status, vid=vid, downloaded=5, **k)
+            t.option.kind = kind
+            path = t.files.temp(os.path.join(kit.SAVE, vid + '.mp4')) if temp else os.path.join(kit.SAVE, vid + '.jpg')
+            with open(path, 'wb') as f:
+                f.write(b'x' * 10)
+            t.files.remember(path)
+            self.addCleanup(shutil.rmtree, os.path.dirname(path), True) if temp else self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+            WIN._on_task_updated(t)
+            return t, path
+        said = []
+        kit.reset()
+        photos, whole, part = (make('photos', core.FAILED, 'gallery', False, error='1 个文件下载失败'),
+                               make('whole', core.FAILED, error='转换失败', recovery={'step': 'gif', 'path': 'x'}), make('part', core.FAILED, error='断网'))
+        # 图文没有「.vd-」文件夹，图也不是临时文件：卡片和右键菜单都不能这么说
+        self.assertEqual([t.files.has_temp() for t, _ in (photos, whole, part)], [False, True, True])
+        with mock.patch.object(WIN, 'notify') as notify:
+            kit.step(WIN._cancel_all, click('清掉'))
+        self.assertEqual([os.path.exists(p) for _, p in (photos, whole, part)], [True, True, False])
+        self.assertEqual(WIN.manager.tasks, [])
+        self.assertIn('其中 1 个已经下完', notify.call_args.args[0])
+        kit.reset()
+        t, path = make('half', core.PAUSED, 'gallery', False)
+        kit.step(WIN._cancel_all, click('全部取消'))
+        self.assertIn('图文下到一半的，这次存下的几张也会删掉', said[-1])
+        self.assertFalse(os.path.exists(path))
 
     def test_direct_copy(self):
         from app.core import direct_media
@@ -1629,6 +1782,23 @@ class CardTest(kit.Smoke):
 
 @needs('PySide6')
 class WindowTest(kit.Smoke):
+    def test_garbage_is_collected_on_the_window_thread(self):
+        """后台线程里不能做垃圾回收：它会把用完的弹窗、控件一起拆掉，这时主线程正在看窗口的话，整个软件就崩了"""
+        class Ring:
+            pass
+        where, made = [], []
+        for _ in range(3):
+            ring = Ring()
+            ring.me = ring                      # 自己引用自己：只有垃圾回收能收走
+            weakref.finalize(ring, lambda: where.append(threading.current_thread() is threading.main_thread()))
+        del ring
+        busy = threading.Thread(target=lambda: made.extend([] for _ in range(50_000)))      # 解析、下载的线程里一下子造很多东西
+        busy.start()
+        busy.join()
+        self.assertEqual(where, [])
+        kit.spin(lambda: len(where) == 3, why='界面线程自己回收')
+        self.assertTrue(all(where))
+
     def test_merge_count(self):
         tasks = [types.SimpleNamespace(status=s, speed=0, id=i, progress=0, downloaded=0, total=0, live=False, section=None)
                  for i, s in enumerate([core.RUNNING] * 3 + [core.MERGING])]

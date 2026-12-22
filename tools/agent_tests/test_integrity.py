@@ -3,17 +3,20 @@ import _winapi
 import concurrent.futures
 import os
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from link_agent.output import identity, verify_files
+from link_agent import output, worker
+from link_agent.output import Stage, identity, verify_files
 from link_agent.runtime import Problem, Runtime, check_local
-from link_agent.store import Store
+from link_agent.store import Store, unseal
 from link_agent.workspace import configure
 
+from .fixture import NO_WINDOW
 from .test_mcp import Harness
 
 
@@ -121,6 +124,100 @@ class Filesystem(unittest.TestCase):
             # 保存在用户文件夹以外（别的盘）时照实给出位置，不然找不到文件
             report, = verify_files([dict(private)])
             self.assertEqual((report['availability'], report['path']), ('available', str(path)))
+
+
+class Delivery(unittest.TestCase):
+    """文件下好了，正好被别的程序开着（杀毒软件、搜索索引、同步盘）：Windows 不让改名"""
+    KEY = 'd_0123456789'
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ld 成品 ')))
+        (self.root / 'db').mkdir()
+        self.out = self.root / 'out'
+        self.store = Store(Runtime(self.root / 'db', self.out, ()))
+        self.execute("INSERT INTO jobs(id,selection,status,created,updated,expires) VALUES(?,'x','running',0,0,0)", self.KEY)
+
+    def execute(self, sql, *args):
+        with self.store.db(True) as db:
+            return db.execute(sql, args).fetchall()
+
+    def staged(self):
+        stage = Stage(self.store, self.KEY)
+        self.addCleanup(stage.close)
+        path = stage.ready / '视频.mp4'
+        with stage.create(path) as f:
+            f.write(b'finished video')
+        stage.add(path, dict(kind='video'))
+        return stage, path
+
+    def held(self, path, seconds=None):
+        f = open(path, 'rb')
+        self.addCleanup(f.close)
+        if seconds:
+            timer = threading.Timer(seconds, f.close)
+            timer.start()
+            self.addCleanup(timer.join)
+        return f
+
+    def job(self):
+        row, = self.execute('SELECT * FROM jobs')
+        return row, verify_files(unseal(row['result']))
+
+    def test_briefly_occupied(self):
+        stage, path = self.staged()
+        self.held(path, .5)
+        stage.publish('样品')
+        stage.close()
+        self.assertEqual((self.out / '下载 - 样品' / '视频.mp4').read_bytes(), b'finished video')
+        self.assertEqual([p.name for p in self.out.iterdir()], ['下载 - 样品'])
+        row, files = self.job()
+        self.assertEqual((row['status'], row['message'], files[0]['availability']), ('completed', '', 'available'))
+
+    def test_occupied_all_the_time(self):
+        """一直改不了名：文件是完整的，就在原处交付，说清楚在哪。不能删掉让用户重新下"""
+        stage, path = self.staged()
+        held = self.held(path)
+        with patch.object(output, 'WAITS', (.01, .01)):
+            stage.publish('样品')
+        held.close()
+        row, files = self.job()
+        self.assertEqual((row['status'], row['code'], files[0]['availability']), ('completed', 'occupied', 'available'))
+        self.assertIn('占着', row['message'])
+        self.store.reconcile()                      # 没来得及收尾就断电，下次收拾现场也不能把它当成半成品清掉
+        self.assertEqual(path.read_bytes(), b'finished video')
+        stage.close()
+        self.assertEqual(path.read_bytes(), b'finished video')
+        self.assertFalse(self.execute('SELECT * FROM staging'))
+        self.assertFalse((self.out / '下载 - 样品').exists())
+
+    def test_picture_briefly_occupied(self):
+        stage = Stage(self.store, self.KEY)
+        self.addCleanup(stage.close)
+        transfer = worker.Transfer(self.store, self.KEY)
+        transfer.stage = stage
+
+        def check(_runtime, path):
+            self.held(path, .5)
+            return 'png', dict(kind='image')
+        with patch.object(worker.Transfer, 'copy', lambda _self, _source, f, *_: f.write(b'picture')), \
+                patch.object(worker, 'check_image', check):
+            transfer.image({}, '图片_01')
+        self.assertEqual((stage.ready / '图片_01.png').read_bytes(), b'picture')
+
+    def test_products_get_the_folders_permissions(self):
+        """下载文件夹共享给电视、别的账户时，AI 下的文件也要能打开，和软件自己下的一样"""
+        def acl(path):
+            text = subprocess.run(['icacls', path], capture_output=True, creationflags=NO_WINDOW, check=True).stdout
+            return [line.strip() for line in text.decode('mbcs').replace(str(path), '').splitlines()[:-1] if line.strip()]
+        self.out.mkdir()
+        subprocess.run(['icacls', self.out, '/grant', '*S-1-1-0:(OI)(CI)RX'], capture_output=True,
+                       creationflags=NO_WINDOW, check=True)                                 # 所有人可读
+        stage, _path = self.staged()
+        self.assertRegex(stage.work.name, r'^\.work-01234567-\w{8,}$')
+        stage.publish('样品')
+        plain = self.out / '平常下的.mp4'
+        plain.write_bytes(b'x')
+        self.assertEqual(acl(self.out / '下载 - 样品' / '视频.mp4'), acl(plain))
 
 
 class Integrity(Harness):

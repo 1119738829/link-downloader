@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -18,6 +19,7 @@ from .runtime import NO_WINDOW, Problem, check_local
 UNAVAILABLE = '本机无窗口网页组件未能完成加载。请检查 Chrome 或 Edge 能否正常使用。'
 TIMEOUT = '抖音作品页在时限内没有返回对应作品。普通浏览器可能正常播放，请稍后再试。'
 MAX_MESSAGE = 8 * 1024 * 1024
+PROFILE = 'public-page-'
 
 
 def installed():
@@ -216,8 +218,13 @@ def open_page(runtime, executable, hosts):
     routing = destinations(hosts, Route(runtime.desktop))
     base = check_local(runtime.home/'isolated')
     base.mkdir(parents=True, exist_ok=True)
+    for old in base.glob(PROFILE + '*'):
+        # AI 工具关掉时会连带结束正在开网页的进程，来不及删。一次最多用二十几秒，放了十分钟的就是没人要的。
+        with contextlib.suppress(OSError, Problem):
+            if check_local(old).stat().st_mtime < time.time() - 600:
+                shutil.rmtree(old, ignore_errors=True)
     try:
-        with tempfile.TemporaryDirectory(dir=base, prefix='public-page-') as folder:
+        with tempfile.TemporaryDirectory(dir=base, prefix=PROFILE) as folder:
             directory = check_local(Path(folder))
             if directory.resolve().parent != base.resolve():
                 raise Problem('unsafe_path', UNAVAILABLE)

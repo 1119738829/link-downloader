@@ -213,12 +213,14 @@ class Lifecycle(Harness):
             job = await self.call(client, 'start_download', **self.choice(doc))
             await self.wait_some_bytes(client, job)
             await asyncio.to_thread(assistant.stop)
+            # 不用等 AI 工具来查：退出时就记成中断，半成品也清掉
+            self.assertEqual(assistant.jobs(), {'interrupted': 1})
+            self.assertFalse(list((self.root / 'files').glob('.work-*')))
             status = await self.call(client, 'get_status', job_id=job['job_id'])
             self.assertEqual(status['status'], 'interrupted')
             self.assertTrue(status['can_retry'])
             stopped = await self.call(client, 'cancel_download', job_id=job['job_id'])
             self.assertEqual(stopped['status'], 'canceled')
-            self.assertFalse(list((self.root / 'files').glob('.work-*')))
 
     async def test_cancel_and_preserve_foreign_files(self):
         async with self.client() as client:

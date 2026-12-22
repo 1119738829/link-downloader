@@ -1,10 +1,12 @@
-"""准备给 AI 工具打开的对话文件夹，以及接到别处用的命令和配置。只更新或撤下自己生成、没被改过的文件。"""
+"""准备给 AI 工具打开的对话文件夹，以及接到别处用的命令和配置。只更新或撤下自己生成、没被改过的文件。
+两份配置例外：AI 工具会把「允许并不再询问」、用户会把别的服务写进去，这时只改或只拿走自己的那一项。"""
 import contextlib
 import hashlib
 import json
 import os
 import re
 import tempfile
+import tomllib
 from pathlib import Path
 
 from .runtime import ROOT, Problem, check_local
@@ -12,7 +14,7 @@ from .runtime import ROOT, Problem, check_local
 MANIFEST = '.link-downloader.files.json'
 SERVER = 'link_downloader'
 SKILL = ROOT / 'skills' / 'link-downloader'
-CONFLICT = '对话文件夹里有同名的别的文件，或者文件被改过。原文件都保留着，请先把改过的内容移到别处再试。'
+CONFLICT = '对话文件夹里的文件刚刚被别的程序改了，或者不是普通文件。原文件都保留着，请再试一次。'
 RULES = """# 下载对话
 
 这里是用户专门用来下载视频、音频和图片的对话文件夹。请用简体中文交流，遵守 link-downloader 技能。
@@ -101,32 +103,85 @@ def replace(path, old, data):
         temp.unlink(missing_ok=True)
 
 
+def merge_json(raw, command):
+    """只换程序位置。command 是 None 就拿走自己的那一项，剩下空的返回 None。认不出的报 ValueError、KeyError 或 TypeError。"""
+    data = json.loads(raw)
+    servers = data['mcpServers']
+    if command is None:
+        del servers[SERVER]
+        return encode(data).encode() if servers or len(data) > 1 else None
+    ours = servers[SERVER]
+    if [ours.get('command'), *ours.get('args', ())] == [*command]:
+        return raw
+    ours.update(command=command[0], args=[*command[1:]])
+    return encode(data).encode()
+
+
+def merge_toml(raw, command):
+    """和 merge_json 一样。标准库只会读不会写，所以按行改，用户的备注和排版不动，改完再读一遍核对。"""
+    text = raw.decode()
+    wanted = tomllib.loads(text)
+    ours = wanted['mcp_servers'][SERVER]
+    tables = re.split(r'(?m)^(?=[ \t]*\[)', text)
+    head = re.compile(rf'[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*"?{SERVER}"?[ \t]*([.\]])')
+    if command is None:
+        del wanted['mcp_servers'][SERVER]
+        tables = [t for t in tables if not head.match(t)]
+    else:
+        ours.update(command=command[0], args=[*command[1:]])
+        for i, table in enumerate(tables):
+            if (found := head.match(table)) and found[1] == ']':
+                for key in ('command', 'args'):
+                    line = f'{key} = {json.dumps(ours[key], ensure_ascii=False)}'
+                    table = re.sub(rf'(?m)^[ \t]*{key}[ \t]*=[^\r\n]*', lambda _m, line=line: line, table, count=1)
+                tables[i] = table
+    text = ''.join(tables)
+    result = tomllib.loads(text)
+    result.setdefault('mcp_servers', {})
+    if result != wanted:
+        raise ValueError(SERVER)
+    return text.encode() if text.strip() else None
+
+
+MERGE = {'.codex/config.toml': merge_toml, '.mcp.json': merge_json}
+
+
+def _installed(raw):
+    """上次放进去的 {文件名: 校验值}。清单坏了当没有，内容和现在一样的照样认得。"""
+    try:
+        data = json.loads(raw or b'{}')
+        return {k: v for k, v in data.items() if isinstance(v, str)}
+    except (ValueError, AttributeError):
+        return {}
+
+
 def _plan(folder, command, *, disconnect=False, rules=RULES):
+    """要改的文件，和没有动、应该说一声的文件名：被改过而软件这边有新内容，或者本来就是别人的。"""
     folder = check_local(folder)
     desired = render(command, rules=rules)
     marker = folder / MANIFEST
     original = current(marker)
-    installed = {}
-    if original is not None:
-        try:
-            installed = json.loads(original)
-        except (ValueError, UnicodeError):
-            raise Problem('conflict', CONFLICT) from None
-        if (not isinstance(installed, dict) or set(installed) != set(desired)
-                or not all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{64}', v) for v in installed.values())):
-            raise Problem('conflict', CONFLICT)
-    elif disconnect:
-        return []
-    edits = []
-    for name, data in desired.items():
-        path = folder / name
-        before = current(path)
-        if before is not None and installed.get(name) != digest(before):
-            raise Problem('conflict', CONFLICT)
-        edits.append((path, before, None if disconnect else data))
+    if disconnect and original is None:
+        return [], []
+    # 清单可能被改过，只按自己固定的文件名去查，不按清单里写的路径找文件。
+    installed, edits, kept = _installed(original), [], []
     hashes = {name: digest(data) for name, data in desired.items()}
+    for name, data in desired.items():
+        path, after = folder / name, None if disconnect else data
+        try:
+            before = current(path)
+            if before not in (None, data) and digest(before) != installed.get(name):
+                after = MERGE[name](before, None if disconnect else command)
+        except (Problem, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if isinstance(exc, Problem) and exc.code != 'conflict':
+                raise
+            if disconnect or installed.get(name) != hashes[name]:
+                kept.append(name)
+            hashes[name] = installed.get(name, '')
+            continue
+        edits.append((path, before, after))
     edits.append((marker, original, None if disconnect else encode(hashes).encode()))
-    return edits
+    return edits, kept
 
 
 def _apply(edits):
@@ -151,10 +206,12 @@ def _tidy(folder, edits):
 
 
 def configure(folder, command, *, disconnect=False, rules=RULES):
-    edits = _plan(folder, command, disconnect=disconnect, rules=rules)
+    """准备好、更新或者撤下。返回没有动、应该告诉用户的文件名。"""
+    edits, kept = _plan(folder, command, disconnect=disconnect, rules=rules)
     _apply(edits)
     if disconnect:
         _tidy(folder, edits)
+    return kept
 
 
 def ready(folder):

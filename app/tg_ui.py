@@ -17,7 +17,7 @@ import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSizePolicy,
+    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSizePolicy,
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -860,11 +860,17 @@ class TgCard(Card):
         save_dir = self.save_dir
         owner = self.win.cloud_account() if self.win.cloud_wanted() else ''
         ids = [it['id'] for it in picked]
+        link = {'id': str((self.res or {}).get('peerId') or ''), 'url': self.share_url()}
+        adding = self.win.pan_add_begin()
 
         def done(r, err):
             if shiboken6.isValid(self):
                 self.adding = False
                 self.add_label.setText('')
+            if self.win.pan_add_dropped(adding, r, PROVIDER, link, '', title, save_dir):
+                if shiboken6.isValid(self):
+                    self._update_summary()
+                return
             if err:
                 if error_code(err) == 'session_expired' and shiboken6.isValid(self):
                     self.win.notify('打开太久了，已重新打开，请重新勾选后再点下载', 'error')
@@ -882,7 +888,6 @@ class TgCard(Card):
             added = r.get('added') or []
             errors = r.get('errors') or []
             if added:
-                link = {'id': str((self.res or {}).get('peerId') or ''), 'url': self.share_url()}
                 if not self.win.pan_new_batch(self if shiboken6.isValid(self) else None, PROVIDER, link, '', title,
                                               save_dir, added, owner=owner):
                     if shiboken6.isValid(self):
@@ -904,7 +909,7 @@ class TgCard(Card):
                 self._update_summary()
 
         params = {'sessionId': self.session, 'ids': ids, 'saveDir': save_dir, 'repeatBatch': repeat}
-        self.req = self.engine.call('tgDownload', params, done)
+        self.req = adding.req = self.engine.call('tgDownload', params, done)
 
     def on_tasks_done(self):
         """下载完成后刷新「已下载」标记（只查加入过下载的那几行）。"""
@@ -932,7 +937,7 @@ class _LoginPage(QWidget):
         return super().heightForWidth(w)
 
 
-class TgLoginDialog(QDialog):
+class TgLoginDialog(ui.Modal):
     """登录 Telegram：扫码（手机上的 Telegram → 设置 → 设备 → 连接桌面设备）或手机号 + 验证码，
     开了两步验证的再输入密码。exec() 返回真表示登录成功（账号在 self.user）。"""
 
@@ -1344,7 +1349,7 @@ class TgLoginDialog(QDialog):
 
 # ---------------------------------------------------------------- 我的 Telegram 对话
 
-class TgPickerDialog(QDialog):
+class TgPickerDialog(ui.Modal):
     """列出收藏夹、这个账号加入的频道和群组（私有的也在里面）、用过的机器人，选几个打开。exec() 返回真时 self.urls 是选中的链接。"""
 
     def __init__(self, parent, engine):

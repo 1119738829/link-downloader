@@ -77,6 +77,10 @@ private val SITE_ALIASES = mapOf(
     "youtu.be" to "youtube.com",
 )
 
+/** CookieManager 给的那一行 → 名字和值。有的 Cookie 没有名字，网站只写了内容：记成「内容 → null」，电脑版也这么存 */
+internal fun cookiePairs(line: String?): Map<String, String?> = line.orEmpty().split(';').map { it.trim() }.filter { it.isNotEmpty() && it[0] != '=' }
+    .associate { if ('=' in it) it.substringBefore('=').trim() to it.substringAfter('=').trim() else it to null }
+
 internal fun siteKey(host: String): String {
     val parts = host.lowercase().trim('.').split('.')
     val suffix = parts.takeLast(2).joinToString(".")
@@ -276,11 +280,7 @@ class SiteLoginActivity : ComponentActivity() {
         for (d in site.domains) {
             val pairs = JSONObject()
             for (url in listOf("https://$d/", "https://www.$d/", "https://m.$d/")) {
-                val header = cm.getCookie(url) ?: continue
-                for (part in header.split(';')) {
-                    val i = part.indexOf('=')
-                    if (i > 0) pairs.put(part.substring(0, i).trim(), part.substring(i + 1).trim())
-                }
+                for ((name, value) in cookiePairs(cm.getCookie(url))) pairs.put(name, value ?: JSONObject.NULL)
             }
             if (pairs.length() > 0) out.put(d, pairs)
         }
@@ -290,10 +290,10 @@ class SiteLoginActivity : ComponentActivity() {
     /** 清掉这个网站在网页组件里的 Cookie（系统只能全清或者一条条设成过期） */
     private fun forget() {
         val cm = CookieManager.getInstance()
-        fun names(host: String) = cm.getCookie("https://$host/")?.split(';')?.map { it.substringBefore('=').trim() }.orEmpty()
+        fun names(host: String) = cookiePairs(cm.getCookie("https://$host/")).map { (name, value) -> if (value == null) name else "$name=" }
         for (d in site.domains) for (host in listOf(d, "www.$d", "m.$d")) {
             for (n in names(host)) for (scope in listOf("", "; domain=.$d", "; domain=.$host"))
-                cm.setCookie("https://$host/", "$n=; Max-Age=0; path=/; Secure$scope")
+                cm.setCookie("https://$host/", "$n; Max-Age=0; path=/; Secure$scope")
         }
         cm.flush()
         android.util.Log.i("VideoDL", "重新登录 ${site.name}：旧的 Cookie 清掉以后还剩 ${site.domains.sumOf { names(it).size }} 条")

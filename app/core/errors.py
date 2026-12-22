@@ -60,7 +60,7 @@ RULES = (
     Rule('lock', r'WinError 32|being used by another process|另一个程序正在使用此文件', FILE_LOCKED),
     Rule('blocked', r'(?:Pre|Post)processing:.*Permission denied',
          '下载完了，但 ffmpeg 往下载文件夹里写不了文件，没法合并：多半是安全软件拦了它，或者开了 Windows 的「受控制的文件夹访问」。'
-         '把软件文件夹里的 ffmpeg.exe 加进信任，或者换一个下载文件夹，再点重试'),
+         '把软件文件夹里的 ffmpeg.exe 加进信任，再点重试；或者换一个下载文件夹，重新下载'),
     Rule('access', r'\[WinError 5\]|\[Errno 13\]', NO_WRITE_ACCESS),
     Rule('bot', r'not a bot', 'YouTube 暂时拦截了当前网络（多半是代理 / VPN 节点被风控）：换一个节点后重试；经常出现的话，在 设置 → 网络与登录 里登录 YouTube', tags=('login', 'yt')),
     Rule('limited', r'rate-limited by YouTube|captcha challenge before playback',

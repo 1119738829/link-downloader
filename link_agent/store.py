@@ -71,8 +71,8 @@ def summary(job, runner=None, *, files=False):
     if job['message']:
         doc.update(message=job['message'], code=job['code'])
     if state in ACTIVE and runner:
-        doc['run_by_app'] = bool(runner['by_app'])
-        if not runner['by_app']:
+        doc['run_by_app'] = runner['by_app']
+        if not runner['safe']:
             doc['notice'] = BY_CLIENT + '断开后可用任务号查询。'
     if state == 'completed':
         doc.update(percent=100)
@@ -215,15 +215,23 @@ class Store:
     def execution_lock(self):
         return execution_lock(self.lock)
 
-    def recover_locked(self):
+    def recover_locked(self, resume=False):
+        """resume：软件一直开着，看到干活的进程没了，过来接手。排队的照样排着。AI 工具关掉时连带停下的那个重新下，
+        排在最前。软件自己启动的进程崩了，正在下的那个不再试，免得反复崩。"""
         from .output import recover_publish, recover_staging
+        now = time.time()
         with self.db(True) as db:
+            last = db.execute('SELECT by_app FROM runner').fetchone()
             db.execute('DELETE FROM runner')
             db.execute("UPDATE jobs SET status='canceled',plan=NULL,updated=?,phase='已取消' WHERE status='canceling'",
-                       (time.time(),))
+                       (now,))
+            if resume and last and not last['by_app']:
+                db.execute("UPDATE jobs SET status='queued',phase='',bytes=0,total=0,progress=NULL,updated="
+                           "(SELECT coalesce(min(updated),?) FROM jobs WHERE status='queued')-1 "
+                           "WHERE status IN ('running','processing')", (now,))
             db.execute("UPDATE jobs SET status='interrupted',code='interrupted',message=?,updated=?,phase='已中断' "
                        "WHERE status IN ('running','processing') OR (status='queued' AND updated<?)",
-                       (INTERRUPTED, time.time(), time.time()-12))
+                       (INTERRUPTED, now, 0 if resume else now - 12))
             for job in db.execute("SELECT id,pending FROM jobs WHERE status='publishing'").fetchall():
                 recover_publish(db, job)
             recover_staging(db)
@@ -235,10 +243,16 @@ class Store:
                 self.recover_locked()
             return acquired
 
+    def runner(self, db):
+        """谁在下。软件开着时，AI 工具自己在下的也不怕断：关掉它，软件会接着下。"""
+        row = db.execute('SELECT by_app FROM runner').fetchone()
+        if row:
+            return dict(by_app=bool(row['by_app']), safe=bool(row['by_app']) or app_open(self.runtime.desktop))
+
     def status(self, key):
         self.reconcile()
         with self.db() as db:
-            doc = summary(lookup(db, key), db.execute('SELECT * FROM runner').fetchone(), files=True)
+            doc = summary(lookup(db, key), self.runner(db), files=True)
             return self.with_selection(db, doc)
 
     @staticmethod
@@ -259,7 +273,7 @@ class Store:
         self.reconcile()
         self.prune()
         with self.db() as db:
-            worker = db.execute('SELECT * FROM runner').fetchone()
+            worker = self.runner(db)
             jobs = [self.with_selection(db, summary(job, worker))
                     for job in db.execute(f'SELECT {SUMMARY_FIELDS} FROM jobs ORDER BY created DESC,rowid DESC LIMIT 15')]
         return dict(status='ok', app_open=app_open(self.runtime.desktop), jobs=jobs)

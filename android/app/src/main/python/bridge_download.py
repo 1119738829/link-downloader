@@ -131,7 +131,9 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             for f in files:
                 if f.lower().endswith('.mp4'):
                     extractors.fix_mp4_ctts(f)          # X 的文件有一处格式错误，安卓系统整个文件都不认
-        subs = bridge._download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want_subs and cand.kind == 'video' else []
+        # 只存声音的不下字幕；歌曲的歌词要（core.LYRICS）
+        want = want_subs and (cand.kind == 'video' or core.LYRICS in (info.get('subtitles') or {}))
+        subs = bridge._download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want else []
         ext = os.path.splitext(files[0].removesuffix('.part'))[1].lstrip('.') if len(files) == 1 else bridge._merged_ext(info, cand)
         return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),

@@ -322,6 +322,19 @@ func (p *pageShare) html() string {
 	return "<script id=\"locals-data\" type=\"application/json\">\n" + string(b) + " </script>"
 }
 
+// redirect 让分享网页跳到同一个网站的另一页，那一页里也有数据。
+func (p *pageShare) redirect(to string) {
+	old := p.srv.Config.Handler
+	p.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI == to {
+			fmt.Fprint(w, p.html())
+			return
+		}
+		old.ServeHTTP(w, r)
+	})
+	p.serve = func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, to, http.StatusFound) }
+}
+
 // someFiles 编出 n 个文件。
 func someFiles(n int) []map[string]any {
 	list := make([]map[string]any, n)
@@ -488,19 +501,7 @@ func TestSharePageNotUsable(t *testing.T) {
 				fmt.Fprint(w, p.html())
 			}
 		},
-		"跳去输提取码": func(p *pageShare) {
-			old := p.srv.Config.Handler
-			p.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/share/init" {
-					fmt.Fprint(w, p.html())
-					return
-				}
-				old.ServeHTTP(w, r)
-			})
-			p.serve = func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, "/share/init?surl=Example", http.StatusFound)
-			}
-		},
+		"跳去别的网页": func(p *pageShare) { p.redirect("/share/other?surl=Example") },
 		"跳去别的网站": func(p *pageShare) {
 			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, p.html()) }))
 			t.Cleanup(other.Close)
@@ -514,6 +515,20 @@ func TestSharePageNotUsable(t *testing.T) {
 		if _, err := open(context.Background()); !errors.Is(err, share.ErrNotFound) || !strings.Contains(err.Error(), "140") || p.opens != 2 {
 			t.Errorf("%s：%v，网页打开 %d 次", name, err, p.opens)
 		}
+	}
+}
+
+// 网页跳去输提取码的那一页：说要提取码，不能说成分享没了。填的提取码已经核对过了，就还是原来的报错。
+func TestSharePageWantsPassword(t *testing.T) {
+	p, open, _ := newPageShare(t)
+	p.redirect("/share/init?surl=Example")
+	var need *share.PasswordError
+	if _, err := open(context.Background()); !errors.As(err, &need) || need.Wrong {
+		t.Fatalf("%v", err)
+	}
+	s := &session{c: p.srv.Client(), surl: "Example", surlFull: "5Example", pwd: "1234"}
+	if err := s.loadRoot(context.Background(), true); !errors.Is(err, share.ErrNotFound) {
+		t.Fatalf("%v", err)
 	}
 }
 

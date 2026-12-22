@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 from unittest import TestCase, mock
+from urllib.parse import urlsplit
 
 from app import secure_store
 from link_agent import page_process
@@ -89,8 +90,8 @@ class FakeProxy(threading.Thread):
 
 
 def dns(*ips):
-    return mock.patch('socket.getaddrinfo', return_value=[
-        (socket.AF_INET6 if ':' in ip else socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, 443)) for ip in ips])
+    return mock.patch('socket.getaddrinfo', side_effect=lambda host, port, *_a, **_k: [
+        (socket.AF_INET6 if ':' in ip else socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, port)) for ip in ips])
 
 
 class ProxyCase(TestCase):
@@ -253,6 +254,16 @@ class Addresses(ProxyCase):
             self.failure('https://www.youtube.com/a', 'blocked_url')
             sock.assert_not_called()
 
+    def test_plain_http_behind_fake_addresses_goes_over_tls(self):
+        """假地址看不出真正连到哪里，明文又没有证书可以核对：网页能借它碰到路由器。改走 HTTPS，连错了证书对不上"""
+        for ip, port in (('198.18.0.7', 443), ('93.184.216.34', 80)):
+            with dns(ip), mock.patch('socket.socket') as sock, mock.patch('ssl.create_default_context') as tls:
+                Network(self.runtime).connection(urlsplit('http://xhslink.com/a/sample'))
+                self.assertEqual(sock.return_value.connect.call_args.args[0], (ip, port))
+                self.assertEqual(tls.return_value.wrap_socket.call_count, port == 443)
+                if port == 443:
+                    self.assertEqual(tls.return_value.wrap_socket.call_args.kwargs, {'server_hostname': 'xhslink.com'})
+
     def test_polluted_answers_are_a_network_problem(self):
         with dns('2001::1f0d:5512'), mock.patch('socket.socket') as sock:
             self.failure('https://www.youtube.com/a', 'network')
@@ -303,6 +314,18 @@ class DouyinPage(ProxyCase):
 
     def test_real_browser_reaches_only_listed_sites_through_socks_proxy(self):
         self.browse('socks', 'socks5')
+
+    def test_profiles_left_by_a_killed_process_are_removed(self):
+        """AI 工具关掉时会连带结束正在开网页的进程，它的临时资料来不及删（每份几 MB）。下次开网页时清掉，正在用的不碰"""
+        base = self.runtime.home / 'isolated'
+        for name, age in (('public-page-old', 3600), ('public-page-now', 5), ('VideoDownloader', 3600)):
+            (base / name / 'Default').mkdir(parents=True)
+            (base / name / 'Default' / 'Cache').write_bytes(b'x')
+            os.utime(base / name, (time.time() - age,) * 2)
+        with dns('93.184.216.34'), mock.patch.object(page_process, 'Channel', side_effect=OSError), \
+                self.assertRaises(Problem), page_process.open_page(self.runtime, 'x.exe', {'www.douyin.com'}):
+            pass
+        self.assertEqual({p.name for p in base.iterdir()}, {'public-page-now', 'VideoDownloader'})
 
     def test_fake_address_is_pinned(self):
         with dns('198.18.0.7'):

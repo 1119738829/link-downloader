@@ -313,6 +313,10 @@ class Engine(QObject):
         self._take(rid)
         self._send({'id': 0, 'method': 'cancel', 'params': {'request': rid}})
 
+    def waiting(self, rid):
+        """这个请求还没有回话"""
+        return rid in self._callbacks
+
     def interrupt(self, rid):
         """让引擎停下一个还在进行的请求，但仍然等它的回复（例如停止扫描频道：已经扫到的还要拿回来）。"""
         self._send({'id': 0, 'method': 'cancel', 'params': {'request': rid}})

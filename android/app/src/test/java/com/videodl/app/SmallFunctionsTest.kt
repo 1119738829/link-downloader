@@ -40,6 +40,16 @@ class StorageTest {
     }
 }
 
+class CookieLineTest {
+    @Test
+    fun pairs() = table(
+        "a=1; b=x=y ;c=" to mapOf("a" to "1", "b" to "x=y", "c" to ""),
+        "a=1; Abc-123; b=2" to mapOf("a" to "1", "Abc-123" to null, "b" to "2"),        // 没有名字的，只有内容
+        "=x; ; " to emptyMap(),
+        null to emptyMap(),
+    ) { cookiePairs(it) }
+}
+
 /** 「仅音频」开着时默认选哪一个 */
 class PickAudioTest {
     private fun opt(kind: String, tag: String) = QualityOpt("$kind $tag", tag, kind, 0, 0, 1)

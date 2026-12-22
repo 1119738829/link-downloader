@@ -1246,6 +1246,7 @@ class QishuiTrackIE(InfoExtractor):
         artists = traverse_obj(song, ('trackInfo', 'artists', ..., 'name', {known})) or [known(song.get('artistName'))]
         artist = '、'.join(filter(None, artists)) or None
         full, start, end = (float_or_none(song.get(k)) or 0 for k in ('duration', 'previewStart', 'previewEnd'))
+        full = full or (float_or_none(traverse_obj(song, ('trackInfo', 'duration'))) or 0) / 1000
         length = end - start if end > start else full
         preview = 0 < length < full - 2             # 差一两秒是取整，不是试听
         fmt = {'format_id': 'audio', 'url': media, 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'http_headers': self._HEADERS}
@@ -1279,7 +1280,7 @@ class QishuiTrackIE(InfoExtractor):
         for s in traverse_obj(song, ('lyrics', 'sentences', ..., {dict})):
             at, end = ((float_or_none(s.get(k)) or 0) / 1000 - start for k in ('startMs', 'endMs'))
             text = ' '.join(str(s.get('text') or '').split())
-            if text and end > 0 and at < (length or at + 1):
+            if text and (end > 0 or at >= 0) and at < (length or at + 1):         # 没写到哪里结束的，看从哪里开始
                 minutes, seconds = divmod(round(max(at, 0) * 100), 6000)
                 out += f'[{minutes:02d}:{seconds // 100:02d}.{seconds % 100:02d}]{text}\n'
         return out

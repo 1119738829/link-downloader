@@ -65,7 +65,8 @@ def _emoji(body):
 
 
 def pages(tab, aid, sleep, emoji):
-    """网页加载到一页评论就给一页：(从第几条开始, 内容)。不给了抛 Blocked。sleep 会被「停止」打断"""
+    """网页加载到一页评论就给一页：(从第几条开始, 内容)。不给了抛 Blocked。sleep 会被「停止」打断。
+    内容没留住的（网页那边来不及取）给一个空页：少那几条，但从哪里开始还是知道的"""
     due, tries = time.monotonic() + 6, 0        # 到这个时候还没有新的一页，就往下滚一次
     while True:
         sleep(0)
@@ -77,8 +78,8 @@ def pages(tab, aid, sleep, emoji):
             args = parse_qs(url.query)
             if url.path.endswith(_EMOJI):
                 emoji.update(_emoji(body))
-            elif body is not None and args.get('aweme_id', [aid]) == [aid]:
-                yield args.get('cursor', ['0'])[0], _judge(status, body)
+            elif args.get('aweme_id', [aid]) == [aid]:
+                yield args.get('cursor', ['0'])[0], {'has_more': 1} if body is None else _judge(status, body)
                 due, tries = now + random.uniform(1.5, 2.5), 0      # 像人在看：停一下再往下滚
         elif tab.readPosts('', CAPTCHA):
             raise Blocked('verify')
@@ -201,6 +202,7 @@ def _fetch(f, url):
     tab, book, why = None, _Book(), ''
     try:
         _douyin_pace.wait()
+        f._sleep(0)                             # 排队的时候点了停止：不用再打开网页
         tab = webpage.PostsTab(meta['url'], cookies, watch=(_LIST, _EMOJI))
         for start, data in pages(tab, meta['video_id'], f._sleep, emoji):
             meta['reply_total'] = data.get('total') or meta['reply_total']

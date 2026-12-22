@@ -236,7 +236,10 @@ func (s *session) pageRoot(ctx context.Context, r *listResp) bool {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if at := resp.Request.URL; err != nil || resp.StatusCode != http.StatusOK || at.Host != req.URL.Host || at.Path != req.URL.Path {
-		return false // 跳到别的网页（要提取码、要验证）也不算
+		if s.pwd == "" && at.Host == req.URL.Host && at.Path == "/share/init" { // 跳去输提取码的那一页：和接口说要提取码一样
+			r.Errno = -9
+		}
+		return false // 跳到别的网页（要验证之类）也不算
 	}
 	yes := func(v json.RawMessage) bool { // 这几种写法都算「是」，百度的网页自己也这么认
 		return slices.Contains([]string{`1`, `"1"`, `true`, `"true"`}, string(v))

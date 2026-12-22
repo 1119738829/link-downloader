@@ -355,6 +355,12 @@ class CommentDialog(QDialog):
             return
         self._start()
 
+    def bring(self):
+        """拿到最前面，转到后台的也显示出来"""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def _start(self):
         o = self._collect()
         if not o.formats:
@@ -378,6 +384,11 @@ class CommentDialog(QDialog):
         self.b_mid.setText('在后台继续')
         self.b_mid.show()
         self.b_redo.hide()
+        other = self.dy and next((d for d in self.win._comment_dialogs if d is not self and d.dy and d.running), None)
+        if other:                              # 抖音一次只抓一个：正在抓的那个可能转到后台了，拿出来，看得到进度，也能停
+            self._on_failed('正在抓另一个抖音作品的评论：等它抓完，或者把它停下，再点「重试」')
+            other.bring()
+            return
         if not comments.LOGO_SVG:
             comments.LOGO_SVG = spark_svg()
         st = self.win.settings
@@ -495,7 +506,7 @@ class CommentDialog(QDialog):
     def _mid(self):
         if self.running:                       # 在后台继续：关窗口，抓完在主界面提示
             self.hide()
-            self.win.notify('评论在后台继续抓，抓完会提示你')
+            self.win.notify('评论在后台继续抓，抓完会提示你。想看进度、想停下，再点一次「评论」')
             return
         if self.done_info and self.done_info.get('out_dir') and os.path.isdir(self.done_info['out_dir']):
             os.startfile(self.done_info['out_dir'])

@@ -394,6 +394,8 @@ class FakeEngine:
         self.locked = False         # 分享要不要提取码
         self.qr = 'waiting'         # 网盘扫码的状态
         self.captchas = []
+        self.hold = ''              # 这个方法先不回话（真的引擎读大文件夹要很久），held 里等着
+        self.held, self.stopped = [], []        # 压着的回复，界面叫停过的请求编号
         self.known = {}             # 任务 id → 任务
         self.status = {'loggedIn': True, 'hasApi': True, 'builtinApi': True, 'customApi': False, 'apiId': 0, 'user': self.USER}
 
@@ -410,6 +412,7 @@ class FakeEngine:
         msg = json.loads(json.dumps(msg))           # 真的走一遍 JSON：带了传不过去的东西在这里露馅
         rid, method, params = msg['id'], msg['method'], msg.get('params') or {}
         if not rid:                                  # id=0 是取消，不用回
+            self.stopped.append(params['request'])
             return True
         self.calls.append((method, params))
         reply = {'id': rid}
@@ -423,7 +426,9 @@ class FakeEngine:
             trouble('引擎不认识', f'{method} {params}：{e}\n  {_who()}')
             reply['error'] = str(e)
         waiter = eng._waiters.get(rid)
-        if waiter:                                   # call_sync：正在界面线程里等着
+        if method == self.hold:
+            self.held.append(reply)
+        elif waiter:                                 # call_sync：正在界面线程里等着
             waiter[1].update(reply)
             waiter[0].set()
         else:

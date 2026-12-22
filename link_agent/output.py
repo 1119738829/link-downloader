@@ -1,13 +1,27 @@
 """同卷暂存，Windows 不覆盖的目录改名一次交付作品和附件。"""
 import contextlib
 import os
-import tempfile
+import secrets
 import time
 from pathlib import Path
 
 from .desktop import downloads
 from .runtime import Problem, check_local
 from .store import INTERRUPTED, seal, unseal
+
+# 刚写好的文件常被杀毒软件、搜索索引、同步盘短暂开着，Windows 这时不让改名。和软件自己下载时一样，共等十秒左右
+WAITS = (.3, .7, 1.5, 3, 5)
+OCCUPIED = '文件已经下好，但一直被别的程序占着（多半是杀毒软件或同步盘），没能改成正式的文件夹名。先放在原处，可以直接用。'
+
+
+def move(source, target):
+    for wait in (*WAITS, None):
+        try:
+            return os.rename(source, target)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def identity(path):
@@ -125,13 +139,18 @@ class Stage:
         self.records = []
         self.output = check_local(downloads(store.runtime))
         self.output.mkdir(parents=True, exist_ok=True)
-        self.work = Path(tempfile.mkdtemp(prefix='.work-' + job_id[2:10] + '-', dir=self.output))
+        # 不用 mkdtemp：它在 Windows 上只给本人权限，成品会带着走，共享给电视或别的账户时就打不开。
+        self.work = self.output / f'.work-{job_id[2:10]}-{secrets.token_hex(6)}'
+        self.work.mkdir()
         self.ready = self.work / 'ready'
         self.ready.mkdir()
         self.dir_id = owner(self.work.stat())
 
     def remember(self, path, stamp):
         self.owned[str(path.relative_to(self.work))] = stamp
+        self.save()
+
+    def save(self):
         journal = dict(work=str(self.work), dir_id=self.dir_id, owned=self.owned)
         with self.store.db(True) as db:
             db.execute('INSERT OR REPLACE INTO staging VALUES(?,?)', (self.job_id, seal(journal)))
@@ -165,13 +184,19 @@ class Stage:
                 continue
             pending = seal(dict(folder=str(folder), records=self.records))
             self.store.update(self.job_id, status='publishing', phase='保存中', pending=pending)
+            note = {}
             try:
                 # Windows 下 rename 对已存在的文件和文件夹均失败。不要使用 replace。
-                os.rename(self.ready, folder)
+                move(self.ready, folder)
             except FileExistsError:
                 continue
+            except PermissionError:
+                # 成品是完整的，就在原处交付，不让用户重新下一遍。从现在起是用户的文件，收拾临时文件时不能再碰。
+                folder, note = self.ready, dict(code='occupied', message=OCCUPIED)
+                self.owned = {name: stamp for name, stamp in self.owned.items() if Path(name).parent.name != 'ready'}
+                self.save()
             self.store.update(self.job_id, status='completed', phase='完成', progress=100, plan=None,
-                              result=seal(files(folder, self.records)), pending=None)
+                              result=seal(files(folder, self.records)), pending=None, **note)
             return
         raise Problem('conflict', '同名作品过多，请整理下载目录。')
 

@@ -176,17 +176,20 @@ class Network:
         self._media_ids = {}
 
     def protect(self, value, site='', name=''):
-        # 防止服务端把登录值回显到跳转、媒体 URL、文件名或结果。短的布尔/偏好值不可作特征。
-        if value and len(value) >= 8:
-            # B 站播放地址由站点生成，可能附带账号和设备标识。它们不具备登录能力，
-            # 仅允许在对应 CDN 的同名查询字段内使用。凭据本身不适用这项规则。
-            if site == '哔哩哔哩' and name == 'DedeUserID' and value.isdecimal():
-                self._media_ids[value] = 'mid'
-                return
-            if site == '哔哩哔哩' and name.lower() in ('buvid3', 'buvid4') and re.fullmatch(
-                    r'[a-zA-Z0-9_.-]{8,128}', value):
-                self._media_ids[value] = 'buvid'
-                return
+        # 防止服务端把登录值回显到跳转、媒体 URL、文件名或结果。
+        value = value or ''
+        device = site == '哔哩哔哩' and name.lower() in ('buvid3', 'buvid4')
+        if len(value) < (8 if device or value.isdecimal() else 16) or re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,}', value):
+            # 短的偏好值和域名不能当特征：机房地区（useast2a）、图床（i0.hdslb.com）也存在 Cookie 里，
+            # 本来就会出现在媒体地址中，拦下来就什么都下不了。纯数字的是账号编号，八位起就算。
+            return
+        # B 站播放地址由站点生成，可能附带账号和设备标识。它们不具备登录能力，
+        # 仅允许在对应 CDN 的同名查询字段内使用。凭据本身不适用这项规则。
+        if site == '哔哩哔哩' and name == 'DedeUserID' and value.isdecimal():
+            self._media_ids[value] = 'mid'
+        elif device and re.fullmatch(r'[a-zA-Z0-9_.-]{8,128}', value):
+            self._media_ids[value] = 'buvid'
+        else:
             self._private.add(value)
             if '%' in value:
                 self._private.add(unquote(value))
@@ -252,6 +255,9 @@ class Network:
         else:
             # 保留 HTTP Host 和 TLS SNI。连接使用数字地址，不二次按域名解析。明文连接走代理时也一样。
             targets = self.resolve(host, port, sample)
+            if u.scheme == 'http' and any(address_kind(t[4][0]) == 'fake' for t in targets):
+                # 假地址看不出代理软件最后连到哪里。明文没有证书可核对，可能被引到内网，改走 HTTPS。
+                return self.connection(u._replace(scheme='https'))
         for target in targets[:4]:
             self.check()
             sock = None

@@ -1343,13 +1343,14 @@ class SameNameTest(unittest.TestCase):
         from pathlib import Path
         from .support import _Server
         subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', '-map', '0:v', '-c', 'copy', 'v.mp4', '-map', '0:a', '-c', 'copy', 'a.m4a',
-                        '-frames:v', '1', 'c.png', '-frames:v', '1', 'c.jpg'], cwd=self.root, check=True)
+                        *(x for n in ('c.png', 'c.jpg', 'c.gif', 'c.avif') for x in ('-frames:v', '1', n))], cwd=self.root, check=True)
         self.data.update({'/' + n: (self.root / n).read_bytes() for n in ('v.mp4', 'a.m4a')})
-        png, jpg = ((self.root / n).read_bytes() for n in ('c.png', 'c.jpg'))
+        png, jpg, gif, avif = ((self.root / n).read_bytes() for n in ('c.png', 'c.jpg', 'c.gif', 'c.avif'))
         page = b'<!DOCTYPE html><html><body>login</body></html>'
 
         def serve(h, n):
-            body = {'ok.png': png, 'jpeg.png': jpg, 'page.png': page, 'page.jpg': page, 'half.png': png[:200], 'cut.png': png}[h.path[1:]]
+            body = {'ok.png': png, 'jpeg.png': jpg, 'page.png': page, 'page.jpg': page, 'half.png': png[:200], 'cut.png': png,
+                    'avif.png': avif, 'avif.jpg': avif, 'x.avif': avif, 'gif.jpg': gif}[h.path[1:]]
             h.send_response(200)
             h.send_header('Content-Length', str(len(body)))
             h.end_headers()
@@ -1361,8 +1362,9 @@ class SameNameTest(unittest.TestCase):
         ffprobe = str(Path(PROGRAMS['ffmpeg']).with_name('ffprobe.exe' if os.name == 'nt' else 'ffprobe'))
         both, only_save, only_embed = (True, True), (True, False), (False, True)        # 保存封面、写进视频
         for name, good, (save, embed) in (('ok.png', True, both), ('ok.png', True, only_save), ('jpeg.png', True, both), ('jpeg.png', True, only_embed),
+                                          ('avif.png', True, both), ('avif.jpg', True, both), ('x.avif', True, only_embed), ('gif.jpg', True, only_save),
                                           ('page.png', False, both), ('page.png', False, only_embed), ('page.jpg', False, both), ('page.jpg', False, only_save),
-                                          ('half.png', False, both), ('cut.png', False, both), ('', False, both)):
+                                          ('half.png', False, both), ('cut.png', False, both), ('', False, both), ('ok.png', False, (False, False))):
             with self.subTest(cover=name, save=save, embed=embed):
                 for p in self.dest.iterdir():
                     shutil.rmtree(p) if p.is_dir() else p.unlink()
@@ -1380,8 +1382,43 @@ class SameNameTest(unittest.TestCase):
                 self.assertEqual(kinds, ['video', 'audio'] + ['video'] * (good and embed))
                 self.assertEqual(sorted(p.suffix or p.name for p in self.dest.iterdir()), ['.jpg', '.mp4'] if good and save else ['.mp4'])
                 self.assertEqual('封面' in task.note, bool(name) and save and not good, task.note)
+                for p in self.dest.glob('*.jpg'):               # 名字是 .jpg，里面就得是真的 JPG，不然有的看图软件打不开
+                    self.assertEqual(core.gallery.sniff_ext(p.read_bytes()[:16]), 'jpg')
+                if good or not (save or embed):                 # 没要封面的、封面好好的，日志里不提
+                    self.assertFalse([x for x in logs if '封面' in x])
                 if name in ('page.png', 'half.png'):        # 日志里要有真正的原因，光有「Conversion failed!」查不了
                     self.assertRegex('\n'.join(logs), 'warning .*封面.*(Invalid PNG signature|Invalid data found|chunk too big)')
+
+    def test_audio_says_nothing_about_covers(self):
+        """「仅音频」是从视频里取的音轨，本来就不下封面：开着「封面」也不能说「封面没有存下来」"""
+        task = self.task(1)
+        task.video.info['thumbnail'] = 'http://127.0.0.1:9/c.png'
+        task.option.kind, task.option.convert, task.save_cover = 'audio', 'm4a', True
+        logs = []
+        self.manager.log = lambda level, msg, *a: logs.append(msg)
+        self.manager._download(task)
+        self.assertEqual((task.status, task.note, [x for x in logs if '封面' in x]), (core.DONE, '', []), task.error)
+        self.assertEqual([p.suffix for p in self.dest.iterdir()], ['.m4a'])
+
+    def test_locked_cover_leaves_no_folder(self):
+        """杀毒软件正好占着坏掉的封面、当时删不掉：收尾时再删一次，不留下「.vd-」文件夹"""
+        from unittest import mock
+        page = b'<!DOCTYPE html><html></html>'
+        self.data['/bad.png'] = page
+        task = self.task(1)
+        task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/bad.png'
+        task.save_cover = True
+        remove, locked = os.remove, []
+
+        def busy(path, *a, **k):
+            if str(path).endswith('.png') and not locked:
+                locked.append(path)
+                raise PermissionError(13, 'WinError 32', str(path))
+            return remove(path, *a, **k)
+        with mock.patch('os.remove', busy):
+            self.manager._download(task)
+        self.assertEqual((task.status, len(locked)), (core.DONE, 1), task.error)
+        self.assertEqual([p.suffix or p.name for p in self.dest.iterdir()], ['.mp4'])
 
     def test_live_cover_never_deletes_neighbors(self):
         """录直播时文件直接写在用户的文件夹里：旁边同名的图可能是用户自己的，打不开也不能删"""
@@ -1390,7 +1427,7 @@ class SameNameTest(unittest.TestCase):
         mine = self.dest / '直播.jpg'
         mine.write_bytes(b'not a picture')
         info = {'thumbnails': [{'url': 'http://x/a.jpg', 'filepath': str(mine)}], '__files_to_move': {}, 'filepath': str(self.dest / '直播.ts')}
-        ydl = SimpleNamespace(run_pp=lambda pp, info: info, _write_thumbnails=lambda *a: [])
+        ydl = SimpleNamespace(run_pp=lambda pp, info: info, _write_thumbnails=lambda *a: [], params={'writethumbnail': True})
         lost = _cover_optional(ydl, SimpleNamespace(id=1, save_cover=True), lambda *a: None, False)
         ydl.run_pp(SimpleNamespace(pp_key=lambda: 'ThumbnailsConvertor'), info)
         self.assertEqual((len(lost), mine.read_bytes(), info['thumbnails'][0].get('filepath')), (1, b'not a picture', None))

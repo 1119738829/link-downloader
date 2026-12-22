@@ -1,5 +1,4 @@
 """电脑版下载队列、进度与收尾。"""
-import contextlib
 import copy
 import glob
 import os
@@ -58,14 +57,22 @@ def _cover_optional(ydl, task, log, staged):
     lost = []
     if not (hasattr(ydl, 'run_pp') and hasattr(ydl, '_write_thumbnails')):
         return lost             # 解析内核能单独更新，哪天里面改了名字：封面照它自己的办法来，视频照样能下
+    if not ydl.params.get('writethumbnail'):
+        return lost             # 没要封面，或者像「仅音频」那样本来就不下
     from yt_dlp.utils import DownloadCancelled, prepend_extension, replace_extension
+    from ..ffmpeg_runner import run_ffmpeg
     from .gallery import sniff_ext
     run_pp, write = ydl.run_pp, ydl._write_thumbnails
 
     def remove(*paths):
         for path in paths:
-            with contextlib.suppress(OSError):
+            try:
                 os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:             # 杀毒软件正好占着：登记下来，收尾时再删一次，不然「.vd-」文件夹会留下
+                if staged:
+                    task.files.remember(path)
 
     def real_ext(path):
         try:
@@ -98,30 +105,41 @@ def _cover_optional(ydl, task, log, staged):
             remove(*(os.path.join(folder, n) for n in new))
         return got
 
-    def rename(thumb, info):
-        """ffmpeg 按扩展名去解图片，内容其实是别的格式就会失败（网址写着 .png，给的是 JPG）：改成真的那种。不用改返回 False"""
-        path = thumb['filepath']
-        stem, ext = os.path.splitext(path)
-        real = real_ext(path)
-        if not staged or not real or real == ext[1:].lower().replace('jpeg', 'jpg'):
-            return False
-        thumb['filepath'] = f'{stem}.{real}'
-        os.replace(path, thumb['filepath'])
-        moves = info['__files_to_move']
-        moves[thumb['filepath']] = replace_extension(moves.pop(path), real)
-        return True
+    def to_jpg(info, thumb):
+        """yt-dlp 让 ffmpeg 按扩展名去解图片，内容其实是别的格式就会失败（网址写着 .png，给的是 JPG、AVIF）：不告诉它扩展名，自己看内容"""
+        path, moves = thumb['filepath'], info['__files_to_move']
+        jpg = os.path.splitext(path)[0] + '.jpg'
+        made = jpg + '.new.jpg'
+        try:
+            run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-y', '-i', path, '-frames:v', '1', '-q:v', '2', made],
+                       should_stop=lambda: bool(task._stop))
+            os.replace(made, jpg)
+        except InterruptedError:
+            raise DownloadCancelled() from None
+        finally:
+            remove(made)
+        thumb['filepath'] = jpg
+        moves[jpg] = replace_extension(moves.pop(path), 'jpg')
+        if path != jpg:
+            remove(path)
 
     def convert(pp, info, thumb):
         try:
             info = run_pp(pp, info)
         except DownloadCancelled:
             raise
-        except Exception:
-            if not rename(thumb, info):
+        except Exception as e:
+            if not staged or not real_ext(thumb['filepath']):
                 raise
-            info = run_pp(pp, info)
-        if not real_ext(thumb['filepath']):         # 网址写着 .jpg 的不用转，也就没有人看过里面是什么
+            try:
+                to_jpg(info, thumb)
+            except RuntimeError:        # 真的坏了：头一次说的原因更清楚
+                raise e from None
+        real = real_ext(thumb['filepath'])
+        if not real:                                # 网址写着 .jpg 的不用转，也就没有人看过里面是什么
             raise ValueError('下到的不是图片')
+        if real != 'jpg' and staged:
+            to_jpg(info, thumb)
         return info
 
     def run(pp, info):
@@ -704,7 +722,7 @@ class DownloadManager:
 
     def _download_gallery(self, task):
         """图文：几张图同时下（不经过 yt-dlp 的格式选择），存进以标题命名的文件夹（只有一张图时直接存成一个文件）。
-        已经下好的跳过：暂停后继续 = 接着下还没下的；取消 = 删掉这次下的。"""
+        已经下好的跳过：暂停后继续 = 接着下还没下的；取消 = 删掉这次新下的，以前就有的（点了「重新下载」）不删。"""
         info = task.video.info
         s = self.get_settings()
         logger = core._Logger(self.log, f'[任务{task.id}] ')
@@ -715,7 +733,7 @@ class DownloadManager:
         core.site_cookies_fresh(info.get('webpage_url') or task.video.url, self.log)
         lock = threading.Lock()
         got = {'bytes': 0, 'done': 0, 'new': 0, 'last': 0.0}
-        created, errors, pending = [], [], []
+        created, errors, pending, saved = [], [], [], []
         outputs = {}
 
         def record(job, path, existing=False):
@@ -732,6 +750,7 @@ class DownloadManager:
                     have = '' if task.overwrite else core.existing_variant(path, video=job[4])
                     if have:
                         record(job, have, existing=True)
+                        saved.append(have)
                         got['bytes'] += _file_size(have)
                         got['done'] += 1
                     else:
@@ -764,13 +783,17 @@ class DownloadManager:
                     report()
 
                 def one(job, path):
-                    _i, urls, headers, _ext, _live = job
+                    _i, urls, headers, _ext, live = job
+                    old = core.existing_variant(path, video=live)
+                    mine = not old or task.files.owns(old)
                     _n, final = core.fetch_file(ydl, urls, headers, path, on_bytes, lambda: bool(task._stop))
                     with lock:
                         got['done'] += 1
                         created.append(final)
+                        saved.append(final)
                         record(job, final)
-                        task.files.remember(final)
+                        if mine:
+                            task.files.remember(final)
                     report()
 
                 report(force=True)
@@ -802,6 +825,10 @@ class DownloadManager:
             self._fail_task(task, error=hint, error_raw=raw)
             return
         task.outputs = [outputs[k] for k in sorted(outputs) if outputs[k]]
+        with self._lock:
+            others = [t for t in self.tasks if t is not task]
+        for t in others:            # 同一篇图文的别的任务：这几张现在是下好的文件了，它再取消也不能删
+            t.files.release(saved)
         task.filepath = task._expected_name
         if len(jobs) == 1:      # 只有一个文件：扩展名可能按真实格式改过
             task.filepath = (created[0] if created else core.existing_variant(task.filepath, video=jobs[0][4])) \

@@ -9,11 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from .config import DATA
 from .theme import c
-from .ui import plain_tip
+from .ui import Modal, plain_tip
 
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36')
@@ -357,7 +357,7 @@ def save_cover_bytes(data, out_dir, title):
     return path
 
 
-class CoverDialog(QDialog):
+class CoverDialog(Modal):
     """封面大图预览，可保存或复制。"""
 
     def __init__(self, data, title, out_dir, parent=None):

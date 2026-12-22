@@ -1105,16 +1105,30 @@ class SettingsPanel(ui.Overlay):
         lately = ' · '.join(f'{name} {n} 个' for name, n in counts if n)
         self.ai_files.set_status(f'保存在 {self.win.ai.output()}' + (f'\n最近一天：{lately}' if lately else ''))
 
+    def _ai_usable(self):
+        if self.win.ai.installed():
+            return True
+        ui.alert(self.win, '下载助手不见了', '软件文件夹里的 LinkDownloaderMCP.exe 没有了，多半是被杀毒软件删掉了，AI 工具会连不上。\n\n'
+                 '请在杀毒软件里恢复它、加到信任，或者重新安装软件。')
+        return False
+
     def _ai_open(self):
         from . import runtime_update
-        try:
-            self.win.ai.prepare()
-        except (OSError, Problem) as e:
-            ui.alert(self.win, '对话文件夹没有准备好', f'{e}\n\n{self.win.ai.folder}')
+        if not self._ai_usable():
             return
-        os.startfile(self.win.ai.folder)
+        ai, proxy, log = self.win.ai, (self.s.proxy or '').strip(), self.win.bridge.log.emit
+        kept = []
+        try:
+            kept = ai.prepare()
+        except (OSError, Problem) as e:
+            if not ai.ready():
+                ui.alert(self.win, '对话文件夹没有准备好', f'{e}\n\n{ai.folder}')
+                return
+            log('warning', f'对话文件夹里的说明没有更新（{type(e).__name__}）')       # 原来的照样能用，先打开
+        os.startfile(ai.folder)
         self.refresh_ai()
-        proxy, log = (self.s.proxy or '').strip(), self.win.bridge.log.emit
+        if kept:            # 资源管理器会盖住窗口，写在这一行里，回来还看得到
+            self.ai_desc.set_status(f'{ai.folder}\n{"、".join(kept)} 改过，没有动。想换成软件自带的，删掉它再点一次「打开」')
 
         def work():         # AI 工具只借用软件的 YouTube 组件，自己不下载：先准备好
             try:
@@ -1129,16 +1143,21 @@ class SettingsPanel(ui.Overlay):
         self.win.notify('已复制路径，在 AI 工具里选文件夹时粘贴', 'ok')
 
     def _ai_copy(self, kind):
+        if not self._ai_usable():
+            return
         QGuiApplication.clipboard().setText(self.win.ai.snippet(kind))
         self.win.notify('已复制，贴进 AI 工具的 MCP 设置里' if kind == 'json' else '已复制，到终端里粘贴，运行一次', 'ok')
 
     def _ai_remove(self):
-        if not ui.confirm(self.win, '移除对话文件夹？', '只删软件放进去的配置和说明，你自己放的文件、下载好的视频都留着。', ok='移除', danger=True):
+        if not ui.confirm(self.win, '移除对话文件夹？', '只删软件放进去的配置和说明，你自己放的、改过的文件和下载好的视频都留着。', ok='移除', danger=True):
             return
         try:
-            self.win.ai.remove()
+            kept = self.win.ai.remove()
         except (OSError, Problem) as e:
             ui.alert(self.win, '没有移除', f'{e}\n\n{self.win.ai.folder}')
+        else:
+            if kept:
+                self.win.notify(f'{"、".join(kept)} 改过，留着没有删')
         self.refresh_ai()
 
     def _ai_files(self):

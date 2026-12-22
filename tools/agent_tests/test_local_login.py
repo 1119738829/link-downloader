@@ -78,7 +78,7 @@ class LocalLogin(TestCase):
             self.assertNotIn(TOKEN, str(cm.exception))
 
     def test_reject_expired_invalid_and_foreign_records(self):
-        for bad in [b'', X, YOUTUBE * 2, YOUTUBE.replace(b'youtube', b'google'),
+        for bad in [b'', X, YOUTUBE.replace(b'youtube', b'google'),
                     YOUTUBE.replace(b'.youtube.com', b'.youtube.com.evil.invalid'),
                     YOUTUBE.replace(b'0\t', b'invalid\t'), YOUTUBE.replace(b'0\t', b'123\t'),
                     YOUTUBE.replace(b'SAPISID', b'visitor'), YOUTUBE.replace(b'TRUE', b'FALSE'),
@@ -86,7 +86,14 @@ class LocalLogin(TestCase):
                     YOUTUBE.replace(b'0\t', f'{int(time.time())-1}\t'.encode())]:
             with self.assertRaises(Problem):
                 parse_rows(bad, 'YouTube')
+            values = [c.value for c in parse_rows(bad.replace(b'artificial', b'other') + YOUTUBE, 'YouTube')]
+            self.assertIn(TOKEN, values)                    # 只是那一条不用，不连累别的
+            self.assertNotIn(';', ''.join(values))
         self.assertEqual(len(parse_rows(b'\xef\xbb\xbf' + YOUTUBE + X, 'YouTube')), 1)
+        # 同一个名字有两条（分区的和普通的，存文件时分不出来）：和软件自己用的时候一样，以后面的为准
+        self.assertEqual([c.value for c in parse_rows(YOUTUBE + YOUTUBE.replace(TOKEN.encode(), b'later'), 'YouTube')], ['later'])
+        with self.assertRaises(Problem):
+            parse_rows(YOUTUBE + b'damaged line\n', 'YouTube')
         nameless = b'.youtube.com\tTRUE\t/\tTRUE\t0\t\tunused\n'
         self.assertEqual(len(parse_rows(nameless + YOUTUBE, 'YouTube')), 1)
         with self.assertRaises(Problem):
@@ -185,6 +192,21 @@ class LocalLogin(TestCase):
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual(len(wire.sent), 1)
         self.assertEqual(wire.sent[0]['Cookie'], 'auth_token=' + TOKEN)
+
+    def test_ordinary_values_are_not_mistaken_for_the_login(self):
+        """机房地区、图床域名这些值也存在 Cookie 里，本来就会出现在视频、图片地址里。拦下来就什么都下不了"""
+        net = Inspector(self.rt).net
+        for site, name, value, url in (
+                ('TikTok', 'tt-target-idc', 'useast2a', 'https://v16.tiktok.com/video/tos/useast2a/tos-useast2a-ve-0068c004/a/?a=1'),
+                ('哔哩哔哩', 'bmg_src_def_domain', 'i0.hdslb.com', 'https://i0.hdslb.com/bfs/archive/sample.jpg'),
+                ('哔哩哔哩', 'some_domain', 'upos-sz-mirrorcos.bilivideo.com', 'https://upos-sz-mirrorcos.bilivideo.com/1.m4s')):
+            net.protect(value, site, name)
+            self.assertEqual(net.valid(url).geturl(), url)
+        for value in (TOKEN, 'sample%2Flogin%2Fvalue', '10000000001', '1.2.header.payload.Sign'):      # 登录凭据、账号编号照样拦
+            net.protect(value, 'Instagram', 'any')
+            with self.assertRaises(Problem) as error:
+                net.valid('https://cdn.example.org/asset?x=' + value)
+            self.assertEqual(error.exception.code, 'privacy')
 
     def test_bili_identifiers_are_only_allowed_in_the_two_bound_cdn_fields(self):
         net = Inspector(self.rt).net

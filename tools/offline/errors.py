@@ -212,6 +212,10 @@ class ExplainTest(unittest.TestCase):
         self.assertEqual([e and e['thumbnail'] for e in info['entries']],
                          ['https://archive.biliimg.hdslb.com/c.png', None, 'http://example.com/hdslb.com/d.png'])
         self.assertEqual(core.secure_covers({'id': 'a'}), {'id': 'a'})
+        # 解析的时候真的会走这一步
+        got = {'id': '1', 'title': 't', 'thumbnail': 'http://i0.hdslb.com/a.png'}
+        with mock.patch.object(core.yt().YoutubeDL, 'extract_info', lambda *_a, **_k: dict(got)), mock.patch.object(core, 'folder_cookies', lambda: []):
+            self.assertEqual(core.extract({'quiet': True}, 'https://www.bilibili.com/video/BV1')['thumbnail'], 'https://i0.hdslb.com/a.png')
 
     def test_channel_page(self):
         """YouTube 频道主页：视频、Shorts 各是一个列表，拆成一层才能在选集窗口里列出来（以前报「无法展开播放列表」）"""

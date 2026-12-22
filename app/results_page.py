@@ -1279,14 +1279,13 @@ class ResultsPage:
 
     # ------------------------------------------------------------ 右键菜单
     def open_comments(self, url, title='', count=0):
-        """「抓取评论」窗口（不挡主界面；同一个视频已经开着就把它提到前面）"""
+        """「抓取评论」窗口（不挡主界面）。同一个作品已经开着的、转到后台还在抓的，把原来那个拿到前面"""
         from .comment_ui import CommentDialog
-        jobs = self.__dict__.setdefault('_comment_dialogs', [])
+        jobs = self._comment_dialogs
         jobs[:] = [d for d in jobs if shiboken6.isValid(d) and (d.isVisible() or d.running)]
         for d in jobs:
-            if d.url == url and d.isVisible():
-                d.raise_()
-                d.activateWindow()
+            if comments.video_key(d.url) == comments.video_key(url):
+                d.bring()
                 return
         dlg = CommentDialog(self, url, title, count)
         dlg.setAttribute(Qt.WA_DeleteOnClose, False)

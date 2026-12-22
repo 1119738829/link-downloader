@@ -470,7 +470,7 @@ class Fetcher:
             return
         total = len(jobs)
         self._report(stage='media', media=0, media_total=total)
-        done = [0]
+        done, silent = [0], [0, time.monotonic()]            # silent：连着几次没有反应、上一次有反应是什么时候
         lock = threading.Lock()
         import requests
         from .core.gallery import sniff_ext
@@ -488,6 +488,8 @@ class Fetcher:
 
         def save(data, rel, width):
             kind = sniff_ext(data[:16])
+            if not kind and (self.to_jpg or not data):          # 抖音说成功了，给的可能是空的、一个网页：不算，换下一个地址
+                raise ValueError('不是图片')
             if self.to_jpg and (kind == 'heic' or width and len(data) > 200 << 10):       # heic：苹果手机拍的，浏览器不认
                 try:
                     new = self.to_jpg(data, width)
@@ -508,12 +510,17 @@ class Fetcher:
             url, (fetch_urls, rel, width) = item
             ok = None
             for u in fetch_urls:
-                if ok or self.cancel.is_set():
+                # 服务器一分钟都没有反应：剩下的不再一张一张等下去（一张要等 25 秒，抖音的还要换几个地址试）
+                if ok or self.cancel.is_set() or silent[0] >= 12 and time.monotonic() - silent[1] > 60:
                     break
                 try:
                     ok = save(load(u), rel, width)
+                except (requests.ConnectionError, requests.Timeout):
+                    silent[0] += 1
+                    continue
                 except (requests.RequestException, ValueError, OSError):
                     pass
+                silent[:] = 0, time.monotonic()
             with lock:
                 done[0] += 1
                 if done[0] % 5 == 0 or done[0] == total:
@@ -529,6 +536,9 @@ class Fetcher:
         for c in result.all():
             for p in c['pics']:
                 p['local'] = result.media.get(p['url'], '')
+        lost = sum(not p['local'] and not p.get('gif') for c in result.all() for p in c['pics']) if o.images else 0
+        if lost and not self.cancel.is_set():
+            result.notes.append(f'有 {lost} 张图片没有下到：网站没有给，或者已经删了')
 
     # ------------------------------------------------------------ YouTube
     def _fetch_youtube(self, url):

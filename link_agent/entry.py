@@ -87,9 +87,9 @@ def dispatch(runtime, args):
     if args == ['inspect']:
         use_kernel(runtime.desktop)
         return parse_child(runtime)
-    if args in (['drain'], ['app-drain']):       # 后一种由软件启动
+    if args in (['drain'], ['app-drain'], ['app-resume']):       # 后两种由软件启动
         from .worker import run_queue
-        return run_queue(runtime, by_app=args[0] == 'app-drain')
+        return run_queue(runtime, by_app=args[0] != 'drain', resume=args[0] == 'app-resume')
     if not args or args == ['serve']:
         from .server import make_server
         from .store import Store

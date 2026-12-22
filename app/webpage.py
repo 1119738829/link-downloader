@@ -151,7 +151,7 @@ class PostsTab:
             if cookies:
                 values = [_cookie(c, url) for c in cookies if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com') and (c.name or c.value)]
                 if values:
-                    self.cdp.call('Storage.setCookies', {'browserContextId': self.context, 'cookies': values})
+                    self._put(values)
             tid = self.cdp.call('Target.createTarget', {'url': 'about:blank', 'browserContextId': self.context})['targetId']
             self.sid = self.cdp.call('Target.attachToTarget', {'targetId': tid, 'flatten': True})['sessionId']
             if watch:
@@ -167,6 +167,15 @@ class PostsTab:
         except Exception:
             self.closePosts('')
             raise
+
+    def _put(self, cookies):
+        try:
+            self.cdp.call('Storage.setCookies', {'browserContextId': self.context, 'cookies': cookies})
+        except browser.BrowserError as e:       # 有一条不合规矩（名字和域名对不上之类），浏览器会把整批都退回来：一条一条放，只少那一条
+            if 'Invalid cookie' not in str(e):
+                raise
+            for c in cookies if len(cookies) > 1 else ():
+                self._put([c])
 
     def _on_response(self, p, session):         # 这两个在读线程里调用，不能在里面发命令：交给 next
         r = p.get('response') or {}

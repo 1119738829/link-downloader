@@ -240,6 +240,28 @@ class PostProgressTest(unittest.TestCase):
                          'No space left on device')
         self.assertEqual((ffprog.reason(''), ffprog.reason('Conversion failed!')), ('', ''))
 
+    def test_last_words_go_to_the_log(self):
+        """合并失败时 yt-dlp 只报最后一行：ffmpeg 最后说的十几行写进日志，认得的原因补在报错后面"""
+        from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegPostProcessorError
+        src, log = os.path.join(_TMP, 'post_bad.ts'), []
+        with open(src, 'wb') as f:
+            f.write(b'x')
+
+        def broken(pp, *_a, **_k):
+            pp.write_debug('ffmpeg command line: ffmpeg -i …')
+            pp.write_debug('\n'.join([*(f'第 {i} 行' for i in range(30)), '[png @ 1] Invalid PNG signature', '', 'Conversion failed!']))
+            raise FFmpegPostProcessorError('Conversion failed!')
+        with mock.patch.object(FFmpegPostProcessor, 'real_run_ffmpeg', broken), mock.patch.object(FFmpegPostProcessor, '_vd_ffprog', False, create=True):
+            ffprog._install()
+            opts = {'logger': core._Logger(lambda level, text: log.append(text)), 'vd_post_progress': lambda d: None}
+            with core.new_ydl(opts) as ydl:
+                pp = FFmpegPostProcessor(ydl)
+                pp.basename = 'ffmpeg'
+                with self.assertRaisesRegex(FFmpegPostProcessorError, '^.*Conversion failed!（Invalid PNG signature）$'):
+                    pp.real_run_ffmpeg([(src, [])], [(os.path.join(_TMP, 'post_bad.mp4'), [])])
+        said = next(x for x in log if '最后说的是' in x)
+        self.assertEqual(said.splitlines()[1:], [*(f'第 {i} 行' for i in range(20, 30)), '[png @ 1] Invalid PNG signature', 'Conversion failed!'])
+
     def test_postprocessor_reports(self):
         """给 ffmpeg 加上 -progress，另一个线程读它写的文件报给任务；ffmpeg 的参数、结果、出错都照原样"""
         from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegPostProcessorError

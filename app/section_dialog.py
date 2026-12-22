@@ -3,10 +3,10 @@ import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
-from .ui import Combo
+from .ui import Combo, Modal
 
 
 def parse_time(text):
@@ -38,7 +38,7 @@ def fmt_time(sec):
     return f'{h}:{m:02d}:{s:02d}' if h else f'{m}:{s:02d}'
 
 
-class SectionDialog(QDialog):
+class SectionDialog(Modal):
     def __init__(self, video, parent=None):
         super().__init__(parent)
         self.setWindowTitle('下载片段')

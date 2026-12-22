@@ -10,10 +10,10 @@ from collections import Counter
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
+    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
 )
 
-from .ui import Combo
+from .ui import Combo, Modal
 
 
 def _dur(sec):
@@ -28,7 +28,7 @@ def _dur(sec):
 GROUP = Qt.UserRole + 1         # 分P属于第几集（组名那一行也有）；组名那一行的 Qt.UserRole 是 None
 
 
-class EpisodeDialog(QDialog):
+class EpisodeDialog(Modal):
     _loaded = Signal(object, object, str)
     _page = Signal(object, object, str)
 

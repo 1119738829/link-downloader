@@ -3,6 +3,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -611,7 +612,7 @@ class QishuiTest(unittest.TestCase):
     SONG = {'hasCopyright': True, 'status_code': 0, 'track_id': '7000000000000000123', 'kid': '', 'encrypt': False,
             'url': 'https://v1-luna.douyinvod.com/a/video/tos/x/?br=126&mime_type=audio_mp4', 'duration': 200.5, 'previewStart': 0, 'previewEnd': 200.5,
             'trackName': '测试 的歌', 'artistName': '甲 / 乙', 'coverURL': 'https://p3-luna.douyinpic.com/img/tos-cn-v/abc~c5_375x375.jpg',
-            'trackInfo': {'artists': [{'name': '甲'}, {'name': '乙'}], 'album': {'name': '专辑'},
+            'trackInfo': {'duration': 200500, 'artists': [{'name': '甲'}, {'name': '乙'}], 'album': {'name': '专辑'},
                           'bit_rates': [{'br': 68000, 'size': 1700000}, {'br': 132000, 'size': 3300000}, {'br': 260000, 'size': 6600000}],
                           'preview': {'bit_rates': [{'br': 68400, 'size': 510000}, {'br': 132400, 'size': 990000}]}},
             'lyrics': {'lyricType': 'krc', 'sentences': [
@@ -665,7 +666,39 @@ class QishuiTest(unittest.TestCase):
         self.assertEqual((info['title'], info['duration']), ('测试 的歌 - 甲、乙（试听片段）', 60))
         self.assertEqual([o.label for o in core.build_options(info)],
                          ['仅音频 · 试听 1:00 / 整首 3:20 · AAC · 132 kbps · M4A · 967 KB', '仅音频 · 试听 1:00 / 整首 3:20 · 转为 MP3'])
-        self.assertEqual(info['subtitles']['歌词'][0]['data'].splitlines()[3:], ['[00:01.23]第一句', '[00:40.00]第二句'])
+        lines = ['[00:01.23]第一句', '[00:40.00]第二句']
+        self.assertEqual(info['subtitles']['歌词'][0]['data'].splitlines()[3:], lines)
+        same, _ = self.run_ie(previewStart=60, previewEnd=120, duration=None)       # 整首多长写在两个地方，少一个也不能把试听当成整首
+        self.assertEqual((same['title'], same['subtitles']), (info['title'], info['subtitles']))
+        rows = [{'startMs': 1000, 'text': '前面的'}, {'startMs': 61234, 'text': '第一句'}, {'startMs': 100000, 'text': '第二句'}, {'startMs': 130000, 'text': '后面的'}]
+        info, _ = self.run_ie(previewStart=60, previewEnd=120, lyrics={'sentences': rows})             # 没写到哪里结束的歌词也要
+        self.assertEqual(info['subtitles']['歌词'][0]['data'].splitlines()[3:], lines)
+
+    def test_phone_saves_the_lyrics(self):
+        """手机版：只存歌曲也要存歌词（以前只有下视频才去下字幕，解析结果上写着「歌词」，却从来不会存）。别的「仅音频」照旧不存字幕"""
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        song, _ = self.run_ie()
+        video = {'id': 'v', 'title': 't', 'extractor_key': 'Test', 'webpage_url': 'https://media.example.invalid/v', 'duration': 9,
+                 'formats': [{'format_id': 'a', 'url': 'https://media.example.invalid/a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2'}],
+                 'subtitles': {'zh': [{'ext': 'srt', 'data': '1\n00:00:00,000 --> 00:00:01,000\n字\n'}]}}
+
+        def stream(_info, _opt, out, *_a, **_k):
+            path = os.path.join(out, 'audio.m4a')
+            with open(path, 'wb') as f:
+                f.write(b'x')
+            return [path], []
+        cb = mock.Mock(is_cancelled=lambda: False)
+        for info, want, langs in ((song, True, ['歌词']), (song, False, []), (video, True, [])):
+            with self.subTest(info['id'], want=want), mock.patch.object(b, '_core', core), mock.patch.object(b, '_download_option', stream):
+                r = b._video_result(info, 'unused', None, core._Logger(), probe=False)
+                self.addCleanup(b.release_result, r['key'])
+                out = tempfile.mkdtemp(dir=_TMP)
+                got = json.loads(b.download(r['key'], r['options'][0]['choice'], out, cb, want))
+                self.assertEqual([(s['lang'], s['ext']) for s in got['subs']], [(n, 'lrc') for n in langs], got)
+                for s in got['subs']:
+                    with open(s['path'], encoding='utf-8') as f:
+                        self.assertIn('[01:01.23]第一句', f.read())
 
     def test_no_lyrics_or_names(self):
         info, _ = self.run_ie(lyrics={}, trackInfo=None, artistName='-', trackName='')

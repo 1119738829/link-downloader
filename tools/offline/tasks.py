@@ -2,16 +2,19 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
-from testkit import PROGRAMS, needs_program, ROOT
+from testkit import PROGRAMS, needs, needs_program, ROOT
 from app import core, gdrive, task_store
+from .support import core_settings
 from . import _TMP
 
 
@@ -191,6 +194,38 @@ class TaskStoreTest(unittest.TestCase):
                 back, = task_store.load()
             self.assertEqual(back._frag.note(60), '' if old else '服务器上缺了 2 小段视频（约 4 秒），已跳过')
 
+    def test_canceled_never_comes_back(self):
+        """点了取消、下载线程还没停下来就关软件：下次打开不再出现，半成品也清掉。原来会以「已暂停」回来"""
+        from pathlib import Path
+        d = Path(tempfile.mkdtemp(dir=_TMP))
+        with mock.patch.object(task_store, 'PATH', str(d / 'tasks.json')):
+            tasks = []
+            for i in range(3):
+                info = {'id': str(i), 'title': 't', 'formats': [{'format_id': 'v', 'url': 'https://example.invalid/v.mp4'}]}
+                opt = core.QualityOption('1080P', '1080P', 'v', 'video')
+                t = core.DownloadTask(core.ParsedVideo('https://example.invalid/', info, 't', '网页', 0, '', [opt]), opt, str(d))
+                t._expected_name = str(d / f'{i}.mp4')
+                part = Path(t.files.temp(t._expected_name) + '.part')
+                part.write_bytes(b'half')
+                t.status = core.RUNNING
+                t._settled.clear()
+                tasks.append((t, part))
+            (gone, half), (kept, mine), (late, other) = tasks
+            gone._stop, kept._stop, late._stop = 'cancel', 'pause', 'cancel'
+            late.status = core.FAILED           # 还没来得及取消就失败了的，列表里还在，下次打开也要在
+            for t, _ in tasks:
+                t.files.collect()
+            task_store.save([gone, kept, late])
+            self.assertEqual([t.video.info['id'] for t in task_store.load()], ['1', '2'])
+            self.assertEqual((half.exists(), half.parent.exists(), mine.exists(), other.exists()), (False, False, True, True))
+
+            def stopped():                      # 来得及停下来的：等它自己收拾完，不写进去
+                time.sleep(0.1)
+                gone.status = core.CANCELED
+                gone._settled.set()
+            threading.Thread(target=stopped).start()
+            self.assertEqual(task_store.save([gone]), 0)
+
     def test_older_snapshot_cannot_overwrite_newer(self):
         old_path = task_store.PATH
         task_store.PATH = os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')
@@ -203,6 +238,65 @@ class TaskStoreTest(unittest.TestCase):
                 self.assertEqual(json.load(f), [{'id': 'new'}])
         finally:
             task_store.PATH = old_path
+
+
+@needs('yt_dlp')
+class GalleryCancelTest(unittest.TestCase):
+    """图文的图直接存进用户的文件夹：取消时只能删这个任务自己新下的"""
+
+    def setUp(self):
+        from pathlib import Path
+        self.dest = Path(tempfile.mkdtemp(dir=_TMP))
+        self.text, self.bad, self.stop_at = b'old', (), 0
+        self.manager = core.DownloadManager(core_settings, lambda t: None, lambda *_: None)
+        self.enterContext(mock.patch.object(core, 'fetch_file', self.fetch))
+
+    def fetch(self, _ydl, urls, _headers, path, on_bytes, _stopped):
+        i = int(re.search(r'(\d+)\.jpg', urls[0])[1])
+        if i in self.bad:
+            raise OSError('HTTP Error 404: Not Found')
+        if self.stop_at and i >= self.stop_at:              # 前面几张都下好了，用户这时候点了取消
+            until = time.monotonic() + 5
+            while time.monotonic() < until and sum(b'new' in p.read_bytes() for p in self.dest.rglob('*.jpg')) < self.stop_at - 1:
+                time.sleep(0.01)
+            self.task._stop = 'cancel'
+            raise core._Stopped()
+        with open(path + '.part', 'wb') as f:
+            f.write(self.text)
+        os.replace(path + '.part', path)
+        on_bytes(3)
+        return 3, path
+
+    def make(self, **k):
+        info = {'id': 'g1', 'title': '旅行', 'vd_gallery': [{'url': f'https://example.invalid/{i}.jpg', 'ext': 'jpg'} for i in range(1, 9)]}
+        opt = core.gallery_options(info)[0]
+        self.task = core.DownloadTask(core.ParsedVideo('https://example.invalid/g1', info, '旅行', '网页', 0, '', [opt]), opt, str(self.dest))
+        for name, value in k.items():
+            setattr(self.task, name, value)
+        self.manager.tasks.append(self.task)
+        self.manager._download(self.task)
+        return self.task
+
+    def left(self):
+        return {int(p.stem[-2:]): p.read_bytes().decode() for p in self.dest.rglob('*.jpg')}
+
+    def test_redownload_then_cancel(self):
+        """「重新下载」下到一半取消：以前就有的图一张都不能少。原来 8 张只剩 3 张"""
+        self.assertEqual(self.make().status, core.DONE)
+        next(self.dest.rglob('*_02.jpg')).unlink()          # 这张用户自己删掉了：这次新下的，取消时删
+        self.text, self.stop_at = b'new', 6
+        self.assertEqual(self.make(overwrite=True).status, core.CANCELED)
+        self.assertEqual(self.left(), {1: 'new', 3: 'new', 4: 'new', 5: 'new', 6: 'old', 7: 'old', 8: 'old'})
+
+    def test_pictures_another_task_finished_with(self):
+        """两个任务存进同一个文件夹，后一个用了前一个下好的图：它下完了，这几张就归它，前一个再取消也不能删"""
+        self.bad = (5,)
+        first = self.make()
+        self.assertEqual((first.status, len(self.left())), (core.FAILED, 7))
+        self.bad = ()
+        self.assertEqual(self.make(pick=(4, 5, 6)).status, core.DONE)
+        self.manager.cancel(first)
+        self.assertEqual(set(self.left()), {4, 5, 6})
 
 
 class DriveTokenTest(unittest.TestCase):

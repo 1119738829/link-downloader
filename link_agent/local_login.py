@@ -17,7 +17,7 @@ DOMAIN_SITE = {domain: site for site, domains in PORTALS.items() for domain in d
 
 
 def parse_rows(raw, site):
-    """只取这个网站自己域名下的记录。不放宽域、路径、有效期或 Secure 标记，格式不对就整份不用。"""
+    """只取这个网站自己域名下的记录。不放宽域、路径、有效期或 Secure 标记，格式不对的那一条不用。"""
     if not raw or len(raw) > LIMIT:
         raise BROKEN
     try:
@@ -47,16 +47,16 @@ def parse_rows(raw, site):
                 or not re.fullmatch(r'[\x21-\x3a\x3c-\x7e]{0,8192}', value)
                 or name.startswith(('__Host-', '__Secure-')) and secure != 'TRUE'
                 or name.startswith('__Host-') and (include != 'FALSE' or path != '/')):
-            raise BROKEN
+            continue
         expiry = int(expires or '0') or None
         if not value or expiry and expiry <= time.time():
             continue
         if include == 'TRUE' and not domain.startswith('.'):
             domain = '.' + domain
-        key = (domain, path, name)
-        if key in rows or len(rows) >= 256:
+        if len(rows) >= 256:
             raise BROKEN
-        rows[key] = http.cookiejar.Cookie(
+        # 分区的和普通的可以同名，存文件时分不出来。和软件自己用的时候一样，以后面的为准。
+        rows[domain, path, name] = http.cookiejar.Cookie(
             0, name, value, None, False, domain, include == 'TRUE', domain.startswith('.'),
             path, True, secure == 'TRUE', expiry, expiry is None, None, None,
             {'HttpOnly': None} if http_only else {})

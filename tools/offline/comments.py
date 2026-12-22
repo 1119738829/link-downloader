@@ -134,22 +134,24 @@ class CommentPictureTest(unittest.TestCase):
     def save(self, pics, site, quality='compressed', to_jpg=None):
         """存一遍图片。site：网址 → 内容，没有的打不开。返回 (每张存成的后缀，没存下来是空的；要过哪些网址)"""
         import requests
-        asked = []
+        asked, now = [], [0.0]
 
         @contextlib.contextmanager
-        def get(url, **_k):
+        def get(url, timeout, **_k):
             asked.append(url)
             if url not in site:
+                now[0] += timeout / 6               # 六张一起下
                 raise requests.ReadTimeout()
             yield SimpleNamespace(raise_for_status=lambda: None, iter_content=lambda n: iter([site[url]]))
         f = _fetcher([], comments.Options(images=True, avatars=False, image_quality=quality))
         f.s, f.to_jpg, f.out = SimpleNamespace(get=get), to_jpg, tempfile.mkdtemp(dir=_TMP)
         c = comments.Fetcher.blank(pics=[{'w': 9, 'h': 9, **p} for p in pics])
         r = comments.Result(meta={'cover': ''}, comments=[c], options=f.opts)
-        f._media(r, f.out)
+        with mock.patch.object(comments, 'time', SimpleNamespace(monotonic=lambda: now[0])):
+            f._media(r, f.out)
         for p in c['pics']:
             self.assertEqual(bool(p['local']), os.path.isfile(os.path.join(f.out, p['local'])))
-        self.f = f
+        self.f, self.r = f, r
         return [os.path.splitext(p['local'])[1] for p in c['pics']], asked
 
     def test_named_by_content(self):
@@ -162,6 +164,24 @@ class CommentPictureTest(unittest.TestCase):
         self.assertEqual(self.save([pic], {'https://b.example/1': self.JPG}), (['.jpg'], pic['urls'][:2]))
         self.assertEqual(self.save([pic], {}), ([''], pic['urls']))
         self.assertEqual(self.save([{'url': 'https://a.example/1'}], {}), ([''], ['https://a.example/1']))
+        for bad in (b'', b'<!DOCTYPE html><html></html>'):          # 说是成功了，给的却不是图片：换下一个地址，都不行就不存，不留一张打不开的
+            with self.subTest(bad=bad):
+                kw = {'to_jpg': lambda data, _width: data}          # 抖音的
+                self.assertEqual(self.save([pic], {'https://a.example/1': bad, 'https://b.example/1': self.JPG}, **kw), (['.jpg'], pic['urls'][:2]))
+                self.assertEqual(self.save([pic], dict.fromkeys(pic['urls'], bad), **kw), ([''], pic['urls']))
+
+    def test_server_not_answering(self):
+        """图片服务器一直不出数据：连着十几张都这样就不再等，剩下的不要了，并且说一声。中间有能下的就接着下"""
+        pics = [{'url': f'https://a.example/{i}'} for i in range(60)]
+        got, asked = self.save(pics, {})
+        self.assertEqual(got, [''] * 60)
+        self.assertLess(len(asked), 30)
+        self.assertRegex(self.r.notes[0], '60 张.*没有下到')
+        site = {f'https://a.example/{i}': self.JPG for i in range(0, 60, 5)}
+        self.assertEqual(sum(map(bool, self.save(pics, site)[0])), 12)
+        self.assertRegex(self.r.notes[0], '48 张.*没有下到')
+        self.save(pics[:1], {pics[0]['url']: self.JPG})
+        self.assertEqual(self.r.notes, [])
 
     def test_heic_and_smaller(self):
         """HEIC 浏览器不认，一定要转；大图选了压缩才缩小，缩完反而大的留原来的；转不了的不留一个打不开的文件"""
@@ -349,6 +369,10 @@ class DouyinCommentTest(unittest.TestCase):
         r = self.run_tab(_Tab(_Tab.page(_dy(1)), _Tab.raw(None, at=10), *[_Tab.page(_dy(i), at=i * 10, more=int(i < 9)) for i in range(2, 10)]))
         self.assertEqual([c['id'] for c in r.comments], list('123456789'))
         self.assertEqual(r.stopped, '')
+        # 没留住的正好是从头那一页：后面的照样按顺序收，够了就停（以前一直等它，「前 4 条」会翻到底）
+        tab = _Tab(_Tab.raw(None), *[_Tab.page(_dy(i), at=i * 10) for i in range(1, 30)])
+        r = self.run_tab(tab, max_main=4)
+        self.assertEqual(([c['id'] for c in r.comments], len(tab.got)), (list('1234'), 25))
 
     def test_refused(self):
         """抖音不给了：第一页就这样要说原因，后面才这样就留下已经拿到的。碰到限制，别的抖音链接也先歇一歇"""
@@ -393,6 +417,12 @@ class DouyinCommentTest(unittest.TestCase):
         tab.next = stop
         r = self.run_tab(tab)
         self.assertEqual((r.n_main, r.stopped, tab.closed), (1, '已停止', 1))
+        # 还没打开网页就点了停止：不用再去打开
+        with mock.patch.object(self.dc, '_work', lambda url, st: self.f.cancel.set() or ({'video_id': '812', 'reply_total': 9, 'url': url}, [])), \
+                mock.patch.object(self.dc.webpage, 'PostsTab') as opened, self.assertRaisesRegex(comments.CommentError, '已停止'):
+            self.f.cancel.clear()
+            self.f.fetch(self.URL)
+        opened.assert_not_called()
 
     def test_nothing_to_read(self):
         tab = _Tab(_Tab.page(more=0, total=5))
@@ -453,6 +483,8 @@ class PostsTabTest(unittest.TestCase):
 
         def call(method, params=None, session=None, timeout=15):
             sent.append((method, params))
+            if method == 'Storage.setCookies' and any(c['name'].startswith('__Host-') and 'domain' in c for c in params['cookies']):
+                raise webpage.browser.BrowserError(f'{method}: Invalid cookie fields')
             if method == 'Network.getResponseBody':
                 if body is None:
                     raise webpage.browser.BrowserError('没了')
@@ -473,6 +505,15 @@ class PostsTabTest(unittest.TestCase):
         self.assertEqual([(c['name'], c['value']) for c in rows], [('a', '1'), ('', 'abc'), ('', 'def'), ('b', '')])
         _, sent, _ = self.tab([])
         self.assertNotIn('Storage.setCookies', [m for m, _ in sent])
+
+    def test_one_bad_cookie(self):
+        """有一条不合规矩，浏览器会把整批都退回来：改成一条一条放，只少那一条"""
+        def cookie(name):
+            return http.cookiejar.Cookie(0, name, '1', None, False, '.douyin.com', True, True, '/', True, True, None, True, None, None, {})
+        _, sent, _ = self.tab([cookie('a'), cookie('__Host-坏'), cookie('b')])
+        rows = [[c['name'] for c in p['cookies']] for m, p in sent if m == 'Storage.setCookies']
+        self.assertEqual(rows, [['a', '__Host-坏', 'b'], ['a'], ['__Host-坏'], ['b']])
+        self.assertEqual(sent[-1][0], 'Page.navigate')
 
     def test_watch(self):
         """只收想看的接口，翻页前那个空的探路请求（Preflight）不算；内容没留住是 None，不能当成空白"""

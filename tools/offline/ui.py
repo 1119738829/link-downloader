@@ -1222,6 +1222,8 @@ class PanSubmissionTest(unittest.TestCase):
                 card.session, card.provider, card.save_dir = 's', 'quark', 'out'
                 card.adding, card.result, card.tree = False, {}, Mock()
                 card._stage_blocked = False
+                card.win.pan_adding, card.res, card.share_url = [], {}, Mock(return_value='')
+                card.link, card.pwd, card.list = {}, '', None
                 card.dl_btn, card.add_label, card._update_summary = Mock(), Mock(), Mock()
                 card.picked = card.tree.picked = Mock(return_value=[dict(id='1', name='sample')])
                 card.file_state = Mock(return_value='')
@@ -1239,8 +1241,7 @@ class PanSubmissionTest(unittest.TestCase):
                 self.assertEqual(call.call_args.args[1]['repeatBatch'], 'original')
                 # 已经通过任务事件建卡，又手动移除，这时正常回信也不能重新标成排队。
                 card.win.pan_new_batch, card.win.notify = Mock(return_value=None), Mock()
-                card.link, card.pwd, card.res, card.list = {}, '', {}, None
-                card.share_url, card.queued, card.checked = Mock(return_value=''), set(), {'1'}
+                card.queued, card.checked = set(), {'1'}
                 call.call_args.args[2](dict(added=[dict(id='late')]), '')
                 self.assertFalse(card.queued)
                 card.win.notify.assert_not_called()

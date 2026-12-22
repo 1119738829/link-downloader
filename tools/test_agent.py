@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SLOW = ('formats', 'recovery', 'lifecycle', 'web', 'integrity', 'limits')       # 慢的先跑，别留到最后一个人跑
+SLOW = ('lifecycle', 'takeover', 'formats', 'recovery', 'web', 'integrity', 'limits')       # 慢的先跑，别留到最后一个人跑
 
 
 def run(name):

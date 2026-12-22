@@ -1,5 +1,7 @@
 """接入仅作用于明确指定的专用下载文件夹。"""
+import base64
 import json
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -8,8 +10,12 @@ from unittest.mock import patch
 
 from app.ai_assistant import Assistant
 from link_agent import workspace
-from link_agent.runtime import Problem, Runtime
-from link_agent.workspace import MANIFEST, configure
+from link_agent.runtime import Runtime
+from link_agent.workspace import MANIFEST, SERVER, configure, toml_config
+
+from .fixture import NO_WINDOW
+
+APPROVAL = f'\n[mcp_servers.{SERVER}.tools.inspect_media]\napproval_mode = "approve"\n'     # Codex 的「允许并不再询问」
 
 
 class Workspace(unittest.TestCase):
@@ -30,18 +36,88 @@ class Workspace(unittest.TestCase):
         moved.refresh()
         self.assertIn('新位置', (self.project / '.mcp.json').read_text('utf-8'))
         (self.project / 'AGENTS.md').write_bytes(b'mine')
-        assistant.refresh()                         # 用户改过说明：不覆盖，也不报错打扰
+        self.assertEqual(moved.prepare(), [])       # 用户改过说明：不覆盖。软件这边没有新的说明，就不用提
         self.assertEqual((self.project / 'AGENTS.md').read_bytes(), b'mine')
-        with self.assertRaises(Problem):
-            assistant.prepare()
-        moved.runtime.chat.joinpath('AGENTS.md').write_bytes((self.project / 'CLAUDE.md').read_bytes())
         (self.project / '我的笔记.txt').write_bytes(b'note')
-        moved.remove()
-        self.assertEqual([f.name for f in self.project.rglob('*')], ['我的笔记.txt'])
-        (self.project / '我的笔记.txt').unlink()
+        self.assertEqual(moved.remove(), ['AGENTS.md'])                     # 留下的说清楚是哪个
+        self.assertEqual({f.name for f in self.project.rglob('*')}, {'我的笔记.txt', 'AGENTS.md'})
+        self.assertFalse(moved.ready())
+        for f in self.project.iterdir():
+            f.unlink()
         moved.prepare()
-        moved.remove()
+        self.assertEqual(moved.remove(), [])
         self.assertFalse(self.project.exists())
+
+    def test_clients_may_write_into_the_two_configs(self):
+        """「允许并不再询问」、用户自己加的别的服务都写在这里。换了位置只改自己的那一项，移除也只拿走自己的"""
+        moved = (str(self.root / '新 位置' / 'a.exe'), '-B')
+        configure(self.project, self.command)
+        codex, claude = self.project / '.codex/config.toml', self.project / '.mcp.json'
+        codex.write_text(codex.read_text('utf-8') + APPROVAL, 'utf-8')
+        servers = json.loads(claude.read_bytes())['mcpServers']
+        claude.write_text(json.dumps({'mcpServers': {**servers, 'other': {'command': 'other.exe'}}}), 'utf-8')
+        for _ in range(2):
+            self.assertEqual(configure(self.project, moved), [])
+            self.assertEqual(codex.read_text('utf-8'), toml_config(moved) + APPROVAL)
+            servers = json.loads(claude.read_bytes())['mcpServers']
+            self.assertEqual((servers[SERVER]['command'], servers[SERVER]['args']), (moved[0], ['-B']))
+            self.assertEqual(servers['other'], {'command': 'other.exe'})
+            stamps = [p.stat().st_mtime_ns for p in (codex, claude)]
+        configure(self.project, moved)
+        self.assertEqual([p.stat().st_mtime_ns for p in (codex, claude)], stamps)       # 没有要改的就不写
+        self.assertEqual(configure(self.project, moved, disconnect=True), [])
+        self.assertEqual([p for p in self.project.rglob('*') if p.is_file()], [claude])
+        self.assertEqual(json.loads(claude.read_bytes()), {'mcpServers': {'other': {'command': 'other.exe'}}})
+
+    def test_other_codex_settings_stay_as_written(self):
+        before, after = '# 我的备注\nmodel = "m"\n\n', '\n[profiles.a]\nlist = [\n  1,\n]\ncommand = "keep"\n'
+        configure(self.project, self.command)
+        codex = self.project / '.codex/config.toml'
+        codex.write_text(before + toml_config(self.command) + APPROVAL + after, 'utf-8')
+        self.assertEqual(configure(self.project, ('D:\\新\\1.exe',)), [])
+        self.assertEqual(codex.read_text('utf-8'), before + toml_config(('D:\\新\\1.exe',)) + APPROVAL + after)
+        self.assertEqual(configure(self.project, self.command, disconnect=True), [])
+        self.assertEqual(codex.read_text('utf-8'), before + after.lstrip())
+
+    def test_a_config_it_cannot_read_is_left_and_named(self):
+        codex = self.project / '.codex/config.toml'
+        for text in ('not toml [', '[mcp_servers.other]\ncommand = "x"\n', f'mcp_servers.{SERVER} = {{ command = "x" }}\n'):
+            configure(self.project, self.command)
+            codex.write_text(text, 'utf-8')
+            self.assertEqual(configure(self.project, ('D:\\新\\1.exe',)), ['.codex/config.toml'], text)
+            self.assertIn('新', (self.project / '.mcp.json').read_text('utf-8'))          # 别的照常更新
+            self.assertEqual(configure(self.project, self.command, disconnect=True), ['.codex/config.toml'])
+            self.assertEqual([p for p in self.project.rglob('*') if p.is_file()], [codex])
+            self.assertEqual(codex.read_text('utf-8'), text)
+            codex.unlink()
+
+    def test_new_rules_do_not_replace_edited_ones(self):
+        configure(self.project, self.command, rules='old')
+        mine = self.project / 'AGENTS.md'
+        mine.write_bytes(b'mine')
+        for _ in range(2):
+            self.assertEqual(configure(self.project, self.command), ['AGENTS.md'])      # 有新的说明没换上：说一声
+            self.assertEqual(mine.read_bytes(), b'mine')
+            self.assertEqual((self.project / 'CLAUDE.md').read_text('utf-8'), workspace.RULES)
+        mine.unlink()
+        self.assertEqual(configure(self.project, self.command), [])
+        self.assertEqual(mine.read_text('utf-8'), workspace.RULES)
+
+    def test_versions_with_more_or_fewer_files(self):
+        everything = workspace.render
+
+        def fewer(*args, **kwargs):
+            files = everything(*args, **kwargs)
+            del files['CLAUDE.md']
+            return files
+        with patch.object(workspace, 'render', fewer):
+            configure(self.project, ('old.exe',))
+        self.assertFalse((self.project / 'CLAUDE.md').exists())
+        self.assertEqual(configure(self.project, self.command), [])                     # 新版多了一个文件
+        self.assertTrue((self.project / 'CLAUDE.md').exists())
+        with patch.object(workspace, 'render', fewer):
+            self.assertEqual(configure(self.project, ('old.exe',)), [])                 # 退回旧版
+        self.assertIn('old.exe', (self.project / '.mcp.json').read_text('utf-8'))
 
     def test_snippets_survive_spaces_and_chinese_in_the_path(self):
         assistant = Assistant(Runtime(self.root, self.root, self.command, chat=self.project))
@@ -52,6 +128,24 @@ class Workspace(unittest.TestCase):
             self.assertTrue(text.endswith(self.command[0] + '"'), text)
         server = json.loads(assistant.snippet('json'))['mcpServers']['link_downloader']
         self.assertEqual((server['command'], server['args']), (self.command[0], []))
+
+    def test_snippets_in_a_real_powershell(self):
+        """路径里有括号、&、单引号、$、中文引号：在 PowerShell 里粘贴运行，收到的还是原来的路径"""
+        paths = [r'D:\下载(1)\LinkDownloaderMCP.exe', r"E:\a & b; it's $home`n\我的“软件”\LinkDownloaderMCP.exe"]
+        lines = [Assistant(Runtime(self.root, self.root, (path,))).snippet(kind) for path in paths for kind in ('claude', 'codex')]
+        script = ('[Console]::OutputEncoding=[Text.Encoding]::UTF8\nfunction claude { $args[-1] }\nfunction codex { $args[-1] }\n'
+                  + '\n'.join(lines))
+        out = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                              base64.b64encode(script.encode('utf-16-le')).decode()],
+                             capture_output=True, creationflags=NO_WINDOW, timeout=60).stdout.decode('utf-8-sig')
+        self.assertEqual(out.splitlines(), [path for path in paths for _ in range(2)])
+
+    def test_missing_helper_is_noticed(self):
+        assistant = Assistant(Runtime(self.root, self.root, self.command, chat=self.project))
+        self.assertFalse(assistant.installed())             # 被杀毒软件删了
+        Path(self.command[0]).parent.mkdir()
+        Path(self.command[0]).touch()
+        self.assertTrue(assistant.installed())
 
     def test_rollback_when_a_file_is_busy(self):
         configure(self.project, ('old.exe',), rules='old')
@@ -108,21 +202,17 @@ class Workspace(unittest.TestCase):
         self.assertEqual([p for p in self.project.rglob('*') if p.is_file()], [added])
 
     def test_unknown_or_changed_file_is_never_overwritten(self):
-        self.project.mkdir()
-        config = self.project / '.mcp.json'
+        config, folder = self.project / '.mcp.json', self.project / 'AGENTS.md'
+        folder.mkdir(parents=True)
         config.write_bytes(b'other')
-        with self.assertRaises(Problem):
-            configure(self.project, self.command)
-        self.assertEqual(list(self.project.iterdir()), [config])
-        self.assertEqual(config.read_bytes(), b'other')
-        config.unlink()
-        configure(self.project, self.command)
-        config.write_bytes(b'changed')
-        for remove in [False, True]:
-            with self.assertRaises(Problem):
-                configure(self.project, self.command, disconnect=remove)
-            self.assertEqual(config.read_bytes(), b'changed')
+        for text in (b'other', b'changed'):
+            self.assertEqual(configure(self.project, self.command), ['.mcp.json', 'AGENTS.md'])
             self.assertTrue((self.project / 'CLAUDE.md').exists())
+            self.assertEqual(config.read_bytes(), text)
+            config.write_bytes(b'changed')
+        self.assertEqual(configure(self.project, self.command, disconnect=True), ['.mcp.json', 'AGENTS.md'])
+        self.assertEqual(config.read_bytes(), b'changed')
+        self.assertEqual(set(self.project.rglob('*')), {config, folder})
 
     def test_untrusted_manifest_cannot_select_target(self):
         configure(self.project, self.command)
@@ -130,8 +220,12 @@ class Workspace(unittest.TestCase):
         outside.write_bytes(b'test')
         marker = self.project/MANIFEST
         data = json.loads(marker.read_bytes())
-        data['../outside'] = 'irrelevant'
+        data['../outside'] = workspace.digest(b'test')
+        for bad in (json.dumps(data).encode(), b'\xff', b'[]', b'{"AGENTS.md": 1}'):
+            marker.write_bytes(bad)
+            self.assertEqual(configure(self.project, self.command), [])         # 清单坏了，内容对得上的照样认得
+            self.assertEqual(set(json.loads(marker.read_bytes())), set(data) - {'../outside'})
         marker.write_text(json.dumps(data))
-        with self.assertRaises(Problem):
-            configure(self.project, self.command, disconnect=True)
+        self.assertEqual(configure(self.project, self.command, disconnect=True), [])
         self.assertEqual(outside.read_bytes(), b'test')
+        self.assertFalse(list(self.project.iterdir()))

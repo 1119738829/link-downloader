@@ -474,6 +474,7 @@ PC_ONLY = {
     ('core/errors.site_cookies_fresh', 'site_login'),                    # 前面先判断了是不是 Windows
     ('core/errors.site_logged_in', 'site_login'),
     ('core/manager.DownloadManager._build_opts', 'ffdl'),                 # DownloadManager 是电脑版的下载队列，手机用 android_bridge.download
+    ('core/manager._cover_optional', 'ffmpeg_runner'),                    # 只有上面这个队列会叫它
     ('core/manager.DownloadManager._embed_subs', 'proc_job'),
     ('core/manager.DownloadManager._make_gif', 'gif'),
     ('core/manager.DownloadManager._extract_audio', 'ffmpeg_runner'),  # 手机由 Muxer 取音轨

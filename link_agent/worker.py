@@ -1,7 +1,6 @@
 """串行处理本机队列。软件开着时由软件启动，没开时由 AI 工具连着的助手启动，做完队列就退出。"""
 import hashlib
 import http.client
-import os
 import shutil
 import time
 
@@ -10,7 +9,7 @@ from app import proc_job
 from .desktop import app_open
 from .media import CHANGED, MAX_IMAGE, check_image, render
 from .network import NETWORK, Network
-from .output import Stage, owner
+from .output import Stage, move, owner
 from .runtime import Problem, check_local
 from .store import ACTIVE, Store, lookup, unseal
 
@@ -123,7 +122,7 @@ class Transfer:
         ext, meta = check_image(self.runtime, temp)
         path = self.stage.ready / f'{name}.{ext}'
         self.stage.remember(path, owner(temp.stat()))
-        os.rename(temp, path)
+        move(temp, path)
         self.stage.add(path, meta)
 
     def execute(self, plan):
@@ -203,21 +202,22 @@ def handle(store, row):
                            (time.time(), failure.code, str(failure), key))
 
 
-def run_queue(runtime, by_app=False):
+def run_queue(runtime, by_app=False, resume=False):
     store = Store(runtime)
     deadline = time.monotonic() + 4
     while True:
         with store.execution_lock() as acquired:
             if acquired:
-                return drain(store, by_app)
+                return drain(store, by_app, resume)
         # 别的进程可能只是在短暂核对现场，等它放开。真有另一个执行器在干活，就不用再来一个。
         if time.monotonic() > deadline:
             return EXECUTOR_BUSY
         time.sleep(.1)
+        resume = by_app     # 等到的是刚才还有人在下的队列（AI 工具正好关掉），软件接着下
 
 
-def drain(store, by_app):
-    store.recover_locked()
+def drain(store, by_app, resume=False):
+    store.recover_locked(resume)
     proc_job.install()
     with store.db(True) as db:
         db.execute('INSERT INTO runner(id,by_app) VALUES(1,?)', (by_app,))

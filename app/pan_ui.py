@@ -8,12 +8,13 @@ import base64
 import logging
 import os
 import subprocess
+from types import SimpleNamespace
 
 import shiboken6
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QSizePolicy, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -988,12 +989,15 @@ class PanCard(Card):
             title = f'{first} 等 {len(picked)} 项'
         save_dir = self.save_dir
         owner = self.win.cloud_account() if self.win.cloud_wanted() else ''
+        adding = self.win.pan_add_begin()
 
         def done(r, err):
             if shiboken6.isValid(self):
                 self.adding = False
                 self.add_label.setText('')
                 self._update_summary()
+            if self.win.pan_add_dropped(adding, r, self.provider, self.link, self.pwd, title, save_dir):
+                return
             if err:
                 if error_code(err) == 'session_expired' and shiboken6.isValid(self):
                     self.win.notify('解析结果过期了，已重新打开分享，请再点一次下载', 'error')
@@ -1021,7 +1025,7 @@ class PanCard(Card):
                 log.warning('网盘文件加入失败：%s', e)
 
         params = {'sessionId': self.session, 'entries': picked, 'saveDir': save_dir, 'repeatBatch': repeat}
-        self.req = self.engine.call('addShareTasks', params, done)
+        self.req = adding.req = self.engine.call('addShareTasks', params, done)
 
     def on_add_progress(self, data):
         if self._tree_req is not None and data.get('sessionId') == self.session and self.find_label is not None \
@@ -1426,7 +1430,7 @@ class _FileRow(QWidget):
 
 # ---------------------------------------------------------------- 扫码登录 / 验证码
 
-class QRLoginDialog(QDialog):
+class QRLoginDialog(ui.Modal):
     """网盘登录：用手机扫二维码；PikPak 是在浏览器里授权（PikPak 肯给的时候也有二维码，扫了在手机上授权）。
     每 1.5 秒查一次结果。exec() 返回真表示登录成功（账号信息在 self.account）。"""
 
@@ -1594,7 +1598,7 @@ class QRLoginDialog(QDialog):
 
 
 
-class CaptchaDialog(QDialog):
+class CaptchaDialog(ui.Modal):
     """网盘要求输入图片验证码（百度偶尔会要）。"""
 
     def __init__(self, parent, cap):
@@ -1656,6 +1660,7 @@ class PanMixin:
         self.pan_cards = {}          # (平台, 分享ID) → PanCard
         self.pan_batches = {}        # 批次 ID → Batch
         self._pan_receipts = {}      # 引擎批次号 → 本地批次 ID，保留已移除的编号以拦住迟到回信
+        self.pan_adding = []         # 正在添加的（引擎可能要读很久的文件夹才回话），见 pan_add_begin
         self.pan_views = {}          # 批次 ID → 下载页卡片
         self.pan_lines = {}          # 批次 ID → 解析页卡片里的进度行
         self._pan_captchas = set()
@@ -1777,6 +1782,19 @@ class PanMixin:
                 card.on_add_progress(data)
 
     # ---- 批次
+    def pan_add_begin(self):
+        """一批文件开始添加了。req：请求的编号；drop：回话之前点了「全部取消」"""
+        self.pan_adding = [a for a in self.pan_adding if self.pan.waiting(a.req)]
+        self.pan_adding.append(SimpleNamespace(req=0, drop=False))
+        return self.pan_adding[-1]
+
+    def pan_add_dropped(self, adding, reply, provider, link, pwd, title, save_dir):
+        """回话了。中间点过「全部取消」的话，已经加进来的马上移除，返回 True"""
+        added = (reply or {}).get('added')
+        if adding.drop and added and (b := self.pan_new_batch(None, provider, link, pwd, title, save_dir, added)):
+            self.pan_clear_batch(b)
+        return adding.drop
+
     def pan_new_batch(self, card, provider, link, pwd, title, save_dir, added, *, recovered=False, owner=''):
         receipt = added[0].get('batchId')
         ids = [t['id'] for t in added]
