@@ -61,6 +61,35 @@ class SniffCookieTest(unittest.TestCase):
             srv.close()
 
 
+@needs('yt_dlp')
+class NamelessCookieTest(unittest.TestCase):
+    """#70：有的网站存的 Cookie 没有名字，只有内容。浏览器发出去的是光秃秃的内容，前面没有等号。
+    Python 里这样的 Cookie 写成 name=内容、value=None，存下来再读回来就是这样，不是名字和内容写反了。
+    （后台网页要的是另一种写法，见 PostsTabTest.test_cookie_without_name）"""
+
+    def test_saved_and_sent(self):
+        import yt_dlp.cookies
+        import yt_dlp.networking
+        from app import secure_store
+        url, path = 'https://www.example.com/', os.path.join(tempfile.mkdtemp(dir=_TMP), 'site_example.com.bin')
+
+        def sent(cookies):
+            jar = yt_dlp.cookies.YoutubeDLCookieJar()
+            for c in cookies:
+                jar.set_cookie(c)
+            return sorted(jar.get_cookie_header(url).split('; '))
+        # 登录窗口从浏览器读来的：名字是空的
+        rows = [{'name': '', 'value': 'Abc-123', 'domain': '.example.com'}, {'name': 'a', 'value': '1', 'domain': '.example.com', 'httpOnly': True},
+                {'name': 'empty', 'value': '', 'domain': '.example.com'}]
+        from app import site_login
+        for _ in range(3):          # 存了又存（每次刷新登录都会重新存），也不能变样
+            secure_store.save_cookies(path, rows if not isinstance(rows[0], dict) else [site_login._to_cookie(c) for c in rows])
+            secure_store.forget(path)
+            rows = secure_store.load_cookies(path)
+            self.assertEqual(sent(rows), ['Abc-123', 'a=1', 'empty='])
+            self.assertEqual([(c.name, c.value) for c in rows][:2], [('Abc-123', None), ('a', '1')])
+
+
 class PageWatchTest(unittest.TestCase):
     """手机版「从网页里找视频」的第二步：网页组件在后台打开网页，把看到的交给 page_sniff.from_browser"""
     M3U8 = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\nv720.m3u8\n'

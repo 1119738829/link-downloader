@@ -130,30 +130,70 @@ def _load(b, url, marks, timeout):
             pass
 
 
+def _cookie(c, url):
+    """登录信息里的一条 → 浏览器要的样子。没有名字的（网站只写了内容）存下来是 name=内容、value=None：
+    照这样交过去，浏览器会把整批都退回来"""
+    name, value = (c.name, c.value) if c.value is not None else ('', c.name)
+    return dict(name=name, value=value, url=url, path=c.path or '/', secure=bool(c.secure), httpOnly=c.has_nonstandard_attr('HttpOnly'),
+                **({'domain': c.domain} if c.domain_specified else {}))
+
+
 class PostsTab:
-    """单个主页在独立的临时浏览器环境中翻页，不改登录窗口或其他作者的会话。"""
-    def __init__(self, url, cookies, observer):
+    """单个抖音网页，在独立的临时浏览器环境中打开、翻页，不改登录窗口或其他网页的会话。
+    observer：网页打开前先放进去的脚本。watch：想看的接口（网址里的路径），网页自己请求到的内容用 next() 一份一份取。"""
+    def __init__(self, url, cookies, observer='', watch=()):
+        self.watch, self.asked, self.done, self.sid = watch, {}, queue.Queue(), ''
         with _lock:
             self.cdp = _get().cdp
             self.context = self.cdp.call('Target.createBrowserContext', {'disposeOnDetach': True})['browserContextId']
             _posts.add(self.context)
         try:
             if cookies:
-                values = [dict(name=c.name, value=c.value, url=url, path=c.path or '/', secure=bool(c.secure),
-                               httpOnly=c.has_nonstandard_attr('HttpOnly'), **({'domain': c.domain} if c.domain_specified else {}))
-                          for c in cookies if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com')]
+                values = [_cookie(c, url) for c in cookies if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com') and (c.name or c.value)]
                 if values:
                     self.cdp.call('Storage.setCookies', {'browserContextId': self.context, 'cookies': values})
             tid = self.cdp.call('Target.createTarget', {'url': 'about:blank', 'browserContextId': self.context})['targetId']
             self.sid = self.cdp.call('Target.attachToTarget', {'targetId': tid, 'flatten': True})['sessionId']
-            self.cdp.call('Network.enable', {}, self.sid)
+            if watch:
+                self.cdp.on('Network.responseReceived', self._on_response)
+                self.cdp.on('Network.loadingFinished', self._on_finished)
+            # 空间给大一点：默认的不够留，后面的内容一多，还没来得及取的那一份就没了
+            self.cdp.call('Network.enable', {'maxTotalBufferSize': 64 << 20, 'maxResourceBufferSize': 32 << 20} if watch else {}, self.sid)
             self.cdp.call('Network.setBlockedURLs', {'urls': _BLOCK}, self.sid)
             self.cdp.call('Page.enable', {}, self.sid)
-            self.cdp.call('Page.addScriptToEvaluateOnNewDocument', {'source': observer}, self.sid)
+            if observer:
+                self.cdp.call('Page.addScriptToEvaluateOnNewDocument', {'source': observer}, self.sid)
             self.cdp.call('Page.navigate', {'url': url}, self.sid)
         except Exception:
             self.closePosts('')
             raise
+
+    def _on_response(self, p, session):         # 这两个在读线程里调用，不能在里面发命令：交给 next
+        r = p.get('response') or {}
+        # 翻页的数据在另一个域名上（www-hj.douyin.com），浏览器会先发一个探路的请求（Preflight），那个是空的
+        if session == self.sid and p.get('type') in ('XHR', 'Fetch') and (r.get('url') or '').partition('?')[0].endswith(self.watch):
+            self.asked[p['requestId']] = r['url'], r.get('status') or 0
+
+    def _on_finished(self, p, session):
+        if session == self.sid and p.get('requestId') in self.asked:
+            self.done.put(p['requestId'])
+
+    def next(self, timeout):
+        """网页下一次请求到的：(网址, 状态码, 内容)。timeout 秒里没有，返回 None。内容是 None = 没留住（网页已经跳走了）"""
+        try:
+            rid = self.done.get(timeout=timeout)
+        except queue.Empty:
+            if self.cdp.closed:
+                raise browser.BrowserError('浏览器已经关闭') from None
+            return None
+        try:
+            res = self.cdp.call('Network.getResponseBody', {'requestId': rid}, self.sid)
+            body = res.get('body') or ''
+            if res.get('base64Encoded'):
+                body = base64.b64decode(body).decode('utf-8', 'replace')
+        except browser.BrowserError:
+            body = None
+        return *self.asked.pop(rid), body
 
     def readPosts(self, key, script):
         result = self.cdp.call('Runtime.evaluate', {'expression': script, 'returnByValue': True}, self.sid)
@@ -161,6 +201,8 @@ class PostsTab:
 
     def closePosts(self, key):
         global _timer
+        self.cdp.off('Network.responseReceived', self._on_response)
+        self.cdp.off('Network.loadingFinished', self._on_finished)
         try:
             self.cdp.call('Target.disposeBrowserContext', {'browserContextId': self.context}, timeout=3)
         except browser.BrowserError:

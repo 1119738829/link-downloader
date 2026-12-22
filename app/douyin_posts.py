@@ -201,7 +201,8 @@ OBSERVE = r"""
     this.addEventListener('load', function() {
       try {
         const url = new URL(this.responseURL);
-        if (url.origin !== location.origin) return;
+        // 第一页来自 www.douyin.com，往后翻的来自 www-hj.douyin.com：只认同一个域名的话，永远没有第二页
+        if (!/(^|\.)(ies)?douyin\.com$/.test(url.hostname)) return;
         const post = ['/aweme/v1/web/aweme/post/', '/web/api/v2/aweme/post/'].includes(url.pathname);
         if (!post && url.pathname !== '/aweme/v1/web/user/profile/other/') return;
         if (this.status === 429) { state.block = 'limit'; return; }
