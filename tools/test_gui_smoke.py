@@ -13,6 +13,7 @@
 import ast
 import collections
 import contextlib
+import ctypes
 import dataclasses
 import inspect
 import json
@@ -29,6 +30,7 @@ import guikit as kit
 from testkit import BRIDGE, ROOT, needs
 
 if kit.HAVE_QT:
+    import shiboken6
     from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QGuiApplication, QImage
     from PySide6.QtTest import QTest
@@ -37,7 +39,7 @@ if kit.HAVE_QT:
     from app import (
         app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core, episode_dialog,
         explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, library_ui, login_check, login_ui, pan, pan_ui,
-        search_panel, section_dialog, settings_dialog, site_login, tg_ui, ui, update_ui, widgets,
+        search_panel, section_dialog, settings_dialog, site_login, taskbar, tg_ui, ui, update_ui, widgets,
     )
 
 WIN = ENGINE = None
@@ -1403,7 +1405,8 @@ class CardTest(kit.Smoke):
 @needs('PySide6')
 class WindowTest(kit.Smoke):
     def test_merge_count(self):
-        tasks = [types.SimpleNamespace(status=s, speed=0) for s in [core.RUNNING] * 3 + [core.MERGING]]
+        tasks = [types.SimpleNamespace(status=s, speed=0, id=i, progress=0, downloaded=0, total=0, live=False, section=None)
+                 for i, s in enumerate([core.RUNNING] * 3 + [core.MERGING])]
         with mock.patch.object(WIN.manager, 'tasks', tasks), mock.patch.object(WIN, 'tray') as tray, \
                 mock.patch.object(WIN.nav_tasks, 'set_badge') as badge, mock.patch.object(WIN, 'isVisible', return_value=True):
             WIN._refresh_status()
@@ -1571,6 +1574,266 @@ class WindowTest(kit.Smoke):
         WIN._show_from_tray()
         kit.spin(least=4)
         self.assertFalse(WIN._stale_views)
+
+
+@needs('PySide6')
+class TaskbarTest(kit.Smoke):
+    """任务栏图标上的进度。系统的接口换成假的，只记下叫了什么，不真的碰任务栏"""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.front = [], False
+        self.icon = taskbar.CLEAR, None              # 图标上现在是什么：(状态, 百分比)
+        bar = types.SimpleNamespace(SetProgressState=self._state, SetProgressValue=self._value)
+        for obj, name, new in ((taskbar, 'connect', lambda: contextlib.nullcontext(bar)), (WIN, 'isActiveWindow', lambda: self.front)):
+            p = mock.patch.object(obj, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        WIN._refresh_status()
+        self.quiet('没有任务')
+
+    def _state(self, hwnd, state):
+        self.calls.append((hwnd, 'state', state))
+        self.icon = state, None
+
+    def _value(self, hwnd, done, total):
+        self.calls.append((hwnd, 'value', done, total))
+        self.icon = self.icon[0], done * 100 // total
+
+    def shows(self, state, percent=None):
+        WIN._refresh_status()
+        self.assertEqual(self.icon, (state, percent))
+
+    def quiet(self, why):
+        """再刷新一次，系统的接口一下都没叫"""
+        n = len(self.calls)
+        WIN._refresh_status()
+        self.assertEqual(self.calls[n:], [], why)
+
+    def pan_set(self, tasks, **k):
+        """引擎说这几个任务变了"""
+        for t in tasks:
+            ENGINE.known[t].update(k)
+        ENGINE.event('tasks', {'updated': [ENGINE.known[t] for t in tasks], 'removed': []})
+
+    def test_total(self):
+        """视频、网盘合起来算，只算正在下的；大小不知道的不算进去"""
+        for status in (core.QUEUED, core.PAUSED, core.DONE, core.FAILED, core.MERGING):
+            kit.download(status, vid=status, progress=0.9)
+        a = kit.download(core.RUNNING, progress=0.4, downloaded=20 << 20)
+        self.shows(taskbar.NORMAL, 40)
+        ids = kit.pan_batch().task_ids                              # 三个，各下了 10 / 50 MB
+        self.shows(taskbar.NORMAL, 25)
+        kit.download(core.RUNNING, vid='live', live=True)
+        self.pan_set(ids[:1], size=-1)
+        self.shows(taskbar.NORMAL, 27)                              # (20 + 10 + 10) / 150
+        a.status = core.DONE
+        self.shows(taskbar.NORMAL, 20)
+        self.pan_set(ids[1:2], downloaded=80 << 20)                 # 比说好的大：最多算下完了
+        self.shows(taskbar.NORMAL, 60)
+
+    def test_steady(self):
+        """总大小边下边估的（HLS、图文）：跟着界面上的百分比走，不来回跳；整数没变就不叫系统"""
+        t = kit.download(core.RUNNING, progress=0.5, downloaded=50, total=100)
+        self.shows(taskbar.NORMAL, 50)
+        t.downloaded, t.total = 51, 130
+        self.quiet('估的总大小变了')
+        t.progress = 0.504
+        self.quiet('四舍五入还是 50%')
+        t.progress = 0.51
+        self.shows(taskbar.NORMAL, 51)
+        t.total = 0
+        self.quiet('只剩百分比、没有字节数')
+
+    def test_unknown(self):
+        """一共多大都不知道：来回流动的条"""
+        for what, k in (('直播', {'live': True}), ('大小不知道', {'total': 0}), ('片段还没下到东西', {'section': (1.0, 2.0)})):
+            with self.subTest(what):
+                t = kit.download(core.RUNNING, **k)
+                self.shows(taskbar.UNKNOWN)
+                self.quiet(what)
+                t.status = core.DONE
+                self.shows(taskbar.CLEAR)
+        t = kit.download(core.RUNNING, progress=0.9, downloaded=1)
+        self.shows(taskbar.NORMAL, 90)
+        t.status = core.MERGING                                     # 下完了在合并
+        self.shows(taskbar.UNKNOWN)
+        t.status = core.DONE
+        self.pan_set(kit.pan_batch().task_ids, size=-1)
+        self.shows(taskbar.UNKNOWN)
+
+    def test_just_started(self):
+        """0% 的时候系统什么都不画，看着像没在下"""
+        t = kit.download(core.RUNNING)
+        self.shows(taskbar.NORMAL, 1)
+        t.progress = 0.01
+        self.quiet('还是 1%')
+
+    def test_paused(self):
+        a, b = kit.download(core.RUNNING, progress=0.4), kit.download(core.PAUSED, vid='v2', progress=0.8)
+        self.shows(taskbar.NORMAL, 40)
+        a.status = core.PAUSED
+        self.shows(taskbar.PAUSED, 60)
+        a.status = core.CANCELED
+        self.shows(taskbar.PAUSED, 80)
+        b.progress = 0
+        WIN._refresh_status()
+        self.assertGreater(self.icon[1], 5)                         # 太短看不出是黄的
+        b.status = core.DONE
+        self.shows(taskbar.CLEAR)
+        self.quiet('都下完了')
+
+    def test_failed(self):
+        """没有别的在下了才变红；窗口切到前台就算看过，又失败了再红"""
+        a, b = kit.download(core.FAILED, error='没有网络'), kit.download(core.RUNNING, vid='v2', progress=0.4)
+        c = kit.download(core.PAUSED, vid='v3', progress=0.5)
+        self.shows(taskbar.NORMAL, 40)
+        b.status = core.MERGING
+        self.shows(taskbar.UNKNOWN)
+        b.status = core.DONE
+        self.shows(taskbar.ERROR, 100)
+        self.quiet('还没人看')
+        self.front = True
+        self.shows(taskbar.PAUSED, 50)
+        c.status = core.DONE
+        self.shows(taskbar.CLEAR)
+        self.front = False
+        self.quiet('看过了')
+        a.status = core.RUNNING                                     # 重试
+        self.shows(taskbar.NORMAL, 1)
+        a.status = core.FAILED
+        self.shows(taskbar.ERROR, 100)
+        a.status = core.CANCELED
+        self.pan_set(kit.pan_batch().task_ids[:1], status='failed')
+        self.shows(taskbar.NORMAL, 20)                              # 另外两个还在下
+        self.pan_set(list(ENGINE.known)[1:], status='completed')
+        self.shows(taskbar.ERROR, 100)
+
+    def test_failed_in_front(self):
+        """失败的时候窗口就在前台：看见了，不用变红"""
+        self.front = True
+        kit.download(core.FAILED, error='没有网络')
+        self.quiet('就在前台')
+        self.front = False
+        self.quiet('切走以后')
+
+    def test_between_tasks(self):
+        """一个下完、下一个还没开始：保持原样，不闪"""
+        a, b = kit.download(core.RUNNING, progress=1.0), kit.download(core.QUEUED, vid='v2')
+        self.shows(taskbar.NORMAL, 100)
+        a.status = core.DONE
+        self.quiet('下一个在排队')
+        b.status = core.RUNNING
+        self.shows(taskbar.NORMAL, 1)
+
+    def test_from_red(self):
+        """暂停、出错直接换成「不知道多大」，有的系统不会动起来：先清掉"""
+        t = kit.download(core.PAUSED, progress=0.5)
+        self.shows(taskbar.PAUSED, 50)
+        n, t.status = len(self.calls), core.MERGING
+        self.shows(taskbar.UNKNOWN)
+        self.assertEqual([c[1:] for c in self.calls[n:]], [('state', taskbar.CLEAR), ('state', taskbar.UNKNOWN)])
+
+    def test_tray(self):
+        """收进托盘时没有图标，不叫系统；放出来是个新图标，不管变没变都要重新画"""
+        t = kit.download(core.RUNNING, progress=0.4)
+        self.shows(taskbar.NORMAL, 40)
+        for status, icon in ((core.RUNNING, (taskbar.NORMAL, 40)), (core.DONE, (taskbar.CLEAR, None))):
+            WIN.hide()
+            t.status = status
+            self.quiet('在托盘里')
+            n = len(self.calls)
+            WIN._show_from_tray()
+            kit.spin()
+            self.assertTrue(self.calls[n:])
+            self.assertEqual(self.icon, icon)
+
+    def test_minimized(self):
+        """最小化时图标还在，照样更新"""
+        t = kit.download(core.RUNNING, progress=0.4)
+        self.addCleanup(WIN.showNormal)
+        WIN.showMinimized()
+        self.shows(taskbar.NORMAL, 40)
+        t.progress = 0.5
+        self.shows(taskbar.NORMAL, 50)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 的消息')
+    def test_new_button(self):
+        """资源管理器重启：系统发消息说图标重新建好了"""
+        kit.download(core.PAUSED, progress=0.4)
+        self.shows(taskbar.PAUSED, 40)
+        self.icon = taskbar.CLEAR, None
+        for name in ('别的消息', 'TaskbarButtonCreated'):
+            msg = ctypes.wintypes.MSG(message=ctypes.windll.user32.RegisterWindowMessageW(name))
+            WIN.nativeEvent(b'windows_generic_MSG', shiboken6.VoidPtr(ctypes.addressof(msg)))
+            kit.spin()
+            self.assertEqual(self.icon, (taskbar.CLEAR, None) if name == '别的消息' else (taskbar.PAUSED, 40))
+
+    def test_new_handle(self):
+        kit.download(core.RUNNING, progress=0.4)
+        self.shows(taskbar.NORMAL, 40)
+        n = len(self.calls)
+        with mock.patch.object(WIN, 'winId', lambda: 77):
+            WIN._refresh_status()
+            self.assertEqual(self.calls[n:], [(77, 'state', taskbar.NORMAL), (77, 'value', 40, 100)])
+
+    def test_unavailable(self):
+        """精简系统、资源管理器没开：什么都不显示，别的照常"""
+        t = kit.download(core.RUNNING, progress=0.4)
+        for error in (OSError('没有这个接口'), ValueError('NULL COM pointer access')):
+            with self.subTest(error), mock.patch.object(taskbar, 'connect', side_effect=error):
+                t.progress += 0.1
+                WIN.tasks_status.set_full_text('')
+                WIN._refresh_status()
+                self.assertIn('下载中 1', WIN.tasks_status.text())
+        t.progress = 0.8                                            # 资源管理器又开了
+        self.shows(taskbar.NORMAL, 80)
+
+
+@needs('PySide6')
+class TaskbarListTest(unittest.TestCase):
+    """app/taskbar.py 和系统之间的那一层"""
+
+    def test_offscreen(self):
+        """没有屏幕时窗口句柄是 1、2 这样的小数字，不能拿去叫系统"""
+        kit.start()
+        with mock.patch.object(taskbar, '_create', side_effect=AssertionError('叫了系统'), create=True), self.assertRaises(OSError):
+            with taskbar.connect():
+                pass
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 的接口')
+    def test_calls(self):
+        """在内存里搭一个假的 ITaskbarList3：叫的是哪一格、参数对不对，不管成不成都正好放掉一次"""
+        kit.start()
+        calls, bad = [], []
+        this, hwnd, n = ctypes.c_void_p, ctypes.wintypes.HWND, ctypes.c_ulonglong
+
+        def slot(name, result, *args):
+            def fn(_this, *a):
+                calls.append((name, *a))
+                return -2147467259 if name in bad else 0            # E_FAIL
+            return ctypes.WINFUNCTYPE(result, this, *args)(fn)
+        slots = {2: slot('Release', ctypes.c_ulong), 3: slot('HrInit', ctypes.c_long), 9: slot('SetProgressValue', ctypes.c_long, hwnd, n, n),
+                 10: slot('SetProgressState', ctypes.c_long, hwnd, ctypes.c_int)}
+        table = (this * 21)(*[ctypes.cast(slots[i], this) if i in slots else None for i in range(21)])
+        com = this(ctypes.addressof(table))
+
+        def create(clsid, _outer, context, iid, out):
+            self.assertEqual((clsid.hex(), context, iid.hex()),
+                             ('44f3fd566dfdd011958a006097c9a090', 1, '91fb1aea289e864b90e99e9f8a5eefaf'))
+            out._obj.value = ctypes.addressof(com)
+        with mock.patch.object(QGuiApplication, 'platformName', lambda: 'windows'), mock.patch.object(taskbar, '_create', create):
+            with taskbar.connect() as bar:
+                bar.SetProgressState(77, taskbar.PAUSED)
+                bar.SetProgressValue(77, 40, 100)
+            self.assertEqual(calls, [('HrInit',), ('SetProgressState', 77, 8), ('SetProgressValue', 77, 40, 100), ('Release',)])
+            for name in ('HrInit', 'SetProgressState'):
+                with self.subTest(name):
+                    calls.clear()
+                    bad[:] = [name]
+                    with self.assertRaises(OSError), taskbar.connect() as bar:
+                        bar.SetProgressState(77, taskbar.PAUSED)
+                    self.assertEqual([c[0] for c in calls].count('Release'), 1)
 
 
 @needs('PySide6')

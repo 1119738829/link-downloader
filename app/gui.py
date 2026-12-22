@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 from . import (
     collection, comments, explain, help_guide, APP_NAME, APP_VERSION, avatar, bilibili, browser, core,
-    core_update, greetings, icons, pan, proc_job, runtime_update, logsafe, task_events, task_store, theme, ui,
+    core_update, greetings, icons, pan, proc_job, runtime_update, logsafe, task_events, task_store, taskbar, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
@@ -254,6 +254,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._render_queue = []          # 等着画内容的解析卡片（一次加入很多链接时分批画）
         self._greet_checked = 0.0
         self._awake_at = 0.0            # 上次告诉系统「还在下载，先别睡眠」的时间
+        self.taskbar = taskbar.Taskbar(self)
+        self._failed_seen = set()       # 失败了、用户也看过了的任务：任务栏图标不再为它们变红
         self.page = 'parse'
         self.fresh = False               # 点了「解析新链接」：显示首页，之前的结果暂时收起
         self.settings_panel = None
@@ -603,6 +605,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             QTimer.singleShot(30, lambda: threading.Thread(target=core.preload, daemon=True).start())
 
     def nativeEvent(self, event_type, message):
+        if getattr(self, 'taskbar', None) and self.taskbar.native_event(event_type, message):
+            QTimer.singleShot(0, self._refresh_status)
         r = self.frameless.native_event(event_type, message) if getattr(self, 'frameless', None) else None
         if r is not None:
             return True, r
@@ -1169,7 +1173,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             names, core.imported_plain[:] = list(core.imported_plain), []
             self._append_log('info', '这些 cookies 文件已加密保存，明文文件已删除：' + '、'.join(names))
             self._cookies_imported(names)
-        # 窗口缩到托盘 / 最小化时没人看：每 3 秒统计一次就够了（只更新托盘提示），回来时恢复
+        # 窗口缩到托盘 / 最小化时没人看：每 3 秒统计一次就够了（只更新托盘提示、任务栏图标），回来时恢复
         hidden = not self.isVisible() or self.isMinimized()
         want = 3000 if hidden else 600
         if self.timer.interval() != want:
@@ -1205,6 +1209,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             if tip != getattr(self, '_tray_tip', None):
                 self._tray_tip = tip
                 self.tray.setToolTip(tip)
+        self._refresh_taskbar()
         if hidden:
             return
         parts = [f'下载中 {n_run}']
@@ -1223,6 +1228,44 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self._greet_checked = now
             self._refresh_greeting()
         self.parse_status.setText(summary)
+
+    def _refresh_taskbar(self):
+        """任务栏图标上的进度：有在下的就显示总进度；没有了，刚出过错变红，只剩暂停的变黄，都没有就清掉"""
+        if not self.isVisible():        # 收在托盘里时没有图标，放出来的是个新图标
+            self.taskbar.forget()
+            return
+        tasks = []                      # (编号, 状态, 下了多少字节, 一共多少字节)，不知道多大的一共是 0
+        for t in self.manager.tasks:
+            # 直播、还没下到东西的片段：大小不算数，和卡片上的进度条一样
+            size = 0 if t.live or t.section and not t.downloaded else t.total or bool(t.progress)
+            # 按卡片上的百分比折算，不用已下字节：HLS、图文的总大小是边下边估的，直接除会来回跳
+            tasks.append((t.id, t.status, t.progress * size, size))
+        for t in self.pan.tasks.values():
+            size = max(t.get('size') or 0, 0)
+            tasks.append((t['id'], t.get('status'), min(t.get('downloaded') or 0, size), size))
+
+        def percent(status):
+            """这个状态的任务合起来下了百分之几；都不知道多大是 None"""
+            done, size = (sum(t[i] for t in tasks if t[1] == status) for i in (2, 3))
+            return round(100 * done / size) if size else None
+
+        states = {t[1] for t in tasks}
+        failed = {t[0] for t in tasks if t[1] == core.FAILED}
+        # 窗口在前台就算看过了。看过的又重试、又失败，要重新提示
+        self._failed_seen = failed if self.isActiveWindow() else self._failed_seen & failed
+        if core.RUNNING in states:
+            done = percent(core.RUNNING)
+            self.taskbar.show(taskbar.UNKNOWN if done is None else taskbar.NORMAL, done)
+        elif core.MERGING in states:
+            self.taskbar.show(taskbar.UNKNOWN)
+        elif core.QUEUED in states:
+            pass                        # 上一个下完、下一个还没开始：保持原样，不然会闪一下
+        elif failed - self._failed_seen:
+            self.taskbar.show(taskbar.ERROR)
+        elif core.PAUSED in states:
+            self.taskbar.show(taskbar.PAUSED, percent(core.PAUSED) or 0)
+        else:
+            self.taskbar.show(taskbar.CLEAR)
 
     def closeEvent(self, event):
         if getattr(self, '_shutting_down', False):
