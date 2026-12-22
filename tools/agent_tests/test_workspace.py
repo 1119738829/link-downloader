@@ -90,6 +90,22 @@ class Workspace(unittest.TestCase):
             self.assertEqual(codex.read_text('utf-8').lstrip(), note + after)
             codex.unlink()
 
+    def test_prepare_again_when_only_notes_are_left(self):
+        """移除以后只剩用户的备注：再准备时把自己那段接在后面，不能当成别人的文件"""
+        codex = self.project / '.codex/config.toml'
+        for before, after in (('', '# 我记一笔\n'), ('', '\n# 没有换行'), ('# 写在最前面\n', ''), ('', '\n\n')):
+            with self.subTest(before=before, after=after):
+                configure(self.project, self.command)
+                codex.write_text(before + toml_config(self.command) + after, 'utf-8', newline='')
+                for _ in range(2):
+                    self.assertEqual(configure(self.project, self.command, disconnect=True), [])
+                    self.assertEqual(configure(self.project, self.command), [])
+                    text = codex.read_text('utf-8')
+                    self.assertEqual(tomllib.loads(text), tomllib.loads(toml_config(self.command)))
+                    self.assertIn((before + after).strip(), text)
+                configure(self.project, self.command, disconnect=True)
+                codex.unlink(missing_ok=True)
+
     def test_a_config_it_cannot_read_is_left_and_named(self):
         codex = self.project / '.codex/config.toml'
         for text in ('not toml [', '[mcp_servers.other]\ncommand = "x"\n', f'mcp_servers.{SERVER} = {{ command = "x" }}\n'):

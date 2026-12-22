@@ -95,10 +95,10 @@ class Responses(Harness):
             self.assertEqual(self.site.requests['/1.png', False], 5)
 
     async def test_incomplete_response_retries_once(self):
-        self.site.short.add('/low.mp4')
-        self.addCleanup(self.site.short.discard, '/low.mp4')
         async with self.client() as client:
             offer = await self.inspect(client, '/low.mp4')
+            self.site.short.add('/low.mp4')
+            self.addCleanup(self.site.short.discard, '/low.mp4')
             job = await self.call(client, 'start_download', **self.choice(offer))
             outcome = await self.wait_job(client, job)
             self.assertEqual(outcome['status'], 'failed')

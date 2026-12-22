@@ -281,7 +281,9 @@ def extract(inspector, url, depth=0, *, allow_login=False):
             info = reader.read(url, cls)
         if not info:
             raise Problem('site', NO_INFO)
-        if site == '哔哩哔哩' and (part := re.search(r'_p(\d+)$', str(info.get('id')))):
+        # 网址里写着 p=1，编号就带 _p1（手机分享出来的都这样）。真有好几 P 的，标题里才有「 p01 分P名」
+        if (site == '哔哩哔哩' and (part := re.search(r'_p(\d+)$', str(info.get('id'))))
+                and f' p{int(part[1]):02d} ' in str(info.get('title'))):
             inspector.warnings.append(PARTS.format(part[1]))
         multiple = info.get('_type') in ('multi_video', 'playlist')
         entries = info.get('entries', []) if multiple else [info]

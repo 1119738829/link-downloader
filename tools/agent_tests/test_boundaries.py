@@ -98,9 +98,13 @@ class Guard(TestCase):
         """链接后面没有空格、直接跟着汉字：汉字是用户说的话，不是网址"""
         for url in ('https://v.douyin.com/iABCDEF/', 'https://www.bilibili.com/video/BV1xx411c7mD', 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2',
                     'https://b23.tv/abcdefg', 'https://v.kuaishou.com/abcDEF', 'https://youtu.be/AAAAAAAAAAA', 'https://x.com/i/status/1234567890'):
-            for tail in ('这个视频', '帮我下一下,谢谢', ' 这个'):
+            for tail in ('这个视频', '帮我下一下,谢谢', ' 这个', '下1080p的', '帮我转成mp3/mp4都行', '这个是4K吗?'):
                 with self.subTest(url=url, tail=tail):
                     self.assertEqual(share_urls('帮我下' + url + tail), [url])
+        a, b = 'https://www.bilibili.com/video/BV1xx411c7mA?p=1', 'https://www.bilibili.com/video/BV1xx411c7mD?p=2'
+        self.assertEqual(share_urls(f'{a}和{b}都要'), [a, b])
+        self.assertEqual(share_urls('https://www.douyin.com/search/猫咪?modal_id=123这个'),
+                         ['https://www.douyin.com/search/%E7%8C%AB%E5%92%AA?modal_id=123'])
         self.assertEqual(share_urls('https://example.org/影片/第一集'), ['https://example.org/%E5%BD%B1%E7%89%87/%E7%AC%AC%E4%B8%80%E9%9B%86'])
 
     def test_why_it_cannot_start(self):

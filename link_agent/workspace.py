@@ -130,6 +130,8 @@ def merge_toml(raw, command):
     """和 merge_json 一样。标准库只会读不会写，所以按行改，用户的备注和排版不动，改完再读一遍核对。"""
     text = raw.decode()
     wanted = tomllib.loads(text)
+    if command and not wanted:       # 空的，或者只剩用户的备注（移除时给留下的）：自己那段接在后面
+        return (text + '\n' * (text[-1:] not in ('', '\n')) + toml_config(command)).encode()
     ours = wanted['mcp_servers'][SERVER]
     tables = re.split(r'(?m)^(?=[ \t]*\[)', text)
     head = re.compile(rf'[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*"?{SERVER}"?[ \t]*([.\]])')

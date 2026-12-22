@@ -4,13 +4,13 @@ from pathlib import Path
 
 
 def install(base):
+    from link_agent import worker
+    worker.AGAIN = 0, 0         # 断了照样接着要，只是不用真等那么久
     marker = base / 'test-fault'
     if not marker.is_file():
         return
     kind = marker.read_text('ascii')
     if kind in ('disk-before', 'disk-after'):
-        from link_agent import worker
-
         def available_space(folder):
             if marker.exists() and (kind == 'disk-before' or any(p.stat().st_size for p in folder.glob('part-*.bin'))):
                 return 12

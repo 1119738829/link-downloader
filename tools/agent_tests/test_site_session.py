@@ -71,6 +71,7 @@ class Parts(TestCase):
     def test_other_parts_are_mentioned(self):
         page = 'https://www.bilibili.com/video/BV1xx411c7mD'
         self.assertEqual(self.warnings(1, page), ('BV1xx411c7mD', []))
+        self.assertEqual(self.warnings(1, page + '?p=1'), ('BV1xx411c7mD_p1', []))      # 手机分享出来的都带着 p=1，不等于有好几 P
         for url, part in ((page, 1), (page + '/?p=1', 1), (page + '/?p=2', 2)):
             for login in ({}, dict(allow_login=True)):
                 with self.subTest(url=url, login=login):

@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -161,6 +162,14 @@ class Handler(BaseHTTPRequestHandler):
         source.requests[(route, bool(requested))] += 1
         if self.headers.get('Cookie') or self.headers.get('Authorization'):
             source.has_credentials = True
+        drop = source.drops.pop(source.requests[route, False] + source.requests[route, True], None)
+        if route in source.short and requested and not requested.startswith('bytes=0-'):
+            drop = 'gone'
+        if drop == 'gone':
+            self.close_connection = True
+            return self.connection.shutdown(socket.SHUT_RDWR)
+        if route in source.whole_only:
+            requested = ''
         headers = {}
         status = 200
         if not requested and route in source.reject_full:
@@ -191,17 +200,24 @@ class Handler(BaseHTTPRequestHandler):
                     headers['Content-Range'] = f'bytes {first+1}-{last+1}/{len(body)}'
                 body = body[first:last+1]
                 status = 206
+        if isinstance(drop, int):
+            status, body, headers = drop, b'', {}
         self.send_response(status)
         for key, value in headers.items():
             self.send_header(key, value)
-        self.send_header('Accept-Ranges', 'bytes')
+        if route not in source.whole_only:
+            self.send_header('Accept-Ranges', 'bytes')
         self.send_header('Content-Type', MIME.get(Path(route).suffix, 'text/html; charset=utf-8'))
-        self.send_header('Content-Length', str(len(body)))
+        if route in source.chunked:
+            self.send_header('Transfer-Encoding', 'chunked')
+            body = b''.join(b'%x\r\n%s\r\n' % (len(piece), piece) for piece in (body[i:i+9000] for i in range(0, len(body), 9000))) + b'0\r\n\r\n'
+        else:
+            self.send_header('Content-Length', str(len(body)))
         self.send_header('ETag', f'"{source.version}"')
         self.end_headers()
         if self.command == 'HEAD':
             return
-        if route in source.short and not requested:
+        if route in source.short and not requested or drop == 'half':
             body = body[:len(body) // 2]
         try:
             if route == '/slow.mp4' and not requested:
@@ -210,6 +226,10 @@ class Handler(BaseHTTPRequestHandler):
                     if not i and (pause := source.pause):
                         pause.wait(15)
                     time.sleep(source.delay)
+            elif drop == 'drip':
+                for i in range(200):
+                    self.wfile.write(body[i:i+1])
+                    time.sleep(.05)
             else:
                 self.wfile.write(body)
         except (BrokenPipeError, ConnectionError):
@@ -240,7 +260,10 @@ def sample_site(folder):
         site.has_credentials = False
         site.encodings = {}
         site.wrong_range = set()
-        site.short = set()
+        site.short = set()          # 整个要的只给一半，再接着要就不回话
+        site.whole_only = set()     # 不理会分段，每次都从头整个给
+        site.chunked = set()        # 不说有多大
+        site.drops = {}             # {第几次请求: 'gone' 没回话就断、'half' 给一半就断、'drip' 一个字节一个字节地给、503 这样的状态}
         site.reject_full = {}
         site.delay = 0.09
         site.packet = 8192

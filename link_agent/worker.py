@@ -2,7 +2,9 @@
 import contextlib
 import hashlib
 import http.client
+import os
 import shutil
+import ssl
 import time
 from urllib.parse import urlsplit
 
@@ -19,6 +21,8 @@ MAX_BYTES = 64 * 1024**3
 RESERVE_BYTES = 32 * 1024**2
 EXECUTOR_BUSY = 75  # 仅表示本次没拿到执行锁，与入口参数错误、解释器启动失败区分。
 SLICE = 10 * 1024**2         # YouTube 一次要这么多，和 yt-dlp 一样
+AGAIN = (1, 2, 4, 8, 15)     # 断了以后隔几秒再要一次，又收到东西了就重新数
+CRAWL = 10, 80 * 1024        # 10 秒还收不到 80 KB，多半是这条连接卡住了，换一条
 CUT = '媒体传输中断或大小不符，未保存不完整文件。'
 # 解析时还能看，下的时候不给了，多半是放久了。只说「不让访问」会让人以为这个作品不能下
 STALE = {401: '要求身份验证', 403: '被拒绝了'}
@@ -106,49 +110,94 @@ class Transfer:
         if '_playback' in source:
             from .tiktok_media import Playback
             playback = Playback.restore(self.net, source['_playback'])
-        total, etag = source.get('filesize'), source.get('etag')
-        spans = slices(source)
         count, digest, left = 0, hashlib.sha256(), source.get('head_size', 0)
-        for span in spans:
-            with self.answer(source, span, playback) as response:
-                size = response.getheader('Content-Length')
-                whole = len(spans) == 1 or not count and response.status == 200      # 后一种：不理会分段，一次全给了
-                expected = total if whole else min(SLICE, total - count)
-                part, _, of = response.getheader('Content-Range', '').partition('/')
-                if (response.status != (206 if span and (len(spans) == 1 or not whole) else 200)
-                        or response.status == 206 and (part != 'bytes ' + span[6:] or not whole and of != str(total))
-                        or etag and etag != response.getheader('ETag')):
-                    raise Problem('changed', CHANGED)
-                if size is not None and (not size.isdecimal() or len(size) > 15 or int(size) > limit):
-                    raise Problem('too_large', '媒体超过单次允许的大小。')
-                if size is not None and expected and expected != int(size):
-                    raise Problem('changed', CHANGED)
-                if size is not None and not self.total and int(size) > RESERVE_BYTES:
-                    self.require_space(int(size))
-                begun = count
-                while True:
-                    self.check()
-                    block = response.read1(128 * 1024)
-                    if not block:
-                        break
-                    count += len(block)
-                    self.received += len(block)
-                    if count > limit or self.received > MAX_BYTES:
-                        raise Problem('too_large', '本次下载超过允许的大小。')
-                    if left:
-                        digest.update(block[:left])
-                        left = max(0, left - len(block))
-                        if not left and digest.hexdigest() != source['head_sha256']:
-                            raise Problem('changed', CHANGED)
-                    dest.write(block)
-                    self.report(phase)
-                got = count - begun
-                if not got or (size is not None and got != int(size)) or (expected and got != expected):
-                    raise Problem('incomplete', CUT)
-            if whole:
-                break
+        for span in slices(source):
+            begun = count
+            for block in self.blocks(source, span, playback, limit):
+                if block is None:
+                    dest.seek(begun - count, os.SEEK_CUR)
+                    dest.truncate()
+                    self.received -= count - begun
+                    count = begun
+                    if not begun:
+                        digest, left = hashlib.sha256(), source.get('head_size', 0)
+                    continue
+                count += len(block)
+                self.received += len(block)
+                if count > limit or self.received > MAX_BYTES:
+                    raise Problem('too_large', '本次下载超过允许的大小。')
+                if left:
+                    digest.update(block[:left])
+                    left = max(0, left - len(block))
+                    if not left and digest.hexdigest() != source['head_sha256']:
+                        raise Problem('changed', CHANGED)
+                dest.write(block)
+                self.report(phase)
+            if count == source.get('filesize'):
+                break       # 不理会分段的网站，第一次就整个给了
         if left:
             raise Problem('incomplete', CUT)
+
+    def blocks(self, source, span, playback, limit):
+        """要这一段（空着就是整个文件），收到一块交一块。断了从断的地方接着要，掉一次线不能整个作废。
+        网站不让从半路接着要的，收得不多就从头再来：先交一个 None，表示这一段前面交过的不算了。"""
+        own = source.get('span')
+        got = failed = redone = swapped = 0
+        while True:
+            if not got:
+                start, _, last = span[6:].partition('-')
+                start, end = int(start or 0), int(last) + 1 if last else source.get('filesize')
+                total, etag = None if own else source.get('filesize'), source.get('etag')       # 清单里的一段，不知道整个多大
+            had, ask = got, f'bytes={start + got}-{end - 1}' if got else span
+            try:
+                with self.answer(source, ask, playback) as response:
+                    size, whole = response.getheader('Content-Length'), response.status == 200
+                    part, _, of = response.getheader('Content-Range', '').partition('/')
+                    if (etag and etag != response.getheader('ETag')
+                            or (got or start or own if whole else part != 'bytes ' + ask[6:] or total and of != str(total))):
+                        raise Problem('changed', CHANGED)
+                    if size is not None and (not size.isdecimal() or len(size) > 15 or int(size) > limit):
+                        raise Problem('too_large', '媒体超过单次允许的大小。')
+                    if whole:
+                        end = total or int(size or 0)
+                    if size is not None and int(size) != end - start - got:
+                        raise Problem('changed', CHANGED)
+                    if size is not None and not self.total and int(size) > RESERVE_BYTES:
+                        self.require_space(int(size))
+                    total, etag = total or (end if whole else of), etag or response.getheader('ETag')
+                    joins = not whole or response.getheader('Accept-Ranges', '').lower() == 'bytes'
+                    mark, seen = time.monotonic(), got
+                    while block := response.read1(128 * 1024):
+                        got += len(block)
+                        yield block
+                        self.check()
+                        if (now := time.monotonic()) > mark + CRAWL[0]:
+                            if got - seen < CRAWL[1] and swapped < 3 and (joins or got <= SLICE):
+                                swapped += 1        # 换过三条还这样，就是线路本来就慢，随它
+                                break
+                            mark, seen = now, got
+                    if got > had and (not end or start + got == end):
+                        return
+                    raise Problem('incomplete', CUT)
+            except (Problem, ConnectionError, TimeoutError, ssl.SSLError, http.client.HTTPException) as exc:
+                if not isinstance(exc, Problem):
+                    exc = Problem('incomplete', CUT) if got > had else Problem('network', NETWORK)
+                line = exc.code in ('network', 'incomplete') or 'HTTP 5' in str(exc)
+                failed = 1 if got - had >= 65536 else failed + 1
+                if (failed > (len(AGAIN) if self.received else 2) if line
+                        else not had or exc.code not in ('changed', 'range', 'http', 'encoding')):
+                    raise exc from None
+                if got and not (line and end):      # 接不上
+                    if got > SLICE or redone == 3:
+                        raise Problem('incomplete', CUT) from None
+                    redone += 1
+                    got = 0
+                    yield None
+                self.report('网络断了一下，正在接着下', force=True)
+                until = time.monotonic() + AGAIN[min(failed, len(AGAIN)) - 1]
+                while time.monotonic() < until:
+                    self.check()
+                    time.sleep(.05)
 
     def image(self, source, name):
         temp = self.stage.work / (name + '.bin')

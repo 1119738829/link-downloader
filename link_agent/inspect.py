@@ -22,17 +22,22 @@ def share_urls(text):
     from .sites import site_name
 
     def encode_url(match):
-        url = match[0]
+        url, words = match[0], ''
         if '\\' in url or any(ord(c) < 32 for c in url):
             raise Problem('blocked_url', '分享链接含有不安全的字符。')
         if url.isascii():
             return url
         try:
-            if site_name(url):      # 这些网站的网址里没有汉字，后面紧跟着的是用户自己说的话。extract_urls 会在那里切断
-                return url
+            if site_name(url):
+                # 这些网站的网址里一般没有汉字，后面紧跟着的是用户自己说的话，extract_urls 会在那里切断。
+                # 抖音搜索页的作品编号写在搜索词后面，所以到最后一个「?名字=」为止都算网址
+                known = re.match(r'[^:]*:[^:]*[?&][A-Za-z_]\w*=[!-~]*', url)
+                if not known:
+                    return url
+                url, words = known[0], url[known.end():]
             parts = urlsplit(url)
             host = parts.netloc.encode('idna').decode('ascii')
-            return quote(parts._replace(netloc=host).geturl(), safe="/%:@?&=,+;!$()~*[]-._'#")
+            return quote(parts._replace(netloc=host).geturl(), safe="/%:@?&=,+;!$()~*[]-._'#") + words
         except (ValueError, UnicodeError):
             raise Problem('input', '链接字符无效，请复制完整的公开链接。') from None
 

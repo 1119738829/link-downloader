@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,12 +254,15 @@ class Pieces(Harness):
 
     def fetch(self, route, *, sliced=True, **source):
         body = self.site.media[route]
+        if span := source.get('span'):
+            first, last = map(int, span[6:].split('-'))
+            body = body[first:last+1]
         self.runtime.home.mkdir(exist_ok=True)
         store = Store(self.runtime)
         with store.db(True) as db:
             db.execute("INSERT OR REPLACE INTO jobs(id,selection,status,created,updated,expires) VALUES('d_1','x','running',0,0,0)")
         source = dict(url=self.site.origin + route, filesize=len(body), etag=f'"{self.site.version}"', head_size=99,
-                      head_sha256=hashlib.sha256(body[:99]).hexdigest(), **source)
+                      head_sha256=hashlib.sha256(body[:99]).hexdigest()) | source
         self.site.requests.clear()
         transfer, out = worker.Transfer(store, 'd_1'), io.BytesIO()
         with patch.object(worker, 'SLICE', 128 * 1024), patch.object(worker, 'RESERVE_BYTES', 1 << 40), \
@@ -299,6 +303,69 @@ class Pieces(Harness):
         self.addCleanup(setattr, self.site, 'version', version)
         with patch.object(worker.Transfer, 'report', swap):
             self.assertEqual(self.fetch('/high.mp4')[0], 'changed')
+
+    def shaky(self, drops, waits=(0, 0, 0), route='/high.mp4', **source):
+        self.site.drops.clear()
+        self.site.drops.update(drops)
+        self.addCleanup(self.site.drops.clear)
+        with patch.object(worker, 'AGAIN', waits):
+            return self.fetch(route, **source)
+
+    def test_line_that_drops_for_a_moment(self):
+        """没连上、回 503、给到一半断了：从断的地方接着要，一次掉线不能让整个任务从头下"""
+        times = -(-len(self.site.media['/high.mp4']) // (128 * 1024))
+        self.assertEqual(self.shaky({1: 'gone', 3: 503, 5: 'half', 6: 'gone'}), (times + 4, 0))
+        self.assertEqual(self.shaky({times: 'half'}), (times + 1, 0))
+        self.assertFalse(self.site.drops)
+        whole = dict(sliced=False)
+        self.assertEqual(self.shaky({1: 'half', 2: 'half', 3: 503}, **whole), (3, 1))
+        for source in (dict(filesize=None, etag=None), dict(span='bytes=1000-299999'), dict(span='bytes=1000-299999', etag=None)):      # 清单里的一片
+            with self.subTest(source=source):
+                self.assertEqual(sum(self.shaky({1: 'half', 2: 'gone'}, **whole, **source)), 3)
+
+    def test_line_that_stays_down(self):
+        """一直连不上：试几次就停。网站说不行的只要一次，再要也一样"""
+        down = {n: 'gone' for n in range(2, 9)}
+        self.assertEqual(self.shaky(down)[0], 'network')
+        self.assertEqual(self.site.requests['/high.mp4', True], 5)
+        self.assertEqual(self.shaky(down | {1: 'gone'}, waits=(0,) * 5)[0], 'network')
+        self.assertEqual(self.site.requests['/high.mp4', True], 3)                  # 一点都还没收到，多半是根本连不上，早点说
+        for status, code in ((403, 'access'), (429, 'access'), (404, 'http')):
+            with self.subTest(status=status):
+                self.assertEqual(self.shaky({2: status})[0], code)
+                self.assertEqual(self.site.requests['/high.mp4', True], 2)
+
+    def test_cancel_while_waiting_to_continue(self):
+        real, begun = worker.Transfer.stopped, time.monotonic()
+        with patch.object(worker.Transfer, 'stopped', lambda t: self.site.requests['/high.mp4', True] >= 2 or real(t)), \
+                self.assertRaises(InterruptedError):
+            self.shaky({2: 'gone'}, waits=(30,))
+        self.assertLess(time.monotonic() - begun, 5)
+
+    def test_server_that_cannot_continue(self):
+        """不让从半路接着要的网站：收得不多就从头再来，前面收的不能留在文件里。收了很多的才算没下成"""
+        self.addCleanup(self.site.whole_only.clear)
+        self.addCleanup(self.site.chunked.clear)
+        self.site.whole_only.update(('/1.png', '/high.mp4'))
+        self.assertEqual(self.shaky({1: 'half'}, route='/1.png'), (1, 2))
+        self.assertEqual(self.shaky({1: 'half'}, route='/1.png', etag=None, filesize=None), (1, 2))
+        self.assertEqual(self.shaky({1: 'half'}, sliced=False)[0], 'incomplete')
+        self.site.chunked.add('/1.png')         # 连多大都不说，断了看得出来，也从头再来
+        self.assertEqual(self.shaky({1: 'half', 2: 'half'}, route='/1.png', filesize=None), (0, 3))
+        self.assertEqual(self.shaky({n: 'half' for n in range(1, 9)}, route='/1.png', filesize=None)[0], 'incomplete')
+        self.assertEqual(sum(self.site.requests.values()), 4)
+
+    def test_connection_that_crawls(self):
+        """没断，但是一秒只给几个字节：换一条接着要。换了几条都这样，就是线路慢，随它"""
+        with patch.object(worker, 'CRAWL', (.3, 1000)):
+            self.assertEqual(self.shaky({1: 'drip', 2: 'drip'}, sliced=False), (2, 1))
+            self.assertEqual(self.shaky({1: 'drip'}, route='/1.png'), (1, 1))
+            with patch.object(worker, 'CRAWL', (.3, 1 << 40)):
+                self.site.delay, delay = .2, self.site.delay
+                self.addCleanup(setattr, self.site, 'delay', delay)
+                self.site.packet, packet = 400000, self.site.packet
+                self.addCleanup(setattr, self.site, 'packet', packet)
+                self.assertEqual(self.fetch('/slow.mp4', sliced=False)[1], 1)
 
     def test_server_that_ignores_pieces(self):
         with patch.object(worker, 'slices', lambda source: ['', 'bytes=131072-262143']):       # 第一次就整个给了
