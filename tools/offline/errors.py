@@ -54,6 +54,10 @@ class FriendlyErrorTest(unittest.TestCase):
             hint, kept = core.friendly_error(Exception('ERROR: ' + raw))
             self.assertIn(want, hint)
             self.assertEqual(kept, raw)
+        # 新版的 ffmpeg 在「_internal-版本」里，旧版那一份更新以后还在，要说清是哪一个
+        from app.core import errors
+        with mock.patch.object(errors, 'ffmpeg_dir', lambda: os.path.join(errors.ROOT, '_internal-9.9', 'ffmpeg')):
+            self.assertEqual(errors._ffmpeg(), os.path.join('_internal-9.9', 'ffmpeg', 'ffmpeg.exe'))
         # 别的程序（杀毒软件检查刚写完的文件）只占一会儿的：先等一下再试
         self.assertTrue(core.DownloadManager._LOCKED_RE.search('ERROR: Postprocessing: Conversion failed!（Permission denied）'))
         self.assertFalse(core.DownloadManager._LOCKED_RE.search('ERROR: unable to open for writing: [Errno 13] Permission denied'))
@@ -191,6 +195,8 @@ class ExplainTest(unittest.TestCase):
         self.assertNotEqual(self.why(url, '[generic] 1: Unable to download webpage: HTTP Error 404: Not Found').act, e.SNIFF)
         self.assertNotEqual(self.why('https://www.tiktok.com/@a/video/1', '[TikTok] 1: HTTP Error 403: Forbidden').act, e.SNIFF)      # 有专门解析器的：不是这个问题
         msg, raw = core.friendly_error(Exception('[generic] 1: HTTP Error 403: Forbidden'), url)
+        self.assertIn('登录这个网站', msg)
+        self.assertEqual(core.friendly_error(Exception(raw), 'https://qishui.douyin.com/s/abc/')[0], '网站不让访问：过一会儿再重试')      # 汽水音乐没有登录的地方
         for phone in (False, True):
             with mock.patch.object(e, 'PHONE', phone):
                 w = e.explain(url, msg, raw, None, check=_login('none'), looked=True)

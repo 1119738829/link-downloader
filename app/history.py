@@ -206,6 +206,16 @@ class History:
         return [{'id': i, 'quality': q, 'filepath': p, 'ts': ts, 'exists': bool(p) and os.path.exists(p)}
                 for i, q, p, ts in rows]
 
+    def places(self, vkey):
+        """这个作品下好的文件（几张图的图文是文件夹，只选了一张时是里面那张），还在、后来也没有被别的作品用掉的，新的在前"""
+        try:
+            found = [h['filepath'] for h in self.lookup_key(vkey) if h['exists']]
+            with self._lock:
+                return [p for p in found if self.conn.execute('SELECT vkey FROM downloads WHERE filepath IN (?, ?) ORDER BY ts DESC LIMIT 1',
+                                                              (p, os.path.dirname(p))).fetchone()[0] == vkey]
+        except (sqlite3.Error, TypeError):
+            return []
+
     def _platform_section(self, platform):
         key = PLATFORM_KEYS.get(platform or '')
         if not key:

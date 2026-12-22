@@ -745,6 +745,8 @@ class QishuiTest(unittest.TestCase):
             msg, raw = core.friendly_error(Exception(f'[QishuiTrack] 1: Unable to download webpage: {raw}'), self.PAGE)
             w = explain.explain(self.PAGE, msg, raw, core_settings(), check=lambda *a, **k: self.fail('问了登录'))
             self.assertEqual((w.act, w.site), ('', ''), w)
+            for url in (self.PAGE, self.SHORT):
+                self.assertNotIn('登录', core.friendly_error(Exception(raw), url)[0])       # 没有登录的地方，别叫人去登录
         for url in ('https://qishui.douyin.com/', 'https://music.douyin.com/'):
             self.assertRegex(explain.wrong_page(url).text, '汽水音乐的首页.*一首歌')
             self.assertNotIn('视频', explain.nothing_found(url, core_settings()).text)
@@ -967,6 +969,41 @@ class DouyinPostsTest(unittest.TestCase):
 
     def test_late_result_replayed(self):
         self._replay(True)
+
+    def test_frozen_in_background(self):
+        """手机切到后台，软件和网页一起停住：回来接着等，停住的那段不算。网页真的不给了，还是等 22 秒就停"""
+        from app import douyin_posts as posts
+        now, frozen, ready = [0.0], {}, {}
+
+        class Phone:
+            openPosts, closePosts = mock.Mock(return_value=True), mock.Mock()
+
+            def readPosts(_self, key, js):
+                n = int(js.split('const n = ')[1].split(',')[0])
+                if n in frozen:
+                    now[0] += frozen.pop(n)
+                    return ''
+                if now[0] < ready.setdefault(n, now[0] + 2) or n > 5:
+                    return ''
+                return json.dumps(dict(items=[self.row(n * 10 + i) for i in range(9)], more=True))
+
+        def run(**stops):
+            now[0] = 0.0
+            ready.clear(), frozen.update({int(k[1:]): v for k, v in stops.items()})
+            clock = types.SimpleNamespace(monotonic=lambda: now[0], time=lambda: 1700000000, sleep=lambda s: now.__setitem__(0, now[0] + s))
+            with mock.patch.multiple(posts, phone=Phone(), time=clock), mock.patch.object(self.ex._douyin_pace, 'wait'), \
+                    mock.patch.object(posts.threading, 'Timer'):
+                rows, state = posts.first('fake_writer', {})
+                seen, spent = {r['url'] for r in rows}, 0
+                while state['next']:
+                    spent = -now[0]
+                    more, state = posts.more('fake_writer', state, seen)
+                    seen |= {r['url'] for r in more}
+                    spent += now[0]
+                return len(seen), state['note'], round(spent)
+        end = posts._MESSAGES['timeout']
+        for stops in ({}, dict(p1=60), dict(p3=25), dict(p2=60, p4=600)):
+            self.assertEqual(run(**stops), (45, end, 22), stops)
 
     @needs('PySide6')
     def test_dialog_stop_continue_and_choose_mixed(self):

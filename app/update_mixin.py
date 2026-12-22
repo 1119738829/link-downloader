@@ -208,9 +208,13 @@ class UpdateMixin:
         elif res == 'install':
             self._install_update(dlg.installer, rel)
 
+    def _talks(self):
+        """还在抓评论的窗口，多半转到后台了"""
+        return [d for d in self._comment_dialogs if d.running]
+
     def _update_busy_count(self):
         pc = self._pan_counts()
-        active = sum(t.status in (core.RUNNING, core.MERGING, core.QUEUED) for t in self.manager.tasks)
+        active = sum(t.status in (core.RUNNING, core.MERGING, core.QUEUED) for t in self.manager.tasks) + len(self._talks())
         return active + pc['running'] + pc['queued'] + (self.cloud.pending() if self.cloud else 0) + self.ai.pending(everyone=True)
 
     def _install_update(self, path, rel):

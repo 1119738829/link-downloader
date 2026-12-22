@@ -6,6 +6,8 @@ import os
 import re
 import urllib.parse
 from .. import bilibili, fastdl, fragfix, core
+from ..config import ROOT, ffmpeg_dir
+from ..login_check import QISHUI
 
 
 FORMAT_GONE = '所选清晰度已不可用，请重新解析'
@@ -31,6 +33,12 @@ X_SENSITIVE = ('这条推文的视频要登录 X 才能看（多半是要点「�
 _X_HOST_RE = re.compile(r'(?:^|\.)(?:x\.com|twitter\.com)$', re.I)
 
 YUANBAO_PAGE = '腾讯元宝网页'
+
+
+def _ffmpeg():
+    """正在用的 ffmpeg 在软件文件夹里的哪儿。更新以后旧版那一份还留着，把旧的加进信任不管用"""
+    d = ffmpeg_dir()
+    return os.path.join(os.path.relpath(d, ROOT), 'ffmpeg.exe') if d else 'ffmpeg.exe'
 
 
 # 按顺序决定短提示和解析卡片。登录、X 敏感内容、内核过期等可以同时命中。
@@ -60,7 +68,7 @@ RULES = (
     Rule('lock', r'WinError 32|being used by another process|另一个程序正在使用此文件', FILE_LOCKED),
     Rule('blocked', r'(?:Pre|Post)processing:.*Permission denied',
          '下载完了，但 ffmpeg 往下载文件夹里写不了文件，没法合并：多半是安全软件拦了它，或者开了 Windows 的「受控制的文件夹访问」。'
-         '把软件文件夹里的 ffmpeg.exe 加进信任，再点重试；或者换一个下载文件夹，重新下载'),
+         f'把软件文件夹里的 {_ffmpeg()} 加进信任，再点重试（软件更新以后要重新加一次）；或者换一个下载文件夹，重新下载'),
     Rule('access', r'\[WinError 5\]|\[Errno 13\]', NO_WRITE_ACCESS),
     Rule('bot', r'not a bot', 'YouTube 暂时拦截了当前网络（多半是代理 / VPN 节点被风控）：换一个节点后重试；经常出现的话，在 设置 → 网络与登录 里登录 YouTube', tags=('login', 'yt')),
     Rule('limited', r'rate-limited by YouTube|captcha challenge before playback',
@@ -200,6 +208,8 @@ def friendly_error(exc, url=None):
         if hint := rule.hint:
             if hint == 'NETWORK_FAIL':
                 hint = NEED_PROXY if host and _PROXY_HOST_RE.search(host) else NETWORK_FAIL
+            if host in QISHUI and '里登录' in hint:        # 汽水音乐没有登录的地方
+                hint = next(r.hint for r in RULES if r.key == '4xx')
             return hint, raw
     return (msg[:120] + '…' if len(msg) > 120 else msg) or '未知错误', raw
 

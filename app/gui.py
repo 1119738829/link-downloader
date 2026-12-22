@@ -273,6 +273,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.sections = {}
         try:
             self.history = History()
+            self.manager.places = self.history.places
         except Exception as e:  # noqa: BLE001 - 历史库打不开时不影响下载
             self.history = None
             log.warning('打开下载历史失败: %s', e)
@@ -818,6 +819,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                     v.deleteLater()
             self.task_row.pop(task.id, None)
             self.tasks_empty.setVisible(not (self.task_views or self.pan_views))
+            return True
+        return False
 
     def _open_file(self, task):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
@@ -859,7 +862,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
     def _unfinished(self):
         """「全部取消」管哪些：(没下完的, 失败的, 解析完要自动下载的, 正在添加的网盘文件)，前两样里是视频任务和网盘批次。
         正在录的直播停了就接不上，录到一半的一取消就删掉了，已经下完、正在合并处理的做完就好：都不动"""
-        todo = [t for t in self.manager.tasks if t.status == core.QUEUED or t.status in (core.RUNNING, core.PAUSED) and not t.live]
+        todo = [t for t in self.manager.tasks if t.status == core.QUEUED or t.status == core.PAUSED and not t.live
+                or t.status == core.RUNNING and not t.live and not t.recovery]
         failed = [t for t in self.manager.tasks if t.status == core.FAILED and not t.live]
         for b in self.pan_batches.values():
             st = b.stats(self.pan)
@@ -913,10 +917,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._batch_done = whole = 0    # 剩下的不是下完的，别说「全部下载完成」
         # 先取消排队的：先停正在下的话，空出来的位置马上又开始下一个
         for t in sorted((x for x in picked if not hasattr(x, 'task_ids')), key=lambda t: t.status == core.RUNNING):
-            if t.status == core.FAILED and (t.recovery or t.option.kind == 'gallery'):
-                # 图文里下好的几张、已经下完只是没处理好的视频，都是下好的文件：只移除记录
+            # 图文里下好的几张、已经下完只是没处理好的视频，都是下好的文件：只移除记录
+            if (t.recovery or t.status == core.FAILED and t.option.kind == 'gallery') and self._remove_task(t):
                 whole += bool(t.recovery)
-                self._remove_task(t)
                 continue
             self._dropping.add(t.id)
             self.manager.cancel(t)
@@ -1395,12 +1398,14 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._really_quit = False
         active = [t for t in self.manager.tasks if t.status in (core.RUNNING, core.MERGING, core.QUEUED)]
         pc = self._pan_counts()
-        n_own, n_ai = len(active) + pc['running'] + pc['queued'], self.ai.pending()
-        if (n_own or n_ai) and not self._force_quit:
+        n_own, n_ai, talks = len(active) + pc['running'] + pc['queued'], self.ai.pending(), self._talks()
+        if (n_own or n_ai or talks) and not self._force_quit:
             what = '重启' if self._restart_pending else '退出'
             notes = (['已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。' + self._live_note(active)] * bool(n_own)
-                     + ['AI 工具让下的会中断，要回到那边让它重试，从头下。'] * bool(n_ai))
-            if not ui.confirm(self, f'还有 {n_own + n_ai} 个任务没下完，确定{what}吗？', '\n'.join(notes), ok=what, danger=True):
+                     + ['AI 工具让下的会中断，要回到那边让它重试，从头下。'] * bool(n_ai)
+                     + ['正在抓的评论会停下，已经抓到的先存好。'] * bool(talks))
+            head = f'还有 {n_own + n_ai} 个任务没下完' if n_own + n_ai else '评论还没抓完'
+            if not ui.confirm(self, f'{head}，确定{what}吗？', '\n'.join(notes), ok=what, danger=True):
                 event.ignore()
                 return
         event.accept()
@@ -1433,6 +1438,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
         # 让引擎尽早开始写任务。下面的后台操作都不读写界面控件。
         jobs = [self.pan.stop, self.ai.stop]
+        for d in self._talks():         # 停下，等它把抓到的存好
+            d.cancel.set()
+            jobs.append(d.job.join)
         if self.cloud:
             jobs.append(self.cloud.flush)
         for name in ('app.browser', 'app.webpage'):

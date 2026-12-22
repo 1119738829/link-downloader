@@ -1,6 +1,7 @@
 """电脑版下载队列、进度与收尾。"""
 import copy
 import glob
+import itertools
 import os
 import re
 import threading
@@ -10,6 +11,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from .. import danmaku, fastdl, ffprog, fragfix, core
 from ..config import exe_name, ffmpeg_dir
+from ..history import video_key
 from .redaction import redact
 
 
@@ -183,6 +185,8 @@ class DownloadManager:
         self.get_settings = get_settings
         self.on_update = on_update      # 回调(task)，在下载线程中调用
         self.log = log
+        self.places = lambda key: []        # 这个作品以前下到哪了（界面打开历史库以后换成查历史）
+        self._naming = threading.Lock()
         self.tasks = []
         self._lock = threading.RLock()
         self._running = 0
@@ -726,6 +730,36 @@ class DownloadManager:
 
     GALLERY_WORKERS = 4
 
+    def _gallery_place(self, task, paths, target):
+        """标题一样的两篇图文不能存到一块：名字被别的作品占着，就换成「标题 (2)」。
+        接着下、重新下载、补下别的几张，还用这篇原来的那个"""
+        single, key = paths[0] == target, video_key(task.video.info)
+        stem, ext = os.path.splitext(target) if single else (target, '')
+
+        def bare(path):         # 只有一张图：存下来的扩展名可能按真实格式改过。只选了一张：记的是文件夹里的那张
+            head, tail = os.path.splitext(path)
+            if tail[1:].lower() not in core.IMAGE_EXTS + core.VIDEO_EXTS or os.path.isdir(path):
+                return '' if single else path
+            return head if single else os.path.dirname(path)
+
+        def free(path):
+            if single:
+                return not os.path.lexists(path) and not core.existing_variant(path)
+            return not os.path.lexists(path) or os.path.isdir(path) and not os.listdir(path)
+
+        past = self.places(key)
+        with self._naming:
+            with self._lock:
+                others = [(video_key(t.video.info) == key, bare(p)) for t in self.tasks if t is not task and t.option.kind == 'gallery'
+                          for p in (t._expected_name, t.filepath) if p]
+            taken = {p for same, p in others if not same}
+            mine = [p for p in (bare(task._expected_name), *(p for same, p in others if same), *map(bare, past))
+                    if p not in taken and re.fullmatch(re.escape(stem) + r'( \(\d+\))?', p)]
+            names = (stem if n == 1 else f'{stem} ({n})' for n in itertools.count(1))
+            place = (mine[0] if mine else next(p for p in names if p not in taken and free(p + ext))) + ext
+            task._expected_name = place
+        return [place] if single else [os.path.join(place, os.path.basename(p)) for p in paths]
+
     def _download_gallery(self, task):
         """图文：几张图同时下（不经过 yt-dlp 的格式选择），存进以标题命名的文件夹（只有一张图时直接存成一个文件）。
         已经下好的跳过：暂停后继续 = 接着下还没下的；取消 = 删掉这次新下的，以前就有的（点了「重新下载」）不删。"""
@@ -749,8 +783,7 @@ class DownloadManager:
         t0 = time.monotonic()
         try:
             with core.new_ydl(core.base_options(s, logger)) as ydl:
-                paths, target = core.gallery_paths(ydl, info, task.video.title, self._outtmpl(task, s), jobs)
-                task._expected_name = target
+                paths = self._gallery_place(task, *core.gallery_paths(ydl, info, task.video.title, self._outtmpl(task, s), jobs))
                 ydl.vd_gallery_files = True
                 for job, path in zip(jobs, paths):
                     have = '' if task.overwrite else core.existing_variant(path, video=job[4])
@@ -761,13 +794,7 @@ class DownloadManager:
                         got['done'] += 1
                     else:
                         pending.append((job, path))
-                parent = os.path.dirname(paths[0])
-                try:
-                    os.makedirs(parent)
-                    task._new_gallery_dir = parent
-                except FileExistsError:
-                    if not os.path.isdir(parent):
-                        raise
+                task.files.makedirs(os.path.dirname(paths[0]))
 
                 def report(force=False):
                     now = time.monotonic()
@@ -819,11 +846,6 @@ class DownloadManager:
         if task._stop:
             if self._stopped(task):
                 task.files.cleanup()
-                if task._expected_name and task._expected_name == getattr(task, "_new_gallery_dir", None):
-                    try:
-                        os.rmdir(task._expected_name)
-                    except OSError:
-                        pass
             return
         if errors:
             msg, raw = core.friendly_error(errors[0], task.video.url)

@@ -1507,6 +1507,11 @@ class CardTest(kit.Smoke):
         kit.step(WIN._cancel_all, click('全部取消'))
         self.assertIn('图文下到一半的，这次存下的几张也会删掉', said[-1])
         self.assertFalse(os.path.exists(path))
+        # 已经下完、点了「重试」又停下的：文件都在，也只移除记录。正在处理的那个做完就好，不动
+        kit.reset()
+        done = [make(vid, st, recovery={'step': 'gif', 'path': 'x'}) for vid, st in (('p1', core.PAUSED), ('p2', core.QUEUED), ('p3', core.RUNNING))]
+        kit.step(WIN._cancel_all, click('全部取消'))
+        self.assertEqual(([os.path.exists(p) for _, p in done], WIN.manager.tasks), ([True] * 3, [done[2][0]]))
 
     def test_direct_copy(self):
         from app.core import direct_media
@@ -2286,6 +2291,28 @@ class QuitTest(kit.Smoke):
         WIN._show_from_tray()
         kit.parsed()
         self.assertEqual([r.url for r in WIN.rows.values()], ['https://example.com/page'])
+
+    def test_quit_while_fetching_comments(self):
+        """正在抓评论（多半转到后台了）时退出：先问一声，把已经抓到的存好再走。原来直接就退了，抓了半天的一条都不剩"""
+        path = os.path.join(kit.SAVE, '评论.html')
+
+        def fetch(f, _url):
+            return f.cancel.wait(20) and kit.fake_comments(f)
+
+        def start(d):
+            if os.path.exists(path):
+                os.remove(path)
+            d._start()
+            d.close()
+        said = []
+        with mock.patch.object(comment_ui.comments.Fetcher, 'fetch', fetch):
+            kit.step(lambda: WIN.open_comments(kit.INFOS['douyin']['webpage_url'], '甲'), (comment_ui.CommentDialog, start))
+            kit.step(WIN._quit, (ui.Dialog, lambda d: said.extend(x.text() for x in d.findChildren(QLabel))))         # 按 Esc：不退，接着抓
+            self.assertTrue(WIN.isVisible() and WIN._talks() and not os.path.exists(path))
+            self.assertRegex(' '.join(said), '评论还没抓完.*已经抓到的先存好')
+            kit.run_loop(lambda: kit.step(WIN._quit, (ui.Dialog, kit.agree)))
+        self.assertTrue(os.path.exists(path))
+        self.reopen()
 
     def test_restart_for_new_core(self):
         """「更新内核后重试」：重启以后，刚才像是内核过期的那几个链接自动重新解析"""

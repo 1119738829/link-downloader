@@ -10,6 +10,7 @@ import uuid
 from .config import FILENAME_TEMPLATES
 
 
+_folder_lock = threading.Lock()         # 建文件夹、收回空文件夹：两个任务用同一层时别一个建一个收
 _publish_lock = threading.Lock()
 
 
@@ -95,12 +96,34 @@ class TaskFiles:
         self._streams = set()
         self._live = set()
         self._active = set()
+        self._made = set()          # 为了存文件新建的文件夹：取消以后空着的话收回
+        self._lent = set()          # 归了别的任务的文件
+        self._kept = None           # 移动硬盘没插、网络盘没连上时打开的软件：登记的先原样留着
 
     def _inside(self, path):
         try:
             return os.path.commonpath([self.root, os.path.realpath(path)]) == self.root
         except (ValueError, OSError):
             return False
+
+    def _back(self):
+        """盘插回来了：把留着的登记核对一遍再用"""
+        if self._kept and os.path.isdir(self.root):
+            data, self._kept = self._kept, None
+            self.restore(data)
+
+    def makedirs(self, folder, leaf=''):
+        """建文件夹（和里面的 leaf），记下哪几层是新建的。保存位置本身不算"""
+        with self._lock, _folder_lock:
+            new, at = [], os.path.abspath(folder)
+            while not os.path.lexists(at) and self._inside(at) and os.path.realpath(at) != self.root:
+                new.append(at)
+                at = os.path.dirname(at)
+            os.makedirs(folder, exist_ok=True)
+            self._made.update(new)
+            self._back()
+            if leaf:
+                os.mkdir(leaf)
 
     def output(self, path, kind, index=0, existing=False):
         stamp = signature(path) if path and self._inside(path) else None
@@ -111,6 +134,7 @@ class TaskFiles:
         """yt-dlp 的 temp 和最终输出分开。同名的另一个任务不会复用这些分片。"""
         parent, name = os.path.split(os.path.abspath(target))
         with self._lock:
+            self._back()
             for folder, (original, identity) in self._dirs.items():
                 if not identity or original != target or signature(folder, True) != identity:
                     continue
@@ -118,12 +142,12 @@ class TaskFiles:
                 if folder in self._active or all(
                         self._files.get(p) and self._files[p] == signature(p)
                         for p in (os.path.join(folder, x) for x in os.listdir(folder))
-                        if not re.search(r'\.old-[0-9a-f]{32}$', p)):  # 留存的旧资源，既不复用也不删
+                        if not re.search(r'\.old-[0-9a-f]{32}$', p)):  # 网站换了文件，旧的半截不接着用
                     self._active.add(folder)
                     self.stream(os.path.join(folder, name))
                     return os.path.join(folder, name)
             folder = os.path.join(parent, '.vd-' + uuid.uuid4().hex[:16])
-            os.makedirs(folder)
+            self.makedirs(parent, folder)
             self._active.add(folder)
             self._dirs[folder] = [target, signature(folder, True)]
             path = os.path.join(folder, name)
@@ -184,6 +208,7 @@ class TaskFiles:
     def reopen(self, path, companions):
         # 只重新启用这一个目录，绝不把邻居或途中换入的文件登记为下载所得。
         with self._lock:
+            self._back()
             folder = os.path.dirname(path)
             if (folder not in self._dirs or not self._inside(folder)
                     or signature(folder, True) != self._dirs[folder][1]):
@@ -290,18 +315,20 @@ class TaskFiles:
     def release(self, paths):
         """这些文件归别的任务了：以后取消、清理都不碰"""
         with self._lock:
+            self._lent.update(paths)
             for path in paths:
                 self._files.pop(path, None)
 
     def has_temp(self):
         """「.vd-」临时文件夹里还留着东西。图文的图直接存在用户的文件夹里，不是临时文件"""
         with self._lock:
-            return any(os.path.dirname(path) in self._dirs for path in self._files)
+            had = self._kept or {'dirs': self._dirs, 'files': self._files}
+            return any(os.path.dirname(path) in had['dirs'] for path in had['files'])
 
     def remember(self, path):
         with self._lock:
             stamp = signature(path)
-            if stamp and self._inside(path):
+            if stamp and self._inside(path) and path not in self._lent:
                 self._files[path] = stamp
 
     def collect(self):
@@ -320,13 +347,15 @@ class TaskFiles:
                         exact.update(name + x for x in ('', '.part', '.part.vdstate', '.part.vdstate.tmp', '.ytdl', '.ytdl.tmp'))
                 with contextlib.suppress(OSError):
                     for name in os.listdir(folder):
-                        if name in exact or re.sub(r'-Frag\d+(?:\.part)?$', '', name) in exact:
+                        # 网站换了文件时改名留下的旧半截（fastdl.park_partial）也是这个任务的：续传不用它，下完、取消时一起清
+                        if name in exact or re.sub(r'-Frag\d+(?:\.part)?$|\.old-[0-9a-f]{32}$', '', name) in exact:
                             path = os.path.join(folder, name)
                             if path not in self._sealed:
                                 self.remember(path)
 
     def cleanup(self, old=None):
         with self._lock:
+            self._back()
             removed = 0
             for path, stamp in list(self._files.items()):
                 folder = os.path.dirname(path)
@@ -352,15 +381,27 @@ class TaskFiles:
                     with contextlib.suppress(OSError):
                         os.rmdir(folder)
                         del self._dirs[folder]
+            for folder in sorted(self._made, key=len, reverse=True):
+                with contextlib.suppress(OSError), _folder_lock:
+                    if self._inside(folder):
+                        os.rmdir(folder)  # 里面还有东西就删不掉，正好留着
+                        self._made.discard(folder)
             return removed
 
     def dump(self):
         with self._lock:
-            return {'dirs': self._dirs.copy(), 'files': self._files.copy(), 'subdirs': self._subdirs.copy()}
+            return self._kept or {'dirs': self._dirs.copy(), 'files': self._files.copy(), 'subdirs': self._subdirs.copy(),
+                                  'made': sorted(self._made)}
 
     def restore(self, data):
         if not isinstance(data, dict):
             return
+        if not os.path.isdir(self.root) and all(isinstance(data.get(k), dict) for k in ('dirs', 'files', 'subdirs')):
+            self._kept = data
+            return
+        made = data.get('made')
+        self._made.update(p for p in (made if isinstance(made, list) else ()) if isinstance(p, str) and self._inside(p)
+                          and os.path.realpath(p) != self.root)
         for key in ('dirs', 'files', 'subdirs'):
             entries = data.get(key)
             if not isinstance(entries, dict):

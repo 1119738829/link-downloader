@@ -108,8 +108,8 @@ class NamelessCookieTest(unittest.TestCase):
         """「从网页里找视频」：读网页源码、下载找到的视频，两处都要带上没有名字的那一条，发出去前面不能多一个等号"""
         import requests
         from app import secure_store, site_login, sniff_ui
-        rows = [site_login._to_cookie({'name': n, 'value': v, 'domain': '127.0.0.1'}) for n, v in (('', 'Abc-123'), ('a', '1'), ('empty', ''))]
-        self.assertEqual([(c.name, c.value) for c in rows], [('Abc-123', None), ('a', '1'), ('empty', '')])      # 刚读来的和存过再读的一个样
+        rows = [site_login._to_cookie({'name': n, 'value': v, 'domain': '127.0.0.1'}) for n, v in (('', 'Abc-123'), ('a', '1'), ('empty', ''), ('', ''))]
+        self.assertEqual([(c.name, c.value) for c in rows], [('Abc-123', None), ('a', '1'), ('empty', ''), ('', None)])      # 刚读来的和存过再读的一个样
         with mock.patch.object(site_login, 'for_url', lambda url: SITE), mock.patch.object(site_login, 'logged_in', lambda key: True), \
                 mock.patch.object(site_login, 'path_of', lambda key: key), mock.patch.object(secure_store, 'load_cookies', lambda path: rows):
             page = sniff_ui.SniffMixin._sniff_cookies(None, 'http://127.0.0.1/')
@@ -121,8 +121,11 @@ class NamelessCookieTest(unittest.TestCase):
             h.end_headers()
         srv = _Server(handle)
         self.addCleanup(srv.close)
-        page_sniff._fetch(requests.Session(), f'http://127.0.0.1:{srv.port}/', cookies=page).close()
-        self.assertEqual(sorted(srv.seen[0][2].split('; ')), ['Abc-123', 'a=1'])
+        for session in (requests.Session(), page_sniff._session()[0]):      # 后一个是软件真正用的：curl 会把它写成「Abc-123=」
+            page_sniff._fetch(session, f'http://127.0.0.1:{srv.port}/', cookies=page).close()
+            self.assertEqual(sorted(srv.seen[-1][2].split('; ')), ['Abc-123', 'a=1'])
+            page_sniff._fetch(session, f'http://127.0.0.1:{srv.port}/', cookies={'b': '2'}).close()
+            self.assertEqual(srv.seen[-1][2], 'b=2')
 
 
 class PageWatchTest(unittest.TestCase):
