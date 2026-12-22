@@ -191,6 +191,20 @@ class CommentPictureTest(unittest.TestCase):
         self.save(pics[:1], {pics[0]['url']: self.JPG})
         self.assertEqual(self.r.notes, [])
 
+    def test_no_room(self):
+        """存储空间不够了：直说，不当成网站没给，也不换地址再下。不留半张"""
+        @contextlib.contextmanager
+        def full(path, mode):
+            with open(path, mode) as f:
+                f.write(b'half')
+                yield SimpleNamespace(write=mock.Mock(side_effect=OSError(errno.ENOSPC, 'No space left on device')))
+        self.enterContext(mock.patch.object(comments, 'ThreadPoolExecutor', lambda _n: ThreadPoolExecutor(1)))
+        self.enterContext(mock.patch.object(comments, 'open', full, create=True))
+        pics = [{'url': f'https://a.example/{i}', 'urls': [f'https://a.example/{i}', f'https://b.example/{i}']} for i in range(30)]
+        got, asked = self.save(pics, {p['url']: self.JPG for p in pics})
+        self.assertEqual((got, len(asked), self.r.notes), ([''] * 30, 1, ['有 30 张图片没有存下来：存储空间不够了']))
+        self.assertEqual(os.listdir(os.path.join(self.f.out, '图片')), [])
+
     def test_stop_while_a_server_hangs(self):
         """点停止、退出软件时，有的图片服务器正好不出声：一张要等 25 秒，不陪它等。已经存好的照样算"""
         gate = threading.Event()
@@ -446,16 +460,22 @@ class DouyinCommentTest(unittest.TestCase):
     def test_whose_login(self):
         """没登录的、登录过期的，抖音只给看十来条：说清楚去哪登录，再标出来（手机上靠它给登录按钮）。
         登录好好的、抓了几百条才停，和登录没关系：不能叫人重新登录"""
-        for login, n, need in ((True, 300, False), (True, 10, True), (True, 0, True), (False, 10, True), (False, 0, True)):
+        for login, n, need in ((True, 300, False), (True, 20, True), (True, 10, True), (True, 0, True), (False, 10, True), (False, 0, True)):
             with self.subTest(login=login, n=n):
                 try:
-                    r = self.run_tab(_Tab(*[_Tab.page(*map(_dy, range(i, i + 10)), at=i) for i in range(0, n, 10)]), login=login)
+                    r = self.run_tab(_Tab(*[_Tab.page(*map(_dy, range(i, i + 10)), at=i) for i in range(0, n, 10)]), login=login, total=999)
                     self.assertEqual(r.n_main, n)
                     why = r.stopped
                 except comments.CommentError as e:
                     r, why = e, str(e)
                 self.assertEqual((r.need_login, '登录抖音再抓' in why, '重新登录' in why, '设置 → 网络与登录' in why),
                                  (need, need and not login, need and login, need))
+
+    def test_all_of_them(self):
+        """一共就十来条、都拿到了，网页却还说有：不是没给全，别叫人去登录"""
+        for login in (True, False):
+            r = self.run_tab(_Tab(_Tab.page(*map(_dy, range(9)), _dy(9, reply_comment_total=2), total=12)), login=login, total=12)
+            self.assertEqual((r.n_main, r.stopped, r.need_login, len(r.notes)), (10, '', False, 1))
 
     def test_stop(self):
         tab = _Tab(_Tab.page(_dy(1)))
@@ -607,6 +627,8 @@ class DouyinPhoneTest(unittest.TestCase):
         """存储满了要直说，不能叫人去检查网络"""
         self.assertEqual(self.screen(OSError(errno.ENOSPC, 'No space left on device'))['error'], '手机的存储空间不够，清理一些空间再试')
         self.assertIn('网络连接失败', self.screen(OSError(errno.ENETUNREACH, 'Network is unreachable'))['error'])
+        with mock.patch.object(os, 'makedirs', side_effect=OSError(errno.ENOSPC, 'No space left on device')):        # 一开始就满了，连文件夹都建不了
+            self.assertIn('存储空间不够', self.screen(None)['error'])
 
     def test_pictures_inside(self):
         """图片嵌进网页：一段一段写，不占几倍的内存；放不下的只留网上的地址，说一声有几张"""

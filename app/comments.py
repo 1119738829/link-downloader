@@ -17,10 +17,12 @@ B站：
 整个文件夹拷到哪里都能打开）、Excel（评论.xlsx，楼中楼可以在 Excel 里折叠）、CSV（评论.csv）。
 不依赖界面（Qt），以后 AI 总结等功能也可以直接用 fetch() 的结果。
 """
-import logging
+import contextlib
 import csv
+import errno
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -474,6 +476,7 @@ class Fetcher:
         total = len(jobs)
         self._report(stage='media', media=0, media_total=total)
         done, silent = [0], [0, time.monotonic()]            # silent：连着几次没有反应、上一次有反应是什么时候
+        full = threading.Event()                             # 存不下了：换地址、下别的都没用
         lock = threading.Lock()
         import requests
         from .core.gallery import sniff_ext
@@ -506,8 +509,13 @@ class Fetcher:
                 rel = f'{os.path.splitext(rel)[0]}.{kind}'
             dest = os.path.join(out_dir, rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, 'wb') as f:
-                f.write(data)
+            try:
+                with open(dest, 'wb') as f:
+                    f.write(data)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.remove(dest)         # 存不下：别留半张
+                raise
             return rel
 
         def get(item):
@@ -515,15 +523,16 @@ class Fetcher:
             ok = None
             for u in fetch_urls:
                 # 服务器一分钟都没有反应：剩下的不再一张一张等下去（一张要等 25 秒，抖音的还要换几个地址试）
-                if ok or self.cancel.is_set() or silent[0] >= 12 and time.monotonic() - silent[1] > 60:
+                if ok or full.is_set() or self.cancel.is_set() or silent[0] >= 12 and time.monotonic() - silent[1] > 60:
                     break
                 try:
                     ok = save(load(u), rel, width)
                 except (requests.ConnectionError, requests.Timeout):
                     silent[0] += 1
                     continue
-                except (requests.RequestException, ValueError, OSError):
-                    pass
+                except (requests.RequestException, ValueError, OSError) as e:
+                    if getattr(e, 'errno', None) == errno.ENOSPC:
+                        full.set()
                 silent[:] = 0, time.monotonic()
             with lock:
                 done[0] += 1
@@ -547,7 +556,7 @@ class Fetcher:
                 p['local'] = result.media.get(p['url'], '')
         lost = sum(not p['local'] and not p.get('gif') for c in result.all() for p in c['pics']) if o.images else 0
         if lost and not self.cancel.is_set():
-            result.notes.append(f'有 {lost} 张图片没有下到：网站没有给，或者已经删了')
+            result.notes.append(f'有 {lost} 张图片没有存下来：存储空间不够了' if full.is_set() else f'有 {lost} 张图片没有下到：网站没有给，或者已经删了')
 
     # ------------------------------------------------------------ YouTube
     def _fetch_youtube(self, url):

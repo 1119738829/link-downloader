@@ -19,7 +19,6 @@ def comments_fetch(url, opts_json, out_root, callback, yt_key=''):
         o = comments.Options()
     o.out_root = out_root
     o.embed = True
-    os.makedirs(out_root, exist_ok=True)
     cancel, done = threading.Event(), threading.Event()
 
     def watch():                     # 「停止」：Kotlin 端点了以后最多 0.3 秒就停下
@@ -39,6 +38,7 @@ def comments_fetch(url, opts_json, out_root, callback, yt_key=''):
 
     threading.Thread(target=watch, daemon=True).start()
     try:
+        os.makedirs(out_root, exist_ok=True)
         r = comments.Fetcher(o, '', progress, cancel, settings=bridge._settings(), yt_key=yt_key or '').fetch(url)
     except comments.CommentError as e:
         return json.dumps({'error': str(e), 'need_login': e.need_login}, ensure_ascii=False)
