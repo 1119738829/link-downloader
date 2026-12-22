@@ -111,7 +111,22 @@ class CommentJob(val url: String, val title: String, val count: Int) {
     var result by mutableStateOf<CommentResult?>(null)
     var shown by mutableStateOf(true)
     var stopping by mutableStateOf(false)
+    var needLogin by mutableStateOf(false)      // Python 说的：停下是因为没登录、登录过期了
+    var signedIn by mutableStateOf(false)       // 在这个窗口里登录好了，还没有再抓
     var cb: CommentCallback? = null
+
+    /** 要下图片，归「用移动数据时」管。YouTube 的评论里没有图片，窗口里也没有关图片的开关 */
+    fun hasPics(o: CommentOpts) = o.images && !youtube
+
+    /** 登录那一行：（说什么，按钮上的字），按钮空着就是不用再点；null：不用提。saved：存着抖音的登录。
+     *  登录过没过期只听 Python 的，不从提示的文字里猜。刚登录好的不给按钮：再点一次会把新的登录清掉 */
+    fun loginNote(saved: Boolean): Pair<String, String>? = when {
+        !douyin -> null
+        signedIn -> (if (needLogin) "登录好了，再抓一次。" else "登录好了，可以抓了。") to ""
+        !saved -> "还没有登录抖音：抖音只给没登录的人看最前面的一小部分评论。" to "登录抖音"
+        needLogin -> "抖音没有给全，可能是以前的登录过期了。" to "重新登录"
+        else -> null
+    }
 
     /** Python 端的进度（和电脑版一样的字段）→ 文字和进度条 */
     fun apply(d: JSONObject) {
@@ -206,6 +221,11 @@ fun saveCommentFiles(ctx: Context, r: JSONObject): CommentResult {
     return CommentResult(r.optString("title"), folder, html, xlsx, csv, summary, notes)
 }
 
+/** 抓好了，存进「下载」时出错。存储满了的，和 bridge_comments._net_error 说一样的话 */
+internal fun saveError(e: Throwable?): String = e?.message.orEmpty().let {
+    if ("ENOSPC" in it) "手机的存储空间不够，清理一些空间再试" else "保存文件失败：$it"
+}
+
 // ================================================================ 「抓取评论」窗口
 
 @Composable
@@ -217,10 +237,14 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
     val locked = job.running             // 抓完了也能改设置，再点「重新抓取」
     var editKey by remember { mutableStateOf(false) }
     var askData by remember { mutableStateOf(false) }
-    fun start() { if (o.images && NetGuard.blocked) askData = true else vm.startComments(job, o) }       // 图片归「用移动数据时」管
+    fun start() { if (job.hasPics(o) && NetGuard.blocked) askData = true else vm.startComments(job, o) }
     val name = if (job.douyin) job.pf else " ${job.pf} "         // 汉字之间不空格
     val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == android.app.Activity.RESULT_OK) vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
+        if (it.resultCode == android.app.Activity.RESULT_OK) {
+            vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
+            job.signedIn = true
+            job.error = ""          // 上次没抓到的红字
+        }
     }
     BackHandler { vm.closeComments() }
 
@@ -296,12 +320,11 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                 }
                 Text("保存到「下载/链接解析下载器/评论」，每次一个文件夹。" + estimate(job, o, vm.ytApiKey.isNotEmpty()),
                     fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(6.dp, 0.dp, 6.dp, 6.dp))
-                val old = vm.cookieSites.any { it.site == DOUYIN.key }        // 存着登录：抓的时候抖音不认，才提
-                if (job.douyin && (!old || "重新登录" in job.error + job.result?.summary)) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (old) "抖音没有给全，可能是以前的登录过期了。" else "还没有登录抖音：抖音只给没登录的人看最前面的一小部分评论。",
-                        fontSize = 12.sp, color = P.err, lineHeight = 18.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
-                    TextButton(onClick = { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = old)) }) {
-                        Text(if (old) "重新登录" else "登录抖音", color = P.accent)
+                val old = vm.cookieSites.any { it.site == DOUYIN.key }
+                job.loginNote(old)?.let { (text, button) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(text, fontSize = 12.sp, color = if (button.isEmpty()) P.ok else P.err, lineHeight = 18.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                        if (button.isNotEmpty()) TextButton(onClick = { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = old)) }) { Text(button, color = P.accent) }
                     }
                 }
                 if (!job.youtube && !job.douyin && vm.bili?.loggedIn != true) Text("还没有登录 B站：B站只给没登录的人看前几条评论。在设置页顶部扫码登录后能抓完整。",

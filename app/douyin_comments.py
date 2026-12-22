@@ -19,11 +19,12 @@ from .login_check import SITES
 
 _LIST, _EMOJI = '/aweme/v1/web/comment/list/', '/aweme/v1/web/emoji/list'
 _WHY = {
-    'login': '抖音要登录才给看评论，请在 {} 里登录抖音再试。以前登录过的，可能过期了，重新登录一次',
+    'login': '抖音要登录才给看{}，请在 {} 里登录抖音再试。以前登录过的，可能过期了，重新登录一次',
     'verify': '抖音要求人机验证，已经停下。过一个小时左右再试',
     'limit': '抖音说访问太频繁，已经停下。过一会儿再试',
     'blank': '抖音返回了空白，可能是访问太多被限制了，已经停下。过一会儿再试',
-    'timeout': '抖音的网页没有继续给评论。只有十来条或者一条都没有的话，多半是登录过期了：在 {} 里重新登录一次再抓',
+    'timeout': '抖音的网页没有继续给评论，过一会儿再试',
+    'stale': '抖音的网页没有继续给评论，多半是登录过期了：在 {1} 里重新登录一次再抓',
     'failed': '抖音这次没有给出评论，过一会儿再试',
 }
 _busy = threading.Lock()        # 一次只抓一个作品：几个网页一起翻，很快就会被要求验证
@@ -271,15 +272,16 @@ def _fetch(f, url):
     raw = list((book.rows | book.early).values())           # 没翻到底的话，先放一边的那些也算上
     rows += [_comment(c, emoji) for c in raw[:want or None]]
     login = any(c.name in SITES['douyin.com'][2] and c.value for c in cookies)
-    if why == 'timeout' and not login:
-        why = 'login'
+    if why == 'timeout' and (not login or len(rows) < 20):         # 没登录的、登录过期的，抖音只给看十来条
+        why = 'stale' if login else 'login'
+    result.need_login = why in ('login', 'stale')
     if why:
         where = '设置 → 网络与登录' if douyin_posts.phone is None else '输入框左边「+」→「网站登录信息」'
-        result.stopped = '抖音要登录才给看后面的，登录后再抓一次' if why == 'login' and rows else _WHY[why].format(where)
+        result.stopped = _WHY[why].format('后面的' if rows else '评论', where)
     total = meta['reply_total']
     if not rows:
         if result.stopped:
-            raise comments.CommentError('已停止，还没抓到评论' if result.stopped == '已停止' else result.stopped)
+            raise comments.CommentError('已停止，还没抓到评论' if result.stopped == '已停止' else result.stopped, need_login=result.need_login)
         raise comments.CommentError(f'抖音显示有 {total:,} 条评论，但网页没有给出来' if total else '这个作品没有能看的评论')
     replies = sum(c['rcount'] for c in rows)
     if replies:

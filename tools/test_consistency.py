@@ -205,10 +205,20 @@ class AndroidLayoutTest(unittest.TestCase):
         self.assertIn('data class QualityOpt', read(KOTLIN, 'Models.kt'))
         for name in ('HistoryModel', 'CommentModel', 'CoreUpdateModel', 'SettingsModel', 'LoginModel'):
             self.assertIn(f'class {name}(', read(KOTLIN, name + '.kt'))
+        self.assertIn('optBoolean("need_login")', read(KOTLIN, 'CommentModel.kt'))         # 名字和 bridge_comments 给的一样，写错了登录按钮就不出来
         src = read(KOTLIN, 'ModelJson.kt')
         for func in ('coreInfoOf', 'parseCookies', 'episodesOf', 'parseRecords', 'parseParses', 'qualityOptions'):
             self.assertIn('fun ' + func + '(', src)
         self.assertNotRegex(src, r'\b(?:MainViewModel|PyBridge|viewModelScope|getApplication)\b')
+
+    def test_turning_the_phone(self):
+        """看得见网页的界面，转屏时不能重来：网页会从头加载，看到哪、填到一半的都没了"""
+        manifest = read(ROOT, 'android', 'app', 'src', 'main', 'AndroidManifest.xml')
+        screens = [name for s in sources(KOTLIN, '.kt').values() if re.search(r'\bWebView\(', s) for name in re.findall(r'class (\w+) : ComponentActivity\(', s)]
+        self.assertEqual(sorted(screens), ['BiliLoginActivity', 'CommentViewerActivity', 'SiteLoginActivity'])
+        for name in screens:
+            with self.subTest(name):
+                self.assertIn('android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"', one(rf'<activity\s+android:name="\.{name}"([^>]*)>', manifest, name))
 
     def test_bridge_exports(self):
         sys.path.insert(0, BRIDGE)

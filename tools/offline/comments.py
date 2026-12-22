@@ -2,11 +2,13 @@
 import base64
 import contextlib
 import csv
+import errno
 import http.cookiejar
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from app import comments
-from testkit import PROGRAMS, needs, needs_program
+from testkit import BRIDGE, PROGRAMS, needs, needs_program
 from . import _TMP
 
 
@@ -381,8 +383,7 @@ class DouyinCommentTest(unittest.TestCase):
             return [c['id'] for c in r.comments], r.stopped, self.tab.scrolled
         self.assertEqual(ids(late, *[None] * 8, *first, _Tab.page(_dy(5), at=20), _Tab.page(_dy(6), at=30, more=0)), (['1', '2', '3', '5', '6'], '', 1))
         self.assertEqual(ids(late, *first, max_main=2)[0], ['1', '2'])
-        why = self.dc._WHY['timeout'].format('设置 → 网络与登录')
-        self.assertIn('重新登录', why)                                       # 存着登录却不给：多半是登录过期了，手机上也靠这几个字露出按钮
+        why = self.dc._WHY['stale'].format('', '设置 → 网络与登录')
         self.assertEqual(ids(late, *first), (['1', '2', '3', '5', '6'], why, 4))         # 没翻到底就停了：先给的那页也留着
         self.assertEqual(ids(late), (['5', '6'], why, 4))
 
@@ -419,13 +420,13 @@ class DouyinCommentTest(unittest.TestCase):
                                         ('{"status_code":5,"status_msg":"操作太频繁"}', 200, '频繁', True), ('{"status_code":5}', 200, '没有给出', False)]:
             with self.subTest(body=body, status=status):
                 self.pace.blocked = 0
-                with self.assertRaisesRegex(comments.CommentError, why):
+                with self.assertRaisesRegex(comments.CommentError, why) as e:
                     self.run_tab(_Tab(_Tab.raw(body, status)))
-                self.assertEqual(self.pace.blocked > 0, rest)
+                self.assertEqual((self.pace.blocked > 0, e.exception.need_login), (rest, why == '登录'))
                 self.pace.blocked = 0
                 tab = _Tab(_Tab.page(_dy(1)), _Tab.raw(body, status, at=10), _Tab.page(_dy(2), at=10))
                 r = self.run_tab(tab)
-                self.assertEqual((r.n_main, tab.closed), (1, 1))
+                self.assertEqual((r.n_main, tab.closed, r.need_login), (1, 1, why == '登录'))
                 self.assertRegex(r.stopped, why)
                 self.assertEqual('后面的' in r.stopped, why == '登录')        # 已经有一些了，不能说成一条都不给看
                 self.assertTrue(os.path.isfile(r.files['csv']))
@@ -441,6 +442,19 @@ class DouyinCommentTest(unittest.TestCase):
             r = self.run_tab(tab, login=login)
             self.assertRegex(r.stopped, why)
             self.assertEqual((r.n_main, tab.scrolled), (1, 4))
+
+    def test_whose_login(self):
+        """没登录的、登录过期的，抖音只给看十来条：说清楚去哪登录，再标出来（手机上靠它给登录按钮）。
+        登录好好的、抓了几百条才停，和登录没关系：不能叫人重新登录"""
+        for login, n, need in ((True, 300, False), (True, 10, True), (True, 0, True), (False, 10, True), (False, 0, True)):
+            with self.subTest(login=login, n=n):
+                try:
+                    r = self.run_tab(_Tab(*[_Tab.page(*map(_dy, range(i, i + 10)), at=i) for i in range(0, n, 10)]), login=login)
+                    self.assertEqual(r.n_main, n)
+                    why = r.stopped
+                except comments.CommentError as e:
+                    r, why = e, str(e)
+                self.assertEqual((r.need_login, '重新登录' in why, '设置 → 网络与登录' in why), (need, need, need))
 
     def test_stop(self):
         tab = _Tab(_Tab.page(_dy(1)))
@@ -573,6 +587,26 @@ class DouyinPhoneTest(unittest.TestCase):
             self.assertEqual((phone.opened, phone.closed), ((DouyinCommentTest.URL, ''), [phone.key]))
         self.assertEqual(os.listdir(r.out_dir), ['评论.html'])
 
+    def screen(self, out):
+        """抓的结果是 out（或者出了 out 这种错）时，手机界面从 Python 那边拿到什么"""
+        sys.path.insert(0, BRIDGE)
+        self.addCleanup(sys.path.remove, BRIDGE)
+        import android_bridge as b
+        phone = SimpleNamespace(on_progress=lambda s: None, is_cancelled=lambda: False)
+        with mock.patch.object(comments.Fetcher, 'fetch', side_effect=[out]):
+            return json.loads(b.comments_fetch(DouyinCommentTest.URL, '', _TMP, phone))
+
+    def test_told_to_log_in(self):
+        """抓到了一些、一条都没抓到，都要带上是不是因为登录：手机上只看这个标记给不给登录按钮"""
+        for need in (True, False):
+            self.assertEqual(self.screen(comments.Result({}, [], None, need_login=need))['need_login'], need)
+            self.assertEqual(self.screen(comments.CommentError('没有评论', need_login=need)), {'error': '没有评论', 'need_login': need})
+
+    def test_phone_is_full(self):
+        """存储满了要直说，不能叫人去检查网络"""
+        self.assertEqual(self.screen(OSError(errno.ENOSPC, 'No space left on device'))['error'], '手机的存储空间不够，清理一些空间再试')
+        self.assertIn('网络连接失败', self.screen(OSError(errno.ENETUNREACH, 'Network is unreachable'))['error'])
+
     def test_pictures_inside(self):
         """图片嵌进网页：一段一段写，不占几倍的内存；放不下的只留网上的地址，说一声有几张"""
         folder, media, whole = tempfile.mkdtemp(dir=_TMP), {}, {}
@@ -604,6 +638,73 @@ class DouyinPhoneTest(unittest.TestCase):
         some, notes = write(13)
         self.assertEqual(some, {k: whole[k] for k in list(whole)[:3]})
         self.assertRegex(' '.join(notes), '有 3 张没有放进网页')
+
+    def test_which_go_inside(self):
+        """图片太多、放不下时：封面、头像、表情先放，评论里的图片按评论的先后。几张一起下，谁先下完谁在前，照那个先后的话每次挤掉的都不一样。
+        说有几张没放进去，只数「图片」文件夹里有的"""
+        folder, media = tempfile.mkdtemp(dir=_TMP), {}
+
+        def add(kind, name, size=10):
+            url, rel = f'https://p.example.invalid/{name}', f'{kind}/{name}.webp'
+            os.makedirs(os.path.join(folder, kind), exist_ok=True)
+            with open(os.path.join(folder, rel), 'wb') as f:
+                f.write(b'x' * size)
+            media[url] = rel
+            return url
+        cover, rows = add('图片', 'cover'), [comments.Fetcher.blank(
+            avatar=add('头像', f'a{i}'), emotes={'[笑]': add('表情', f'e{i}')}, pics=[{'url': add('图片', f'p{i}', 1000), 'w': 1, 'h': 1}]) for i in range(5)]
+        mains = [{**rows[0], 'replies': rows[1:3]}, *rows[3:]]
+        small = ['图片/cover.webp', *(f'{k}/{n}{i}.webp' for i in range(5) for k, n in (('头像', 'a'), ('表情', 'e')))]
+        for room, inside, left in ((9999, small + [f'图片/p{i}.webp' for i in range(5)], 0), (3200, small + [f'图片/p{i}.webp' for i in range(3)], 2), (45, small[:4], 5)):
+            for urls in (list(media), list(media)[::-1], sorted(media, key=lambda u: u[::-1])):
+                with self.subTest(room=room, first=urls[0]):
+                    r = comments.Result(meta={'title': '', 'owner': '', 'url': '', 'cover': cover}, comments=mains, options=comments.Options(embed=True), media={u: media[u] for u in urls})
+                    with mock.patch.object(comments, 'MAX_EMBED', room):
+                        comments.write_html(r, os.path.join(folder, '评论.html'))
+                    with open(os.path.join(folder, '评论.html'), encoding='utf-8') as f:
+                        self.assertEqual(re.findall('class="media" data-p="(.+?)"', f.read()), inside)
+                    self.assertEqual([int(re.search('有 (.+?) 张没有放进网页', n)[1]) for n in r.notes], [left] * bool(left))
+
+    @needs_program('node')
+    def test_page_without_pictures(self):
+        """表情、封面、头像没有放进网页（手机），或者网页单独发给了别人（电脑）：表情换回文字，封面收起来，头像用名字的第一个字，不留破图"""
+        c = comments.Fetcher.blank(id='1', name='小明', avatar='头', text='好[笑]吧', emotes={'[笑]': '笑'}, pics=[])
+        r = comments.Result(meta={'title': '标题', 'owner': '', 'url': '', 'cover': '封'}, comments=[c], options=comments.Options(), media={'头': '头像/1.webp', '笑': '表情/1.webp', '封': '图片/1.webp'})
+        path = os.path.join(tempfile.mkdtemp(dir=_TMP), '评论.html')
+        comments.write_html(r, path)
+        with open(path, encoding='utf-8') as f:
+            page = f.read()
+        js = r'''
+          globalThis.Node = class {
+            constructor(tag) { Object.assign(this, {tag, kids: [], on: {}, style: {setProperty() {}}, classList: {add() {}, remove() {}, toggle() {}}}); }
+            append(...a) { for (const k of a) { if (k instanceof Node) k.box = this; this.kids.push(k); } }
+            replaceWith(k) { this.box.kids.splice(this.box.kids.indexOf(this), 1, k); }
+            remove() { this.box.kids.splice(this.box.kids.indexOf(this), 1); }
+            addEventListener(k, f) { this.on[k] = f; }
+            setAttribute(k, v) { this[k] = v; }
+            removeAttribute() {}
+            querySelector() { return new Node(); }
+            getBoundingClientRect() { return {top: 9999}; }
+            get lastChild() { return new Node(); }
+            get childNodes() { return this.kids; }
+            get textContent() { return this.kids.map(k => k instanceof Node ? k.textContent : k).join(''); }
+            set textContent(t) { this.kids = [t]; }
+          };
+          const ids = {}, at = id => ids[id] = ids[id] || new Node(id);
+          at('data').textContent = DATA;
+          Object.assign(globalThis, {window: globalThis, location: {}, innerHeight: 800, addEventListener() {}, requestAnimationFrame() {}, getComputedStyle: () => ({}),
+            document: {getElementById: at, querySelector: () => new Node(), querySelectorAll: () => [], createElement: tag => new Node(tag), createDocumentFragment: () => new Node(), documentElement: new Node()}});
+          SCRIPT
+          const pics = n => n instanceof Node ? n.tag === 'img' ? [n] : n.kids.flatMap(pics) : [];
+          const all = () => [...pics(at('top')), ...pics(at('list'))], had = all().map(n => n.src);
+          all().forEach(n => n.on.error && n.on.error.call(n));
+          console.log(JSON.stringify([had, all().map(n => n.src), at('list').textContent]));'''
+        js = js.replace('DATA', json.dumps(re.search('id="data">(.+?)</script>', page)[1])).replace('SCRIPT', re.findall('<script>(.+?)</script>', page, re.S)[-1])
+        got = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(got.returncode, 0, got.stderr[-600:])
+        had, left, text = json.loads(got.stdout)
+        self.assertEqual((sorted(had), left), (sorted(r.media.values()), []))
+        self.assertRegex(text, '^小.*好\\[笑\\]吧')
 
     def test_scroll(self):
         """没有显示出来的网页组件，慢慢滚是不会动的（2026-12-22 红米上试出来的）：要直接跳过去"""

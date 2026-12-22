@@ -48,11 +48,11 @@ _ERRORS = {12002: '这个视频的评论区已关闭', 12009: '评论区不存�
 
 
 class CommentError(Exception):
-    """fatal：换一种方式也没用（评论区关闭、视频不存在），不要再试别的抓取方式"""
+    """fatal：换一种方式也没用（评论区关闭、视频不存在），不要再试别的抓取方式；need_login：见 Result"""
 
-    def __init__(self, msg, fatal=False):
+    def __init__(self, msg, fatal=False, need_login=False):
         super().__init__(msg)
-        self.fatal = fatal
+        self.fatal, self.need_login = fatal, need_login
 
 
 class Canceled(Exception):
@@ -144,6 +144,7 @@ class Result:
     out_dir: str = ''
     files: dict = field(default_factory=dict)      # 格式 → 文件路径
     media: dict = field(default_factory=dict)      # 原网址 → 相对路径
+    need_login: bool = False          # 停下是因为没登录、登录过期了：窗口靠它提醒登录，不从 stopped 的文字里猜
 
     @property
     def n_main(self):
@@ -1120,17 +1121,25 @@ def _embed(f, rel, path):
         f.write('</script>\n')
 
 
+def _to_embed(result):
+    """放进网页的图片，先后固定：封面、头像、表情都很小，先放；评论里的图片按评论的先后，放不下时少的是后面的。
+    不能照 media 里的先后：几张一起下，谁先下完谁在前"""
+    rows, media = list(result.all()), result.media
+    urls = [result.meta.get('cover'), *(u for c in rows for u in (c['avatar'], *c['emotes'].values())), *(p['url'] for c in rows for p in c['pics'])]
+    return dict.fromkeys(media[u] for u in urls if u in media)
+
+
 def write_html(result, path, logo_svg=''):
     from . import comment_page
     head, middle, tail = comment_page.parts(result.meta['title'], logo_svg)
     with open(path, 'w', encoding='utf-8') as f:
         f.write(head)
         room, left_out = MAX_EMBED, 0
-        for rel in dict.fromkeys(result.media.values()) if result.options.embed else ():
+        for rel in _to_embed(result) if result.options.embed else ():
             pic = os.path.join(os.path.dirname(path), rel)
             size = os.path.getsize(pic) if os.path.isfile(pic) else 0
             if size > room:
-                left_out += 1
+                left_out += rel.startswith('图片/')          # 头像、表情没有另外存，网页里换成字
             elif size:
                 _embed(f, rel, pic)
                 room -= size

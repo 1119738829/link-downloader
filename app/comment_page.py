@@ -481,7 +481,7 @@ function textNode(text, x) {
     if (m.index > last) plain(box, text.slice(last, m.index));
     if (m[1]) {
       var src = M(x.emotes && x.emotes[m[1]]);
-      if (src) box.append(h('img', {class: 'emo', src: src, alt: m[1], title: m[1], loading: 'lazy'}));
+      if (src) box.append(h('img', {class: 'emo', src: src, alt: m[1], title: m[1], loading: 'lazy', onerror: function () { this.replaceWith(this.alt); }}));
       else plain(box, m[1]);
     } else {
       box.append(h('a', {href: m[2], target: '_blank', rel: 'noopener noreferrer'}, m[2]));
@@ -792,7 +792,7 @@ function drawTop() {
       m.pubdate ? h('span', null, '发布于 ' + date(m.pubdate, false)) : null,
       (m.video_id || m.bvid) ? h('span', null, m.video_id || m.bvid) : null,
       h('a', {href: m.url, target: '_blank', rel: 'noopener noreferrer'}, '在' + SP + PF + SP + '打开 ↗')));
-  top.append(h('div', {class: 'hero'}, m.cover ? h('img', {class: 'cover', src: M(m.cover), alt: ''}) : null, info));
+  top.append(h('div', {class: 'hero'}, m.cover ? h('img', {class: 'cover', src: M(m.cover), alt: '', onerror: function () { this.remove(); }}) : null, info));
   var tiles = h('div', {class: 'tiles'});
   [[m.reply_total ? num(m.reply_total) : '—', PF + SP + '显示的评论数'], [num(D.comments.length), '已保存主评论'],
    DY ? [num(D.comments.reduce(function (n, c) { return n + c.rcount; }, 0)), '它们的回复（只有条数）'] : [num(nSub), '已保存楼中楼'],

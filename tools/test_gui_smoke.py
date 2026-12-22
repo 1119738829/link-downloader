@@ -151,7 +151,12 @@ def open_comment():
             assert [w.isVisibleTo(d) for w in (d.sort, d.subm, d.images, d.login)] == [False, False, True, True]
             with mock.patch.object(login_ui, 'login', lambda *_: True):
                 d.login_btn.click()
-            assert not d.login.isVisibleTo(d) and not d.login_btn.isVisibleTo(d)
+                assert not d.login.isVisibleTo(d) and not d.login_btn.isVisibleTo(d)
+                assert (d.status.text(), d.status.objectName()) == ('登录好了，再抓一次', 'rowDesc'), '旧的红字还挂着'
+                for need in (True, False):          # 没登录、没抓全的也要提醒；抓全了的不动
+                    d._on_done(comment_ui.comments.Result({}, [], None, need_login=need))
+                    d.login_btn.click()
+                    assert (d.status.text() == '登录好了，再抓一次') == need
             saved = WIN.settings.extra
             assert saved['comments_douyin']['sub_mode'] == 'none' != saved['comments']['sub_mode'], '抖音的选择单独记，不盖掉 B站的'
         d._show_done({'files': {}, 'out_dir': ''}, '上次抓过')

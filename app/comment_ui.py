@@ -77,6 +77,7 @@ class CommentDialog(QDialog):
         self.done_info = None             # 抓完 / 上次抓的结果：{files, out_dir, title}
         self.cancel = threading.Event()
         self.running, self.job = False, None
+        self.short = False                # 上次没抓到，或者没登录、没抓全
         self.setWindowTitle('抓取评论')
         self.setMinimumWidth(600)
         saved = comments.Options.from_dict(win.settings.extra.get(self.saved_as) or ({'sub_mode': 'none', 'max_main': 200} if self.dy else None))
@@ -266,6 +267,9 @@ class CommentDialog(QDialog):
         def done():
             self.login.hide()
             self.login_btn.hide()
+            if self.short and not self.running:         # 「要登录才给看」这些旧的话别再挂着
+                self.status.setText('登录好了，再抓一次')
+                _restyle(self.status, 'rowDesc')
         self.win.login_for_url(self.url, done)
 
     def _update_way(self):
@@ -455,7 +459,7 @@ class CommentDialog(QDialog):
         self._validate()
 
     def _on_done(self, r):
-        self.running = False
+        self.running, self.short = False, r.need_login
         notes = [n for n in r.notes if not n.startswith('没有登录')]      # 没登录的提示上面已经有了
         self._show_done({'files': dict(r.files), 'out_dir': r.out_dir, 'title': r.meta.get('title') or ''},
                         '已保存：' + summary_text(r.n_main, r.n_sub, r.n_pics, r.stopped) +
@@ -467,7 +471,7 @@ class CommentDialog(QDialog):
             self.win.notice.show_notice(f'「{(r.meta.get("title") or "")[:20]}」的评论已保存', '打开', self._open_main)
 
     def _on_failed(self, msg):
-        self.running = False
+        self.running, self.short = False, True
         self.bar.hide()
         self.status.setText(msg)
         _restyle(self.status, 'metaError')

@@ -69,7 +69,7 @@ internal class CommentModel(private val vm: MainViewModel) {
 
     fun startComments(job: CommentJob, opts: CommentOpts) {
         vm.prefs.edit().putString(job.optsKey, opts.toJson()).apply()
-        job.running = true; job.stopping = false; job.error = ""; job.result = null
+        job.running = true; job.stopping = false; job.error = ""; job.result = null; job.needLogin = false; job.signedIn = false
         job.status = job.starting; job.frac = 0f
         val cb = CommentCallback { d -> vm.viewModelScope.launch(Dispatchers.Main) { if (job.running) job.apply(d) } }
         job.cb = cb
@@ -86,6 +86,7 @@ internal class CommentModel(private val vm: MainViewModel) {
             withContext(Dispatchers.Main) {
                 job.running = false
                 job.stopping = false
+                job.needLogin = r.optBoolean("need_login")
                 val res = saved?.getOrNull()
                 when {
                     res != null -> {
@@ -95,7 +96,7 @@ internal class CommentModel(private val vm: MainViewModel) {
                         if (!job.shown) { vm.toast("「${res.title.take(16)}」的评论已保存，在「下载/链接解析下载器/评论」"); job.shown = true }
                     }
                     else -> {
-                        job.error = r.optString("error").ifEmpty { "保存文件失败：" + (saved?.exceptionOrNull()?.message ?: "") }
+                        job.error = r.optString("error").ifEmpty { saveError(saved?.exceptionOrNull()) }
                         if (!job.shown) { vm.toast("评论没抓到：${job.error}"); job.shown = true }
                     }
                 }

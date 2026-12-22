@@ -1,6 +1,7 @@
 package com.videodl.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /*
@@ -24,11 +25,22 @@ class StorageTest {
         "a".repeat(100) to "a".repeat(80),
         "a".repeat(78) + "😀" to "a".repeat(78) + "😀",           // 一个表情占两位：正好放得下
         "a".repeat(79) + "😀" to "a".repeat(79),                  // 只放得下一半：整个不要，不留半个
-        "字".repeat(100) to "字".repeat(60),                      // 汉字占 3 个字节，留地方给「 [1080P 60帧] [弹幕版] (1).mp4」这些
-        "字".repeat(58) + "ab😀了" to "字".repeat(58) + "ab😀",    // 正好 180 个字节
-        "字".repeat(59) + "😀" to "字".repeat(59),
-        "字".repeat(59) + " 😀" to "字".repeat(59),
+        "字".repeat(100) to "字".repeat(50),                      // 汉字占 3 个字节，后面还要接别的，见 longestNames
+        "字".repeat(48) + "ab😀了" to "字".repeat(48) + "ab😀",    // 正好 150 个字节
+        "字".repeat(49) + "😀" to "字".repeat(49),
+        "字".repeat(49) + " 😀" to "字".repeat(49),
     ) { Storage.safeName(it) }
+
+    /** 标题再长，后面该接的全接上（怎么接见 DownloadRepo），再加系统写的时候临时放在前面的「.pending-10 位数字-」，也不超过 255 个字节 */
+    @Test
+    fun longestNames() {
+        val title = Storage.safeName("字".repeat(100))
+        val whole = "$title [杜比视界4K60帧] [弹幕版] (1)"              // 第二次下的：系统加了「 (1)」，字幕、弹幕跟着它叫
+        val clip = "$title [1080P高码率60帧] [片段 ${Clip.label(36000.0)}-${Clip.label(45296.0)}] [弹幕版] (1)"        // 片段没有字幕
+        for (name in listOf("$whole.mp4", Storage.subtitleFile(whole, "zh-Hans-orig", "srt").first.replace(".srt", " (1).srt"),
+            "$clip.mp4", "$clip (1).xml", "$title [封面] (1).jpg"))
+            assertTrue("$name 太长", ".pending-1799999999-$name".toByteArray().size <= 255)
+    }
 
     @Test
     fun subtitleNames() {
@@ -82,6 +94,49 @@ class CommentLinkTest {
         "https://www.bilibili.com/video/av12" to ("bili" to "bili:av12"),
         "https://youtu.be/abcdefghi_1" to ("youtube" to "yt:abcdefghi_1"),
     ) { commentPlatform(it) to commentKey(it) }
+}
+
+/** 「抓取评论」窗口里，照着抓的情况该说什么 */
+class CommentJobTest {
+    private fun job(url: String) = CommentJob(url, "", 0)
+    private val douyin = "https://www.douyin.com/video/812"
+
+    /** 登录过没过期只看 Python 给的标记，不看提示里有没有「重新登录」这几个字；刚登录好的不再给按钮 */
+    @Test
+    fun login() {
+        fun note(need: Boolean, saved: Boolean, signedIn: Boolean = false) = job(douyin).run {
+            error = if (need) "" else "多半是登录过期了，重新登录一次"
+            needLogin = need
+            this.signedIn = signedIn
+            loginNote(saved)
+        }
+        assertEquals("登录抖音", note(need = false, saved = false)?.second)            // 没登录过：抓之前就说
+        assertEquals("登录抖音", note(need = true, saved = false)?.second)
+        assertEquals("重新登录", note(need = true, saved = true)?.second)
+        assertEquals(null, note(need = false, saved = true))                         // 登录好好的
+        for (saved in listOf(true, false)) {                                         // 登录列表可能还没来得及刷新
+            assertEquals("登录好了，再抓一次。" to "", note(need = true, saved = saved, signedIn = true))
+            assertEquals("登录好了，可以抓了。" to "", note(need = false, saved = saved, signedIn = true))
+        }
+        assertEquals(null, job("https://www.bilibili.com/video/av12").apply { needLogin = true }.loginNote(false))
+    }
+
+    /** 用移动数据时，只有要下图片的才先问。YouTube 的评论没有图片 */
+    @Test
+    fun pictures() = table(
+        ("https://www.bilibili.com/video/av12" to true) to true,
+        ("https://www.bilibili.com/video/av12" to false) to false,
+        (douyin to true) to true,
+        ("https://youtu.be/abcdefghi_1" to true) to false,
+    ) { (url, images) -> job(url).hasPics(CommentOpts(images = images)) }
+
+    /** 存储满了要直说，和 Python 那边写网页时满了说的一样（tools/offline/comments.py 的 test_phone_is_full） */
+    @Test
+    fun saving() = table(
+        java.io.IOException("write failed: ENOSPC (No space left on device)") to "手机的存储空间不够，清理一些空间再试",
+        IllegalStateException("未能完成文件保存") to "保存文件失败：未能完成文件保存",
+        null to "保存文件失败：",
+    ) { saveError(it) }
 }
 
 /** 登录页要不要像「桌面版网站」那样打开：只有抖音 */

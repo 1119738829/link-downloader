@@ -92,6 +92,7 @@
         </activity-alias>
         <activity
             android:name=".BiliLoginActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <!-- 在 App 里登录网站（TikTok、X 等），登录后把 Cookie 加密保存 -->
@@ -104,6 +105,7 @@
         <!-- 在 App 里看导出的评论存档网页 -->
         <activity
             android:name=".CommentViewerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false" />
 
         <!-- 应用内更新：把下好的安装包给手机的安装程序读（只有点了「安装」才临时给，只能读那一个文件夹） -->
