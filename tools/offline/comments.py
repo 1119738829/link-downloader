@@ -383,7 +383,7 @@ class DouyinCommentTest(unittest.TestCase):
             return [c['id'] for c in r.comments], r.stopped, self.tab.scrolled
         self.assertEqual(ids(late, *[None] * 8, *first, _Tab.page(_dy(5), at=20), _Tab.page(_dy(6), at=30, more=0)), (['1', '2', '3', '5', '6'], '', 1))
         self.assertEqual(ids(late, *first, max_main=2)[0], ['1', '2'])
-        why = self.dc._WHY['stale'].format('', '设置 → 网络与登录')
+        why = self.dc._WHY['stale'].format('', ' 设置 → 网络与登录 ')
         self.assertEqual(ids(late, *first), (['1', '2', '3', '5', '6'], why, 4))         # 没翻到底就停了：先给的那页也留着
         self.assertEqual(ids(late), (['5', '6'], why, 4))
 
@@ -425,7 +425,7 @@ class DouyinCommentTest(unittest.TestCase):
                 self.assertEqual((self.pace.blocked > 0, e.exception.need_login), (rest, why == '登录'))
                 self.pace.blocked = 0
                 tab = _Tab(_Tab.page(_dy(1)), _Tab.raw(body, status, at=10), _Tab.page(_dy(2), at=10))
-                r = self.run_tab(tab)
+                r = self.run_tab(tab, login=False)
                 self.assertEqual((r.n_main, tab.closed, r.need_login), (1, 1, why == '登录'))
                 self.assertRegex(r.stopped, why)
                 self.assertEqual('后面的' in r.stopped, why == '登录')        # 已经有一些了，不能说成一条都不给看
@@ -454,7 +454,8 @@ class DouyinCommentTest(unittest.TestCase):
                     why = r.stopped
                 except comments.CommentError as e:
                     r, why = e, str(e)
-                self.assertEqual((r.need_login, '重新登录' in why, '设置 → 网络与登录' in why), (need, need, need))
+                self.assertEqual((r.need_login, '登录抖音再抓' in why, '重新登录' in why, '设置 → 网络与登录' in why),
+                                 (need, need and not login, need and login, need))
 
     def test_stop(self):
         tab = _Tab(_Tab.page(_dy(1)))

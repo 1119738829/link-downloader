@@ -158,12 +158,12 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
   overflow:hidden;word-break:break-word;white-space:pre-wrap}
 .quote .qa{font-size:12.5px;color:var(--text3);display:flex;gap:4px 8px;align-items:center;margin-top:auto;flex-wrap:wrap}
 .quote .qa .i{color:var(--accent)}
-.bars{display:flex;flex-direction:column;gap:7px}
-.bar-row{display:grid;grid-template-columns:4.2em 1fr 4.6em;gap:10px;align-items:center;font-size:13px}
+.bars{display:grid;grid-template-columns:fit-content(9em) 1fr auto;gap:7px 10px;align-items:center;font-size:13px}
+.bar-row{display:contents}
 .bar-row .n{color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar-row .track{height:8px;border-radius:4px;background:var(--subtle);overflow:hidden}
 .bar-row .fill{height:100%;border-radius:4px;background:var(--brand);opacity:.82}
-.bar-row .v{color:var(--text3);text-align:right;font-variant-numeric:tabular-nums}
+.bar-row .v{color:var(--text3);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .chart{display:flex;align-items:flex-end;gap:2px;height:112px;padding-top:6px}
 .chart .b{flex:1;min-width:1px;background:var(--brand);opacity:.55;border-radius:2px 2px 0 0;min-height:1px}
 .chart .b:hover{opacity:1}
@@ -218,7 +218,6 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .name{font-weight:600;font-size:14px;color:var(--text2)}
 .name.vip{color:var(--vip)}
 .vf{font-size:11px;font-weight:700;color:var(--text3);margin-left:-2px}
-.bar-row.who{grid-template-columns:9em 1fr 3.4em}
 .lv{font:700 9.5px/1 var(--sans);padding:2px 4px 2px;border-radius:4px;border:1px solid currentColor;letter-spacing:.02em}
 .lv0,.lv1{color:var(--lv0)}.lv2{color:var(--lv2)}.lv3{color:var(--lv3)}.lv4{color:var(--lv4)}.lv5{color:var(--lv5)}.lv6{color:var(--lv6)}
 .badge{font-size:11px;line-height:1;padding:3px 6px;border-radius:5px;font-weight:600}
@@ -859,7 +858,7 @@ function whoCard() {
   if (!top.length) { card.append(h('div', {class: 'empty-s'}, '每个人都只说了一句')); return card; }
   var bars = h('div', {class: 'bars'}), mx = top[0][1];
   top.forEach(function (t) {
-    bars.append(h('div', {class: 'bar-row who', title: t[0] + '：' + t[1] + ' 条'}, h('span', {class: 'n'}, t[0]),
+    bars.append(h('div', {class: 'bar-row', title: t[0] + '：' + t[1] + ' 条'}, h('span', {class: 'n'}, t[0]),
       h('span', {class: 'track'}, h('span', {class: 'fill', style: 'display:block;width:' + Math.max(2, t[1] / mx * 100) + '%'})),
       h('span', {class: 'v'}, t[1] + ' 条')));
   });

@@ -320,15 +320,6 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                 }
                 Text("保存到「下载/链接解析下载器/评论」，每次一个文件夹。" + estimate(job, o, vm.ytApiKey.isNotEmpty()),
                     fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(6.dp, 0.dp, 6.dp, 6.dp))
-                val old = vm.cookieSites.any { it.site == DOUYIN.key }
-                job.loginNote(old)?.let { (text, button) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text, fontSize = 12.sp, color = if (button.isEmpty()) P.ok else P.err, lineHeight = 18.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
-                        if (button.isNotEmpty()) TextButton(onClick = { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = old)) }) { Text(button, color = P.accent) }
-                    }
-                }
-                if (!job.youtube && !job.douyin && vm.bili?.loggedIn != true) Text("还没有登录 B站：B站只给没登录的人看前几条评论。在设置页顶部扫码登录后能抓完整。",
-                    fontSize = 12.sp, color = P.err, lineHeight = 18.sp, modifier = Modifier.padding(6.dp, 0.dp, 6.dp, 6.dp))
                 Spacer(Modifier.height(12.dp))
             }
 
@@ -355,6 +346,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                         res.notes.forEach { Text(it, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(top = 4.dp)) }
                         Text("在「下载/链接解析下载器/评论/${res.folder}」", fontSize = 12.sp, color = P.text3,
                             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+                        LoginNote(job, vm) { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = it)) }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             res.html?.let { uri ->
                                 OutlineButton("分享", icon = LineIcons.External) { shareFile(ctx, uri, "text/html", vm) }
@@ -383,6 +375,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                     }
                     else -> {
                         if (job.error.isNotEmpty()) Text(job.error, fontSize = 13.sp, color = P.err, modifier = Modifier.padding(bottom = 10.dp))
+                        LoginNote(job, vm) { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = it)) }
                         val ok = o.html || o.xlsx || o.csv
                         PrimaryButton(when { !ok -> "至少选一种导出格式"; job.error.isNotEmpty() -> "重试"; else -> "开始抓取" },
                             Modifier.fillMaxWidth(), icon = LineIcons.Download, enabled = ok) { start() }
@@ -390,6 +383,18 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                 }
             }
         }
+    }
+}
+
+/** 没登录的，抖音、B站只给看前几条。挨着最下面的按钮说：放在那一长串设置的后面，翻到底才看得见 */
+@Composable
+private fun LoginNote(job: CommentJob, vm: MainViewModel, onLogin: (again: Boolean) -> Unit) {
+    val old = vm.cookieSites.any { it.site == DOUYIN.key }
+    val bili = !job.youtube && !job.douyin && vm.bili?.loggedIn != true
+    val (text, button) = job.loginNote(old) ?: if (bili) "还没有登录 B站：B站只给没登录的人看前几条评论。在设置页顶部扫码登录后能抓完整。" to "" else return
+    Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, fontSize = 12.sp, color = if (job.signedIn) P.ok else P.err, lineHeight = 18.sp, modifier = Modifier.weight(1f))
+        if (button.isNotEmpty()) TextButton(onClick = { onLogin(old) }) { Text(button, color = P.accent) }
     }
 }
 
