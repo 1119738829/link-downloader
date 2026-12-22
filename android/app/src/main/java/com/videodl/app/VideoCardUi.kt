@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +70,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = item.state == "ok") { vm.detailsItem = item },
                     fontWeight = if (item.state == "ok" || item.state == "list") FontWeight.SemiBold else FontWeight.Normal,
                     color = if (item.state == "ok" || item.state == "list") P.text else P.text3)
                 Spacer(Modifier.height(5.dp))
@@ -101,8 +103,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
         if (item.state == "error") ErrorNote(item.error, item.errorBody, if (item.help.isEmpty()) null else ({ vm.helpTitle = item.help }))
         if (item.state == "ok") {
             val canComments = (item.platform.startsWith("B站") || item.platform == "YouTube") && commentSupported(item.url)
-            val hasChips = item.history.isNotEmpty() || item.subs.isNotEmpty() || item.collection != null || item.danmaku || canComments
-            if (hasChips) FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // 下过很多种清晰度、好几段的：只写两个，和电脑版一样
                 val had = item.history.map { it.quality }.distinct()
@@ -112,11 +113,9 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                     vm.toast(if (vm.wantDanmaku) "将生成弹幕版（只保存弹幕版）。不想要可以在输入框的选项里关掉"
                              else "这个视频有弹幕。在输入框的选项里打开「B站弹幕版」可以下载弹幕版")
                 }
-                if (canComments) Row(Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(6.dp))
-                    .clickable { vm.openComments(item.url, item.title, item.commentCount) }.padding(horizontal = 7.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    LIcon(LineIcons.Chat, P.text2, 13.dp)
-                    Text(" 评论" + if (item.commentCount > 0) " " + fmtCount(item.commentCount) else "", fontSize = 12.sp, color = P.text2)
+                LinkTag(LineIcons.Info, "详细信息") { vm.detailsItem = item }
+                if (canComments) LinkTag(LineIcons.Chat, "评论" + if (item.commentCount > 0) " " + fmtCount(item.commentCount) else "") {
+                    vm.openComments(item.url, item.title, item.commentCount)
                 }
                 item.collection?.let { c ->
                     val pos = when {
@@ -125,12 +124,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                         c.current >= 0 -> " ${c.current + 1}/${c.count}"
                         else -> " ${c.count} 个"
                     }
-                    Row(Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(6.dp))
-                        .clickable { vm.openCollection(item) }.padding(horizontal = 7.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        LIcon(LineIcons.List, P.text2, 13.dp)
-                        Text(" ${c.kind}$pos · 选集", fontSize = 12.sp, color = P.text2)
-                    }
+                    LinkTag(LineIcons.List, "${c.kind}$pos · 选集") { vm.openCollection(item) }
                 }
             }
             if (item.images.size > 1) GalleryStrip(item) { vm.galleryItem = item }     // 图文帖：选择要哪几张
@@ -190,6 +184,16 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
         }
         // 这个视频的下载进度
         vm.tasks.filter { it.card === item.identity }.forEach { TaskLine(it, vm) }
+    }
+}
+
+/** 卡片上点了会打开点什么的小标签：带图标、描边（只是说明的用 Tag） */
+@Composable
+private fun LinkTag(icon: ImageVector, text: String, onClick: () -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(6.dp)).clickable(onClick = onClick)
+        .padding(horizontal = 7.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        LIcon(icon, P.text2, 13.dp)
+        Text(" $text", fontSize = 12.sp, color = P.text2)
     }
 }
 

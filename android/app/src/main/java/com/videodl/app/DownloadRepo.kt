@@ -174,6 +174,10 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     val active get() = status in ACTIVE
     val clearable get() = status == TaskStatus.DONE || status == TaskStatus.CANCELLED
     val pausable get() = !cancelling && !pausing && (status == TaskStatus.QUEUED || status == TaskStatus.RUNNING)
+    /** 「全部取消」管的：没下完的。已经下完、正在合并保存的让它做完 */
+    val unfinished get() = status == TaskStatus.QUEUED || status == TaskStatus.RUNNING || status == TaskStatus.PAUSED
+    /** 点了「全部取消」：停下来就从列表移除 */
+    internal var dropping = false
     var cancelling by mutableStateOf(false)
         internal set
     val cancellable get() = status in ACTIVE && status != TaskStatus.FINISHING && !cancelling
@@ -312,6 +316,31 @@ object DownloadRepo {
             task.status = TaskStatus.CANCELLED
             checkpoint(task, clear = true)
         }
+    }
+
+    /** 「全部取消」：没下完的停下来、从列表移除，failed：失败的也一起。返回取消了几个 */
+    fun cancelAll(failed: Boolean): Int {
+        // 先取消排队的：先停正在下的话，空出来的位置马上又开始下一个
+        val picked = tasks.filter { it.unfinished || failed && it.status == TaskStatus.FAILED }.sortedBy { it.status == TaskStatus.RUNNING }
+        picked.forEach {
+            if (it.status == TaskStatus.RUNNING) {
+                it.dropping = true
+                cancel(it)
+            } else {
+                it.status = TaskStatus.CANCELLED
+                remove(it)
+            }
+        }
+        return picked.size
+    }
+
+    /** 停下来以后（在主线程）：又点了重试的重新排队；「全部取消」的从列表移除，来不及停、已经下完的和失败的留着 */
+    internal fun stopped(task: DownloadTask) {
+        val drop = task.dropping && task.status == TaskStatus.CANCELLED
+        task.dropping = false
+        task.stopped()
+        if (task !in tasks) return
+        if (drop) remove(task) else if (task.status == TaskStatus.QUEUED) start(task) else NetGuard.onVideoStopped(task)
     }
 
     fun remove(task: DownloadTask) {
@@ -701,12 +730,7 @@ object DownloadRepo {
                 }
             }
             // 流量保护暂停到一半时已经连回 Wi-Fi（或用户同意用流量）：停下来后马上接着下
-            withContext(Dispatchers.Main) {
-                task.stopped()
-                if (task in tasks) {
-                    if (task.status == TaskStatus.QUEUED) start(task) else NetGuard.onVideoStopped(task)
-                }
-            }
+            withContext(Dispatchers.Main) { stopped(task) }
         }
     }
 

@@ -306,6 +306,21 @@ class VideoRestoreTest(unittest.TestCase):
         self.b.history_delete(n)
         self.assertFalse(json.loads(self.b.history_item(n)))
 
+    def test_details(self):
+        """「详细信息」：下载好的和解析好、还没下载的，都能单独复制标题、简介"""
+        self.i.update(title='第一行 第二行', description='第一行\n第二行', uploader='作者', comment_count=7)
+        n = self.b.history_add(self.key, self.choice, 'content://media/1', 42)
+        got = json.loads(self.b.history_details(n, '{"w": 1920, "h": 1080}', '下载/a.mp4'))
+        rows = {name: value for name, value, _ in got['rows']}
+        self.assertEqual((rows['分辨率'], rows['文件位置'], rows['下载时的数据'], rows['文案']), ('1920×1080', '下载/a.mp4', '评论 7', '第一行\n第二行'))
+        self.assertEqual(got['texts'], [['文案', '第一行\n第二行']])
+        got = json.loads(self.b.parsed_details(self.key, self.url))
+        self.assertEqual([name for name, _, _ in got['rows']], ['作者', '平台', '数据', '原链接', '文案'])
+        self.assertEqual(got['texts'], [['文案', '第一行\n第二行']])
+        self.i.update(title='标题')
+        self.assertEqual(json.loads(self.b.parsed_details(self.key, self.url))['texts'], [['标题', '标题'], ['简介', '第一行\n第二行']])
+        self.assertEqual((self.b.history_details(n + 1, '', ''), self.b.parsed_details('没有这个', '')), ('{}', '{}'))
+
     def test_choice_and_identity(self):
         token = self.b.video_resume_token(self.key, self.choice)
         self.assertTrue(token)

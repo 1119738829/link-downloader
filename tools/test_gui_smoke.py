@@ -266,7 +266,8 @@ def open_details():
 
     def play(d):
         d.fill(kit.MEDIA)
-        d._copy()
+        next(b for b in d.findChildren(QPushButton) if b.text() == '复制全部').click()
+        assert '原链接：' in QGuiApplication.clipboard().text()
         for v in [v for v in d.findChildren(library_ui._Value) if v.isVisible()][:3]:
             kit.MENU.pick = 0
             v.contextMenuEvent(types.SimpleNamespace(globalPos=lambda: QPoint(0, 0)))
@@ -275,6 +276,34 @@ def open_details():
             assert len(QGuiApplication.clipboard().text()) == 1, '选中的字没有复制出来'
     for h in (old.here, old.gone):
         kit.step(lambda: WIN._show_details(h), (library_ui.DetailsDialog, play))
+
+    # 解析卡片上点标题打开。文案很长（抖音图文能有上千字）、窗口最小时也不挤在一起；每一段都能单独复制
+    text = '\n'.join(f'{i}、今天去了一趟山里，路上下着小雨，雾很大，走到半山腰的时候太阳突然出来了。' for i in range(40))
+    clip = QGuiApplication.clipboard()
+    WIN.resize(WIN.minimumSize())
+    for title, desc, want in ((' '.join(text.split()), text, {'复制文案': text}), ('字' * 600, text, {'复制标题': '字' * 600, '复制简介': text}),
+                              ('标题', '-', {'复制标题': '标题'})):
+        def parsed(d):
+            d.fill({})
+            kit.spin()
+            names = [b.text() for b in d.findChildren(QPushButton)]
+            assert names == ['复制全部', *want, '关闭'], names
+            for b in [b for b in d.findChildren(QPushButton) if b.text() in want]:
+                name = b.text()
+                b.click()
+                assert (clip.text(), b.text()) == (want[name], '已复制'), name
+            assert [b.text() for b in d.findChildren(QPushButton)].count('已复制') == 1, '看不出刚才复制的是哪一段'
+            top = lambda w: w.mapTo(d, QPoint()).y()            # noqa: E731
+            assert top(d.title) + d.title.height() <= top(d.area) and top(d.area) + d.area.height() <= top(b), '挤在一起了'
+            assert d.title.height() < 60, '标题占了太多地方'
+            shown = [v.value for v in d.findChildren(library_ui._Value) if v.isVisible()]
+            assert title == '标题' or title in shown or desc in shown, '看不到完整的标题'
+        with mock.patch.dict(kit.INFOS, {'video': dict(kit.VIDEO, title=title, description=desc)}):
+            row, = kit.parse('video')
+            head, = row.card.findChildren(widgets.TitleLink)
+            kit.step(lambda: QTest.mouseClick(head, Qt.LeftButton), (library_ui.DetailsDialog, parsed))
+        kit.reset()
+    WIN.resize(1280, 860)
 
 
 @opens('login_ui.LoginDialog', 'ui.Dialog')
@@ -1225,9 +1254,91 @@ class CardTest(kit.Smoke):
         kit.reset()
         for _what, make in kit.task_states():
             make()
-        for how in (WIN._pause_all, WIN._resume_all, WIN._clear_finished):
+        for how in (WIN._pause_all, WIN._resume_all, WIN._cancel_all, WIN._clear_finished):
             kit.step(how, loose=True)
             kit.clean(how.__name__)
+
+    def test_cancel_all(self):
+        """「全部取消」：没下完的停下来、从列表移除。录着的和录到一半的直播、正在合并的、下好的不动；失败的另外点头才清"""
+        states = dict(q1=(core.QUEUED, {}), run=(core.RUNNING, {}), q2=(core.QUEUED, {}), half=(core.PAUSED, {'progress': 0.5}),
+                      rec=(core.RUNNING, {'live': True, 'recorded': 65.0}), cut=(core.PAUSED, {'live': True, 'recorded': 65.0}),
+                      wait=(core.QUEUED, {'live': True}), merge=(core.MERGING, {'stage': '正在合并'}), done=(core.DONE, {}),
+                      bad=(core.FAILED, {'error': '没有网络'}))
+
+        def board(*only):
+            kit.reset()
+            return {k: kit.download(s, vid=k, **kw) for k, (s, kw) in states.items() if not only or k in only}
+
+        def click(text, first=lambda: None):
+            def act(d):
+                said.append(' '.join(x.text() for x in d.findChildren(QLabel)))
+                first()
+                next(b for b in d.findChildren(QPushButton) if b.text() == text).click()
+            return ui.Dialog, act
+        left = lambda: {t.video.info['id'] for t in WIN.manager.tasks}      # noqa: E731
+        said, keep = [], {'rec', 'cut', 'merge', 'done', 'bad'}
+
+        board()
+        kit.step(WIN._cancel_all, click('返回'))
+        self.assertEqual((left(), WIN.manager.tasks[0].status), (set(states), core.QUEUED))
+        for text in ('没下完的 5 个', '下载中 1 个', '等待中 3 个', '已暂停 1 个', '直播', '合并'):
+            self.assertIn(text, said[-1])
+
+        t = board()
+        WIN._batch_done, seen = 3, []
+        with (mock.patch.object(WIN.manager, 'cancel', side_effect=WIN.manager.cancel) as cancel,
+              mock.patch.object(WIN, 'notify', side_effect=lambda text, *_a, **_k: seen.append(text))):
+            kit.step(WIN._cancel_all, click('取消没下完的'))
+        # 正在下的最后取消：先停它的话，空出来的位置马上又开始下一个
+        self.assertEqual([c.args[0].video.info['id'] for c in cancel.call_args_list][-1], 'run')
+        self.assertEqual((left(), t['run']._stop), (keep | {'run'}, 'cancel'))
+        self.assertEqual(seen, ['已取消 5 个任务'])                          # 不说「全部下载完成」
+        t['run'].status = core.CANCELED                                   # 下载线程真的停下来以后
+        WIN._on_task_updated(t['run'])
+        kit.spin()
+        self.assertEqual(left(), keep)
+        self.assertFalse(set(WIN.task_views) - {x.id for x in WIN.manager.tasks})
+
+        t = board()
+        kit.step(WIN._cancel_all, click('连失败的 1 个一起清掉'))
+        self.assertEqual(left(), keep - {'bad'} | {'run'})
+
+        # 问的时候正好下完了一个；点了以后来不及停、还是下完了的：都留着
+        t = board('q1', 'run', 'q2')
+
+        def finished(x):
+            x.status = core.DONE
+            WIN._on_task_updated(x)
+        kit.step(WIN._cancel_all, click('全部取消', lambda: finished(t['q1'])))
+        finished(t['run'])
+        kit.spin()
+        self.assertEqual(left(), {'q1', 'run'})
+        self.assertNotIn(t['run'].id, WIN._dropping)
+
+        board('bad', 'done')
+        kit.step(WIN._cancel_all, click('清掉'))
+        self.assertIn('失败的 1 个任务', said[-1])
+        self.assertEqual(left(), {'done'})
+        kit.step(WIN._cancel_all)                                         # 没有要取消的：不弹窗
+
+    def test_cancel_all_elsewhere(self):
+        """「全部取消」也管网盘的批次，和还在解析、说好解析完自动下载的"""
+        def click(text):
+            return ui.Dialog, lambda d: next(b for b in d.findChildren(QPushButton) if b.text() == text).click()
+        kit.reset()
+        with kit.expect('解析失败'):
+            row, bad = kit.parse('video', 'gone')
+        row.auto_download, row.state, bad.auto_download = True, 'parsing', True
+        kit.step(WIN._cancel_all, click('全部取消'))
+        self.assertEqual((row.auto_download, bad.auto_download), (False, False))
+        for text, stay in (('取消没下完的', ['completed', 'failed']), ('连失败的 3 个一起清掉', ['completed'])):
+            kit.reset()
+            batches = {s: kit.pan_batch(s) for s in ('running', 'paused', 'completed', 'failed')}
+            with mock.patch.object(WIN.pan, 'call', wraps=WIN.pan.call) as call:
+                kit.step(WIN._cancel_all, click(text))
+                kit.spin(lambda: len(WIN.pan_batches) == len(stay), why='批次移除')
+            self.assertEqual([s for s, b in batches.items() if b.id in WIN.pan_batches], stay)
+            self.assertEqual({c.args[1]['deleteFile'] for c in call.call_args_list if c.args[0] == 'removeMany'}, {False})      # 下好的文件不删
 
     def test_direct_copy(self):
         from app.core import direct_media
@@ -1422,7 +1533,7 @@ class CardTest(kit.Smoke):
                 self.check(f'pan-batch-{status}', make)
         kit.reset()
         kit.pan_batch('failed', error='没有网络')
-        for how in (WIN._pause_all, WIN._resume_all, WIN._clear_finished):
+        for how in (WIN._pause_all, WIN._resume_all, WIN._cancel_all, WIN._clear_finished):
             kit.step(how, loose=True)
 
     def test_telegram_cards(self):
@@ -1551,6 +1662,15 @@ class WindowTest(kit.Smoke):
         kit.spin(least=4)
         kit.look(WIN, 'clip-bar')
         WIN._parse_clip()
+        WIN._hide_clip_bar()
+        with mock.patch.object(gui, 'QGuiApplication') as app:          # 自己复制出去的（简介里常有链接）：不当成新链接来提示
+            own = app.clipboard.return_value
+            own.text.return_value, own.ownsClipboard.return_value = 'https://example.com/own', True
+            WIN._on_app_state(Qt.ApplicationActive)
+            self.assertFalse(WIN.clip_bar.isVisible())
+            own.ownsClipboard.return_value = False
+            WIN._on_app_state(Qt.ApplicationActive)
+            self.assertTrue(WIN.clip_bar.isVisible())
         WIN._hide_clip_bar()
         WIN._new_parse()
         WIN._back_to_results()

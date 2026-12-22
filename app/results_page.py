@@ -7,7 +7,7 @@ import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
-from . import collection, comments, logsafe, explain, bilibili, core, greetings, icons, pan, ui
+from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, icons, pan, ui
 from .core import direct_media
 from .episode_dialog import EpisodeDialog
 from .history import VIDEO, video_key
@@ -16,7 +16,7 @@ from .theme import c
 from .titlebar import CAPTION_W, TITLE_H
 from .tg_ui import is_tg_url
 from .ui import Card, Chip, Combo, Composer, IconButton, PlatformTag, SelectButton, Spark
-from .widgets import CoverDialog, CoverView, ElidedLabel, save_cover_bytes
+from .widgets import CoverDialog, CoverView, ElidedLabel, TitleLink, save_cover_bytes
 from .fmt import fmt_duration, fmt_ago
 from .ui_kit import COLUMN, set_btn_icon, button, label, restyle, clear_widget, centered, scroll_area
 from .result_card import will_burn, danmaku_tag, danmaku_chip_tip, ResultRow, ResultCard
@@ -723,9 +723,10 @@ class ResultsPage:
             cover.set_pixmap(pm)
         elif row.cover_url:             # 缩略图缓存有上限，被挤掉的重新要一次（原图在磁盘上，不用再下载）
             self.thumbs.request(row.cover_url, v.info.get('webpage_url') or row.url)
-        title = ElidedLabel(v.title, 'cardTitle')
-        title.set_full_text(v.title, f'{v.title}\n{row.url}')
-        col.addWidget(title)
+        title = TitleLink(v.title, 'cardTitle')
+        title.set_full_text(v.title, f'{v.title}\n{row.url}\n点一下看全文，标题、简介都能复制')
+        title.clicked.connect(lambda: self._show_parsed(token))
+        col.addWidget(title, 0, Qt.AlignLeft)
         line = ui.TagFlow()         # 窗口窄、标签多时换行
         line.addWidget(PlatformTag(v.platform))
         badge = ui.IconTag('check', '', 'ok', 'tint_ok')       # 对勾是画出来的图标，不是文字符号
@@ -1318,6 +1319,13 @@ class ResultsPage:
                 self.bridge.ui_call.emit(lambda: done(url))
         threading.Thread(target=work, daemon=True).start()
 
+    def _show_parsed(self, token):
+        """解析卡片的「详细信息」：标题、简介看全文，能单独复制"""
+        row = self.rows.get(token)
+        if row and row.video:
+            from . import library_ui
+            library_ui.show_parsed(self, row.video, row.url)
+
     def _result_menu(self, token, pos):
         row = self.rows.get(token)
         if not row:
@@ -1339,12 +1347,15 @@ class ResultsPage:
             if comments.supported(cm_url):
                 v = row.video
                 m.addAction(ic('chat'), '抓取评论…', lambda: self.open_comments(cm_url, v.title, v.info.get('comment_count') or 0))
+            m.addAction(ic('info'), '详细信息…', lambda: self._show_parsed(token))
             m.addSeparator()
         if row.state == 'list':
             m.addAction(ic('list'), '选择视频…', lambda: self._open_list(token))
             m.addSeparator()
         m.addAction(ic('refresh'), '重新解析', lambda: self._start_parse(token))
         m.addAction(ic('copy'), '复制链接', lambda: QGuiApplication.clipboard().setText(row.url))
+        for name, text in details.texts(row.video.title, row.video.info.get('description')) if row.state == 'ok' else ():
+            m.addAction(ic('copy'), f'复制{name}', lambda name=name, text=text: (QGuiApplication.clipboard().setText(text), self.notify(f'已复制{name}')))
         m.addAction(ic('external'), '在浏览器中打开', lambda: QDesktopServices.openUrl(QUrl(row.url)))
         if row.extra is None and row.state != 'list':
             m.addAction(ic('globe'), '从网页里找视频', lambda: self.sniff_start(row.url))

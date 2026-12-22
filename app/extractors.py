@@ -760,11 +760,11 @@ class KuaishouShareIE(InfoExtractor):
             return self._from_mobile(photo_id)
 
         author = next((v for k, v in client.items() if k.startswith('VisionVideoDetailAuthor:')), {})
-        caption = ' '.join((photo.get('caption') or '').split())
+        text = (photo.get('caption') or '').strip()
         return {
             'id': photo_id,
-            'title': caption or f'快手_{photo_id}',
-            'description': caption,
+            'title': ' '.join(text.split()) or f'快手_{photo_id}',
+            'description': text,
             'uploader': author.get('name'),
             'uploader_id': author.get('id'),
             'duration': (int_or_none(photo.get('duration')) or 0) / 1000 or None,
@@ -788,11 +788,11 @@ class KuaishouShareIE(InfoExtractor):
             if 'captcha' in webpage.lower():
                 raise ExtractorError('快手要求人机验证，请稍后重试', expected=True)
             raise ExtractorError('快手未返回视频数据（可能已删除或设为私密）', expected=True)
-        caption = ' '.join((photo.get('caption') or '').split())
+        text = (photo.get('caption') or '').strip()
         meta = {
             'id': photo_id,
-            'title': caption or f'快手_{photo_id}',
-            'description': caption,
+            'title': ' '.join(text.split()) or f'快手_{photo_id}',
+            'description': text,
             'uploader': photo.get('userName'),
             'uploader_id': str(photo.get('userId') or '') or None,
             'timestamp': (int_or_none(photo.get('timestamp')) or 0) // 1000 or None,
@@ -965,9 +965,11 @@ class XiaoHongShuNoteIE(InfoExtractor):
             raise ExtractorError('小红书没有返回笔记内容：链接要带分享时的 xsec_token（从 App / 网页的「分享」复制完整链接），'
                                  '或者笔记已删除', expected=True)
         user = note.get('user') or {}
-        title = ' '.join((note.get('title') or note.get('desc') or '').split())[:100] or f'小红书_{note_id}'
+        # 话题在网页里写成「#旅行[话题]#」，App 里只看得见「#旅行」
+        text = re.sub(r'\[话题\]#(\S)?', lambda m: f' {m[1]}' if m[1] else '', note.get('desc') or '')
+        title = ' '.join((note.get('title') or text).split())[:100] or f'小红书_{note_id}'
         info = {
-            'id': note_id, 'title': title, 'description': note.get('desc'),
+            'id': note_id, 'title': title, 'description': text,
             'uploader': user.get('nickname') or user.get('nickName'), 'uploader_id': user.get('userId'),
             'timestamp': (int_or_none(note.get('time')) or 0) // 1000 or None,
             'like_count': int_or_none(traverse_obj(note, ('interactInfo', 'likedCount'))),

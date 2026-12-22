@@ -133,9 +133,11 @@ object PyBridge {
     fun historyList(search: String = "", section: Long = -1, limit: Int = 500): JSONArray =
         JSONArray(module.callAttr("history_list", search, section, limit).toString())
     fun historyDelete(id: Long) { module.callAttr("history_delete", id) }
-    /** 详细信息：[[名称, 内容, 种类]]。media：从文件里读出来的；where：文件在哪（给人看的） */
-    fun historyDetails(id: Long, media: String, where: String): JSONArray =
-        JSONArray(module.callAttr("history_details", id, media, where).toString())
+    /** 详细信息：{rows: [[名称, 内容, 种类]], texts: 能单独复制的 [[叫什么, 内容]]}。media：从文件里读出来的；where：文件在哪（给人看的） */
+    fun historyDetails(id: Long, media: String, where: String): JSONObject =
+        JSONObject(module.callAttr("history_details", id, media, where).toString())
+    /** 解析好、还没下载的：同上。解析结果已经不在了，返回空的 */
+    fun parsedDetails(key: String, url: String): JSONObject = JSONObject(module.callAttr("parsed_details", key, url).toString())
     fun historyClear() { module.callAttr("history_clear") }
 
     // ---------------------------------------------------------- 分区（和电脑版共用）

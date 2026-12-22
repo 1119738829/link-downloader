@@ -241,6 +241,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.bili_account = None
         self._prev_status = {}           # task.id -> 上一次的状态（判断「刚完成」）
         self._batch_done = 0             # 本轮完成数，全部完成时提示
+        self._dropping = set()           # 点了「全部取消」、下载线程还没停下来的任务：停下来就从列表移除
         self.hist_picking = False
         self.hist_submitting = False
         self.hist_rows = []
@@ -515,6 +516,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.tasks_status = ElidedLabel('', 'meta')
         head = self._page_header('下载', [
             button('全部暂停', self._pause_all, icon='pause'), button('全部继续', self._resume_all, icon='play'),
+            button('全部取消', self._cancel_all, icon='x', tip='没下完的都停下，从列表移除'),
             button('清除已结束', self._clear_finished, icon='trash')], self.tasks_status)
         v.addWidget(centered(head, COLUMN, (32, 0, 32, 0)))
         col = clear_widget()
@@ -701,6 +703,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             if token in self.rows and task.id not in self.task_lines:
                 self._add_task_line(task, self.rows[token])
         task_events.advance(self._prev_status, task, self._on_status_changed)
+        if task.id in self._dropping and task.status not in (core.QUEUED, core.PAUSED, core.RUNNING, core.MERGING):
+            self._dropping.discard(task.id)
+            if task.status == core.CANCELED:        # 来不及停、还是下完了的，或者失败了的，留在列表里
+                self._remove_task(task)
+                return
         # 看不见的不刷新（下载页的卡片只在「下载」页可见，卡片里的进度条只在解析结果页可见）：切回来时补一次
         shown = self.isVisible() and not self.isMinimized()
         for views, page in ((self.task_views, 'tasks'), (self.task_lines, 'parse')):
@@ -841,6 +848,63 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.pan.call('resumeAll')
             n += pc['paused']
         self.notify(f'已继续 {n} 个任务' if n else '没有暂停的任务')
+
+    def _unfinished(self):
+        """「全部取消」管哪些：(没下完的, 失败的, 解析完要自动下载的)，前两样里是视频任务和网盘批次。
+        正在录的直播停了就接不上，录到一半的一取消就删掉了，已经下完、正在合并处理的做完就好：都不动"""
+        todo = [t for t in self.manager.tasks if t.status == core.QUEUED or t.status in (core.RUNNING, core.PAUSED) and not t.live]
+        failed = [t for t in self.manager.tasks if t.status == core.FAILED and not t.live]
+        for b in self.pan_batches.values():
+            st = b.stats(self.pan)
+            if st['active'] or st['paused']:
+                todo.append(b)
+            elif st['failed']:
+                failed.append(b)
+        return todo, failed, [r for r in self.rows.values() if r.auto_download and r.state == 'parsing']
+
+    def _count_unfinished(self, items):
+        """这些任务里 (下载中, 等待中, 已暂停, 失败) 各有几个。网盘按文件数，和标题下面那一行一样"""
+        got = [s for x in items for s in ([t.get('status') for t in x.tasks(self.pan)] if hasattr(x, 'task_ids') else [x.status])]
+        return [got.count(s) for s in (core.RUNNING, core.QUEUED, core.PAUSED, core.FAILED)]
+
+    def _cancel_all(self):
+        todo, failed, waiting = self._unfinished()
+        counts, n_bad = self._count_unfinished(todo), self._count_unfinished(failed)[3]
+        n = sum(counts[:3]) + len(waiting)
+        if not n and not n_bad:
+            self.notify('没有要取消的任务')
+            return
+        gone = '下到一半的部分会删掉，以后要从头下。已经下好的文件不动。'
+        if n:
+            what = [f'{name} {k} 个' for name, k in zip(('下载中', '等待中', '已暂停'), counts) if k]
+            text = f'{"、".join(what)}，都会停下并从列表移除。{gone}' if what else ''
+            if waiting:
+                text += f'\n还在解析的 {len(waiting)} 个照常解析，解析完不再自动下载。'
+            if any(t.live and t.status == core.RUNNING for t in self.manager.tasks):
+                text += '\n正在录的直播不会停，要停就点它的「结束录制」。'
+            if any(t.status == core.MERGING for t in self.manager.tasks):
+                text += '\n已经下完、正在合并处理的会做完。'
+            answer = ui.ask(self, f'取消没下完的 {n} 个任务？', text.strip(), (
+                ('返回', None, ''), (f'连失败的 {n_bad} 个一起清掉', 'both', 'danger'), ('取消没下完的', 'todo', 'primary')) if n_bad else (
+                ('返回', None, ''), ('全部取消', 'todo', 'danger')), width=560)
+        else:
+            answer = ui.ask(self, f'清掉失败的 {n_bad} 个任务？', f'会从列表移除，{gone}', (('返回', None, ''), ('清掉', 'both', 'danger')))
+        if not answer:
+            return
+        todo, failed, waiting = self._unfinished()          # 问的时候还在下：按现在的样子重新挑，刚下完的不算
+        for row in self.rows.values():                      # 没解析成功的也算：以后点「重试」只解析，不下载
+            row.auto_download = False
+        picked = todo + failed * (answer == 'both')
+        counts = self._count_unfinished(picked)
+        self._batch_done = 0            # 剩下的不是下完的，别说「全部下载完成」
+        # 先取消排队的：先停正在下的话，空出来的位置马上又开始下一个
+        for t in sorted((x for x in picked if not hasattr(x, 'task_ids')), key=lambda t: t.status == core.RUNNING):
+            self._dropping.add(t.id)
+            self.manager.cancel(t)
+        for b in picked:
+            if hasattr(b, 'task_ids'):
+                self.pan_clear_batch(b)
+        self.notify(f'已取消 {sum(counts) + len(waiting)} 个任务')
 
     def _clear_finished(self):
         for t in list(self.manager.tasks):
@@ -1131,9 +1195,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if state == Qt.ApplicationActive:
             self._refresh_greeting()
             self._bili_recheck_soon()
-        if state != Qt.ApplicationActive or not self.settings.auto_parse_clipboard:
+        clip = QGuiApplication.clipboard()
+        # 自己复制出去的不算：简介里常有链接，一切回来就说「剪贴板里有新链接」
+        if state != Qt.ApplicationActive or not self.settings.auto_parse_clipboard or clip.ownsClipboard():
             return
-        text = QGuiApplication.clipboard().text()
+        text = clip.text()
         if not text or text == self._last_clip:
             return
         self._last_clip = text

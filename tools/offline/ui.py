@@ -56,6 +56,33 @@ class DetailsTest(unittest.TestCase):
         self.assertIn('作者：作者\n平台：B站', self.d.as_text('标题', old))
         self.assertEqual([self.d.codec_name(x) for x in ('avc1.64', 'x-vnd', 'none', None, 'dvh1.08')], ['H.264', 'x-vnd', '', '', '杜比视界'])
 
+    def test_texts(self):
+        """能单独复制的几段：标题、简介分开。抖音、快手没有单独的标题，拿文案当的：只留带换行的那份，叫「文案」"""
+        texts = self.d.texts
+        self.assertEqual(texts('标题', ' 第一行\n第二行 '), [('标题', '标题'), ('简介', '第一行\n第二行')])
+        self.assertEqual(texts('第一行 第二行 #话题', '第一行\n第二行\n\n#话题 '), [('文案', '第一行\n第二行\n\n#话题')])
+        self.assertEqual(texts('一样', '一样'), [('文案', '一样')])
+        for none in ('', None, '-', '—'):
+            self.assertEqual(texts('标题', none), [('标题', '标题')])
+        long = '第一行\n' + '字' * 150              # 小红书没写标题的：拿正文的前 100 个字当标题
+        self.assertEqual(texts(' '.join(long.split())[:100], long), [('文案', long)])
+        self.assertEqual(texts('', ''), [])
+
+    def test_parsed(self):
+        """还没下载的（解析卡片上点开）：简介不截短，不说「下载时」"""
+        text = '第一行\n' + '字' * 9999
+        info = {**self.INFO, 'title': ' '.join(text.split()), 'description': text, 'comment_count': 12345, 'vd_gallery': [{}, {}]}
+        rec, meta = self.d.parsed(info, '抖音', 'https://b/BV1?share=1')
+        rows = self.d.rows(rec, meta)
+        self.assertEqual([n for n, _, _ in rows], ['作者', '平台', '发布时间', '时长', '图片', '数据', '原链接', '标签', '文案'])
+        got = {name: value for name, value, _ in rows}
+        self.assertEqual((got['图片'], got['数据'], got['原链接'], got['文案']),
+                         ('2 张', '播放 1.1 亿 · 点赞 9999 · 评论 1.2 万', 'https://b/BV1', text))
+        info['webpage_url'] = ''
+        self.assertEqual(self.d.parsed(info, '抖音', 'https://b/BV1?share=1')[0]['url'], 'https://b/BV1?share=1')
+        info.update(title='就一行', description='就一行')           # 和标题一模一样：标题就在最上面，不再写一遍
+        self.assertNotIn('文案', [n for n, _, _ in self.d.rows(*self.d.parsed(info, '抖音'))])
+
     def test_generic_history_after_downgrade(self):
         from app.history import History, video_key
         box = self.enterContext(tempfile.TemporaryDirectory())

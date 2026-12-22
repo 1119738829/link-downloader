@@ -199,6 +199,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 正在预览封面的视频 */
     var coverItem by mutableStateOf<VideoItem?>(null)
 
+    /** 正在看「详细信息」的视频（解析好、还没下载的） */
+    var detailsItem by mutableStateOf<VideoItem?>(null)
+
     /** 每次提示 +1（同一句话连着出现也能再弹一次） */
     var toastSeq by mutableIntStateOf(0)
         private set
@@ -362,6 +365,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun resumeVideos() {
         // 批量继续不等于用户同意用流量。流量保护仍会在下载实际开始前逐条检查。
         tasks.reversed().filter { it.canResume }.forEach { DownloadRepo.resume(it) }
+    }
+
+    /** 还在解析、说好解析完自动下载的有几个 */
+    val waitingCount get() = items.count { it.autoRes != null && it.state == "parsing" }
+
+    /** 「全部取消」。failed：失败的也一起清掉 */
+    fun cancelVideos(failed: Boolean) {
+        val n = waitingCount
+        items.forEach { it.autoRes = null }         // 没解析成功的也算：以后点「重试」只解析，不下载
+        toast("已取消 ${DownloadRepo.cancelAll(failed) + n} 个任务")
     }
 
     override fun onCleared() {

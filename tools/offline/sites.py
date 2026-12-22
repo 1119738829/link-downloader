@@ -574,6 +574,36 @@ class PlatformNameTest(unittest.TestCase):
 
 
 @needs('yt_dlp')
+class CaptionTest(unittest.TestCase):
+    """作品的文案：标题合成一行，简介照作者写的样子留着换行（「复制文案」用的就是它）"""
+
+    def info(self, ie, url, page):
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(getattr(core.yt().extractors, ie), '_download_webpage', lambda _ie, link, *_a, **_k: page(link)):
+            return ydl.extract_info(url, download=False)
+
+    def test_kuaishou(self):
+        text = '第一行\n\n第二行 #旅行'
+        photo = {'caption': text + '\n', 'photoId': '3xtest', 'photoUrl': 'https://x/v.mp4', 'mainMvUrls': [{'url': 'https://x/v.mp4'}]}
+        pc = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': {'VisionVideoDetailPhoto:3xtest': photo}}) + ';'
+        phone = 'window.INIT_STATE = ' + json.dumps({'a': {'photo': photo}}) + ';'
+        for name, page in (('电脑网页', lambda url: pc), ('手机分享页', lambda url: phone if 'gifshow' in url else '{"result":2}')):
+            with self.subTest(name):
+                got = self.info('KuaishouShareIE', 'https://www.kuaishou.com/short-video/3xtest', page)
+                self.assertEqual((got['title'], got['description']), ('第一行 第二行 #旅行', text))
+
+    def test_xiaohongshu(self):
+        """网页里的话题写成「#旅行[话题]#」：App 里看到的只有「#旅行」"""
+        note = {'title': '', 'desc': '第一行\n第二行 #旅行[话题]# #好吃的 店[话题]#完 #a[话题]#', 'type': 'normal', 'user': {'nickname': '作者'},
+                'imageList': [{'urlDefault': 'https://sns-webpic-qc.xhscdn.com/1/2/abc!nd', 'width': 10, 'height': 10}]}
+        note_id = '65f0' * 6
+        page = 'window.__INITIAL_STATE__=' + json.dumps({'note': {'noteDetailMap': {note_id: {'note': note}}}}) + ';'
+        got = self.info('XiaoHongShuNoteIE', f'https://www.xiaohongshu.com/explore/{note_id}?xsec_token=x', lambda _url: page)
+        self.assertEqual((got['title'], got['description']),
+                         ('第一行 第二行 #旅行 #好吃的 店 完 #a', '第一行\n第二行 #旅行 #好吃的 店 完 #a'))
+
+
+@needs('yt_dlp')
 class QishuiTest(unittest.TestCase):
     """汽水音乐：分享网页里的歌曲数据 → 音频、歌词、封面。免费的歌是整首，要会员的只有一段试听"""
     SHORT = 'https://qishui.douyin.com/s/AbCdEf12/'

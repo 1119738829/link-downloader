@@ -279,6 +279,7 @@ video_resume = _part_resume.video_resume
 output_identity = _part_history.output_identity
 history_outputs = _part_history.history_outputs
 history_details = _part_history.history_details
+parsed_details = _part_history.parsed_details
 history_list = _part_history.history_list
 history_sections = _part_history.history_sections
 section_create = _part_history.section_create

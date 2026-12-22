@@ -221,6 +221,7 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         vm.diagText?.let { VdAlert("弹幕版详情", it, "知道了", onConfirm = { vm.diagText = null }, onDismiss = { vm.diagText = null }) }
         vm.renaming?.let { RenameDialog(it, vm) }
         vm.detailsOf?.let { DetailsSheet(it, vm) }
+        vm.detailsItem?.let { DetailsSheet(it, vm) }
         vm.moving?.let { MoveDialog(it, vm) }
         vm.renamingParse?.let { ParseRenameDialog(it, vm) }
         vm.movingParse?.let { ParseMoveDialog(it, vm) }

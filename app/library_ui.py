@@ -329,13 +329,20 @@ class VideoGrid(QWidget):
 
 # ---------------------------------------------------------------- 详细信息
 class DetailsDialog(ui.Dialog):
-    """一条下载记录的详细信息：下载时记下来的 + 从文件里读出来的。文字都能选中复制。"""
+    """一条下载记录的详细信息：下载时记下来的 + 从文件里读出来的。解析好、还没下载的也用它（details.parsed）。文字都能选中复制。"""
 
     def __init__(self, win, rec, meta):
-        super().__init__(win.central, rec.get('title') or rec.get('url') or '', width=640)
+        self.full = rec.get('title') or rec.get('url') or ''
+        super().__init__(win.central, self.full, width=640)
         from .ui_kit import clear_widget, reveal_in_explorer, scroll_area
         self.win, self.rec, self.meta = win, rec, meta
         self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.title.ensurePolished()
+        fm, room = self.title.fontMetrics(), self.pref[0] - 52
+        self.cut = fm.horizontalAdvance(self.full) > room * 2      # 两行放不下（抖音的标题就是整段文案）：上面只留一行，全文放进能滚动的地方
+        if self.cut:
+            self.title.setWordWrap(False)
+            self.title.setText(fm.elidedText(' '.join(self.full.split()), Qt.ElideRight, room))
         box = clear_widget()
         self.grid = QGridLayout(box)
         self.grid.setContentsMargins(0, 2, 8, 4)
@@ -345,9 +352,10 @@ class DetailsDialog(ui.Dialog):
         self.area = scroll_area(box)
         self.body.addSpacing(4)
         self.body.addWidget(self.area)
-        self.copied = self.add_button('复制全部', kind='link', left=True)
-        self.copied.clicked.disconnect()
-        self.copied.clicked.connect(self._copy)
+        self.copies = []
+        self._add_copy('复制全部', lambda: details.as_text(self.full, self.items))
+        for name, text in details.texts(rec.get('title'), meta.get('desc')):
+            self._add_copy(f'复制{name}', lambda text=text: text)
         path = rec.get('filepath') or ''
         if os.path.exists(path):
             b = self.add_button('打开所在文件夹')
@@ -355,7 +363,8 @@ class DetailsDialog(ui.Dialog):
             b.clicked.connect(lambda: reveal_in_explorer(path))
         self.add_button('关闭', None, 'primary')
         self.fill({})
-        win._bg(lambda: probe(path), self._probed, '读取视频信息')
+        if path:
+            win._bg(lambda: probe(path), self._probed, '读取视频信息')
 
     def _probed(self, media):
         if media and self.isVisible():
@@ -368,7 +377,8 @@ class DetailsDialog(ui.Dialog):
                 w.hide()
                 w.deleteLater()
         self.items = details.rows(self.rec, self.meta, media)
-        for i, (name, value, kind) in enumerate(self.items):
+        shown = self.items if not self.cut or any(name == '文案' for name, _v, _k in self.items) else [('标题', self.full, 'long'), *self.items]
+        for i, (name, value, kind) in enumerate(shown):
             a = QLabel(name)
             a.setObjectName('meta')
             a.setContentsMargins(0, 2, 0, 0)        # 字比右边的小，往下一点才齐
@@ -378,11 +388,11 @@ class DetailsDialog(ui.Dialog):
             self.grid.addWidget(b, i, 1)
             a.show()                # 窗口已经开着时后加的控件默认是藏着的，下面算高度会当它不存在
             b.show()
-        if not self.meta:
+        if not self.meta and self.rec.get('ts'):
             tip = QLabel('这条是旧版本下载的：那时没有记发布时间、简介这些，只有文件本身的信息。')
             tip.setObjectName('meta')
             tip.setWordWrap(True)
-            self.grid.addWidget(tip, len(self.items), 0, 1, 2)
+            self.grid.addWidget(tip, len(shown), 0, 1, 2)
             tip.show()
         width = min(self.pref[0], self.win.central.width() - 48) - 52 - 14         # 面板宽 - 左右边距 - 滚动条
         want = self.grid.totalHeightForWidth(width) if self.grid.hasHeightForWidth() else self.grid.sizeHint().height()
@@ -391,9 +401,17 @@ class DetailsDialog(ui.Dialog):
             self.panel.layout().activate()          # 高度刚改过：里面那层布局还记着旧的，先让它重算
             self._layout()
 
-    def _copy(self):
-        QGuiApplication.clipboard().setText(details.as_text(self.rec.get('title') or '', self.items))
-        self.copied.setText('已复制')
+    def _add_copy(self, name, text):
+        """左下角的「复制××」。text()：点的时候复制什么"""
+        b = self.add_button(name, kind='link', left=True)
+        b.clicked.disconnect()
+        b.clicked.connect(lambda: self._copy(b, text()))
+        self.copies.append((b, name))
+
+    def _copy(self, button, text):
+        QGuiApplication.clipboard().setText(text)
+        for b, name in self.copies:
+            b.setText('已复制' if b is button else name)
 
 
 class _Value(QLabel):
@@ -425,6 +443,10 @@ class _Value(QLabel):
             m.addAction('复制选中的文字', self._copy)
         m.addAction('复制链接' if self.link else '复制', lambda: self._copy(True))
         m.exec(e.globalPos())
+
+
+def show_parsed(win, video, url):
+    DetailsDialog(win, *details.parsed(video.info, video.platform, url)).exec()
 
 
 def show_details(win, rec):
