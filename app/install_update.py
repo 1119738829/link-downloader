@@ -16,8 +16,19 @@ def _link(path):
     return path.is_symlink() or getattr(path, 'is_junction', lambda: False)()
 
 
+def _registered(root):
+    """系统里登记的安装位置是不是这里"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1') as key:
+            return os.path.samefile(winreg.QueryValueEx(key, 'InstallLocation')[0], root)
+    except (ImportError, OSError):
+        return False
+
+
 def directory():
-    """只接受与安装器同 AppId 的卸载记录。不能依赖注册表，也不能把别的软件的卸载程序当成自己的。"""
+    """看同目录里有没有与安装器同 AppId 的卸载记录，不能把别的软件的卸载程序当成自己的。登记的位置可能是旧的，不能只看它；
+    卸载程序被杀毒软件、清理工具删掉了，登记的又正是这里，才算：更新一遍正好补回来"""
     if not getattr(sys, 'frozen', False):
         return None
     exe = Path(sys.executable)
@@ -36,6 +47,8 @@ def directory():
                 head = stream.read(104)
             if head.startswith(_HEADER) and head[64:103].upper() == APP_ID.encode('ascii') + b'\0':
                 return root
+        if _registered(root):
+            return root
     except (OSError, RuntimeError):
         pass
     return None

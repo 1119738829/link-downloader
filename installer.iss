@@ -45,6 +45,8 @@ AppUpdatesURL=https://github.com/MoyerZhang-Claude/link-downloader/releases
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+; 装过的不再问位置（见 ShouldSkipPage）；原处装不了时，点「上一步」要有地方另选
+DisableDirPage=no
 PrivilegesRequired=lowest
 OutputDir=dist\installer
 OutputBaseFilename=LinkDownloader-{#AppVersion}-windows-setup
@@ -85,6 +87,7 @@ Source: "{#InstalledMcp}"; DestDir: "{app}\{#RuntimeDir}"; DestName: "mcp.new"; 
 Type: files; Name: "{app}\{#AppExe}"
 Type: files; Name: "{app}\{#McpExe}"
 Type: files; Name: "{app}\{#RuntimeDir}\mcp.old"
+Type: filesandordirs; Name: "{app}\{#RuntimeDir}.old"
 Type: files; Name: "{app}\LinkDownloader.previous-{#AppVersion}.exe"
 
 [Icons]
@@ -94,8 +97,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "现在打开{#AppName}"; Flags: nowait postinstall skipifsilent; Check: CanStart
-; 软件内更新是静默安装（/SILENT，只显示进度）：装完直接打开新版
-Filename: "{app}\{#AppExe}"; Flags: nowait; Check: StartAfterUpdate
+; 软件内更新是静默安装（/SILENT，只显示进度）：装完直接打开新版。
+; 要写 postinstall：不写的话，Inno 在换好入口之前就来问要不要打开，永远打不开
+Filename: "{app}\{#AppExe}"; Flags: nowait postinstall skipifnotsilent; Check: StartAfterUpdate
 
 [UninstallRun]
 ; 卸载前先结束从安装文件夹里运行的程序（软件本身、网盘引擎、ffmpeg 等）。按路径找、不按进程名，
@@ -147,6 +151,8 @@ function OpenPath(Path: String; Access, Share, Security, Creation, Flags, Templa
   external 'CreateFileW@kernel32.dll stdcall';
 function CurrentProcessId(): Cardinal;
   external 'GetCurrentProcessId@kernel32.dll stdcall';
+function DeviceIoControl(Device: THandle; Code, Give, GiveSize: Cardinal; Data: String; Size: Cardinal; var Got: Cardinal; Overlapped: Cardinal): Boolean;
+  external 'DeviceIoControl@kernel32.dll stdcall';
 function ProcessPath(Process: THandle; Flags: Cardinal; Path: String; var Size: Cardinal): Boolean;
   external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
 
@@ -164,7 +170,7 @@ function QueryProcess(Process: THandle; Kind: Cardinal; var Info: TProcessInfo; 
   external 'NtQueryInformationProcess@ntdll.dll stdcall';
 
 var
-  UpdateDir, OldDigest, Backup, Pending: String;
+  UpdateDir, OldDigest, Backup, Pending, Leftover: String;
   ParentPid: Cardinal;
   Activated, CreatedBackup, McpComplete: Boolean;
 
@@ -225,10 +231,84 @@ begin
   end;
 end;
 
+// Windows 不让安装程序顺着普通用户建的链接走（448）。是哪一层，没有就是空的。
+// 共享文件夹（\\电脑\共享）走到顶还很长、不会再变短，也要停
+function BlockedLink(Path: String): String;
+var
+  H: THandle;
+begin
+  Result := '';
+  while (Length(Path) > 3) and (ExtractFileDir(Path) <> Path) do
+  begin
+    if IsLink(Path) then
+    begin
+      H := OpenPath(Path, 0, 7, 0, 3, $02000000, 0);
+      if H <> $FFFFFFFF then CloseHandle(H)
+      else if DLLGetLastError = 448 then Result := Path;
+    end;
+    Path := ExtractFileDir(Path);
+  end;
+end;
+
+// 链接指向哪里：只读链接自己写的，不顺着走。看不懂就是空的
+function LinkTarget(const Path: String): String;
+var
+  H: THandle;
+  Data: String;
+  Got: Cardinal;
+begin
+  Result := '';
+  H := OpenPath(Path, 0, 7, 0, 3, $02200000, 0);
+  if H = $FFFFFFFF then Exit;
+  Data := StringOfChar(#0, 8192);
+  // 每个字两个字节：1、2 是种类，5、6 是名字从哪开始、多长，正文从 9 开始（符号链接多一项，从 11 开始）
+  if DeviceIoControl(H, $900A8, 0, 0, Data, 16384, Got, 0) and (Ord(Data[2]) = $A000) then
+    case Ord(Data[1]) of
+      $3: Result := Copy(Data, 9 + Ord(Data[5]) div 2, Ord(Data[6]) div 2);
+      $C: Result := Copy(Data, 11 + Ord(Data[5]) div 2, Ord(Data[6]) div 2);
+    end;
+  CloseHandle(H);
+  if Copy(Result, 1, 4) = '\??\' then Delete(Result, 1, 4);
+  if Copy(Result, 2, 2) <> ':\' then Result := '';
+end;
+
+// 给 C 盘腾地方的工具会把文件夹搬走、原处留一个链接：换成真正的位置。换不了就原样
+function RealDir(const Dir: String): String;
+var
+  Link, Target: String;
+  I: Integer;
+begin
+  Result := RemoveBackslashUnlessRoot(Dir);
+  for I := 1 to 8 do
+  begin
+    Link := BlockedLink(Result);
+    if Link = '' then Exit;
+    Target := LinkTarget(Link);
+    if Target = '' then Exit;
+    Result := RemoveBackslashUnlessRoot(AddBackslash(Target) + Copy(Result, Length(Link) + 2, MaxInt));
+  end;
+end;
+
+// 系统里登记的安装位置。没装过是空的
+function RegisteredDir(): String;
+begin
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + AppKey + '_is1', 'InstallLocation', Result) and
+     (Result <> '') then
+    Result := RealDir(Result)
+  else
+    Result := '';
+end;
+
+// 这里放的是不是安装版。卸载程序会被杀毒软件、清理工具删掉，登记的就是这里也算：重装一遍正好补回来
+function Installed(const Dir: String): Boolean;
+begin
+  Result := KnownInstall(Dir) or ((EntryIn(Dir) <> '') and (CompareText(RegisteredDir(), Dir) = 0));
+end;
+
 // 选中的、正在运行的这个文件，是不是一份安装版的入口
 function IsEntry(const Path: String): Boolean;
 begin
-  Result := (Path <> '') and (CompareText(EntryIn(ExtractFileDir(Path)), Path) = 0) and KnownInstall(ExtractFileDir(Path));
+  Result := (Path <> '') and (CompareText(EntryIn(ExtractFileDir(Path)), Path) = 0) and Installed(ExtractFileDir(Path));
 end;
 
 // 是哪一份软件启动了安装程序：往上找两三层（中间隔着解压用的那一层）。它要是已经退出，就查不到
@@ -268,14 +348,17 @@ var
   Link: Variant;
 begin
   Result := Path;
-  if CompareText(ExtractFileExt(Path), '.lnk') <> 0 then Exit;
   try
-    Link := CreateOleObject('WScript.Shell');
-    Link := Link.CreateShortcut(Path);
-    Result := Link.TargetPath;
+    if CompareText(ExtractFileExt(Path), '.lnk') = 0 then
+    begin
+      Link := CreateOleObject('WScript.Shell');
+      Link := Link.CreateShortcut(Path);
+      Result := Link.TargetPath;
+    end;
   except
     Log(GetExceptionMessage);
   end;
+  if Result <> '' then Result := AddBackslash(RealDir(ExtractFileDir(Result))) + ExtractFileName(Result);
 end;
 
 // 2.9.2 及以前，在软件里点更新时没有告诉安装程序自己装在哪。更新的必须是正在用的那一份，不能猜、不能另装一份：
@@ -286,10 +369,9 @@ var
 begin
   Result := Launcher(ParentPid);
   if Result <> '' then Exit;
-  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + AppKey + '_is1', 'InstallLocation', Dir) and
-     KnownInstall(RemoveBackslashUnlessRoot(Dir)) then
+  Dir := RegisteredDir();
+  if (Dir <> '') and Installed(Dir) then
   begin
-    Dir := RemoveBackslashUnlessRoot(Dir);
     case MsgBox('要更新的是这一份吗？' + #13#10#13#10 + EntryIn(Dir) + #13#10#13#10 +
                 '点「是」就开始更新，装好后自动打开。不是这一份就点「否」，自己选。', mbConfirmation, MB_YESNOCANCEL) of
       IDYES: Result := EntryIn(Dir);
@@ -336,10 +418,15 @@ begin
   else if (OldDigest <> '') or (ParentPid <> 0) then Exit
   else if WizardSilent and (ExpandConstant('{param:DIR|}') = '') then
   begin
-    // 没有人看着的安装：没说装在哪就不装
+    // 没有人看着的安装，问不了：没装过的装到默认位置，装过的装回原处，原处没有了就不装
     for I := 1 to ParamCount do
       if (CompareText(ParamStr(I), '/VERYSILENT') = 0) or
-         (CompareText(ParamStr(I), '/SUPPRESSMSGBOXES') = 0) then Exit;
+         (CompareText(ParamStr(I), '/SUPPRESSMSGBOXES') = 0) then
+      begin
+        Old := RegisteredDir();
+        Result := (Old = '') or Installed(Old);
+        Exit;
+      end;
     Old := FindOldCopy();
     if Old = '' then
     begin
@@ -347,14 +434,20 @@ begin
       Exit;
     end;
     UpdateDir := ExtractFileDir(Old);
-    OldDigest := GetSHA256OfFile(Old);
+    try
+      OldDigest := GetSHA256OfFile(Old);
+    except
+      MsgBox('读不了原来的程序，多半是杀毒软件正在检查它。过一会儿再更新。' + #13#10#13#10 + NotInstalled, mbError, MB_OK);
+      Exit;
+    end;
   end;
   Result := True;
 end;
 
 procedure InitializeWizard();
 begin
-  if UpdateDir <> '' then WizardForm.DirEdit.Text := UpdateDir;
+  if UpdateDir <> '' then WizardForm.DirEdit.Text := UpdateDir
+  else WizardForm.DirEdit.Text := RealDir(WizardDirValue);
 end;
 
 // 同一安装包修复或中断后重试。清单必须和包内完全相同，不能沿着链接写到别的目录。
@@ -400,22 +493,13 @@ begin
     '右键点屏幕右下角的托盘图标，选「退出」，再回来点「重试」。', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
 end;
 
-// 给 C 盘腾地方的工具会把文件夹搬走、原处留一个链接。Windows 不让安装程序顺着普通用户建的链接写（448），先找出是哪一层
-function BlockedLink(Path: String): String;
+// 更新的、装过的就装回原处，不再问。原处已经没有了（盘没插、搬走了）的要能另选
+function ShouldSkipPage(PageID: Integer): Boolean;
 var
-  H: THandle;
+  Dir: String;
 begin
-  Result := '';
-  while Length(Path) > 3 do
-  begin
-    if IsLink(Path) then
-    begin
-      H := OpenPath(Path, 0, 7, 0, 3, $02000000, 0);
-      if H <> $FFFFFFFF then CloseHandle(H)
-      else if DLLGetLastError = 448 then Result := Path;
-    end;
-    Path := ExtractFileDir(Path);
-  end;
+  Dir := RemoveBackslashUnlessRoot(WizardDirValue);
+  Result := (PageID = wpSelectDir) and ((UpdateDir <> '') or (DirExists(Dir) and (CompareText(RegisteredDir(), Dir) = 0)));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -438,7 +522,7 @@ begin
   if Dir = ExtractFileDrive(Dir) + '\' then Exit;
   if UpdateDir <> '' then
   begin
-    if (CompareText(Dir, UpdateDir) <> 0) or not KnownInstall(Dir) then Exit;
+    if (CompareText(Dir, UpdateDir) <> 0) or not Installed(Dir) then Exit;
     if ParentPid > 0 then
     begin
       H := OpenProcess($100000, False, ParentPid);
@@ -455,7 +539,6 @@ begin
         end;
       end;
     end;
-    if CompareText(GetSHA256OfFile(Exe), OldDigest) <> 0 then Exit;
   end;
   if FileExists(Stage) or IsLink(Stage) or IsLink(Dir + '\{#AppExe}') or IsLink(Dir + '\{#OldAppExe}') then Exit;
   Backup := Dir + '\LinkDownloader.previous-{#AppVersion}.exe';
@@ -463,34 +546,40 @@ begin
   if Exe <> '' then
   begin
     Result := '这个文件夹里放的是免安装版，不能装在一起。请点「上一步」换一个文件夹。设置、历史记录和登录信息都会保留。';
-    if not KnownInstall(Dir) then Exit;
+    if not Installed(Dir) then Exit;
     Result := '{#AppName} 还开着。退出以后再装。';
     if StillOpen(Exe) then Exit;
+    Result := '原来的程序刚才变了，已停止。请再更新一次。';
+    if (OldDigest <> '') and (CompareText(GetSHA256OfFile(Exe), OldDigest) <> 0) then Exit;
+  end;
+  // 没有清单的，是上次没装完、撤回时有文件正被占着剩下的。先挪开，装好再删，没装成就放回去
+  Leftover := Stage + '.old';
+  if DirExists(Stage) and not FileExists(Stage + '\installed-files.sha256') then
+  begin
+    if DirExists(Leftover) then DelTree(Stage, True, True, True) else RenameFile(Stage, Leftover);
+    Result := '上次没装完的文件还被别的程序占着。请重启电脑，再装一次。' + #13#10 + Stage;
+    if DirExists(Stage) then Exit;
   end;
   if DirExists(Stage) then
   begin
-    Result := '无法确认这个目录里的文件属于本次安装，已停止。请检查安装位置。' + #13#10 + Stage;
+    Result := '这里已经有一份 {#AppVersion}，内容和这个安装包不一样（以前装过测试包？）。' + #13#10 +
+              '请先卸载软件，再装一次。设置、历史记录和登录信息都会保留。' + #13#10#13#10 + Stage;
     if not OwnRuntime(Stage) then Exit;
-    // 同版本修复，保留原来的回退入口。上次写库时中断的，原程序和上次留下的备份都没有变
-    if Exe <> '' then
-      if (CompareText(GetSHA256OfFile(Exe), '{#GetSHA256OfFile(InstalledExe)}') = 0) or
-         (FileExists(Backup) and (GetSHA256OfFile(Backup) = GetSHA256OfFile(Exe))) then
-      begin
-        Result := '';
-        Exit;
-      end;
-  end;
-  if FileExists(Backup) then
-  begin
-    Result := '旧版备份位置已被使用，未覆盖。请先移走这个文件：' + #13#10 + Backup;
-    Exit;
+    // 同版本修复，保留原来的回退入口
+    if (Exe <> '') and (CompareText(GetSHA256OfFile(Exe), '{#GetSHA256OfFile(InstalledExe)}') = 0) then Exe := '';
   end;
   if Exe <> '' then
   begin
-    Result := '无法在原安装目录保存旧版。请检查剩余空间和写入权限，再重新更新。';
-    if not FileCopy(Exe, Backup, True) then Exit;
-    CreatedBackup := True;
+    // 已经有的，和现在的程序一样就是上次更新断在半路留下的，接着用；不一样的不能盖掉
+    Result := '旧版备份位置已被使用，未覆盖。请先移走这个文件：' + #13#10 + Backup;
+    if not FileExists(Backup) then
+    begin
+      Result := '无法在原安装目录保存旧版。请检查剩余空间和写入权限，再重新更新。';
+      if not FileCopy(Exe, Backup, True) then Exit;
+      CreatedBackup := True;
+    end;
     if GetSHA256OfFile(Backup) <> GetSHA256OfFile(Exe) then Exit;
+    CreatedBackup := True;
   end;
   Result := '';
 end;
@@ -558,6 +647,9 @@ begin
   except
     // 这一步 Inno 已完成文件复制，单抛异常仍会报告成功。禁止启动，同时返回非零退出码。
     Log(GetExceptionMessage);
+    // 2.7.0 及以前的程序是中文名，图标这时已经改成指向新名字：用旧程序补上，不然图标打不开
+    if CreatedBackup and not FileExists(ExpandConstant('{app}\{#AppExe}')) then
+      FileCopy(Backup, ExpandConstant('{app}\{#AppExe}'), True);
     if CreatedBackup then Tail := #13#10#13#10 + '原来的版本没有动，还能用。';
     SuppressibleMsgBox('没有装好。' + #13#10#13#10 + GetExceptionMessage + Tail, mbError, MB_OK, IDOK);
   end;
@@ -576,6 +668,9 @@ procedure DeinitializeSetup();
 var
   Exe: String;
 begin
+  if DirExists(Leftover) then
+    if Activated then DelTree(Leftover, True, True, True)
+    else RenameFile(Leftover, ChangeFileExt(Leftover, ''));
   if Activated or not CreatedBackup or not FileExists(Backup) then Exit;
   Exe := EntryIn(ExpandConstant('{app}'));
   if Exe <> '' then

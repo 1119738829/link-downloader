@@ -602,6 +602,8 @@ class InstallHere(unittest.TestCase):
         self.enterContext(mock.patch.object(sys, 'executable', str(self.exe)))
         self.spawn = self.enterContext(mock.patch.object(installer.subprocess, 'Popen'))
         self.enterContext(mock.patch.object(installer.proc_job, 'detached'))
+        self.is_registered = installer._registered
+        self.registered = self.enterContext(mock.patch.object(installer, '_registered', return_value=False))     # 不看这台电脑上真的登记
         self.dat = self.root / 'unins001.dat'
         self.uninstall = self.dat.with_suffix('.exe')
         self.uninstall.write_bytes(b'other')
@@ -640,6 +642,30 @@ class InstallHere(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '安装位置'):
             self.installer.launch(self.launcher, self.digest)
         self.spawn.assert_not_called()
+
+    def test_uninstaller_was_deleted(self):
+        """卸载程序被杀毒软件、清理工具删掉了：系统里登记的正是这里，照样能更新"""
+        self.uninstall.unlink()
+        self.assertIsNone(self.installer.directory())
+        self.registered.return_value = True
+        self.assertEqual(self.installer.directory(), self.root)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
+    def test_registered_place(self):
+        import winreg
+        for where, here in ((f'{self.root}\\', True), (str(self.root).upper(), True), (str(self.base), False), (str(self.base / '没有了'), False)):
+            with self.subTest(where=where), mock.patch.object(winreg, 'OpenKey'), mock.patch.object(winreg, 'QueryValueEx', return_value=(where, 1)):
+                self.assertEqual(self.is_registered(self.root), here)
+        with mock.patch.object(winreg, 'OpenKey', side_effect=FileNotFoundError):
+            self.assertFalse(self.is_registered(self.root))
+
+    def test_opens_after_update(self):
+        """入口到 ssPostInstall 才换好。[Run] 里不写 postinstall 的，Inno 在那之前就来问要不要打开：更新完永远不会自己打开"""
+        from pathlib import Path
+        setup = (Path(__file__).resolve().parents[1] / 'installer.iss').read_text(encoding='utf-8-sig')
+        opens = [line for line in setup.partition('[Run]')[2].partition('\n[')[0].splitlines() if line.startswith('Filename:')]
+        self.assertEqual([sorted({'postinstall', 'skipifsilent', 'skipifnotsilent'} & set(line.replace(';', ' ').split())) for line in opens],
+                         [['postinstall', 'skipifsilent'], ['postinstall', 'skipifnotsilent']])
 
     def test_same_installation_identity_as_setup(self):
         from pathlib import Path
