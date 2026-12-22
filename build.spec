@@ -55,6 +55,8 @@ m = Analysis(['agent_main.py'], pathex=['.'], datas=mcp_datas,
 # 偏偏写不进去（两例反馈都是「MoveFile 失败，错误代码 5」，多半是杀毒软件拦的），所以不带了
 for part in (a, m):
     part.binaries = [b for b in part.binaries if not os.path.basename(b[0]).lower().startswith(('api-ms-win-', 'ucrtbase'))]
+# 从本机文件装的库，pip 会多记一份 direct_url.json，里面是这台电脑上的路径，带着用户名
+m.datas = [d for d in m.datas if os.path.basename(d[0]) != 'direct_url.json']
 import sys  # noqa: E402
 sys.path.insert(0, os.path.join(SPECPATH, 'tools'))
 import notices  # noqa: E402

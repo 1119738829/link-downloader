@@ -32,8 +32,8 @@ APK, ZIP, SETUP = (os.path.join(DIST, 'installer', f'LinkDownloader-{VER}-{x}') 
 PHONE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')
 PHONE_ONLY = {'app.motion_photo'}       # 只有手机版用到的，电脑版不打包
 INSTALLED = {EXE_NAME: 'installed-entry.exe', MCP_NAME: 'installed-mcp.exe'}      # 安装版换用的入口，装好后还叫前面的名字
-# 别人的东西里本来就有的：yt-dlp 各网站公开的网页 key、OpenSSL 里的「BEGIN PRIVATE KEY」字样
-OTHERS = re.compile(r'yt_dlp[./]extractor|ffmpeg/av|Qt6Network|Cryptodome|/libcrypto|/libssl')
+# 别人的东西里本来就有的：yt-dlp 各网站公开的网页 key、OpenSSL 和 cryptography 里的「BEGIN PRIVATE KEY」字样
+OTHERS = re.compile(r'yt_dlp[./]extractor|ffmpeg/av|Qt6Network|Cryptodome|/libcrypto|/libssl|!cryptography\.hazmat\.primitives\.serialization\.ssh$')
 ENGINE = re.compile(r'/(?:pan-engine\.exe|libpanengine\.so)$')            # 嵌着软件自己的 Telegram api_hash，本来就要带上
 try:
     rules, links = no_leak.rules(), {k.encode() for k in no_leak.private_links()}
