@@ -265,13 +265,23 @@ object Storage {
     /** [bytes]：文件名一共只能有 255 个字节，一个汉字占 3 个。标题最多用 150，别的留给清晰度、「弹幕版」、片段的时间、语言，
      *  重名时系统加的「 (1)」，还有写的时候系统临时加在前面的「.pending-10 位数字-」：放不下的话，到最后存文件那一步才报错，前面白下 */
     fun safeName(name: String, limit: Int = 80, bytes: Int = 150): String {
-        var s = name.replace('|', '｜').replace(':', '：').replace('?', '？')      // 和电脑版一致：换成全角
+        fun cut(text: String, limit: Int, bytes: Int): String {
+            var s = text.take(limit)
+            while (s.toByteArray().size > bytes) s = s.dropLast(1)
+            if (s.lastOrNull()?.isHighSurrogate() == true) s = s.dropLast(1)          // 表情别切成半个
+            return s.trimEnd()
+        }
+        val s = name.replace('|', '｜').replace(':', '：').replace('?', '？')      // 和电脑版一致：换成全角
             .replace(Regex("[\\\\/*\"<>\\r\\n\\t]+"), " ").replace(Regex("\\s{2,}"), " ")
-            .trim().trim('.').take(limit)
-        while (s.toByteArray().size > bytes) s = s.dropLast(1)
-        if (s.lastOrNull()?.isHighSurrogate() == true) s = s.dropLast(1)          // 表情别切成半个
-        return s.trimEnd().ifBlank { "video" }
+            .trim().trim('.')
+        val all = cut(s, limit, bytes)
+        // B站 分P 的标题是「主标题 p12 分P名」：号会被截掉的话，改成缩主标题。不然一套课全叫一个名字，系统最多还只许 32 个重名
+        val (title, part) = PART.matchEntire(s)?.destructured ?: return all.ifBlank { "video" }
+        if (title.length + 1 + part.substringBefore(' ').length <= all.length) return all
+        val tail = " " + cut(part, limit / 4, bytes / 4)
+        return cut(title, limit - tail.length, bytes - tail.toByteArray().size) + tail
     }
+    private val PART = Regex("(.+) (p\\d{2,}(?: .*)?)")
 
     /** content:// 地址对应的真实文件路径（App 自己保存的文件可以按路径读，上传谷歌云盘用）；找不到返回 null */
     fun pathOf(ctx: Context, uri: Uri): String? = runCatching {

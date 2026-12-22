@@ -209,17 +209,22 @@ fun saveCommentFiles(ctx: Context, r: JSONObject): CommentResult {
     val csv = save("csv", "text/csv")
     // 评论里的图片也单独存一份（网页里已经嵌了；Excel 的「图片」一列指向这里）
     val pics = r.optJSONArray("pics")
+    val lost = mutableListOf<Throwable>()
     for (i in 0 until (pics?.length() ?: 0)) {
         val f = File(dir, pics!!.getString(i))
-        if (f.isFile) runCatching { Storage.saveToDownloads(ctx, f, f.name, Storage.mimeOf(f.extension), "$sub/图片") }
+        if (f.isFile) runCatching { Storage.saveToDownloads(ctx, f, f.name, Storage.mimeOf(f.extension), "$sub/图片") }.onFailure { lost += it }
     }
     val nPics = r.optInt("n_pics")
     val nSub = r.optInt("n_sub")
     var summary = "主评论 ${r.optInt("n_main")} 条" + (if (nSub > 0) "、楼中楼 $nSub 条" else "") + if (nPics > 0) "、图片 $nPics 张" else ""
     r.optString("stopped").takeIf { it.isNotEmpty() }?.let { summary = "没有抓完（$it）：$summary" }
     val notes = r.optJSONArray("notes")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
-    return CommentResult(r.optString("title"), folder, html, xlsx, csv, summary, notes)
+    return CommentResult(r.optString("title"), folder, html, xlsx, csv, summary, notes + picsNote(lost))
 }
+
+/** 有几张图片没能存进「下载」的，说一声：评论、网页都存好了，图片是最后存的，空间不够多半就卡在这里 */
+internal fun picsNote(lost: List<Throwable>): List<String> = if (lost.isEmpty()) emptyList() else
+    listOf("有 ${lost.size} 张图片没能存进「图片」文件夹：" + lost.first().message.orEmpty().let { if ("ENOSPC" in it) "手机的存储空间不够" else it })
 
 /** 抓好了，存进「下载」时出错。存储满了的，和 bridge_comments._net_error 说一样的话 */
 internal fun saveError(e: Throwable?): String = e?.message.orEmpty().let {

@@ -29,12 +29,31 @@ class StorageTest {
         "字".repeat(48) + "ab😀了" to "字".repeat(48) + "ab😀",    // 正好 150 个字节
         "字".repeat(49) + "😀" to "字".repeat(49),
         "字".repeat(49) + " 😀" to "字".repeat(49),
+        // B站 分P：号接在标题最后，截的是主标题
+        "字".repeat(60) + " p12 第12讲 变量" to "字".repeat(43) + " p12 第12讲 变量",
+        "字".repeat(60) + " p12 " + "讲".repeat(60) to "字".repeat(37) + " p12 " + "讲".repeat(11),
+        "字".repeat(60) + " p120" to "字".repeat(48) + " p120",
+        "课程 p12 " + "讲".repeat(60) to "课程 p12 " + "讲".repeat(46),              // 号截不掉的，照旧从后面截
+        "手机 p40 " + "字".repeat(60) + " p03" to "手机 p40 " + "字".repeat(45) + " p03",
     ) { Storage.safeName(it) }
+
+    /** 一套 40 个分P 存进同一个文件夹：名字各不相同，都看得出第几 P。重名超过 32 个系统就不给存了 */
+    @Test
+    fun courseParts() {
+        for (n in 30..80) {
+            val names = (1..40).map { Storage.safeName("字".repeat(n) + " p%02d 第%d讲 课程介绍".format(it, it)) }
+            assertEquals("主标题 $n 个字", 40, names.toSet().size)
+            names.forEachIndexed { i, name -> assertTrue(name, " p%02d".format(i + 1) in name && name.toByteArray().size <= 150) }
+        }
+    }
 
     /** 标题再长，后面该接的全接上（怎么接见 DownloadRepo），再加系统写的时候临时放在前面的「.pending-10 位数字-」，也不超过 255 个字节 */
     @Test
     fun longestNames() {
-        val title = Storage.safeName("字".repeat(100))
+        for (long in listOf("字".repeat(100), "字".repeat(80) + " p120 " + "讲".repeat(80))) longestNames(Storage.safeName(long))
+    }
+
+    private fun longestNames(title: String) {
         val whole = "$title [杜比视界4K60帧] [弹幕版] (1)"              // 第二次下的：系统加了「 (1)」，字幕、弹幕跟着它叫
         val clip = "$title [1080P高码率60帧] [片段 ${Clip.label(36000.0)}-${Clip.label(45296.0)}] [弹幕版] (1)"        // 片段没有字幕
         for (name in listOf("$whole.mp4", Storage.subtitleFile(whole, "zh-Hans-orig", "srt").first.replace(".srt", " (1).srt"),
@@ -137,6 +156,14 @@ class CommentJobTest {
         IllegalStateException("未能完成文件保存") to "保存文件失败：未能完成文件保存",
         null to "保存文件失败：",
     ) { saveError(it) }
+
+    /** 图片没存成也不当没事 */
+    @Test
+    fun lostPictures() = table(
+        emptyList<Throwable>() to emptyList(),
+        List(3) { java.io.IOException("write failed: ENOSPC (No space left on device)") } to listOf("有 3 张图片没能存进「图片」文件夹：手机的存储空间不够"),
+        listOf(IllegalStateException("未能完成文件保存")) to listOf("有 1 张图片没能存进「图片」文件夹：未能完成文件保存"),
+    ) { picsNote(it) }
 }
 
 /** 登录页要不要像「桌面版网站」那样打开：只有抖音 */
