@@ -974,7 +974,8 @@ function barH() {
 addEventListener('resize', barH);
 
 document.getElementById('foot').append(h('span', {class: 'logo'}), '这份评论存档由「链接解析下载器」生成，数据来自' + SP + PF + SP + '公开的评论区。',
-  h('br'), '评论的内容和图片属于各自的作者，请只用于个人存档、阅读和研究。动图没有保存，点开会在浏览器里打开原图。');
+  h('br'), '评论的内容和图片属于各自的作者，请只用于个人存档、阅读和研究。' +
+  (/"gif":\s*true/.test(document.getElementById('data').textContent) ? '动图没有保存，点开会在浏览器里打开原图。' : ''));
 document.querySelector('#foot .logo').innerHTML = LOGO;
 drawOverview();
 redraw();

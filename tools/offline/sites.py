@@ -975,6 +975,10 @@ class DouyinPostsTest(unittest.TestCase):
             self.assertEqual(first['next'], 2)
             if not more:
                 tab.closePosts.assert_called_once()
+        # 手机上开的也是电脑版网页；没有显示出来的网页组件慢慢滚是不会动的，要直接跳
+        self.assertEqual(tab.openPosts.call_args.args, (first['session'], 'https://www.douyin.com/user/fake_writer', posts.OBSERVE, ''))
+        self.assertIn("behavior:'instant'", tab.readPosts.call_args.args[1])
+        self.assertEqual(posts.glide(), 'smooth')
 
 
 @needs('yt_dlp')

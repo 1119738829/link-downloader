@@ -3,7 +3,7 @@
 YouTube：默认用 yt-dlp（软件里已经带着，不需要密钥）；填了 YouTube Data API v3 密钥时改用官方接口
 （时间、点赞数准确，也更快），官方接口用不了（额度用完、密钥无效）时自动换回 yt-dlp。
 
-抖音：后台浏览器打开作品网页，看网页自己加载到的评论（见 douyin_comments.py，只有电脑版有）。
+抖音：在后台打开作品网页，看网页自己加载到的评论（见 douyin_comments.py）。
 
 B站：
 
@@ -112,7 +112,7 @@ class Options:
     max_main: int = 500               # 主评论最多多少条；0 = 全部
     sub_mode: str = 'all'             # all 每层全部 / limit 每层最多 sub_limit 条 / none 不要楼中楼
     sub_limit: int = 20
-    images: bool = True               # 评论里的图片（不含动图）
+    images: bool = True               # 评论里的图片（B站的动图不存，体积大；抖音的动图存）
     image_quality: str = 'compressed'  # compressed 压缩（长边 1600，webp）/ original 原图
     avatars: bool = True
     formats: tuple = ('html',)        # html / xlsx / csv
@@ -165,7 +165,7 @@ class Result:
 
 class Fetcher:
     """fetch(url) → Result。progress(dict) 在工作线程里调用；cancel 是 threading.Event（停止后返回已抓到的）。"""
-    to_jpg = None           # 图片怎么转成 JPG、缩小（电脑版抓抖音评论时才有）
+    to_jpg = None           # 图片怎么转成 JPG、缩小（抓抖音评论时才有）
 
     def __init__(self, opts, proxy='', progress=None, cancel=None, settings=None, yt_key=''):
         """settings：软件设置（YouTube 用 yt-dlp 抓时要用同一套网络、Cookie 设置）；yt_key：YouTube Data API v3 密钥（可选）"""
@@ -490,7 +490,8 @@ class Fetcher:
             kind = sniff_ext(data[:16])
             if not kind and (self.to_jpg or not data):          # 抖音说成功了，给的可能是空的、一个网页：不算，换下一个地址
                 raise ValueError('不是图片')
-            if self.to_jpg and (kind == 'heic' or width and len(data) > 200 << 10):       # heic：苹果手机拍的，浏览器不认
+            moves = kind == 'gif' or kind == 'webp' and data[12:16] == b'VP8X' and data[20] & 2       # 会动的转成 JPG 就不动了
+            if self.to_jpg and (kind == 'heic' or width and not moves and len(data) > 200 << 10):       # heic：苹果手机拍的，浏览器不认
                 try:
                     new = self.to_jpg(data, width)
                     if kind == 'heic' or len(new) < len(data):

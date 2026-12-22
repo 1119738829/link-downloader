@@ -50,6 +50,35 @@ class CookieLineTest {
     ) { cookiePairs(it) }
 }
 
+/** 评论：链接是哪个网站的、同一个作品记成同一个名字。和电脑版 tools/offline/comments.py 的 test_links 一样 */
+class CommentLinkTest {
+    @Test
+    fun links() = table(
+        "https://www.douyin.com/video/812" to ("douyin" to "dy:812"),
+        "https://www.douyin.com/note/812?x=1" to ("douyin" to "dy:812"),
+        "https://www.iesdouyin.com/share/video/812/?a=b" to ("douyin" to "dy:812"),
+        "https://m.douyin.com/share/slides/812" to ("douyin" to "dy:812"),
+        "https://www.douyin.com/user/abc?modal_id=812" to ("douyin" to "dy:812"),
+        "https://www.douyin.com/jingxuan?a=1&modal_id=812" to ("douyin" to "dy:812"),
+        "https://v.douyin.com/a-B_1/" to ("douyin" to "https://v.douyin.com/a-B_1/"),
+        "https://www.douyin.com/user/abc" to ("" to "https://www.douyin.com/user/abc"),
+        "https://www.douyin.com/collection/812" to ("" to "https://www.douyin.com/collection/812"),
+        "https://live.douyin.com/812" to ("" to "https://live.douyin.com/812"),
+        "https://qishui.douyin.com/s/abc/" to ("" to "https://qishui.douyin.com/s/abc/"),
+        "https://www.bilibili.com/video/av12" to ("bili" to "bili:av12"),
+        "https://youtu.be/abcdefghi_1" to ("youtube" to "yt:abcdefghi_1"),
+    ) { commentPlatform(it) to commentKey(it) }
+}
+
+/** 登录页要不要像「桌面版网站」那样打开：只有抖音 */
+class LoginSiteTest {
+    @Test
+    fun desktopOnes() {
+        assertEquals(listOf(DOUYIN), LOGIN_SITES.filter { it.desktop })
+        assertEquals(LOGIN_SITES.size, LOGIN_SITES.map { it.key }.toSet().size)
+    }
+}
+
 /** 「仅音频」开着时默认选哪一个 */
 class PickAudioTest {
     private fun opt(kind: String, tag: String) = QualityOpt("$kind $tag", tag, kind, 0, 0, 1)

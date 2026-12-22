@@ -139,7 +139,7 @@ class CommentDialog(QDialog):
         if self.dy:
             f.addWidget(_label('按抖音网页的顺序抓，热门的在前。楼中楼抖音的网页不给看，只会记下每条有几条回复。', 'rowDesc'))
 
-        self.images = QCheckBox('保存评论里的图片（不含动图）')
+        self.images = QCheckBox('保存评论里的图片（动图也存）' if self.dy else '保存评论里的图片（不含动图）')
         self.images.setChecked(saved.images)
         self.quality = Combo()
         self.quality.addItem('压缩（推荐，小很多）', 'compressed')

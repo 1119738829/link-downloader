@@ -110,7 +110,7 @@ MainWindow	输入	搜索标题、作者或平台
 [CardTest.test_comments_in_background]
 CommentDialog	下拉	前 N 条 ¦ 前 N 条 ¦ 前 N 条 ¦ 前 N 条 ¦ 前 N 条 ¦ 全部 ¦ 自定义…
 CommentDialog	下拉	压缩（推荐，小很多） ¦ 原图
-CommentDialog	按钮	保存评论里的图片（不含动图） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 取消 ¦ 开始抓取
+CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 取消 ¦ 开始抓取
 CommentDialog	文字	<路径>
 CommentDialog	文字	主评论
 CommentDialog	文字	乙
@@ -524,8 +524,8 @@ CaptchaDialog	输入	图片里的字符
 CommentDialog	下拉	按热度（和 YouTube 默认一样） ¦ 按时间（最新的在前）
 CommentDialog	按钮	保存评论里的图片（不含动图） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 打开文件夹 ¦ 重新抓取 ¦ 打开网页
 CommentDialog	按钮	保存评论里的图片（不含动图） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 重新抓取 ¦ 重试
-CommentDialog	按钮	保存评论里的图片（不含动图） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 关闭 ¦ 打开文件夹 ¦ 重新抓取 ¦ 打开网页
-CommentDialog	按钮	保存评论里的图片（不含动图） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 关闭 ¦ 重新抓取 ¦ 重试
+CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 关闭 ¦ 打开文件夹 ¦ 重新抓取 ¦ 打开网页
+CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 关闭 ¦ 重新抓取 ¦ 重试
 CommentDialog	按钮	填写官方 API 密钥… ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 打开文件夹 ¦ 重新抓取 ¦ 打开网页
 CommentDialog	按钮	填写官方 API 密钥… ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 重新抓取 ¦ 重试
 CommentDialog	按钮	填写官方 API 密钥… ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 取消 ¦ 开始抓取

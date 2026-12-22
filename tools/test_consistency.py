@@ -239,6 +239,17 @@ class BridgeTest(unittest.TestCase):
     def test_every_call_back_into_kotlin(self):
         report(self, callback_problems(self.kotlin, self.python))
 
+    def test_shared_files_call_the_page(self):
+        """app/ 里两端共用的文件，在手机上拿着 PageFetcher（douyin_posts.phone）叫它：名字、参数个数也要对"""
+        methods, n = Kt(self.kotlin['PageFetcher.kt']).methods('PageFetcher'), 0
+        for file, who in (('douyin_posts.py', ('phone', 'self.tab', 'tab')), ('douyin_comments.py', ('self.phone', 'douyin_posts.phone'))):
+            for x in ast.walk(ast.parse(read(APP, file))):
+                if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and ast.unparse(x.func.value) in who:
+                    n += 1
+                    self.assertIn(x.func.attr, methods, file)
+                    self.assertIn(len(x.args), methods[x.func.attr], f'{file} 里的 {ast.unparse(x)[:80]}')
+        self.assertEqual(n, 7, '叫它的写法变了，上面的查法要跟着改')
+
     def test_catches_a_deleted_bridge_function(self):
         """真的查得出来：桥里少一个函数、多一个必填的参数、Kotlin 少给一个参数"""
         src = self.python['android_bridge']
@@ -465,7 +476,9 @@ class EngineTest(unittest.TestCase):
 # 没带上，但只在电脑上走得到的：哪个函数里 → 用到谁
 PC_ONLY = {
     ('douyin_posts._Page.__init__', 'webpage'),  # 手机上的同一页由 PageFetcher 管理
-    ('comments.Fetcher.fetch', 'douyin_comments'),  # 手机上的抖音网页不给看评论，卡片上只显示有多少条
+    ('douyin_comments.fetch', 'webpage'),        # 作品网页也是
+    ('douyin_comments._open', 'webpage'),
+    ('douyin_comments._ffmpeg_jpg', 'ffmpeg_runner'),    # 手机用系统自带的解码（PageFetcher.toJpeg）
     ('browser.Browser.__init__', 'stdio'),   # 安卓用系统 WebView，不启动电脑版浏览器
     ('browser.open_plain', 'stdio'),
     ('danmaku._work_dir', 'render_files'),   # 手机自己烧录弹幕
@@ -670,7 +683,9 @@ class PrivateLinkTest(unittest.TestCase):
 class LinkRuleTest(unittest.TestCase):
     """哪些链接交给网盘引擎、交给 Telegram，两端各有一份正则，要一字不差。只改了一边，同一条链接在另一边会被当成网页去解析"""
     RULES = [('pan.py', '_PAN_URL_RE', 'PanModel.kt', 'PAN_URL'), ('pan.py', '_PAN_TEXT_RE', 'PanModel.kt', 'PAN_TEXT'),
-             ('tg.py', '_TG_URL_RE', 'TgModel.kt', 'TG_URL'), ('tg.py', '_TG_TEXT_RE', 'TgModel.kt', 'TG_TEXT')]
+             ('tg.py', '_TG_URL_RE', 'TgModel.kt', 'TG_URL'), ('tg.py', '_TG_TEXT_RE', 'TgModel.kt', 'TG_TEXT'),
+             ('comments.py', '_BILI', 'CommentUi.kt', 'BILI_RE'), ('comments.py', '_YT_ID', 'CommentUi.kt', 'YT_RE'),
+             ('comments.py', '_DY', 'CommentUi.kt', 'DY_RE')]
 
     def test_same_on_both_sides(self):
         for py, a, kt, b in self.RULES:

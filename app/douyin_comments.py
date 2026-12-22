@@ -1,6 +1,7 @@
-"""抖音作品的评论（只有电脑版有：手机上的抖音网页只会叫人打开抖音）。
+"""抖音作品的评论。
 
-后台浏览器打开作品网页，网页自己一页一页加载评论，这里只看它加载到了什么、像人一样往下滚。不拼请求、不算签名。
+在后台打开作品网页（电脑上是浏览器，手机上是系统的网页组件），网页自己一页一页加载评论，这里只看它加载到了什么、像人一样往下滚。
+不拼请求、不算签名。
 碰到要登录、人机验证、访问太频繁就停下，已经拿到的照样给。
 楼中楼抖音不给：在这样的网页里点「展开回复」返回空白，所以只知道每条有几条回复。"""
 import json
@@ -10,13 +11,15 @@ import re
 import tempfile
 import threading
 import time
+import uuid
 from urllib.parse import parse_qs, urlparse
 
-from . import comments, webpage
+from . import comments, douyin_posts
+from .login_check import SITES
 
 _LIST, _EMOJI = '/aweme/v1/web/comment/list/', '/aweme/v1/web/emoji/list'
 _WHY = {
-    'login': '抖音要登录才给看评论，请在 设置 → 网络与登录 里登录抖音再试',
+    'login': '抖音要登录才给看评论，请在 {} 里登录抖音再试。以前登录过的，可能过期了，重新登录一次',
     'verify': '抖音要求人机验证，已经停下。过一个小时左右再试',
     'limit': '抖音说访问太频繁，已经停下。过一会儿再试',
     'blank': '抖音返回了空白，可能是访问太多被限制了，已经停下。过一会儿再试',
@@ -28,6 +31,37 @@ _busy = threading.Lock()        # 一次只抓一个作品：几个网页一起�
 
 class Blocked(Exception):
     """网页不给评论了：args[0] 是 _WHY 里的一个"""
+
+
+class _PhoneTab:
+    """手机上的作品网页（PageFetcher.kt），用起来和电脑上的 webpage.PostsTab 一样。
+    网页请求到了什么，手机的网页组件不往外说，由 OBSERVE 在网页里记着，这里一份一份取"""
+    def __init__(self, url, cookies):
+        self.phone, self.id, self.got = douyin_posts.phone, uuid.uuid4().hex, ''
+        if not self.phone.openPosts(self.id, url, OBSERVE, douyin_posts.login_lines(cookies)):
+            raise RuntimeError('抓抖音的评论要用手机系统的网页组件（Android System WebView），请更新它再试')
+
+    def next(self, timeout):
+        # 上一次取到的是哪一份也告诉网页，它才扔掉：网页一时没有回话，那一份下次还在
+        raw = self.readPosts('', TAKE % json.dumps(self.got))
+        if not raw:
+            time.sleep(timeout)
+            return None
+        self.got, url, status, body = json.loads(raw)
+        return url, status, body
+
+    def readPosts(self, _key, script):
+        return self.phone.readPosts(self.id, script)
+
+    def closePosts(self, _key):
+        self.phone.closePosts(self.id)
+
+
+def _open(url, cookies):
+    if douyin_posts.phone is not None:
+        return _PhoneTab(url, cookies)
+    from . import webpage
+    return webpage.PostsTab(url, cookies, watch=(_LIST, _EMOJI))
 
 
 def _judge(status, body):
@@ -86,7 +120,9 @@ def pages(tab, aid, sleep, emoji):
         elif now >= due:
             if tries == 4:
                 raise Blocked('timeout')
-            tab.readPosts('', SCROLL % (400 if tries else 0))
+            # 直接跳的，每次都先退一点：新的一页加载好以后常常还停在最底下，再跳一次等于没动
+            glide = douyin_posts.glide()
+            tab.readPosts('', SCROLL % (glide, 400 if tries or glide == 'instant' else 0))
             tries += 1
             due = now + 6
 
@@ -119,23 +155,30 @@ def _picture(img):
 
 def _to_jpg(data, width=0):
     """转成 JPG；width：太宽的缩到这么宽。用户传的是 HEIC 时，抖音给的每个大小都是 HEIC，浏览器不认"""
-    from .config import exe_name, ffmpeg_dir
-    from .ffmpeg_runner import run_ffmpeg
     with tempfile.TemporaryDirectory(prefix='vd_pic_') as d:
         src, out = os.path.join(d, 'a'), os.path.join(d, 'a.jpg')
         with open(src, 'wb') as f:
             f.write(data)
-        run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-i', src,
-                    *(['-vf', f"scale='min({width},iw)':-2"] if width else []), '-frames:v', '1', '-q:v', '5' if width else '2', out])
+        if douyin_posts.phone is None:
+            _ffmpeg_jpg(src, out, width)
+        elif not douyin_posts.phone.toJpeg(src, out, width):
+            raise OSError('手机解不开这张图')
         with open(out, 'rb') as f:
             return f.read()
+
+
+def _ffmpeg_jpg(src, out, width):
+    from .config import exe_name, ffmpeg_dir
+    from .ffmpeg_runner import run_ffmpeg
+    run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-i', src,
+                *(['-vf', f"scale='min({width},iw)':-2"] if width else []), '-frames:v', '1', '-q:v', '5' if width else '2', out])
 
 
 def _comment(c, emoji):
     user = c.get('user') or {}
     text = c.get('text') or ''
     pics = [p for p in (_picture(i) for i in c.get('image_list') or [] if isinstance(i, dict)) if p]
-    sticker = (c.get('sticker') or {}).get('static_url')            # 表情包：当成图片，不动的那一张
+    sticker = (c.get('sticker') or {}).get('static_url')            # 表情包：当成图片。有的本来就会动，照样存
     if sticker:
         pics += [p for p in [_picture({'origin_url': sticker})] if p]
     return comments.Fetcher.blank(
@@ -177,8 +220,10 @@ def _work(url, settings):
 
 def fetch(f, url):
     """f：comments.Fetcher（选项、进度、停止都用它的）。返回 comments.Result"""
-    if not webpage.available():
-        raise comments.CommentError('抓抖音的评论要用电脑上的浏览器（Edge 或 Chrome），这台电脑上没有找到')
+    if douyin_posts.phone is None:
+        from . import webpage
+        if not webpage.available():
+            raise comments.CommentError('抓抖音的评论要用电脑上的浏览器（Edge 或 Chrome），这台电脑上没有找到')
     if not _busy.acquire(blocking=False):
         raise comments.CommentError('正在抓另一个抖音作品的评论，等它抓完再来')
     try:
@@ -189,7 +234,6 @@ def fetch(f, url):
 
 def _fetch(f, url):
     from .extractors import _douyin_pace
-    from .login_check import SITES
     f._report(stage='start')
     meta, cookies = _work(url, f.settings)
     if meta['reply_total'] == 0:                # 没有评论的作品，网页不会去要评论，等也等不来
@@ -203,7 +247,7 @@ def _fetch(f, url):
     try:
         _douyin_pace.wait()
         f._sleep(0)                             # 排队的时候点了停止：不用再打开网页
-        tab = webpage.PostsTab(meta['url'], cookies, watch=(_LIST, _EMOJI))
+        tab = _open(meta['url'], cookies)
         for start, data in pages(tab, meta['video_id'], f._sleep, emoji):
             meta['reply_total'] = data.get('total') or meta['reply_total']
             book.add(start, data)
@@ -219,8 +263,8 @@ def _fetch(f, url):
             _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     except Exception as e:  # noqa: BLE001 - 浏览器打不开、中途关了；解析那边刚碰到验证
         if not book.rows and not book.early:
-            raise comments.CommentError(str(e) or '后台浏览器没有打开') from None
-        result.stopped = '后台浏览器中途关了'
+            raise comments.CommentError(str(e) or '后台的网页没有打开') from None
+        result.stopped = '后台的网页中途关了'
     finally:
         if tab:
             tab.closePosts('')
@@ -230,7 +274,8 @@ def _fetch(f, url):
     if why == 'timeout' and not login:
         why = 'login'
     if why:
-        result.stopped = '抖音要登录才给看后面的，登录后再抓一次' if why == 'login' and rows else _WHY[why]
+        where = '设置 → 网络与登录' if douyin_posts.phone is None else '输入框左边「+」→「网站登录信息」'
+        result.stopped = '抖音要登录才给看后面的，登录后再抓一次' if why == 'login' and rows else _WHY[why].format(where)
     total = meta['reply_total']
     if not rows:
         if result.stopped:
@@ -247,11 +292,11 @@ def _fetch(f, url):
 # 是不是弹出了人机验证
 CAPTCHA = r"""(() => {
   const n = document.querySelector('#captcha_container iframe,iframe[src*="captcha"]');
-  return /安全验证|验证码中间页/.test(document.title) || !!(n && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden');
+  return /安全验证|验证码中间页/.test(document.title) || n && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden' ? 'yes' : '';
 })()"""
 
 # 往下看：评论区滚到最底下，网页就会加载下一页。图文的评论收在旁边「评论(12)」那一栏里，看不见的话先点开。
-# %d：先退回去一点再往下滚（已经在最底下的话，不动一动网页不会再加载）
+# %s：怎么滚；%d：先退回去一点再往下滚（已经在最底下的话，不动一动网页不会再加载）
 SCROLL = r"""(back => {
   const shown = css => [...document.querySelectorAll(css)].filter(n => n.getClientRects().length);
   let at = shown('[data-e2e="comment-item"]').pop() || shown('[data-e2e="comment-list"]').pop();
@@ -262,5 +307,38 @@ SCROLL = r"""(back => {
   while (at && !(at.scrollHeight > at.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(at).overflowY))) at = at.parentElement;
   at = at || document.scrollingElement;
   at.scrollTop -= back;
-  setTimeout(() => at.scrollTo({top: at.scrollHeight, behavior: 'smooth'}), 60);
+  setTimeout(() => at.scrollTo({top: at.scrollHeight, behavior: '%s'}), 60);
 })(%d)"""
+
+# 手机上用，网页打开前先放进去：网页自己请求到的评论、表情表抄一份放在 __ldSeen 里，等外面来取。不改请求，也不自己发请求
+OBSERVE = r"""(() => {
+  if (top !== self || window.__ldSeen) return;
+  const seen = window.__ldSeen = [];
+  let n = 0;
+  const wanted = url => {
+    try { const u = new URL(url, location.href); return /(^|\.)douyin\.com$/.test(u.hostname) && __WATCH__.includes(u.pathname); } catch (_) { return false; }
+  };
+  const keep = (url, status, body) => seen.push([performance.timeOrigin + '-' + n++, url, status, body]);
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function(...args) {
+    this.addEventListener('load', () => {
+      if (!wanted(this.responseURL)) return;
+      const kind = this.responseType;
+      keep(this.responseURL, this.status, !kind || kind === 'text' ? this.responseText : kind === 'json' ? JSON.stringify(this.response) : null);
+    }, {once: true});
+    return send.apply(this, args);
+  };
+  const ask = window.fetch;
+  window.fetch = function(...args) {
+    const answer = ask.apply(this, args);
+    answer.then(r => { if (wanted(r.url)) r.clone().text().then(t => keep(r.url, r.status, t), () => keep(r.url, r.status, null)); }, () => {});
+    return answer;
+  };
+})()""".replace('__WATCH__', json.dumps([_LIST, _EMOJI]))
+
+# 手机上用：取最早的一份。%s：上一次取到的是哪一份，外面收好了，可以扔了
+TAKE = """(got => {
+  const seen = window.__ldSeen || [];
+  if (seen.length && seen[0][0] === got) seen.shift();
+  return seen.length ? JSON.stringify(seen[0]) : '';
+})(%s)"""

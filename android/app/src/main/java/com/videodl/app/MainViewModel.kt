@@ -1049,13 +1049,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val commentModel = CommentModel(this)
-    var commentOpts by commentModel::commentOpts
-        private set
     var commentJob by commentModel::commentJob
         private set
     var ytApiKey by commentModel::ytApiKey
         private set
     fun changeYtApiKey(key: String) = commentModel.changeYtApiKey(key)
+    fun commentOptsFor(job: CommentJob) = commentModel.optsFor(job)
     fun openComments(url: String, title: String, count: Int = 0) = commentModel.openComments(url, title, count)
     fun closeComments() = commentModel.closeComments()
     fun stopComments(job: CommentJob) = commentModel.stopComments(job)

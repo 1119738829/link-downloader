@@ -22,8 +22,25 @@ _MESSAGES = {
     'timeout': '抖音主页没有返回更多作品，已停止读取，请稍后重新解析',
     'expired': '抖音主页已关闭，请重新解析主页链接',
     'failed': '抖音主页暂时无法读取，请稍后重试',
-    'app': '抖音手机网页只显示了作者资料，请直接分享想下载的作品，或在电脑上粘贴主页链接',
 }
+
+
+def glide():
+    """怎么往下滚：手机上没有显示出来的网页组件，慢慢滚（smooth）是不会动的，要直接跳过去"""
+    return 'smooth' if phone is None else 'instant'
+
+
+def login_lines(cookies):
+    """软件里存的抖音登录 → 手机的网页组件认的写法（和网站发的 Set-Cookie 一样），一行一条，表示登录的那条排在最前。没登录就是空的"""
+    from .login_check import SITES
+    names, now = SITES['douyin.com'][2], time.time()
+    rows = sorted((c for c in cookies or () if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com') and c.name and c.value),
+                  key=lambda c: c.name not in names)
+    if not rows or rows[0].name not in names:
+        return ''
+    return '\n'.join(f'{c.name}={c.value}; Path={c.path or "/"}' + (f'; Domain={c.domain}' if c.domain_specified else '') +
+                     (f'; Max-Age={int(c.expires - now)}' if c.expires else '') + ('; Secure' if c.secure else '') +
+                     ('; HttpOnly' if c.has_nonstandard_attr('HttpOnly') else '') for c in rows)
 
 
 def _close(key):
@@ -45,7 +62,7 @@ class _Page:
             self.tab = webpage.PostsTab(url, cookies, OBSERVE)
         else:
             self.tab = phone
-            if not phone.openPosts(key, url, OBSERVE):
+            if not phone.openPosts(key, url, OBSERVE, login_lines(cookies)):
                 raise RuntimeError('抖音主页需要能正常打开网页的系统 WebView，请更新后重试')
         self.timer = None
 
@@ -70,7 +87,7 @@ class _Page:
             if number > 1:
                 from .extractors import _douyin_pace
                 _douyin_pace.wait()
-            js = POLL.replace('__PAGE__', str(number))
+            js = POLL.replace('__PAGE__', str(number)).replace('__GLIDE__', glide())
             end = time.monotonic() + 22
             data = {'block': 'timeout'}
             while time.monotonic() < end:
@@ -181,8 +198,8 @@ def more(uid, cursor, seen):
 # 只观察网页自己加载的作者和作品，只带回摘要，不自行调用接口或生成请求参数。
 OBSERVE = r"""
 (() => {
-  if (top !== self || !['www.douyin.com','m.douyin.com','www.iesdouyin.com'].includes(location.hostname)) return;
-  const uid = location.pathname.match(/^\/(?:share\/)?user\/([\w-]+)/)?.[1];
+  if (top !== self || location.hostname !== 'www.douyin.com') return;
+  const uid = location.pathname.match(/^\/user\/([\w-]+)/)?.[1];
   if (!uid) return;
   const state = window.__ldPosts = {pages: [], name: '', total: 0, moved: 1};
   state.accept = data => {
@@ -202,8 +219,8 @@ OBSERVE = r"""
       try {
         const url = new URL(this.responseURL);
         // 第一页来自 www.douyin.com，往后翻的来自 www-hj.douyin.com：只认同一个域名的话，永远没有第二页
-        if (!/(^|\.)(ies)?douyin\.com$/.test(url.hostname)) return;
-        const post = ['/aweme/v1/web/aweme/post/', '/web/api/v2/aweme/post/'].includes(url.pathname);
+        if (!/(^|\.)douyin\.com$/.test(url.hostname)) return;
+        const post = url.pathname === '/aweme/v1/web/aweme/post/';
         if (!post && url.pathname !== '/aweme/v1/web/user/profile/other/') return;
         if (this.status === 429) { state.block = 'limit'; return; }
         if (this.status === 401) { state.block = 'login'; return; }
@@ -239,20 +256,11 @@ OBSERVE = r"""
 
 POLL = r"""
 (() => {
-  if (!['www.douyin.com','www.iesdouyin.com','m.douyin.com'].includes(location.hostname)) return '';
-  const path = location.pathname.match(/^\/(?:share\/)?user\/([\w-]+)/);
+  if (location.hostname !== 'www.douyin.com') return '';
+  const path = location.pathname.match(/^\/user\/([\w-]+)/);
   if (!path) return '';
   const n = __PAGE__, state = window.__ldPosts, t = document.body?.innerText || '';
-  const root = document.querySelector('[data-e2e=user-post-list], .user-post-list, .user-video-list, .select-list');
-  if (state && !state.pages.length && location.hostname !== 'www.douyin.com') {
-    const payload = Object.values(window._ROUTER_DATA?.loaderData || {}).find(x => x?.secUid === path[1]);
-    const user = payload?.userInfoRes?.user_info, posts = payload?.postListData;
-    if (user) {
-      state.name = user.nickname;
-      state.total = user.aweme_count;
-    }
-    if (Array.isArray(posts?.aweme_list) && !posts.status_code) state.accept(posts);
-  }
+  const root = document.querySelector('[data-e2e=user-post-list], .user-post-list, .user-video-list');
   let page = state?.pages[n - 1];
   const visible = node => node && node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
   let block = state?.block || '';
@@ -277,8 +285,6 @@ POLL = r"""
     }
     if (items.length) page = {items, more: !/没有更多|到底了/.test(root.innerText)};
   }
-  if (!block && !page && location.hostname !== 'www.douyin.com' && /打开抖音/.test(t) &&
-      performance.now() > 10000 && document.querySelector('.select-list .skeleton-list')) block = 'app';
   if (page && Date.now() - page.at < 700 && !block) return '';
   if (block === 'login' && !page && n === 1 && performance.now() < 9000) return '';
   if (block || page) {
@@ -295,7 +301,7 @@ POLL = r"""
     while (area && !(area.scrollHeight > area.clientHeight + 1 &&
         /auto|scroll/.test(getComputedStyle(area).overflowY))) area = area.parentElement;
     area = area || document.scrollingElement;
-    area.scrollTo({top:area.scrollHeight, behavior:'smooth'});
+    area.scrollTo({top:area.scrollHeight, behavior:'__GLIDE__'});
   }
   return '';
 })()

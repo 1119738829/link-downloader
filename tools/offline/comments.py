@@ -9,11 +9,12 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest import mock
 
 from app import comments
-from testkit import needs, needs_program
+from testkit import PROGRAMS, needs, needs_program
 from . import _TMP
 
 
@@ -172,6 +173,8 @@ class CommentPictureTest(unittest.TestCase):
 
     def test_server_not_answering(self):
         """图片服务器一直不出数据：连着十几张都这样就不再等，剩下的不要了，并且说一声。中间有能下的就接着下"""
+        # 一张一张来：几个线程抢着走，假的时钟和谁先存完对不上，电脑忙的时候结果会变
+        self.enterContext(mock.patch.object(comments, 'ThreadPoolExecutor', lambda _n: ThreadPoolExecutor(1)))
         pics = [{'url': f'https://a.example/{i}'} for i in range(60)]
         got, asked = self.save(pics, {})
         self.assertEqual(got, [''] * 60)
@@ -182,6 +185,14 @@ class CommentPictureTest(unittest.TestCase):
         self.assertRegex(self.r.notes[0], '48 张.*没有下到')
         self.save(pics[:1], {pics[0]['url']: self.JPG})
         self.assertEqual(self.r.notes, [])
+
+    def test_moving_pictures_stay_moving(self):
+        """抖音的动图、会动的 WebP：选了压缩也不转成 JPG，转了就不动了"""
+        webp = lambda flags: b'RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0' + bytes([flags]) + b'0' * (300 << 10)
+        for data, ext in ((b'GIF89a' + b'0' * (300 << 10), '.gif'), (webp(2), '.webp'), (webp(0), '.jpg')):
+            with self.subTest(head=data[:21]):
+                url = 'https://a.example/1.image'
+                self.assertEqual(self.save([{'url': url, 'urls': [url]}], {url: data}, to_jpg=lambda *_: self.JPG)[0], [ext])
 
     def test_heic_and_smaller(self):
         """HEIC 浏览器不认，一定要转；大图选了压缩才缩小，缩完反而大的留原来的；转不了的不留一个打不开的文件"""
@@ -291,7 +302,7 @@ class _Tab:
 
     def readPosts(self, _key, js):
         if 'captcha' in js:
-            return self.captcha
+            return 'yes' if self.captcha else ''
         self.scrolled += 1
 
     def closePosts(self, _key):
@@ -303,11 +314,11 @@ class DouyinCommentTest(unittest.TestCase):
     URL = 'https://www.douyin.com/video/812'
 
     def setUp(self):
-        from app import core, douyin_comments, extractors
-        self.dc, self.core = douyin_comments, core
+        from app import core, douyin_comments, extractors, webpage
+        self.dc, self.core, self.web = douyin_comments, core, webpage
         self.pace = extractors._Pace(20, 4)
         self.enterContext(mock.patch.object(extractors, '_douyin_pace', self.pace))
-        self.enterContext(mock.patch.object(douyin_comments.webpage, 'available', lambda: True))
+        self.enterContext(mock.patch.object(webpage, 'available', lambda: True))
 
     def run_tab(self, tab, login=True, total=100, **opts):
         """不开浏览器、不联网地走一遍完整流程"""
@@ -318,7 +329,7 @@ class DouyinCommentTest(unittest.TestCase):
         cookie = SimpleNamespace(name='sessionid', value='x' if login else '')
         clock = SimpleNamespace(monotonic=lambda: tab.now, time=lambda: 1700000000)
         with mock.patch.object(self.dc, '_work', lambda url, st: (dict(meta), [cookie])), mock.patch.object(self.dc, 'time', clock), \
-                mock.patch.object(self.dc.webpage, 'PostsTab', lambda *a, **k: tab):
+                mock.patch.object(self.web, 'PostsTab', lambda *a, **k: tab):
             return f.fetch(self.URL)
 
     def test_reads_to_the_end(self):
@@ -419,7 +430,7 @@ class DouyinCommentTest(unittest.TestCase):
         self.assertEqual((r.n_main, r.stopped, tab.closed), (1, '已停止', 1))
         # 还没打开网页就点了停止：不用再去打开
         with mock.patch.object(self.dc, '_work', lambda url, st: self.f.cancel.set() or ({'video_id': '812', 'reply_total': 9, 'url': url}, [])), \
-                mock.patch.object(self.dc.webpage, 'PostsTab') as opened, self.assertRaisesRegex(comments.CommentError, '已停止'):
+                mock.patch.object(self.web, 'PostsTab') as opened, self.assertRaisesRegex(comments.CommentError, '已停止'):
             self.f.cancel.clear()
             self.f.fetch(self.URL)
         opened.assert_not_called()
@@ -432,7 +443,7 @@ class DouyinCommentTest(unittest.TestCase):
         with self.assertRaisesRegex(comments.CommentError, '还没有评论'):
             self.run_tab(tab, total=0)
         self.assertEqual(tab.now, 0)                        # 本来就没有评论的，不用打开网页去等
-        with mock.patch.object(self.dc.webpage, 'available', lambda: False), self.assertRaisesRegex(comments.CommentError, '浏览器'):
+        with mock.patch.object(self.web, 'available', lambda: False), self.assertRaisesRegex(comments.CommentError, '浏览器'):
             self.run_tab(_Tab())
 
     def test_one_at_a_time(self):
@@ -474,6 +485,148 @@ class DouyinCommentTest(unittest.TestCase):
             self.assertFalse(comments.supported(url), url)
 
 
+class _Phone:
+    """假的手机网页组件（PageFetcher）。got：网页请求到的，和 _Tab 一样写；deaf：第几次去取时网页没有回话"""
+    def __init__(self, *got, opens=True, deaf=(), captcha=False):
+        self.seen, self.opens, self.deaf, self.captcha = [[f'1-{i}', *x] for i, x in enumerate(got)], opens, deaf, captcha
+        self.now, self.asked, self.scrolls, self.closed, self.opened = 0.0, 0, [], [], None
+
+    def openPosts(self, key, url, observer, login):
+        self.key, self.opened = key, (url, login)
+        return self.opens
+
+    def readPosts(self, key, js):
+        assert key == self.key
+        if 'captcha' in js:
+            return 'yes' if self.captcha else ''
+        if '__ldSeen' not in js:
+            self.scrolls.append(js)
+            return ''
+        self.asked += 1
+        if self.seen and self.seen[0][0] == json.loads(js[js.rindex('(') + 1:-1]):
+            self.seen.pop(0)
+        return json.dumps(self.seen[0]) if self.seen and self.asked not in self.deaf else ''
+
+    def closePosts(self, key):
+        self.closed.append(key)
+
+    def sleep(self, sec):
+        self.now += sec
+
+
+def _cookie(name, value='1', domain='.douyin.com', **kw):
+    c = http.cookiejar.Cookie(0, name, value, None, False, domain, domain.startswith('.'), True, '/', True, True, None, True, None, None, {})
+    vars(c).update(kw)
+    return c
+
+
+@needs('yt_dlp')
+class DouyinPhoneTest(unittest.TestCase):
+    """手机版抓抖音的评论：网页是系统的网页组件，别的和电脑版是同一份代码"""
+
+    def run_phone(self, phone, cookies=(), images=(), **opts):
+        from app import douyin_comments as dc, douyin_posts, extractors
+        o = comments.Options(**{'formats': ('html',), 'images': False, 'avatars': False, 'embed': True, **opts})
+        o.out_root = tempfile.mkdtemp(dir=_TMP)
+        meta = {'platform': '抖音', 'video_id': '812', 'title': '标题', 'owner': '作者', 'cover': '', 'reply_total': 100, 'url': DouyinCommentTest.URL}
+        clock = SimpleNamespace(monotonic=lambda: phone.now, time=lambda: 1700000000, sleep=phone.sleep)
+        with mock.patch.object(dc, '_work', lambda url, st: (meta, list(cookies))), mock.patch.object(dc, 'time', clock), \
+                mock.patch.multiple(douyin_posts, phone=phone, time=clock), mock.patch.object(extractors, '_douyin_pace', extractors._Pace(20, 4)):
+            return comments.Fetcher(o).fetch(DouyinCommentTest.URL)
+
+    def test_whole_way(self):
+        """一份一份取，先后不乱；网页一时没有回话，那一份下次还在，不会少也不会重"""
+        faces = json.dumps({'emoji_list': [{'display_name': '[微笑]', 'emoji_url': {'url_list': ['https://p.example.invalid/s.png']}}]})
+        got = [('https://www.douyin.com/aweme/v1/web/emoji/list?a=1', 200, faces), _Tab.page(_dy(1, text='好[微笑]')), _Tab.page(_dy(2), at=10),
+               _Tab.page(_dy(3), at=20, more=0)]
+        for deaf in ((), (1, 3, 4)):
+            phone = _Phone(*got, deaf=deaf)
+            r = self.run_phone(phone)
+            self.assertEqual(([c['id'] for c in r.comments], r.stopped), (['1', '2', '3'], ''))
+            self.assertEqual(r.comments[0]['emotes'], {'[微笑]': 'https://p.example.invalid/s.png'})
+            self.assertEqual((phone.opened, phone.closed), ((DouyinCommentTest.URL, ''), [phone.key]))
+        self.assertEqual(os.listdir(r.out_dir), ['评论.html'])
+
+    def test_scroll(self):
+        """没有显示出来的网页组件，慢慢滚是不会动的（2026-12-22 红米上试出来的）：要直接跳过去"""
+        phone = _Phone(_Tab.page(_dy(1)))
+        r = self.run_phone(phone, [_cookie('sessionid')])
+        self.assertEqual((len(phone.scrolls), r.n_main), (4, 1))
+        self.assertRegex(r.stopped, '没有继续给')
+        for js in phone.scrolls:
+            self.assertIn("behavior: 'instant'", js)
+            self.assertNotIn('smooth', js)
+            self.assertTrue(js.endswith('(400)'))
+        with self.assertRaisesRegex(comments.CommentError, '人机验证'):
+            self.run_phone(_Phone(captcha=True))
+        with self.assertRaisesRegex(comments.CommentError, '网站登录信息'):        # 说的是手机上登录的地方
+            self.run_phone(_Phone())
+        phone = _Phone(opens=False)
+        with self.assertRaisesRegex(comments.CommentError, 'WebView'):
+            self.run_phone(phone)
+        self.assertEqual(phone.asked, 0)
+
+    def test_login(self):
+        """软件里存的登录交给网页组件：表示登录的那条排最前，别的网站的、没有名字的不给；没登录就什么都不给"""
+        rows = [_cookie('a', 'x=y'), _cookie('b', domain='www.douyin.com', secure=False, expires=1700000060), _cookie('abc', None), _cookie('c', ''),
+                _cookie('d', domain='.example.com'), _cookie('sessionid', 's', _rest={'HttpOnly': None})]
+        phone = _Phone(_Tab.page(_dy(1), more=0))
+        self.run_phone(phone, rows)
+        self.assertEqual(phone.opened[1].split('\n'), ['sessionid=s; Path=/; Domain=.douyin.com; Secure; HttpOnly', 'a=x=y; Path=/; Domain=.douyin.com; Secure',
+                                                       'b=1; Path=/; Max-Age=60'])
+        phone = _Phone(_Tab.page(_dy(1), more=0))
+        self.run_phone(phone, rows[:-1])
+        self.assertEqual(phone.opened[1], '')
+
+    def test_pictures(self):
+        """苹果手机拍的图（HEIC）交给手机自己转；转不了的说一声少了几张"""
+        from app import douyin_comments as dc, douyin_posts
+        phone = _Phone()
+
+        def to_jpeg(src, dest, width):
+            with open(src, 'rb') as f:
+                phone.asked = f.read(), width
+            if phone.asked[0] == b'bad':
+                return False
+            with open(dest, 'wb') as f:
+                f.write(b'jpg')
+            return True
+        phone.toJpeg = to_jpeg
+        with mock.patch.object(douyin_posts, 'phone', phone):
+            self.assertEqual((dc._to_jpg(b'heic', 1080), phone.asked), (b'jpg', (b'heic', 1080)))
+            with self.assertRaises(OSError):
+                dc._to_jpg(b'bad')
+
+    @needs_program('node')
+    def test_scripts_in_the_page(self):
+        """放进网页里的脚本：网页自己请求到的评论抄一份，网页照样拿到它要的；取走一份、确认了才扔"""
+        from app import douyin_comments as dc
+        js = 'const list = "https://www-hj.douyin.com%s?cursor=";' % dc._LIST + r'''
+          globalThis.window = globalThis; globalThis.top = globalThis; globalThis.self = globalThis;
+          globalThis.location = {href: 'https://www.douyin.com/video/812'};
+          let sent = 0;
+          globalThis.XMLHttpRequest = class { addEventListener(_, f) { this.f = f }
+            send(...a) { sent++; this.args = a; this.f(); return 'sent' } };
+          globalThis.fetch = async url => { if (url === 'bad') throw Error('x'); return new Response('{"f":1}', {status: 201}) };
+          const real = Response.prototype; Object.defineProperty(real, 'url', {get() { return list + 'f' }});
+          OBSERVE; OBSERVE;
+          const xhr = (url, kind, body) => { const x = new XMLHttpRequest(); Object.assign(x, {responseURL: url, status: 200, responseType: kind, responseText: body, response: body}); return x.send('a', 1) };
+          (async () => {
+            const out = [xhr(list + 1, '', 'one'), xhr('https://www.douyin.com/aweme/v1/web/other/', '', 'no'), xhr('https://evil.example/aweme/v1/web/comment/list/', '', 'no'),
+              xhr('', '', 'no'), xhr(list + 2, 'json', {a: 1}), xhr(list + 3, 'blob', {}), sent];
+            out.push((await (await fetch('x')).text()), await fetch('bad').catch(e => e.message));
+            await new Promise(r => setTimeout(r, 20));
+            let got = '';
+            for (let i = 0; i < 7; i++) { const s = eval(TAKE.replace('%s', JSON.stringify(i === 1 ? '' : got))); out.push(s && JSON.parse(s).slice(1)); if (s) got = JSON.parse(s)[0] }
+            console.log(JSON.stringify(out));
+          })();'''.replace('OBSERVE', dc.OBSERVE).replace('TAKE', json.dumps(dc.TAKE))
+        r = subprocess.run([PROGRAMS['node'], '-e', js], capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        url = 'https://www-hj.douyin.com' + dc._LIST + '?cursor='
+        self.assertEqual(json.loads(r.stdout), ['sent'] * 6 + [6, '{"f":1}', 'x', [url + '1', 200, 'one'], [url + '1', 200, 'one'], [url + '2', 200, '{"a":1}'],
+                                                                [url + '3', 200, None], [url + 'f', 201, '{"f":1}'], '', ''])
+
+
 class PostsTabTest(unittest.TestCase):
     """后台网页（抖音主页、评论）：假的浏览器连接，不开浏览器"""
 
@@ -498,9 +651,7 @@ class PostsTabTest(unittest.TestCase):
 
     def test_cookie_without_name(self):
         """#70：没有名字的 Cookie（网站只写了内容）。存下来再读是 name=内容、value=None，照样交给浏览器的话整批都会被退回"""
-        def cookie(name, value, domain='.douyin.com'):
-            return http.cookiejar.Cookie(0, name, value, None, False, domain, True, True, '/', True, True, None, True, None, None, {})
-        _, sent, _ = self.tab([cookie('a', '1'), cookie('abc', None), cookie('', 'def'), cookie('', ''), cookie('b', ''), cookie('no', '1', '.example.com')])
+        _, sent, _ = self.tab([_cookie('a'), _cookie('abc', None), _cookie('', 'def'), _cookie('', ''), _cookie('b', ''), _cookie('no', '1', '.example.com')])
         rows = next(p['cookies'] for m, p in sent if m == 'Storage.setCookies')
         self.assertEqual([(c['name'], c['value']) for c in rows], [('a', '1'), ('', 'abc'), ('', 'def'), ('b', '')])
         _, sent, _ = self.tab([])
@@ -508,9 +659,7 @@ class PostsTabTest(unittest.TestCase):
 
     def test_one_bad_cookie(self):
         """有一条不合规矩，浏览器会把整批都退回来：改成一条一条放，只少那一条"""
-        def cookie(name):
-            return http.cookiejar.Cookie(0, name, '1', None, False, '.douyin.com', True, True, '/', True, True, None, True, None, None, {})
-        _, sent, _ = self.tab([cookie('a'), cookie('__Host-坏'), cookie('b')])
+        _, sent, _ = self.tab([_cookie('a'), _cookie('__Host-坏'), _cookie('b')])
         rows = [[c['name'] for c in p['cookies']] for m, p in sent if m == 'Storage.setCookies']
         self.assertEqual(rows, [['a', '__Host-坏', 'b'], ['a'], ['__Host-坏'], ['b']])
         self.assertEqual(sent[-1][0], 'Page.navigate')
