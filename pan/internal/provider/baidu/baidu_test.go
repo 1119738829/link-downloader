@@ -265,6 +265,44 @@ func TestShareDownload(t *testing.T) {
 	}
 }
 
+// 编号开头的 1、5 是分享的类型：校验提取码、列目录时去掉，打开网页和记在任务里的要留着。
+func TestShareTypePrefix(t *testing.T) {
+	for _, id := range []string{"1xyz", "5xyz", "xyz"} {
+		f := newFakeBaidu(t)
+		old := f.srv.Config.Handler
+		var asked []string
+		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch q := r.URL.Query(); r.URL.Path {
+			case "/share/verify":
+				asked = append(asked, "校验 "+q.Get("surl"))
+			case "/share/list":
+				asked = append(asked, "列表 "+q.Get("shorturl"))
+			case "/s/" + id:
+				asked = append(asked, "网页")
+			}
+			old.ServeHTTP(w, r)
+		})
+		ctx := context.Background()
+		store, _ := account.Open(filepath.Join(t.TempDir(), "a.dat"), nil)
+		store.Put(account.Account{Provider: share.Baidu, Cookies: map[string]string{"BDUSS": "REAL", "STOKEN": "PAN_STOKEN"}})
+		sess, err := New(f.srv.Client(), store).Open(ctx, share.Link{Provider: share.Baidu, ID: id}, "abcd")
+		if err != nil {
+			t.Fatalf("%s：%v", id, err)
+		}
+		entries, _ := sess.List(ctx, "")
+		raw, err := sess.TaskSource(entries[0])
+		if err != nil || temp(t, raw).Surl != id {
+			t.Fatalf("%s：任务里记的不对：%s %v", id, raw, err)
+		}
+		if _, err := NewResolver(f.srv.Client(), store).Resolve(ctx, raw, false); err != nil {
+			t.Fatalf("%s：%v", id, err)
+		}
+		if got := strings.Join(asked, "，"); got != "网页，校验 xyz，列表 xyz，网页，校验 xyz" {
+			t.Errorf("%s：%s", id, got)
+		}
+	}
+}
+
 // pageShare 在假网盘上再加一个公开分享 5Example：根目录的列表接口回 140，网页里却列得出来。
 type pageShare struct {
 	*fakeDrive
@@ -314,7 +352,7 @@ func newPageShare(t *testing.T) (*pageShare, func(context.Context) (share.Sessio
 			return
 		case "/share/list":
 			switch {
-			case q.Get("shorturl") == "5Example" && q.Get("root") == "1":
+			case q.Get("shorturl") == "Example" && q.Get("root") == "1":
 				if p.lists++; p.lists <= len(p.roots) {
 					js(w, p.roots[p.lists-1])
 					return

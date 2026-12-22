@@ -49,7 +49,7 @@ type session struct {
 	p        *Provider
 	c        *http.Client // 每个分享单独的 cookie
 	surlFull string       // 完整的短链 ID
-	surl     string       // 短链 ID，1 开头的去掉 1
+	surl     string       // 接口用的短链 ID，见 shortID
 	pwd      string       // 提取码（下载时要重新校验）
 	shareID  string
 	uk       string
@@ -59,6 +59,14 @@ type session struct {
 	dirs     map[string]dirInfo // 文件夹 fs_id -> 路径
 }
 
+// shortID 去掉编号开头的 1 或 5：那是分享的类型，不算编号，百度自己的网页也是去掉再请求。
+func shortID(full string) string {
+	if strings.HasPrefix(full, "1") || strings.HasPrefix(full, "5") {
+		return full[1:]
+	}
+	return full
+}
+
 // Open 打开分享：有提取码时先校验，再列出根目录。
 func (p *Provider) Open(ctx context.Context, link share.Link, pwd string) (share.Session, error) {
 	jar, _ := cookiejar.New(nil)
@@ -66,7 +74,7 @@ func (p *Provider) Open(ctx context.Context, link share.Link, pwd string) (share
 		p:        p,
 		c:        &http.Client{Transport: p.client.Transport, Jar: jar, Timeout: p.client.Timeout},
 		surlFull: link.ID,
-		surl:     strings.TrimPrefix(link.ID, "1"),
+		surl:     shortID(link.ID),
 		dirs:     map[string]dirInfo{},
 	}
 	// 先打开一次分享页，拿到百度要求的基础 cookie
