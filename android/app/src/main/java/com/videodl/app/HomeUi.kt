@@ -35,6 +35,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -192,10 +193,11 @@ internal fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: ()
             val active = vm.tasks.count { it.active } + PanEngine.activeCount
             Box {
                 RoundIcon(LineIcons.Download, goTasks, size = 46.dp, iconSize = 24.dp, tint = P.text)
-                if (active > 0) Text("$active", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                // 行高不写就是正文的 24，角标会被拉成竖着的椭圆。最小宽度跟着行高走，字调大了也还是圆的
+                if (active > 0) Text("$active", color = Color.White, fontSize = 10.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 4.dp).clip(CircleShape)
-                        .background(P.brand).widthIn(min = 16.dp).padding(horizontal = 4.dp))
+                        .background(P.brand).widthIn(min = with(LocalDensity.current) { 16.sp.toDp() }).padding(horizontal = 4.dp))
             }
         }
         // 有新版本：不弹窗打断，只在这里放一条小提示，点开才显示更新窗口
