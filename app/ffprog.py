@@ -98,6 +98,24 @@ def reason(output):
     return next((x for x in _REASONS if x in (output or '')), '')
 
 
+_now = threading.local()        # procs：这个线程正在跑的 ffmpeg，点取消时结束它
+
+
+def _keep_process(module):
+    """yt-dlp 启动 ffmpeg 以后就一直等着，不把进程交出来：合并几个 GB 的视频要好几分钟，这期间点取消没有反应。"""
+    base = getattr(module, 'Popen', None)
+    if not isinstance(base, type) or hasattr(base, 'vd_kept'):
+        return
+
+    class Popen(base):
+        vd_kept = True
+
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            getattr(_now, 'procs', []).append(self)
+    module.Popen = Popen
+
+
 def install():
     """给 yt-dlp 跑 ffmpeg 的后处理器打补丁（整个程序只打一次）"""
     from . import extractors
@@ -105,13 +123,16 @@ def install():
 
 
 def _install():
+    from yt_dlp.postprocessor import ffmpeg
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegPostProcessorError
+    from yt_dlp.utils import DownloadCancelled
     if getattr(FFmpegPostProcessor, '_vd_ffprog', False):
         return
     run = FFmpegPostProcessor.real_run_ffmpeg
+    _keep_process(ffmpeg)
 
     def real_run_ffmpeg(self, input_path_opts, output_path_opts, **kw):
-        report = self.get_param('vd_post_progress')
+        report, stopped = self.get_param('vd_post_progress'), self.get_param('vd_post_stop') or (lambda: False)
         inputs = [p for p, _ in input_path_opts if p]
         if not report or not inputs or self.basename != 'ffmpeg':
             return run(self, input_path_opts, output_path_opts, **kw)
@@ -132,9 +153,14 @@ def _install():
                 pass
         tail = any(str(p).lower().endswith(_FASTSTART) for p, _ in output_path_opts if p)
         done = threading.Event()
+        _now.procs = procs = []
 
         def watch():
             while not done.wait(0.3):
+                if stopped():
+                    for proc in procs:
+                        proc.kill()
+                    continue
                 try:
                     report({'pp': self.pp_key(), 'steps': _tail(steps), 'size': size, 'tail': tail})
                 except Exception:  # noqa: BLE001  报进度出什么岔子都不能碍着 ffmpeg
@@ -148,7 +174,11 @@ def _install():
         self.write_debug = listen
         try:
             return run(self, patched, output_path_opts, **kw)
-        except FFmpegPostProcessorError as e:
+        except (FFmpegPostProcessorError, IndexError) as e:
+            if stopped():
+                raise DownloadCancelled() from None         # 是我们结束的它
+            if not isinstance(e, FFmpegPostProcessorError):
+                raise
             output = said[-1] if said else ''
             self.to_screen('ffmpeg 出错了，最后说的是：\n' + '\n'.join([x.strip() for x in output.splitlines() if x.strip()][-12:]))
             why = reason(output)
@@ -158,6 +188,7 @@ def _install():
         finally:
             del self.write_debug
             done.set()
+            _now.procs = []
             try:
                 os.remove(steps)
             except OSError:

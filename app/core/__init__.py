@@ -111,6 +111,7 @@ ensure_js_runtime = _options.ensure_js_runtime
 _OUTDATED_RE = _errors._OUTDATED_RE
 looks_outdated = _errors.looks_outdated
 _retry_sleep = _options._retry_sleep
+rest_until_stopped = _options.rest_until_stopped
 _FILE_RETRY_WAIT = _options._FILE_RETRY_WAIT
 _file_retry_sleep = _options._file_retry_sleep
 base_options = _options.base_options

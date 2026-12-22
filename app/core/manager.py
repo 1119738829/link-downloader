@@ -100,7 +100,7 @@ def _cover_optional(ydl, task, log, staged):
         before = set(os.listdir(folder)) if staged else set()
         try:
             got = write(label, info, filename, *args, **kw)
-        except DownloadCancelled:
+        except (DownloadCancelled, fastdl.Cancelled):
             raise
         except Exception as e:  # noqa: BLE001
             got = []
@@ -382,6 +382,10 @@ class DownloadManager:
         s = self.get_settings()
         opts = core.base_options(s, logger)
         os.makedirs(task.out_dir, exist_ok=True)
+
+        def stopped():
+            return bool(task._stop) and not task.live
+        core.rest_until_stopped(opts, stopped, getattr(logger, 'waiting', None))
         opts.update({
             'format': task.option.format,
             'outtmpl': {'default': self._outtmpl(task, s)},
@@ -397,7 +401,9 @@ class DownloadManager:
             # 杜比视界的标记要加 -strict unofficial 才会写进 MP4；不加的话 ffmpeg 悄悄丢掉它，存下来只是普通 HDR
             'postprocessor_args': {k: ['-strict', 'unofficial'] for k in ('merger+ffmpeg_o', 'embedthumbnail+ffmpeg_o')},
             'external_downloader_args': {'ffmpeg_o': ['-strict', 'unofficial']},      # 只下一段时是 ffmpeg 直接下载
-            'vd_cancel': lambda: bool(task._stop) and not task.live,
+            'vd_cancel': stopped,
+            'vd_cancel_http': stopped,                       # 封面、单连接下载这些请求也一样：服务器不回应时，不用等它超时
+            'vd_post_stop': lambda: task._stop == 'cancel',  # 正在合并、转换时点了取消：结束 ffmpeg，不等它做完
             'vd_frag': task._frag,                           # 分片下不下来时怎么办，见 fragfix.py
         })
         if not (task.live or task.section):
@@ -562,15 +568,20 @@ class DownloadManager:
         resumed = bool(task.downloaded)
         task.retry = task.note = ''
 
+        said = ['']
+
+        def waiting():
+            # 别的分片还在下的时候不显示（一闪而过）：有一会儿没收到数据了才说
+            if said[0] and task.retry != said[0] and time.monotonic() - task._last_data > 2:
+                task.retry, task.speed, task.eta = said[0], 0, None
+                self.on_update(task)
+
         def on_retry(text, n, total):
             if task._stop:               # 一直收不到数据时没有进度回调，暂停 / 取消靠这里马上停下来
                 raise y.DownloadCancelled
-            # 别的分片还在下的时候不显示（一闪而过）：有一会儿没收到数据了才说
-            if time.monotonic() - task._last_data > 2:
-                task.retry = f'{core.retry_reason(text)}，正在重试（{n}/{total}）'
-                task.speed, task.eta = 0, None
-                self.on_update(task)
-        logger.on_retry = on_retry
+            said[0] = f'{core.retry_reason(text)}，正在重试（{n}/{total}）'
+            waiting()
+        logger.on_retry, logger.waiting = on_retry, waiting
         while True:
             if not self._network_again(task):
                 break
@@ -591,7 +602,7 @@ class DownloadManager:
                         if os.path.lexists(remux):
                             remux = ''
                     job = copy.deepcopy(info)
-                    for host in core.pick_fast_urls(job, [fid for fid, _ in task.option.streams], ydl):
+                    for host in core.pick_fast_urls(job, [fid for fid, _ in task.option.streams], ydl, lambda: bool(task._stop)):
                         self.log('info', f'[任务{task.id}] 已选用较快的下载节点 {host}')
                     try:
                         result = ydl.process_ie_result(job, download=True)
@@ -782,7 +793,7 @@ class DownloadManager:
 
         t0 = time.monotonic()
         try:
-            with core.new_ydl(core.base_options(s, logger)) as ydl:
+            with core.new_ydl(dict(core.base_options(s, logger), vd_cancel_http=lambda: bool(task._stop))) as ydl:
                 paths = self._gallery_place(task, *core.gallery_paths(ydl, info, task.video.title, self._outtmpl(task, s), jobs))
                 ydl.vd_gallery_files = True
                 for job, path in zip(jobs, paths):

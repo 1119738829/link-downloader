@@ -2,6 +2,7 @@
 import collections
 import io
 import logging
+import time
 import urllib.parse
 from .. import fastdl, fragfix, core
 
@@ -81,7 +82,7 @@ _FRAG_TIMEOUTS = (10, 20, 30)
 
 
 def _read_manifest(req, urlopen, stop, retry):
-    """原生 HLS 在分片循环前一次读完整张清单。连接和读正文都可能中断，只重取清单。"""
+    """原生 HLS 在分片循环前一次读完整张清单，拼第一片之前要一次解密的密钥。连接和读正文都可能中断，只重取这一样。"""
     from yt_dlp.networking import Response
     from yt_dlp.networking.exceptions import ProxyError, SSLError, TransportError
 
@@ -121,7 +122,7 @@ def _patch_urlopen(ydl):
     downloading = ydl.params.get('vd_frag') is not None
     stop = ydl.params.get('vd_cancel')
     manifests = ydl.params.get('vd_manifests')
-    stop_http = ydl.params.get('vd_cancel_http')  # 附件等独立会话，连首个请求也能停
+    stop_http = ydl.params.get('vd_cancel_http')  # 所有请求都能马上停：没有回应的服务器要等 10 到 20 秒才超时
     # 过期重解析的等待由调用方打断，旧解析器返回后不能发起后续请求。
     stop_request = ydl.params.get('vd_reparse_stop') or stop_http
 
@@ -152,12 +153,12 @@ def _patch_urlopen(ydl):
         return send(req)
 
     def interruptible(req):
-        fragment = stop and fragfix.requesting_fragment()
-        if manifests and not fragment:
-            request = Request(req) if isinstance(req, str) else req
-            if (isinstance(request, Request) and request.method == 'GET' and 'Range' not in request.headers
-                    and request.url in manifests):
-                return _read_manifest(request, urlopen, stop, ydl.params['vd_manifest_retry'])
+        state = fragfix.requesting_fragment()
+        fragment = stop and state
+        req = Request(req) if isinstance(req, str) else req
+        if (manifests and not fragment and isinstance(req, Request) and req.method == 'GET' and 'Range' not in req.headers
+                and (req.url in manifests or fragfix.joining())):
+            return _read_manifest(req, urlopen, stop, ydl.params['vd_manifest_retry'])
         if not (fragment or stop_http):
             return urlopen(req)
 
@@ -165,6 +166,16 @@ def _patch_urlopen(ydl):
             return (stop_http and stop_http()) or (fragment and stop())
         if stopped():
             raise fastdl.Cancelled()
-        response = fastdl.cancellable(lambda: urlopen(req), stopped, lambda r: r.close())
-        return fastdl.InterruptibleResponse(response, stopped)
+        on_stall, began = state and ydl.params.get('vd_on_stall'), time.monotonic()
+
+        def waiting():
+            if on_stall and state.pace.silent(began):
+                on_stall()
+            return stopped()
+        response = fastdl.cancellable(lambda: urlopen(req), waiting, lambda r: r.close())
+        if not state or not isinstance(req, Request):
+            return fastdl.InterruptibleResponse(response, stopped)
+        again, size = fastdl.continuation(req, response, urlopen)
+        return fastdl.InterruptibleResponse(response, stopped, again, state.pace, size, on_stall)
+    interruptible.raw = urlopen     # 多连接下载自己管停下和换连接，不用再包一层
     ydl.urlopen = interruptible if stop or stop_http else urlopen

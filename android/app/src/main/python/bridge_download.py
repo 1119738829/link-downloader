@@ -312,7 +312,7 @@ def _download_gallery(info, opt, out_dir, callback, pick=None):
             got['bytes'] += k
         report()
 
-    with core.new_ydl(core.base_options(bridge._settings(), core._Logger())) as ydl:
+    with core.new_ydl(dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=callback.is_cancelled)) as ydl:
         def one(i):
             _idx, urls, headers, _ext, _live = jobs[i]
             _size, final = core.fetch_file(ydl, urls, headers, paths[i], on_bytes, callback.is_cancelled)
@@ -514,19 +514,28 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
                 done[fid] = 0
         if not any(done.values()):
             callback.on_progress(0, 0, 0, '正在连接')
-        logger = core._Logger()
+        logger, said = core._Logger(), ['', 0.0]
+
+        def say(text):
+            said[1] = time.monotonic()
+            callback.on_progress(sum(done.values()), sum(totals.values()), 0, text)
+
+        def waiting():
+            # 别的分片还在下的时候不显示（一闪而过）；一直没有数据，每秒说一次就够了
+            if said[0] and time.monotonic() - max(data_at[0] + 1, said[1]) > 1:
+                say(said[0])
 
         def on_retry(text, n, total):
             if callback.is_cancelled():         # 一直收不到数据时没有进度回调，暂停 / 取消靠这里停下来
                 raise core.yt().DownloadCancelled
-            if time.monotonic() - data_at[0] > 2:       # 别的分片还在下的时候不显示（一闪而过）
-                callback.on_progress(sum(done.values()), sum(totals.values()), 0,
-                                     f'{core.retry_reason(text)}，正在重试（{n}/{total}）')
+            said[:] = f'{core.retry_reason(text)}，正在重试（{n}/{total}）', 0.0
+            waiting()
         logger.on_retry = on_retry
         o = core.base_options(s, logger)
+        core.rest_until_stopped(o, callback.is_cancelled, waiting)
         o.update({'format': fid, 'outtmpl': {'default': os.path.join(out_dir, f'%(id)s.{fid}.%(ext)s')},
                   'progress_hooks': [hook], 'continuedl': True, 'concurrent_fragment_downloads': min(bridge._connections, 16), 'vd_frag': frag,
-                  'vd_cancel_http': callback.is_cancelled})
+                  'vd_cancel_http': callback.is_cancelled, 'vd_on_stall': lambda: say('网络没有反应，正在重新连接')})
         try:
             with core.new_ydl(o) as ydl:
                 r = ydl.process_ie_result(dict(info), download=True)

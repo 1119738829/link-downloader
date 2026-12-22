@@ -118,12 +118,13 @@ def fd_class():
 
             target = self._get_impersonate_target(info_dict)
             ext = {'impersonate': target} if target is not None else None
+            send = getattr(self.ydl.urlopen, 'raw', self.ydl.urlopen)
 
             def urlopen(url, headers):
                 e = dict(ext or {})
                 if attempt == 0 and headers.get('Range') == 'bytes=0-0':
                     e['timeout'] = 10       # 先问文件多大：第一次 10 秒没回应就重来，不等满 20 秒
-                return self.ydl.urlopen(Request(url, headers=headers, extensions=e))
+                return send(Request(url, headers=headers, extensions=e))
 
             headers = dict(info_dict.get('http_headers') or {})
             chunk = (self.params.get('http_chunk_size')
@@ -189,9 +190,8 @@ def fd_class():
                         best = max(best, saved)
                         if attempt > retries:
                             raise
-                        wait = sleep_fn(n=attempt - 1) if sleep_fn else 1
-                        self.to_screen(f'[download] Got error: {e}. Retrying ({attempt}/{retries}) in {wait:g}s...')
-                        end = time.monotonic() + (wait or 0)
+                        self.to_screen(f'[download] Got error: {e}. Retrying ({attempt}/{retries})...')
+                        end = time.monotonic() + ((sleep_fn(n=attempt - 1) if sleep_fn else 1) or 0)
                         while time.monotonic() < end and not stopping():
                             time.sleep(0.2)
                         if not stopping():

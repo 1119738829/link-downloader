@@ -24,7 +24,9 @@ yt-dlp 的两个毛病（都只在几个线程一起下分片时出现）：
 - 头部单独放的 HLS（#EXT-X-MAP，fMP4）：yt-dlp 每次接着下都把头部重下、再合并一遍，断点也退回第 1 片；
   这时再断一次，前面的内容就整个重复一遍，还显示「下载完成」。已经合并过的片一律去掉（2026-12-12 复查发现）；
 - 断点文件（.ytdl）没了、半成品（.part）还在：yt-dlp 从第 1 片重新下、接在后面，也是整个重复一遍。最常见的是下完改名时
-  文件被杀毒软件占着：它先删了断点文件才改名，改名失败再来一次就重复了。出错时把断点补写回去；真的没有断点就清空了从头写。
+  文件被杀毒软件占着：它先删了断点文件才改名，改名失败再来一次就重复了。出错时把断点补写回去；真的没有断点就清空了从头写；
+- 连接没断、没超时，只是一秒给几 KB：yt-dlp 一直等着，8 条连接都这样进度条就停住不走，也没有任何提示。
+  和这个任务平常的速度比，慢得离谱的另开一条接着要（fastdl.InterruptibleResponse，平常多快记在 pace 里）。
 """
 import logging
 import math
@@ -67,6 +69,7 @@ class FragState:
         self._alive = set()     # 这一轮刚重新拿到 m3u8 的（哪一路）
         self._fresh = set()     # 这一轮真的从网上下成过的（哪一路）
         self._good = {}         # 哪一路 → 最近真的从网上下成的那一片：(网址, 请求头)
+        self.pace = fastdl.Pace()
 
     def next_round(self):
         """每次开始下载（包括出错后再来一次）之前调用"""
@@ -212,11 +215,17 @@ class FragState:
         return 'skip'
 
 
-_now = threading.local()        # 这个线程正在下哪一片：(FragState, (哪一路, 第几片))
+_now = threading.local()        # frag：这个线程正在下哪一片：(FragState, (哪一路, 第几片))；joining：正在按顺序拼起来（解密的密钥在这时候要）
 
 
 def requesting_fragment():
-    return getattr(_now, 'frag', None) is not None
+    """这个线程正在下分片的话，返回这个任务的 FragState"""
+    cur = getattr(_now, 'frag', None)
+    return cur and cur[0]
+
+
+def joining():
+    return getattr(_now, 'joining', False)
 
 
 def strip_id3(path):
@@ -410,6 +419,7 @@ def install(target):
         def pack_func(content, idx):
             ctx['vd_merged'] = idx          # 马上要合并这一片：断点文件里记的就是它
             return pack(content, idx)
+        _now.joining = True
         try:
             return whole(self, ctx, fragments, info_dict, is_fatal=is_fatal, pack_func=pack_func, **kw)
         except BaseException:
@@ -422,7 +432,8 @@ def install(target):
             except Exception as fallback:  # noqa: BLE001
                 logging.getLogger(__name__).info('改名失败后补存分片进度失败：%s', type(fallback).__name__)
             raise
-
+        finally:
+            _now.joining = False
 
     def can_download(manifest, *args, **kw):
         """拿到的不是 m3u8，是公共 Wi-Fi 的登录网页、地址过期后给的网页：yt-dlp 把网页的每一行当成一片；

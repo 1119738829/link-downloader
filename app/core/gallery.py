@@ -2,7 +2,7 @@
 import os
 import re
 import time
-from .. import core
+from .. import core, fastdl
 
 
 def gallery_items(info):
@@ -157,13 +157,13 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
                 dest = f'{os.path.splitext(dest)[0]}.{real}'
             _put(tmp, dest, should_stop)
             return n, dest
-        except core._Stopped:
+        except (core._Stopped, fastdl.Cancelled):
             if getattr(ydl, "vd_gallery_files", False) is True:
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
-            raise
+            raise core._Stopped() from None
         except Exception as e:  # noqa: BLE001 - 换下一个地址
             last = e
             if n and on_bytes:
