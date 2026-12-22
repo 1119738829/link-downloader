@@ -97,6 +97,7 @@
         <!-- 在 App 里登录网站（TikTok、X 等），登录后把 Cookie 加密保存 -->
         <activity
             android:name=".SiteLoginActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 

@@ -76,7 +76,7 @@ class CommentDialog(QDialog):
         self.saved_as = 'comments_douyin' if self.dy else 'comments'      # 抖音能选的少，单独记，不盖掉 B站的选择
         self.done_info = None             # 抓完 / 上次抓的结果：{files, out_dir, title}
         self.cancel = threading.Event()
-        self.running = False
+        self.running, self.job = False, None
         self.setWindowTitle('抓取评论')
         self.setMinimumWidth(600)
         saved = comments.Options.from_dict(win.settings.extra.get(self.saved_as) or ({'sub_mode': 'none', 'max_main': 200} if self.dy else None))
@@ -404,7 +404,8 @@ class CommentDialog(QDialog):
                 self.bridge.failed.emit(str(e))
             except Exception as e:  # noqa: BLE001
                 self.bridge.failed.emit(f'出错了：{e.__class__.__name__}: {e}')
-        threading.Thread(target=work, daemon=True).start()
+        self.job = threading.Thread(target=work, daemon=True, name='comments')
+        self.job.start()
 
     def _on_progress(self, d):
         stage = d['stage']

@@ -37,13 +37,13 @@ def _font_faces():
     return '\n'.join(out)
 
 
-def render(title, data_json, logo_svg='', media_json='{}'):
-    """media_json：{相对路径: data: 网址}，图片嵌在网页里时用（手机版）；空 = 图片在旁边的文件夹里"""
-    return (_TEMPLATE.replace('%%TITLE%%', html.escape(f'{title} · 评论存档'))
-            .replace('%%FONTS%%', _font_faces())
-            .replace('%%LOGO%%', logo_svg or _FALLBACK_LOGO)
-            .replace('%%MEDIA%%', media_json or '{}')
-            .replace('%%DATA%%', data_json))
+def parts(title, logo_svg=''):
+    """网页分三段：嵌进网页的图片（手机版，见 comments.write_html）写在前两段中间，评论数据写在后两段中间"""
+    head, _, rest = _TEMPLATE.partition('%%MEDIA%%')
+    middle, _, tail = rest.partition('%%DATA%%')
+    for mark, text in (('%%FONTS%%', _font_faces()), ('%%LOGO%%', logo_svg or _FALLBACK_LOGO), ('%%TITLE%%', html.escape(f'{title} · 评论存档'))):
+        head = head.replace(mark, text)
+    return head, middle, tail
 
 
 # 软件标志「星芒落点」（由 comment_ui.spark_svg() 从界面里的图形生成；手机版没有 Qt，所以直接写在这里）
@@ -392,8 +392,7 @@ footer .logo svg{width:100%;height:100%}
 <div class="modal" id="dlg" hidden></div>
 <div class="modal lb" id="lb" hidden></div>
 <template id="logo">%%LOGO%%</template>
-<script type="application/json" id="media">%%MEDIA%%</script>
-<script type="application/json" id="data">%%DATA%%</script>
+%%MEDIA%%<script type="application/json" id="data">%%DATA%%</script>
 <script>
 (function () {
 'use strict';
@@ -402,8 +401,8 @@ var PF = (D.meta && D.meta.platform) || 'B站', YT = PF === 'YouTube', DY = PF =
 var UPN = BILI ? 'UP 主' : '作者';                     // 视频作者的叫法
 var APPROX = !!(D.meta && D.meta.time_approx);       // 时间是按「几天前」估算的（YouTube 内置方式）
 var MEDIA = {};
-try { MEDIA = JSON.parse(document.getElementById('media').textContent) || {}; } catch (e) {}
-function M(p) { return (p && MEDIA[p]) || p; }       // 图片嵌在网页里时（手机版）按路径取
+document.querySelectorAll('script.media').forEach(function (s) { MEDIA[s.getAttribute('data-p')] = s; });
+function M(p) { return p && MEDIA[p] ? MEDIA[p].textContent : p; }       // 图片嵌在网页里时（手机版）按路径取
 var LOGO = document.getElementById('logo').innerHTML;
 var ICON = {
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
@@ -533,7 +532,8 @@ function picsNode(x) {
     var img = h('img', {src: M(p.src) || p.url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer'});
     var b = h('button', {class: 'pic', title: '点击查看大图', onclick: function () { lightbox(view, view.indexOf(p)); }},
       img, long ? h('span', {class: 'ptag'}, '长图') : null);
-    img.addEventListener('error', function () {      // 没有存下来，网上的也打不开了
+    img.addEventListener('error', function () {
+      if (p.src) { p.src = ''; img.src = p.url; return; }        // 没有嵌进网页，旁边的文件夹也不在：看网上的
       view.splice(view.indexOf(p), 1);
       b.replaceWith(link(p, '图片', '这张图没有存下来'));
     });

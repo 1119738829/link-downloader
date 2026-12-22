@@ -379,6 +379,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         episodeSheet = null
+        commentJob?.let { stopComments(it) }        // 界面没了，结果没有地方放：别在后台占着，再打开就抓不了
         clearVideos()
         pan.detach()
         // 新窗口可能先一步接管，旧窗口只能移除自己登记的回调。

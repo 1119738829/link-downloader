@@ -6,7 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -217,6 +216,8 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
     var customMain by remember { mutableStateOf(o.maxMain !in presets) }
     val locked = job.running             // 抓完了也能改设置，再点「重新抓取」
     var editKey by remember { mutableStateOf(false) }
+    var askData by remember { mutableStateOf(false) }
+    fun start() { if (o.images && NetGuard.blocked) askData = true else vm.startComments(job, o) }       // 图片归「用移动数据时」管
     val name = if (job.douyin) job.pf else " ${job.pf} "         // 汉字之间不空格
     val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == android.app.Activity.RESULT_OK) vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
@@ -274,7 +275,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                             SettingsRow(null, "保存评论里的图片", if (job.douyin) "动图也一起存" else "动图不保存（体积大）", divider = true) {
                                 Switch(o.images, { o = o.copy(images = it) }, enabled = !locked)
                             }
-                            if (o.images) SettingsRow(null, "图片画质", if (o.quality == "compressed") "压缩：${if (job.douyin) "太宽的缩到 1080" else "长边最多 1600"}，小很多，看着差不多" else "原图：一张可能好几 MB") {
+                            if (o.images) SettingsRow(null, "图片画质", if (o.quality == "compressed") if (job.douyin) "压缩：太宽的缩到 1080，存下来小很多。下载时还是要先下原图，流量一样" else "压缩：长边最多 1600，小很多，看着差不多" else "原图：一张可能好几 MB") {
                                 Pills(listOf("compressed" to "压缩", "original" to "原图"), o.quality, !locked) { o = o.copy(quality = it) }
                             }
                             SettingsRow(null, "保存头像", "网页里显示每个人的头像，每个只有几 KB", divider = false) {
@@ -295,10 +296,13 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                 }
                 Text("保存到「下载/链接解析下载器/评论」，每次一个文件夹。" + estimate(job, o, vm.ytApiKey.isNotEmpty()),
                     fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(6.dp, 0.dp, 6.dp, 6.dp))
-                if (job.douyin && vm.cookieSites.none { it.site == DOUYIN.key }) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("还没有登录抖音：抖音只给没登录的人看最前面的一小部分评论。", fontSize = 12.sp, color = P.err, lineHeight = 18.sp,
-                        modifier = Modifier.weight(1f).padding(start = 6.dp))
-                    TextButton(onClick = { login.launch(SiteLoginActivity.intent(ctx, DOUYIN)) }) { Text("登录抖音", color = P.accent) }
+                val old = vm.cookieSites.any { it.site == DOUYIN.key }        // 存着登录：抓的时候抖音不认，才提
+                if (job.douyin && (!old || "重新登录" in job.error + job.result?.summary)) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (old) "抖音没有给全，可能是以前的登录过期了。" else "还没有登录抖音：抖音只给没登录的人看最前面的一小部分评论。",
+                        fontSize = 12.sp, color = P.err, lineHeight = 18.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                    TextButton(onClick = { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = old)) }) {
+                        Text(if (old) "重新登录" else "登录抖音", color = P.accent)
+                    }
                 }
                 if (!job.youtube && !job.douyin && vm.bili?.loggedIn != true) Text("还没有登录 B站：B站只给没登录的人看前几条评论。在设置页顶部扫码登录后能抓完整。",
                     fontSize = 12.sp, color = P.err, lineHeight = 18.sp, modifier = Modifier.padding(6.dp, 0.dp, 6.dp, 6.dp))
@@ -306,6 +310,8 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
             }
 
             if (editKey) YtKeyDialog(vm) { editKey = false }
+            if (askData) VdAlert("正在用移动数据", "评论里的图片也要下载，图多的要几十 MB，甚至上百 MB 流量。\n\n不想用流量，可以连上 Wi-Fi 再抓，或者先关掉「保存评论里的图片」。",
+                "用流量抓", dismiss = "先不抓", onConfirm = { askData = false; vm.startComments(job, o) }, onDismiss = { askData = false })
             // 底部：开始 / 进度 / 结果
             CardBox(Modifier.padding(12.dp)) {
                 val res = job.result
@@ -346,7 +352,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                             }
                             Spacer(Modifier.weight(1f))
                             val ok = o.html || o.xlsx || o.csv
-                            TextButton(onClick = { if (ok) vm.startComments(job, o) else vm.toast("至少选一种导出格式") }) {
+                            TextButton(onClick = { if (ok) start() else vm.toast("至少选一种导出格式") }) {
                                 LIcon(LineIcons.Refresh, P.accent, 16.dp)
                                 Text(" 重新抓取", color = P.accent)
                             }
@@ -356,7 +362,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                         if (job.error.isNotEmpty()) Text(job.error, fontSize = 13.sp, color = P.err, modifier = Modifier.padding(bottom = 10.dp))
                         val ok = o.html || o.xlsx || o.csv
                         PrimaryButton(when { !ok -> "至少选一种导出格式"; job.error.isNotEmpty() -> "重试"; else -> "开始抓取" },
-                            Modifier.fillMaxWidth(), icon = LineIcons.Download, enabled = ok) { vm.startComments(job, o) }
+                            Modifier.fillMaxWidth(), icon = LineIcons.Download, enabled = ok) { start() }
                     }
                 }
             }
@@ -495,7 +501,7 @@ class CommentViewerActivity : ComponentActivity() {
                             settings.domStorageEnabled = true
                             settings.allowContentAccess = true
                             settings.allowFileAccess = false
-                            webViewClient = object : WebViewClient() {
+                            webViewClient = object : PageClient("图片太多，手机内存不够，网页打不开。可以点「分享」发到电脑上看") {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                                     val s = request.url.scheme?.lowercase()
                                     if (s == "http" || s == "https") { openWeb(c, request.url.toString()); return true }

@@ -175,6 +175,8 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         val chooseAvatar = { pickAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
         BackHandler(enabled = page != "home" && !drawer.isOpen) { page = "home" }
+        // 评论还在抓：退到后台接着抓。安卓 11 及以前按返回会关掉界面，抓到的就没了
+        BackHandler(enabled = page == "home" && !drawer.isOpen && vm.commentJob?.running == true) { activity.moveTaskToBack(true) }
 
         ModalNavigationDrawer(
             drawerState = drawer,

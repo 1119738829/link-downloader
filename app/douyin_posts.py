@@ -34,8 +34,9 @@ def login_lines(cookies):
     """软件里存的抖音登录 → 手机的网页组件认的写法（和网站发的 Set-Cookie 一样），一行一条，表示登录的那条排在最前。没登录就是空的"""
     from .login_check import SITES
     names, now = SITES['douyin.com'][2], time.time()
-    rows = sorted((c for c in cookies or () if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com') and c.name and c.value),
-                  key=lambda c: c.name not in names)
+    # __ac_…、msToken 网站随时换新的，存下来的早就过时了
+    rows = sorted((c for c in cookies or () if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com') and c.name and c.value
+                   and not c.name.startswith(('__ac_', 'msToken'))), key=lambda c: c.name not in names)
     if not rows or rows[0].name not in names:
         return ''
     return '\n'.join(f'{c.name}={c.value}; Path={c.path or "/"}' + (f'; Domain={c.domain}' if c.domain_specified else '') +
@@ -88,15 +89,16 @@ class _Page:
                 from .extractors import _douyin_pace
                 _douyin_pace.wait()
             js = POLL.replace('__PAGE__', str(number)).replace('__GLIDE__', glide())
-            end = time.monotonic() + 22
-            data = {'block': 'timeout'}
-            while time.monotonic() < end:
+            left, data = 22, {'block': 'timeout'}
+            while left > 0:
+                start = time.monotonic()
                 raw = self.tab.readPosts(self.key, js)
                 if raw:
                     data = json.loads(raw)
                     if isinstance(data, dict):
                         break
                 time.sleep(0.2 if number > 1 else 0.4)
+                left -= min(time.monotonic() - start, 4)        # 手机切到后台，网页和这里会一起停住：停住的那段不算
             self.last, self.data = number, data
             self.timer = threading.Timer(_IDLE, _close, args=(self.key,))
             self.timer.daemon = True

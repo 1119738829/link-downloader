@@ -97,11 +97,20 @@ fun loginSiteOfLink(url: String, key: String = ""): LoginSite? = LOGIN_SITES.fir
     ?: if (CHANNELS_LINK.matches(url)) YUANBAO
     else loginSiteFor(url)?.takeIf { it.key !in setOf("youtube.com", "bilibili.com") }
 
+/** 显示在界面上的网页。网页自己的进程没了（内存不够）：不接住的话，系统会把整个 App 关掉，正在下载的也断。只关这一页，说一声 */
+open class PageClient(private val why: String) : WebViewClient() {
+    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+        android.widget.Toast.makeText(view.context.applicationContext, why, android.widget.Toast.LENGTH_LONG).show()
+        (view.context as? android.app.Activity)?.finish()
+        return true
+    }
+}
+
 /**
  * 登录页用的 WebViewClient：网页链接都在本页打开；「打开 App」一类的 intent:// / snssdk:// 等链接 WebView 打不开
  * （会变成一个错误页），直接忽略，用户留在登录页上。
  */
-open class InAppClient : WebViewClient() {
+open class InAppClient : PageClient("登录的网页中途关了（手机内存不够），请再打开一次") {
     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
         val scheme = request.url.scheme?.lowercase() ?: return false
         return scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob"
@@ -281,6 +290,9 @@ class SiteLoginActivity : ComponentActivity() {
                 web = this
                 loadUrl(site.url)
             }
+        }, onRelease = {                                // 不关的话，登录完了网页还在后台放视频、跑流量
+            web = null
+            it.destroy()
         })
     }
 

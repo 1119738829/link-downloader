@@ -221,7 +221,7 @@ object Storage {
         // 单独目录保留原文件名。创建不成功就停，不能复用同名的旧文件。
         val dir = File(File(cache, "cloud_upload"), java.util.UUID.randomUUID().toString())
         check(dir.mkdirs())
-        val f = File(dir, safeName(name, 120))
+        val f = File(dir, safeName(name, 120, 255))
         check(f.createNewFile())
         try {
             f.outputStream().use { out ->
@@ -262,11 +262,16 @@ object Storage {
         return true
     }
 
-    fun safeName(name: String, limit: Int = 80): String =
-        name.replace('|', '｜').replace(':', '：').replace('?', '？')      // 和电脑版一致：换成全角
+    /** [bytes]：文件名一共只能有 255 个字节，一个汉字占 3 个。标题最多用 180，别的留给清晰度、「弹幕版」、片段的时间、语言，
+     *  还有重名时系统加的「 (1)」：放不下的话，系统到最后存文件那一步才报错，前面白下 */
+    fun safeName(name: String, limit: Int = 80, bytes: Int = 180): String {
+        var s = name.replace('|', '｜').replace(':', '：').replace('?', '？')      // 和电脑版一致：换成全角
             .replace(Regex("[\\\\/*\"<>\\r\\n\\t]+"), " ").replace(Regex("\\s{2,}"), " ")
-            .trim().trim('.').take(limit).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }     // 表情别切成半个
-            .ifBlank { "video" }
+            .trim().trim('.').take(limit)
+        while (s.toByteArray().size > bytes) s = s.dropLast(1)
+        if (s.lastOrNull()?.isHighSurrogate() == true) s = s.dropLast(1)          // 表情别切成半个
+        return s.trimEnd().ifBlank { "video" }
+    }
 
     /** content:// 地址对应的真实文件路径（App 自己保存的文件可以按路径读，上传谷歌云盘用）；找不到返回 null */
     fun pathOf(ctx: Context, uri: Uri): String? = runCatching {

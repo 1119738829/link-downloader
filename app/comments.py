@@ -28,15 +28,17 @@ import threading
 import time
 import urllib.parse
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime
+from html import escape
 
 from . import bilibili, fsutil
 
 API = 'https://api.bilibili.com'
 PAGE = 20                                 # B站每页给 20 条（楼中楼也最多 20）
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
+MAX_EMBED = 100 * 1024 * 1024         # 手机版：最多把这么多图片嵌进网页，再多手机就打不开了
 _MIXIN_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39,
               12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63,
               57, 62, 11, 36, 20, 34, 44, 52]
@@ -528,10 +530,15 @@ class Fetcher:
                     self._report(media=done[0])
             return url, ok
 
-        with ThreadPoolExecutor(6) as ex:
-            for url, rel in ex.map(get, list(jobs.items())):
-                if rel:
-                    result.media[url] = rel
+        pool = ThreadPoolExecutor(6)
+        tasks = [pool.submit(get, item) for item in jobs.items()]
+        while wait(tasks, 0.3).not_done and not self.cancel.is_set():
+            pass
+        pool.shutdown(wait=False, cancel_futures=True)      # 停下时手上那几张只再等一秒：没反应的服务器一张要等 25 秒
+        for t in wait([t for t in tasks if not t.cancelled()], 1).done:
+            url, rel = t.result()
+            if rel:
+                result.media[url] = rel
         if self.cancel.is_set():
             result.stopped = result.stopped or '已停止'
         for c in result.all():
@@ -1103,28 +1110,35 @@ _MIME = {'.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.p
          '.bmp': 'image/bmp', '.avif': 'image/avif'}
 
 
-def _embedded(result, out_dir):
-    """相对路径 → data: 网址（每张图只嵌一次，网页里按路径查）"""
+def _embed(f, rel, path):
+    """一张图写进网页。一小段一小段地转：整张网页拼好再写，要占图片十几倍的内存，手机吃不消"""
     import base64
-    out = {}
-    for rel in set(result.media.values()):
-        p = os.path.join(out_dir, rel)
-        try:
-            with open(p, 'rb') as f:
-                b = base64.b64encode(f.read()).decode('ascii')
-        except OSError:
-            continue
-        out[rel] = f'data:{_MIME.get(os.path.splitext(rel)[1].lower(), "image/webp")};base64,{b}'
-    return out
+    with open(path, 'rb') as img:
+        f.write(f'<script type="text/plain" class="media" data-p="{escape(rel)}">data:{_MIME.get(os.path.splitext(rel)[1].lower(), "image/webp")};base64,')
+        while piece := img.read(3 << 18):               # 3 的倍数，一段一段接起来才和整张转的一样
+            f.write(base64.b64encode(piece).decode('ascii'))
+        f.write('</script>\n')
 
 
 def write_html(result, path, logo_svg=''):
     from . import comment_page
-    data = _json_for_script(page_data(result))
-    media = _json_for_script(_embedded(result, os.path.dirname(path)) if result.options.embed else {})
-    html_text = comment_page.render(result.meta['title'], data, logo_svg, media)
+    head, middle, tail = comment_page.parts(result.meta['title'], logo_svg)
     with open(path, 'w', encoding='utf-8') as f:
-        f.write(html_text)
+        f.write(head)
+        room, left_out = MAX_EMBED, 0
+        for rel in dict.fromkeys(result.media.values()) if result.options.embed else ():
+            pic = os.path.join(os.path.dirname(path), rel)
+            size = os.path.getsize(pic) if os.path.isfile(pic) else 0
+            if size > room:
+                left_out += 1
+            elif size:
+                _embed(f, rel, pic)
+                room -= size
+        if left_out:
+            result.notes.append(f'图片太多，有 {left_out} 张没有放进网页（在网页里看要联网），都存在「图片」文件夹里')
+        f.write(middle)
+        f.write(_json_for_script(page_data(result)))
+        f.write(tail)
 
 
 LOGO_SVG = ''          # 界面层启动时填上软件的标志（星芒落点），网页页眉用

@@ -5,9 +5,12 @@ import csv
 import http.cookiejar
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
+import time
+import tracemalloc
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -186,6 +189,27 @@ class CommentPictureTest(unittest.TestCase):
         self.save(pics[:1], {pics[0]['url']: self.JPG})
         self.assertEqual(self.r.notes, [])
 
+    def test_stop_while_a_server_hangs(self):
+        """点停止、退出软件时，有的图片服务器正好不出声：一张要等 25 秒，不陪它等。已经存好的照样算"""
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        @contextlib.contextmanager
+        def get(url, timeout, **_k):
+            if url.endswith('2'):
+                gate.wait(20)
+            else:
+                threading.Timer(0.3, f.cancel.set).start()
+            yield SimpleNamespace(raise_for_status=lambda: None, iter_content=lambda n: iter([self.JPG]))
+        f = _fetcher([], comments.Options(images=True, avatars=False))
+        f.s, f.to_jpg = SimpleNamespace(get=get), None
+        c = comments.Fetcher.blank(pics=[{'url': f'https://a.example/{i}', 'w': 9, 'h': 9} for i in (1, 2)])
+        r = comments.Result(meta={'cover': ''}, comments=[c], options=f.opts)
+        start = time.monotonic()
+        f._media(r, tempfile.mkdtemp(dir=_TMP))
+        self.assertLess(time.monotonic() - start, 6)
+        self.assertEqual(([bool(p['local']) for p in c['pics']], r.stopped, r.notes), ([True, False], '已停止', []))
+
     def test_moving_pictures_stay_moving(self):
         """抖音的动图、会动的 WebP：选了压缩也不转成 JPG，转了就不动了"""
         webp = lambda flags: b'RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0' + bytes([flags]) + b'0' * (300 << 10)
@@ -357,8 +381,10 @@ class DouyinCommentTest(unittest.TestCase):
             return [c['id'] for c in r.comments], r.stopped, self.tab.scrolled
         self.assertEqual(ids(late, *[None] * 8, *first, _Tab.page(_dy(5), at=20), _Tab.page(_dy(6), at=30, more=0)), (['1', '2', '3', '5', '6'], '', 1))
         self.assertEqual(ids(late, *first, max_main=2)[0], ['1', '2'])
-        self.assertEqual(ids(late, *first), (['1', '2', '3', '5', '6'], self.dc._WHY['timeout'], 4))         # 没翻到底就停了：先给的那页也留着
-        self.assertEqual(ids(late), (['5', '6'], self.dc._WHY['timeout'], 4))
+        why = self.dc._WHY['timeout'].format('设置 → 网络与登录')
+        self.assertIn('重新登录', why)                                       # 存着登录却不给：多半是登录过期了，手机上也靠这几个字露出按钮
+        self.assertEqual(ids(late, *first), (['1', '2', '3', '5', '6'], why, 4))         # 没翻到底就停了：先给的那页也留着
+        self.assertEqual(ids(late), (['5', '6'], why, 4))
 
     def test_enough(self):
         tab = _Tab(_Tab.page(_dy(1), _dy(2), _dy(3)))
@@ -547,6 +573,38 @@ class DouyinPhoneTest(unittest.TestCase):
             self.assertEqual((phone.opened, phone.closed), ((DouyinCommentTest.URL, ''), [phone.key]))
         self.assertEqual(os.listdir(r.out_dir), ['评论.html'])
 
+    def test_pictures_inside(self):
+        """图片嵌进网页：一段一段写，不占几倍的内存；放不下的只留网上的地址，说一声有几张"""
+        folder, media, whole = tempfile.mkdtemp(dir=_TMP), {}, {}
+        os.mkdir(os.path.join(folder, '图片'))
+        for i in range(6):
+            media[f'https://p.example.invalid/{i}'] = rel = f'图片/{i}.jpg'
+            whole[rel] = os.urandom(1 << 20) * 4 + b'x' * i          # 长短不是 3 的倍数，一段一段接起来也要对
+            with open(os.path.join(folder, rel), 'wb') as f:
+                f.write(whole[rel])
+        media['https://p.example.invalid/lost'] = '图片/没有.jpg'
+
+        def write(room):
+            c = comments.Fetcher.blank(id='1', uid='u', name='用户🌸', avatar='', text='好看',
+                                       pics=[{'url': u, 'w': 1, 'h': 1, 'kb': 0, 'local': rel} for u, rel in media.items()])
+            r = comments.Result(meta={'title': 'A</script>B', 'owner': '', 'url': ''}, comments=[c], options=comments.Options(embed=True), fetched_at=0)
+            r.media, path = media, os.path.join(folder, '评论.html')
+            tracemalloc.start()
+            with mock.patch.object(comments, 'MAX_EMBED', room << 20):
+                comments.write_html(r, path)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 8 << 20)
+            tracemalloc.stop()
+            with open(path, encoding='utf-8') as f:
+                page = f.read()
+            self.assertNotRegex(page, '%%[A-Z]+%%')
+            data = json.loads(re.search(r'<script type="application/json" id="data">(.+?)</script>', page)[1])
+            self.assertEqual(([p['src'] for p in data['comments'][0]['pics']], data['notes']), (list(media.values()), r.notes))
+            return {p: base64.b64decode(b) for p, b in re.findall('<script type="text/plain" class="media" data-p="(.+?)">data:image/jpeg;base64,(.+?)</script>', page)}, r.notes
+        self.assertEqual(write(99), (whole, []))
+        some, notes = write(13)
+        self.assertEqual(some, {k: whole[k] for k in list(whole)[:3]})
+        self.assertRegex(' '.join(notes), '有 3 张没有放进网页')
+
     def test_scroll(self):
         """没有显示出来的网页组件，慢慢滚是不会动的（2026-12-22 红米上试出来的）：要直接跳过去"""
         phone = _Phone(_Tab.page(_dy(1)))
@@ -569,7 +627,8 @@ class DouyinPhoneTest(unittest.TestCase):
     def test_login(self):
         """软件里存的登录交给网页组件：表示登录的那条排最前，别的网站的、没有名字的不给；没登录就什么都不给"""
         rows = [_cookie('a', 'x=y'), _cookie('b', domain='www.douyin.com', secure=False, expires=1700000060), _cookie('abc', None), _cookie('c', ''),
-                _cookie('d', domain='.example.com'), _cookie('sessionid', 's', _rest={'HttpOnly': None})]
+                _cookie('d', domain='.example.com'), _cookie('__ac_nonce', 'old'), _cookie('msToken', 'old'),        # 后两样网站随时换新的
+                _cookie('sessionid', 's', _rest={'HttpOnly': None})]
         phone = _Phone(_Tab.page(_dy(1), more=0))
         self.run_phone(phone, rows)
         self.assertEqual(phone.opened[1].split('\n'), ['sessionid=s; Path=/; Domain=.douyin.com; Secure; HttpOnly', 'a=x=y; Path=/; Domain=.douyin.com; Secure',

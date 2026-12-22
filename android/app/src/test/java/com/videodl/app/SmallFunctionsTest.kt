@@ -21,9 +21,13 @@ class StorageTest {
         "  两头  和中间的   空格 " to "两头 和中间的 空格",
         "..hidden.." to "hidden",                                // 点开头的是隐藏文件
         "" to "video", " . " to "video", "/*<>" to "video",
-        "字".repeat(100) to "字".repeat(80),
-        "字".repeat(78) + "😀" to "字".repeat(78) + "😀",         // 一个表情占两位：正好放得下
-        "字".repeat(79) + "😀" to "字".repeat(79),                // 只放得下一半：整个不要，不留半个
+        "a".repeat(100) to "a".repeat(80),
+        "a".repeat(78) + "😀" to "a".repeat(78) + "😀",           // 一个表情占两位：正好放得下
+        "a".repeat(79) + "😀" to "a".repeat(79),                  // 只放得下一半：整个不要，不留半个
+        "字".repeat(100) to "字".repeat(60),                      // 汉字占 3 个字节，留地方给「 [1080P 60帧] [弹幕版] (1).mp4」这些
+        "字".repeat(58) + "ab😀了" to "字".repeat(58) + "ab😀",    // 正好 180 个字节
+        "字".repeat(59) + "😀" to "字".repeat(59),
+        "字".repeat(59) + " 😀" to "字".repeat(59),
     ) { Storage.safeName(it) }
 
     @Test
@@ -45,6 +49,8 @@ class StorageTest {
     fun shorterLimit() {
         assertEquals("一二三", Storage.safeName("一二三四五", 3))
         assertEquals("一二", Storage.safeName("一二😀四五", 3))
+        val name = "字".repeat(80) + " [1080P].mp4"                // 已经存在手机里的文件，上传前复制一份：名字照旧，扩展名不能丢
+        assertEquals(name, Storage.safeName(name, 120, 255))
     }
 }
 
