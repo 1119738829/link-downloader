@@ -23,6 +23,12 @@ Dialog	文字	等待中 N 个、已暂停 N 个，都会停下并从列表移除
 [CardTest.test_cancel_all_while_adding]
 Dialog	文字	正在添加的 N 批网盘文件不再添加。
 
+[CardTest.test_cleaning_while_unplugged]
+Dialog	按钮	取消 ¦ 清理并移除
+Dialog	文字	将删除本任务保留的文件，包括已下完但未处理好的原文件。只想移除记录，请取消后选「从列表移除」。
+Dialog	文字	已暂停 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
+Dialog	文字	清理这个失败任务？
+
 [CardTest.test_cloud_marks]
 MainWindow	按钮	BT 种子
 MainWindow	按钮	B站
@@ -38,7 +44,6 @@ MainWindow	按钮	YouTube N
 MainWindow	按钮	下载
 MainWindow	按钮	从列表移除
 MainWindow	按钮	从列表移除（不删文件）
-MainWindow	按钮	任务 vN
 MainWindow	按钮	全部 N
 MainWindow	按钮	全部取消
 MainWindow	按钮	全部暂停
@@ -435,6 +440,7 @@ MainWindow	按钮	不要了（已经录到的会删掉）
 MainWindow	按钮	以后两个都留
 MainWindow	按钮	以后只要原视频
 MainWindow	按钮	以后把字幕放进视频文件里
+MainWindow	按钮	任务 vN
 MainWindow	按钮	取消 [灰]
 MainWindow	按钮	就要弹幕版
 MainWindow	按钮	暂停 [灰]
@@ -1159,13 +1165,13 @@ SettingsPanel	文字	谷歌账号：未连接
 SettingsPanel	文字	预览
 SettingsPanel	文字	首页问候语、页面标题等用的衬线字体（英文部分）
 
-[QuitTest.test_quit_and_reopen]
+[QuitTest.test_comment_window_in_front]
 Dialog	文字	已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。 正在录的直播会停在这里，录到的留着…
-MainWindow	按钮	改过的名字 未登录 B站 · 设置与更多
-
-[QuitTest.test_quit_while_fetching_comments]
 Dialog	文字	正在抓的评论会停下，已经抓到的先存好。
 Dialog	文字	评论还没抓完，确定退出吗？
+
+[QuitTest.test_quit_and_reopen]
+MainWindow	按钮	改过的名字 未登录 B站 · 设置与更多
 
 [WindowTest.test_bili_check]
 MainWindow	按钮	B站 · 小明

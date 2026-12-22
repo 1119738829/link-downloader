@@ -75,6 +75,8 @@ class History:
             vkey TEXT NOT NULL, title TEXT, platform TEXT, uploader TEXT, url TEXT,
             quality TEXT, filepath TEXT, size INTEGER, ts REAL)''')
         self.conn.execute('CREATE INDEX IF NOT EXISTS idx_vkey ON downloads(vkey)')
+        # 电脑版的图文存在哪：有几张没下成、从列表里移除的不在下载记录里，再下时也要认得是哪个文件夹
+        self.conn.execute('CREATE TABLE IF NOT EXISTS places (path TEXT PRIMARY KEY, vkey TEXT, ts REAL)')
         self._migrate()
         self.conn.commit()
 
@@ -206,15 +208,24 @@ class History:
         return [{'id': i, 'quality': q, 'filepath': p, 'ts': ts, 'exists': bool(p) and os.path.exists(p)}
                 for i, q, p, ts in rows]
 
-    def places(self, vkey):
-        """这个作品下好的文件（几张图的图文是文件夹，只选了一张时是里面那张），还在、后来也没有被别的作品用掉的，新的在前"""
+    def places(self, stem):
+        """名字是 stem 开头的图文各归哪个作品：[(存在哪, 作品, 时间)]，新的在前（几张图的是文件夹，只选了一张时是里面那张）"""
         try:
-            found = [h['filepath'] for h in self.lookup_key(vkey) if h['exists']]
             with self._lock:
-                return [p for p in found if self.conn.execute('SELECT vkey FROM downloads WHERE filepath IN (?, ?) ORDER BY ts DESC LIMIT 1',
-                                                              (p, os.path.dirname(p))).fetchone()[0] == vkey]
-        except (sqlite3.Error, TypeError):
+                return self.conn.execute(
+                    "SELECT filepath, vkey, ts FROM downloads WHERE count > 0 AND filepath LIKE ?1 ESCAPE '\\' "
+                    "UNION ALL SELECT path, vkey, ts FROM places WHERE path LIKE ?1 ESCAPE '\\' ORDER BY ts DESC", (like_arg(stem)[1:],)).fetchall()
+        except sqlite3.Error:
             return []
+
+    def placed(self, vkey, path):
+        """这个作品的图文存在这里（一个位置只记最后归谁）"""
+        try:
+            with self._lock:
+                self.conn.execute('INSERT OR REPLACE INTO places VALUES (?,?,?)', (path, vkey, time.time()))
+                self.conn.commit()
+        except sqlite3.Error:
+            pass
 
     def _platform_section(self, platform):
         key = PLATFORM_KEYS.get(platform or '')
@@ -296,12 +307,14 @@ class History:
 
     def delete(self, row_id):
         with self._lock:
+            self.conn.execute('DELETE FROM places WHERE vkey=(SELECT vkey FROM downloads WHERE id=?)', (row_id,))
             self.conn.execute('DELETE FROM downloads WHERE id=?', (row_id,))
             self.conn.commit()
 
     def clear(self):
         with self._lock:
             self.conn.execute('DELETE FROM downloads')
+            self.conn.execute('DELETE FROM places')
             self.conn.commit()
 
     # ------------------------------------------------------------ 分区

@@ -185,7 +185,8 @@ class DownloadManager:
         self.get_settings = get_settings
         self.on_update = on_update      # 回调(task)，在下载线程中调用
         self.log = log
-        self.places = lambda key: []        # 这个作品以前下到哪了（界面打开历史库以后换成查历史）
+        self.places = lambda stem: []       # 这个标题的图文以前存在哪、各归哪个作品（界面打开历史库以后换成查历史）
+        self.placed = lambda key, path: None        # 这个作品的图文存在这里
         self._naming = threading.Lock()
         self.tasks = []
         self._lock = threading.RLock()
@@ -346,6 +347,9 @@ class DownloadManager:
             return True
 
     def _fail_task(self, task, *, error, error_raw, trace='', **changes):
+        from ..task_files import away
+        if error not in (core.NO_WRITE_ACCESS, core.DISK_FULL) and away(task.out_dir):
+            error, error_raw = core.NO_PLACE, error_raw or error        # 没插盘、半路拔了：系统的原话看不懂
         error, error_raw, trace = redact(error), redact(error_raw), redact(trace)
         self._transition(task, core.FAILED, error=error, error_raw=error_raw, **changes)
         # 用 app.log 的打码格式写一条，不多弹提示，也不重复发送到界面日志。
@@ -537,6 +541,13 @@ class DownloadManager:
         task.stage, task.error, task._stream_progress = '', '', {}
         task.speed, task.eta = 0, None
         task.recorded, task.ended, task.began = 0.0, False, core._now_name()       # 中途重新解析、重试时名字不变，不会留下两份封面
+        try:
+            task.files.open()
+        except OSError:
+            if not task._stop:
+                raise
+            self._stopped(task)         # 等网络盘回话的时候点了暂停、取消
+            return
         if task.option.kind == 'gallery':
             return self._download_gallery(task)
         if not task.live:
@@ -746,6 +757,7 @@ class DownloadManager:
         接着下、重新下载、补下别的几张，还用这篇原来的那个"""
         single, key = paths[0] == target, video_key(task.video.info)
         stem, ext = os.path.splitext(target) if single else (target, '')
+        fold = os.path.normcase         # Windows 上只差大小写的是同一个
 
         def bare(path):         # 只有一张图：存下来的扩展名可能按真实格式改过。只选了一张：记的是文件夹里的那张
             head, tail = os.path.splitext(path)
@@ -758,16 +770,21 @@ class DownloadManager:
                 return not os.path.lexists(path) and not core.existing_variant(path)
             return not os.path.lexists(path) or os.path.isdir(path) and not os.listdir(path)
 
-        past = self.places(key)
+        past = {}               # 这几个名字最后各归哪个作品
+        for path, owner, _ts in self.places(stem):
+            past.setdefault(fold(bare(path)), (bare(path), owner))
         with self._naming:
             with self._lock:
-                others = [(video_key(t.video.info) == key, bare(p)) for t in self.tasks if t is not task and t.option.kind == 'gallery'
-                          for p in (t._expected_name, t.filepath) if p]
-            taken = {p for same, p in others if not same}
-            mine = [p for p in (bare(task._expected_name), *(p for same, p in others if same), *map(bare, past))
-                    if p not in taken and re.fullmatch(re.escape(stem) + r'( \(\d+\))?', p)]
+                tasks = [t for t in self.tasks if t is not task and t.option.kind == 'gallery']
+            # 登记过的图也看：2.9.2 会把几篇同名的存进一个文件夹，都没下完的话，里面谁的都有，谁也别接着用
+            others = [(video_key(t.video.info) == key, bare(p)) for t in tasks for p in (t._expected_name, t.filepath, *t.files.dump()['files'])
+                      if fold(p).startswith(fold(stem))]
+            taken = {fold(p) for same, p in others if not same}
+            ours = [p for same, p in others if same] + [p for p, owner in past.values() if owner == key and not free(p + ext)]
+            mine = [p for p in (bare(task._expected_name), *ours) if fold(p) not in taken and past.get(fold(p), ('', key))[1] == key
+                    and re.fullmatch(re.escape(fold(stem)) + r'( \(\d+\))?', fold(p))]
             names = (stem if n == 1 else f'{stem} ({n})' for n in itertools.count(1))
-            place = (mine[0] if mine else next(p for p in names if p not in taken and free(p + ext))) + ext
+            place = (mine[0] if mine else next(p for p in names if fold(p) not in taken and free(p + ext))) + ext
             task._expected_name = place
         return [place] if single else [os.path.join(place, os.path.basename(p)) for p in paths]
 
@@ -806,6 +823,7 @@ class DownloadManager:
                     else:
                         pending.append((job, path))
                 task.files.makedirs(os.path.dirname(paths[0]))
+                self.placed(video_key(info), task._expected_name)       # 有几张没下成、从列表里移除了，以后再下还回到这里
 
                 def report(force=False):
                     now = time.monotonic()

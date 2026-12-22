@@ -1,4 +1,5 @@
 import datetime
+import functools
 import gc
 import json
 import logging
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 from . import (
     ai_assistant, collection, comments, explain, help_guide, APP_NAME, APP_VERSION, avatar, bilibili, browser, core,
-    core_update, greetings, icons, pan, proc_job, runtime_update, logsafe, task_events, task_store, taskbar, theme, ui,
+    core_update, greetings, icons, pan, proc_job, runtime_update, logsafe, task_events, task_files, task_store, taskbar, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
@@ -273,7 +274,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.sections = {}
         try:
             self.history = History()
-            self.manager.places = self.history.places
+            self.manager.places, self.manager.placed = self.history.places, self.history.placed
         except Exception as e:  # noqa: BLE001 - 历史库打不开时不影响下载
             self.history = None
             log.warning('打开下载历史失败: %s', e)
@@ -409,6 +410,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
     def _bg(self, work, done=None, what=''):
         """work() 放到后台线程里跑（查数据库、看文件还在不在、写历史——这些碰到慢盘会卡住界面），
         跑完把结果交回界面线程：done(结果)。后台只有一条线程，先来的先做。"""
+        if getattr(self, '_shutting_down', False):      # 退出时后台线程已经收了，侧边栏的定时刷新还会来一次
+            return
+
         def run():
             try:
                 res = work()
@@ -804,6 +808,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 row.dm_tag.setToolTip(tip)
 
     def _discard_failed(self, task):
+        if task_files.away(task.files.root):
+            self.notify('保存位置打不开，现在清理不了。盘插好、连上以后再清理；只想移除记录，选「从列表移除」', 'error')
+            return
         if ui.confirm(self, '清理这个失败任务？', '将删除本任务保留的文件，包括已下完但未处理好的原文件。只想移除记录，请取消后选「从列表移除」。',
                       ok='清理并移除', danger=True) and task.status == core.FAILED and task._settled.is_set():
             self.manager.cancel(task)
@@ -913,13 +920,21 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         for row in self.rows.values():                      # 没解析成功的也算：以后点「重试」只解析，不下载
             row.auto_download = False
         picked = todo + failed * (answer == 'both')
-        counts = self._count_unfinished(picked)
-        self._batch_done = whole = 0    # 剩下的不是下完的，别说「全部下载完成」
+        n = sum(self._count_unfinished(picked)) + len(waiting) + len(adding)
+        self._batch_done = whole = stuck = 0    # 剩下的不是下完的，别说「全部下载完成」
+        away = functools.cache(task_files.away)     # 断了的网络盘，问一次要等好久：一个位置只问一次
         # 先取消排队的：先停正在下的话，空出来的位置马上又开始下一个
         for t in sorted((x for x in picked if not hasattr(x, 'task_ids')), key=lambda t: t.status == core.RUNNING):
             # 图文里下好的几张、已经下完只是没处理好的视频，都是下好的文件：只移除记录
             if (t.recovery or t.status == core.FAILED and t.option.kind == 'gallery') and self._remove_task(t):
                 whole += bool(t.recovery)
+                continue
+            if t.recovery:              # 正好轮到它接着处理：让它做完，不然下好的文件也一起删了
+                n -= 1
+                continue
+            if any(t.files.dump().values()) and away(t.files.root):     # 现在删不掉，移除了以后就没地方清了
+                self.manager.pause(t)
+                stuck += 1
                 continue
             self._dropping.add(t.id)
             self.manager.cancel(t)
@@ -929,8 +944,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         for a in adding:                # 引擎还在读文件夹：让它停下；来不及停、已经加进来的，回话时马上移除
             a.drop = True
             self.pan.interrupt(a.req)
-        self.notify(f'已取消 {sum(counts) + len(waiting) + len(adding)} 个任务' + (
-            f'。其中 {whole} 个已经下完、只是没处理好，原文件还在下载文件夹里「.vd-」开头的文件夹' if whole else ''))
+        self.notify(f'已取消 {n - stuck} 个任务' + (
+            f'。其中 {whole} 个已经下完、只是没处理好，原文件还在下载文件夹里「.vd-」开头的文件夹' if whole else '') + (
+            f'。还有 {stuck} 个先留着：保存位置打不开，下到一半的部分现在删不掉。盘插好、连上以后再取消' if stuck else ''))
 
     def _clear_finished(self):
         for t in list(self.manager.tasks):
@@ -1405,7 +1421,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                      + ['AI 工具让下的会中断，要回到那边让它重试，从头下。'] * bool(n_ai)
                      + ['正在抓的评论会停下，已经抓到的先存好。'] * bool(talks))
             head = f'还有 {n_own + n_ai} 个任务没下完' if n_own + n_ai else '评论还没抓完'
+            front = [d for d in self._comment_dialogs if d.isVisible()]     # 总在主窗口前面，会把这一问盖住：先收起来
+            for d in front:
+                d.hide()
             if not ui.confirm(self, f'{head}，确定{what}吗？', '\n'.join(notes), ok=what, danger=True):
+                for d in front:
+                    d.show()
                 event.ignore()
                 return
         event.accept()
@@ -1565,7 +1586,7 @@ def run(instance=None):
         activation_timer = QTimer(win)
         activation_timer.timeout.connect(poll)
         activation_timer.start(150)
-        QTimer.singleShot(3000, lambda: win._io.submit(win.ai.refresh))
+        QTimer.singleShot(3000, lambda: win._bg(win.ai.refresh, what='看 AI 助手的状态'))
     sys.exit(app.exec())
 
 

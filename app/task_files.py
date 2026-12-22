@@ -85,9 +85,23 @@ def batch_paths(tasks):
                 yield path, stamp
 
 
+def _real(path):
+    try:
+        return os.path.realpath(path)
+    except OSError:             # 盘在，但是打不开（没联网的 NAS、没解锁的盘）：先照写的记着，打得开了再算
+        return os.path.abspath(path)
+
+
+def away(folder):
+    """盘没插、没解锁，网络盘没连上，进不去。只是文件夹被删了的不算：里面的也一起没了"""
+    while not os.path.lexists(folder) and os.path.dirname(folder) != folder:
+        folder = os.path.dirname(folder)
+    return not os.path.isdir(folder)
+
+
 class TaskFiles:
     def __init__(self, root):
-        self.root = os.path.realpath(root)
+        self.root = _real(root)
         self._lock = threading.RLock()
         self._dirs = {}
         self._files = {}
@@ -107,21 +121,29 @@ class TaskFiles:
             return False
 
     def _back(self):
-        """盘插回来了：把留着的登记核对一遍再用"""
-        if self._kept and os.path.isdir(self.root):
-            data, self._kept = self._kept, None
-            self.restore(data)
+        """盘插回来了：真实位置再算一次（网络盘连上前后不是一个写法），把留着的登记核对一遍再用"""
+        if os.path.isdir(self.root):
+            self.root = _real(self.root)
+            if self._kept:
+                data, self._kept = self._kept, None
+                self.restore(data)
+
+    def open(self):
+        """开始下之前先调这个，后面读写登记的才都是接回来以后的。保存位置打不开就抛 OSError"""
+        os.makedirs(self.root, exist_ok=True)       # 不拿锁：断了的网络盘要等很久才回话，界面存盘也要用这把锁
+        with self._lock:
+            self._back()
 
     def makedirs(self, folder, leaf=''):
         """建文件夹（和里面的 leaf），记下哪几层是新建的。保存位置本身不算"""
         with self._lock, _folder_lock:
+            self.open()
             new, at = [], os.path.abspath(folder)
             while not os.path.lexists(at) and self._inside(at) and os.path.realpath(at) != self.root:
                 new.append(at)
                 at = os.path.dirname(at)
             os.makedirs(folder, exist_ok=True)
             self._made.update(new)
-            self._back()
             if leaf:
                 os.mkdir(leaf)
 
@@ -313,11 +335,13 @@ class TaskFiles:
             return bool(self._files.get(path)) and self._files[path] == signature(path)
 
     def release(self, paths):
-        """这些文件归别的任务了：以后取消、清理都不碰"""
+        """这些文件归别的任务了：以后取消、清理都不碰。不去看盘：这个任务的盘可能正连不上，要等很久"""
         with self._lock:
             self._lent.update(paths)
             for path in paths:
                 self._files.pop(path, None)
+            if self._kept:      # 留着的也去掉，不然接回来又成了自己的。换成新的一份：后台可能正在把旧的那份写进文件
+                self._kept = {**self._kept, 'files': {p: s for p, s in self._kept['files'].items() if p not in self._lent}}
 
     def has_temp(self):
         """「.vd-」临时文件夹里还留着东西。图文的图直接存在用户的文件夹里，不是临时文件"""

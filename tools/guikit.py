@@ -89,6 +89,7 @@ if HAVE_QT:
         app_update, bili_lists, bilibili, browser, collection, comments, core, core_update, explain, gui, library_ui,
         page_sniff, pan, pan_ui, runtime_update, sniffer, titlebar, ui,
     )
+    WORKER = core.DownloadManager._worker       # 搭台以后不真的下载；要真的走一遍的测试用它换回来
 
 
 # ------------------------------------------------------------ 收毛病

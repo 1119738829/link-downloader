@@ -12,7 +12,7 @@ import time
 import types
 import unittest
 from unittest import mock
-from testkit import PROGRAMS, needs, needs_program, ROOT
+from testkit import PROGRAMS, needs, needs_program, net_drive, ROOT, unplugged
 from app import core, gdrive, task_store
 from .support import core_settings
 from . import _TMP
@@ -194,6 +194,33 @@ class TaskStoreTest(unittest.TestCase):
                 back, = task_store.load()
             self.assertEqual(back._frag.note(60), '' if old else '服务器上缺了 2 小段视频（约 4 秒），已跳过')
 
+    def test_place_cannot_be_opened(self):
+        """打开软件时保存位置在、可是打不开（没联网的 NAS、没解锁的 BitLocker 盘）：任务和它的登记都还在，盘好了能接着下。
+        原来整个任务没了，存盘的文件跟着也被盖掉"""
+        from pathlib import Path
+        opt = core.QualityOption('1080p', '1080p', 'v', 'video')
+        disk = Path(tempfile.mkdtemp(dir=_TMP)) / 'disk'
+        tasks = []
+        for name in ('a', 'b'):
+            info = {'id': name, 'title': name, 'formats': [{'format_id': 'v', 'url': 'http://x/v'}]}
+            folder = disk if name == 'a' else disk.with_name('local')
+            folder.mkdir()
+            t = core.DownloadTask(core.ParsedVideo('http://x/v', info, name, '网页', 0, '', [opt]), opt, str(folder))
+            t.status, t._expected_name = core.PAUSED, str(folder / 'v.mp4')
+            part = Path(t.files.temp(t._expected_name) + '.part')
+            part.write_bytes(b'half')
+            t.files.remember(str(part))
+            tasks.append(t)
+        with mock.patch.object(task_store, 'PATH', str(disk.with_name('tasks.json'))):
+            task_store.save(tasks)
+            for code in (0, 53, 1231, 64, 121, 1117, -2144272384):
+                with self.subTest(code=code):
+                    with unplugged(disk, code):
+                        self.assertEqual(task_store.save(task_store.load()), 2)     # 打开以后软件自己会存一次
+                    back = task_store.load()
+                    self.assertEqual([(t.video.title, t.files.temp(t._expected_name)) for t in back],
+                                     [(t.video.title, t.files.temp(t._expected_name)) for t in tasks])
+
     def test_canceled_never_comes_back(self):
         """点了取消、下载线程还没停下来就关软件：下次打开不再出现，半成品也清掉。原来会以「已暂停」回来"""
         from pathlib import Path
@@ -247,35 +274,67 @@ class GalleryCancelTest(unittest.TestCase):
     def setUp(self):
         from pathlib import Path
         self.dest = Path(tempfile.mkdtemp(dir=_TMP))
-        self.text, self.bad, self.stop_at = b'old', (), 0
+        self.text, self.bad, self.stop_at = b'old', (), 0       # text 为空：图里写的是哪一篇的
+        self.asked, self.gate, self.lock, self.history = [], None, threading.Lock(), None
         self.manager = core.DownloadManager(core_settings, lambda t: None, lambda *_: None)
         self.enterContext(mock.patch.object(core, 'fetch_file', self.fetch))
 
     def fetch(self, _ydl, urls, _headers, path, on_bytes, _stopped):
-        i = int(re.search(r'(\d+)\.jpg', urls[0])[1])
+        post, i = re.search(r'(\w+)/(\d+)\.jpg', urls[0]).groups()
+        i = int(i)
+        self.asked.append(i)
+        if self.gate:
+            self.gate.wait(20)
         if i in self.bad:
             raise OSError('HTTP Error 404: Not Found')
         if self.stop_at and i >= self.stop_at:              # 前面几张都下好了，用户这时候点了取消
-            until = time.monotonic() + 5
-            while time.monotonic() < until and sum(b'new' in p.read_bytes() for p in self.dest.rglob('*.jpg')) < self.stop_at - 1:
+            until, new = time.monotonic() + 5, 0
+            while time.monotonic() < until and new < self.stop_at - 1:
                 time.sleep(0.01)
+                with self.lock:                             # 正看着的文件，Windows 上别的线程换不掉
+                    new = sum(b'new' in p.read_bytes() for p in self.dest.rglob('*.jpg'))
             self.task._stop = 'cancel'
             raise core._Stopped()
-        with open(path + '.part', 'wb') as f:
-            f.write(self.text)
-        os.replace(path + '.part', path)
+        with self.lock:
+            with open(path + '.part', 'wb') as f:
+                f.write(self.text or post.encode())
+            os.replace(path + '.part', path)
         on_bytes(3)
         return 3, path
 
-    def make(self, post='g1', count=8, **k):
-        info = {'id': post, 'title': '旅行', 'vd_gallery': [{'url': f'https://example.invalid/{i}.jpg', 'ext': 'jpg'} for i in range(1, count + 1)]}
+    def make(self, post='g1', count=8, title='旅行', wait=True, **k):
+        info = {'id': post, 'title': title, 'vd_gallery': [{'url': f'https://example.invalid/{post}/{i}.jpg', 'ext': 'jpg'} for i in range(1, count + 1)]}
         opt = core.gallery_options(info)[0]
-        self.task = core.DownloadTask(core.ParsedVideo(f'https://example.invalid/{post}', info, '旅行', '网页', 0, '', [opt]), opt, str(self.dest))
+        self.task = core.DownloadTask(core.ParsedVideo(f'https://example.invalid/{post}', info, title, '网页', 0, '', [opt]), opt, str(self.dest))
         for name, value in k.items():
             setattr(self.task, name, value)
-        self.manager.tasks.append(self.task)
-        self.manager._download(self.task)
-        return self.task
+        self.manager.add(self.task)
+        return self.settle(self.task) if wait else self.task
+
+    def settle(self, task):
+        task._settled.wait(20)
+        if self.history and task.status == core.DONE:
+            self.history.add(task)
+        return task
+
+    def again(self, task):
+        """点「重试」「继续」"""
+        self.manager.resume(task)
+        return self.settle(task).status
+
+    def open_history(self, path):
+        """和打开软件时一样，接上历史库"""
+        from app.history import History
+        self.history = History(str(path))
+        self.addCleanup(self.history.conn.close)
+        self.manager.places, self.manager.placed = self.history.places, self.history.placed
+
+    def reopen(self):
+        """关掉软件再打开：没下完的任务从存盘文件里读回来"""
+        with mock.patch.object(task_store, 'PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')):
+            task_store.save(self.manager.tasks)
+            self.manager.tasks[:] = task_store.load()
+        return self.manager.tasks
 
     def left(self):
         return {int(p.stem[-2:]): p.read_bytes().decode() for p in self.dest.rglob('*.jpg')}
@@ -298,6 +357,25 @@ class GalleryCancelTest(unittest.TestCase):
         self.manager.cancel(first)
         self.assertEqual(set(self.left()), {4, 5, 6})
 
+    def test_pictures_another_task_finished_with_while_unplugged(self):
+        """打开软件时盘没插、插上以后后一个下完了：前一个再取消也不能删它的，关掉软件再打开以后取消也一样"""
+        home = self.dest
+        for later in (False, True):
+            with self.subTest(later=later):
+                disk = self.dest = home / f'disk{later}'
+                disk.mkdir()
+                self.manager.tasks.clear()
+                self.bad = (4, 5, 6)
+                self.assertEqual([self.make(count=6).status, self.make(count=6, pick=(2, 3, 4)).status], [core.FAILED] * 2)
+                self.bad = ()
+                with unplugged(disk):
+                    first, second = self.reopen()
+                self.assertEqual(self.again(second), core.DONE)
+                if later:
+                    first, = self.reopen()
+                self.manager.cancel(first)
+                self.assertEqual(set(self.left()), {2, 3, 4})       # 自己下的那张删了，归了后一个的都在
+
     def test_picture_both_tasks_were_writing(self):
         """两个任务同时下同一张：前一个先存好、下完了，后一个写完再取消，不能把前一个的删掉"""
         self.text = b'new'
@@ -307,6 +385,14 @@ class GalleryCancelTest(unittest.TestCase):
             slow.files.remember(str(p))
         slow.files.cleanup()
         self.assertEqual((first.status, len(self.left())), (core.DONE, 8))
+
+    def inside(self):
+        """每个文件夹里都是谁的图：{'旅行': 'aaa', '旅行 (2)': 'bb'}。只有一张图的直接是文件"""
+        out = {}
+        for p in sorted(self.dest.rglob('*.jpg')):
+            name = (p.stem if p.parent == self.dest else p.parent.name).replace(' [图文]', '')
+            out[name] = out.get(name, '') + p.read_bytes().decode()
+        return out
 
     def names(self):
         return sorted((str(p.relative_to(self.dest)).replace('\\', '/').replace(' [图文]', ''), p.read_bytes().decode()) for p in self.dest.rglob('*.jpg'))
@@ -334,21 +420,88 @@ class GalleryCancelTest(unittest.TestCase):
 
     def test_same_title_picked_later(self):
         """同一篇接着补下别的几张、重新下载：还用它自己的文件夹，不管排在第几个；历史里的也认"""
-        from app.history import History
-        history = History(os.path.join(tempfile.mkdtemp(dir=_TMP), 'h.db'))
-        self.addCleanup(history.conn.close)
-        self.enterContext(mock.patch.object(self.manager, 'places', history.places))
+        self.open_history(':memory:')
 
         def got(*a, **k):
             task = self.make(*a, **k)
-            history.add(task)
             return os.path.relpath(task.filepath, self.dest).replace(' [图文]', '').replace('\\', '/')
         self.assertEqual([got('a', 3), got('b', 5, pick=(4,)), got('b', 5, pick=(1, 2)), got('b', 5, overwrite=True)],
                          ['旅行', '旅行 (2)/旅行_04.jpg', '旅行 (2)', '旅行 (2)'])
         self.assertEqual(len(self.names()), 3 + 5)
         self.manager.tasks.clear()
         shutil.rmtree(self.dest / '旅行 [图文]')                   # 前一篇的文件夹删掉了：也不搬到它那儿去，那个名字留给下一篇
-        self.assertEqual([got('b', 5, pick=(3,)), got('c', 2), got('a', 3)], ['旅行 (2)', '旅行', '旅行 (3)'])
+        self.bad = (2,)
+        half = self.make('c', 2)                                  # 用了那个名字的下到一半：接着下还在那儿
+        self.bad = ()
+        self.assertEqual([got('b', 5, pick=(3,)), self.again(half), got('c', 2), got('a', 3)], ['旅行 (2)', core.DONE, '旅行', '旅行 (3)'])
+
+    def test_same_title_in_another_case(self):
+        """标题只差大小写的两篇一起下：Windows 上是同一个文件夹，也要分开存。原来后下的把先下的盖掉，两个都显示完成"""
+        self.text, self.gate = None, threading.Barrier(4)           # 两篇都定好了名字才开始写
+        both = [self.make(post, 2, title, wait=False) for post, title in (('a', 'Good Morning'), ('b', 'Good morning'))]
+        self.assertEqual([self.settle(t).status for t in both], [core.DONE] * 2)
+        self.assertEqual(sorted(self.inside().values()), ['aa', 'bb'])
+
+    def test_same_title_while_unplugged(self):
+        """甲「旅行」早就下好了，盘没插时给同名的乙点了下载，插上再点重试：乙存进自己的文件夹。
+        原来马上显示「已存在」，打开全是甲的图"""
+        self.text, home = None, self.dest
+        for count in (3, 1):
+            with self.subTest(count=count):
+                self.dest = home / f'disk{count}'
+                self.dest.mkdir()
+                self.make('a', count)
+                self.manager.tasks.clear()
+                with unplugged(self.dest):
+                    task = self.make('b', count)
+                self.assertEqual((task.status, self.again(task)), (core.FAILED, core.DONE))
+                self.assertEqual(self.inside(), {'旅行': 'a' * count, '旅行 (2)': 'b' * count})
+
+    def test_same_title_left_by_2_9_2(self):
+        """2.9.2 把同名的几篇存进了一个文件夹：没下完的，更新以后接着下要换到自己的文件夹。原来显示「已存在」，里面是别人的图"""
+        self.text, home = None, self.dest
+
+        def old(_manager, task, paths, target):         # 2.9.2：不看名字是谁的
+            task._expected_name = target
+            return paths
+        for what, posts, want in (('甲下好了', (('a', 3, ()), ('b', 5, (5,))), {'旅行': 'aaab', '旅行 (2)': 'bbbbb'}),
+                                  ('都没下完', (('a', 3, (3,)), ('b', 5, (5,))), {'旅行': 'aabb', '旅行 (2)': 'aaa', '旅行 (3)': 'bbbbb'}),
+                                  ('只有一张图', (('b', 1, (1,)), ('a', 1, ())), {'旅行': 'a', '旅行 (2)': 'b'})):
+            with self.subTest(what):
+                self.dest = home / what
+                self.dest.mkdir()
+                self.open_history(':memory:')
+                self.manager.tasks.clear()
+                self.manager.placed = lambda key, path: None
+                with mock.patch.object(core.DownloadManager, '_gallery_place', old):
+                    for post, count, self.bad in posts:
+                        self.make(post, count)
+                self.bad, self.manager.placed = (), self.history.placed
+                self.assertEqual([self.again(t) for t in self.reopen()], [core.DONE] * sum(bool(bad) for _, _, bad in posts))
+                self.assertEqual(self.inside(), want)
+
+    def test_again_after_removing(self):
+        """有一张没下成、从列表里移除了，再下同一篇：回到原来的文件夹，只补没下成的那张，关掉软件再打开也一样。
+        原来另开一个「旅行 (2)」整个重下。清空下载记录时，这个也一起忘掉"""
+        self.text, db = None, self.dest.parent / f'{self.dest.name}.db'
+        self.open_history(db)
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.bad = (3,)
+                post = f'a{restart}'
+                self.assertTrue(self.manager.remove(self.make(post, 5, post)))
+                self.make('b', 2, post)                             # 中间又下了一篇同名的
+                self.bad = ()
+                if restart:
+                    self.history.conn.close()
+                    self.open_history(db)
+                self.asked.clear()
+                self.assertEqual((self.make(post, 5, post).status, self.asked), (core.DONE, [3]))
+                self.assertEqual(self.inside()[post], post * 5)
+        for forget in (lambda: self.history.delete(self.history.recent()[0]['id']), self.history.clear):
+            self.assertTrue(self.history.places(str(self.dest)))
+            forget()
+        self.assertEqual(self.history.places(''), [])
 
     def test_folders_made_for_nothing(self):
         """暂停过、重开过软件再取消：新建的几层空文件夹收回，保存位置和里面有别的东西的不动"""
@@ -363,6 +516,38 @@ class GalleryCancelTest(unittest.TestCase):
                 task.files.restore(json.loads(json.dumps(task.files.dump())))
                 self.manager.cancel(task)
                 self.assertEqual([str(p.relative_to(self.dest)) for p in self.dest.rglob('*')], ['抖音', os.path.join('抖音', '用户自己放的.txt')] if keep else [])
+
+    def test_place_cannot_be_opened(self):
+        """保存位置打不开（盘没插、没解锁，NAS 没连上）：加得进列表，说清楚是哪里的事，好了以后点重试接着下"""
+        disk = self.dest / 'disk'
+        self.dest = disk / '下载'
+        self.dest.mkdir(parents=True)
+        for code in (0, 53, 1231, 64, 121, 1117, -2144272384):
+            with self.subTest(code=code):
+                with unplugged(disk, code):
+                    task = self.make(count=3)
+                    self.assertIn(task, self.manager.tasks)
+                    self.assertEqual((task.status, task.error[:8]), (core.FAILED, '保存位置打不开（'))
+                self.assertEqual(self.again(task), core.DONE)
+                self.assertEqual((len(self.left()), len(task.outputs)), (3, 3))
+                shutil.rmtree(task.filepath)
+
+    def test_outputs_when_the_drive_is_back(self):
+        """图文下到一半、打开软件时盘没插（网络盘没连上）：插上接着下完，交给云盘和下载记录的清单要有全部的图。
+        原来移动硬盘的只有后下的几张，网络盘的一张都没有"""
+        home = self.dest
+        for net in (False, True):
+            with self.subTest(net=net):
+                self.dest = home / f'disk{net}'
+                net_drive(self.dest, home / 'nas') if net else self.dest.mkdir()
+                self.manager.tasks.clear()
+                self.bad = (4, 5, 6)
+                self.assertEqual(self.make(count=6).status, core.FAILED)
+                self.bad = ()
+                with unplugged(self.dest):
+                    task, = self.reopen()
+                self.assertEqual((self.again(task), len(self.left())), (core.DONE, 6))
+                self.assertEqual([f['index'] for f in task.outputs], [1, 2, 3, 4, 5, 6])
 
     def test_drive_not_plugged_in(self):
         """移动硬盘没插的时候打开过软件：登记的东西原样留着，插上以后接着下、取消时照样清掉"""
@@ -389,6 +574,18 @@ class GalleryCancelTest(unittest.TestCase):
             else:
                 later.cleanup()
                 self.assertEqual(os.listdir(home), [])
+
+    def test_drive_or_folder_gone(self):
+        """盘进不去，和只是文件夹被删了，要分得开：前一种登记的文件还在那个盘上，后一种已经没了"""
+        from app.task_files import away
+        home, inside = self.dest / 'disk', self.dest / 'disk' / '下载' / 'B站'
+        home.mkdir()
+        self.assertEqual((away(str(home)), away(str(inside))), (False, False))
+        with unplugged(home):
+            self.assertEqual((away(str(home)), away(str(inside))), (True, True))
+        if os.name == 'nt':
+            letter = next(x for x in 'QRSTUVWXYZ' if not os.path.exists(f'{x}:\\'))
+            self.assertEqual((away(f'{letter}:\\'), away(f'{letter}:\\下载\\B站')), (True, True))
 
 
 @needs('yt_dlp')

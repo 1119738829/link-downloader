@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from html import escape
 
-from . import bilibili, fsutil
+from . import bilibili, fastdl, fsutil
 
 API = 'https://api.bilibili.com'
 PAGE = 20                                 # B站每页给 20 条（楼中楼也最多 20）
@@ -207,9 +207,16 @@ class Fetcher:
     def _pause(self):
         self._sleep(random.uniform(0.45, 0.9))      # 像人在翻页：太快会被限流
 
+    def _ask(self, get, url, **kw):
+        """发一次请求。点了「停止」、退出软件时马上放下它去存已经抓到的：网络卡住时要等十几秒才报错，退出等不了那么久"""
+        try:
+            return fastdl.cancellable(lambda: get(url, **kw), self.cancel.is_set)
+        except fastdl.Cancelled:
+            raise Canceled from None
+
     def _wbi(self, params):
         if self._mixin is None:
-            nav = self.s.get(API + '/x/web-interface/nav', timeout=12).json().get('data') or {}
+            nav = self._ask(self.s.get, API + '/x/web-interface/nav', timeout=12).json().get('data') or {}
             img = nav.get('wbi_img') or {}
             lookup = ''.join(u.rpartition('/')[2].partition('.')[0] for u in (img.get('img_url', ''), img.get('sub_url', '')))
             if len(lookup) < 64:
@@ -229,7 +236,7 @@ class Fetcher:
             if self.cancel.is_set():
                 raise Canceled()
             try:
-                r = self.s.get(API + path, params=self._wbi(params) if sign else params, timeout=15)
+                r = self._ask(self.s.get, API + path, params=self._wbi(params) if sign else params, timeout=15)
                 limited = r.status_code == 412
                 j = {} if limited else r.json()
             except (requests.RequestException, ValueError) as e:
@@ -256,7 +263,7 @@ class Fetcher:
         if any(c.name == 'buvid3' for c in self.s.cookies):
             return
         try:
-            d = self.s.get(API + '/x/frontend/finger/spi', timeout=10).json().get('data') or {}
+            d = self._ask(self.s.get, API + '/x/frontend/finger/spi', timeout=10).json().get('data') or {}
             if d.get('b_3'):
                 self.s.cookies.set('buvid3', d['b_3'], domain='.bilibili.com')
                 self.s.cookies.set('buvid4', d.get('b_4', ''), domain='.bilibili.com')
@@ -269,7 +276,7 @@ class Fetcher:
         url = (url or '').strip()
         if re.search(r'b23\.tv|bili2233\.cn', url):
             try:
-                url = self.s.get(url, allow_redirects=True, timeout=12).url
+                url = self._ask(self.s.get, url, allow_redirects=True, timeout=12).url
             except Exception as e:  # noqa: BLE001
                 raise CommentError('短链接打不开，检查一下网络') from e
         ep = re.search(r'\bep(\d+)', url)
@@ -656,11 +663,14 @@ class Fetcher:
         warns = []
         stop_sent = [False]
 
+        def stop():
+            if fetcher.cancel.is_set() and not stop_sent[0]:
+                stop_sent[0] = True              # 只发一次：yt-dlp 收到后停止翻页，已经抓到的照样返回
+                raise KeyboardInterrupt
+
         class Log:
             def debug(self, msg):
-                if fetcher.cancel.is_set() and not stop_sent[0]:
-                    stop_sent[0] = True              # 只发一次：yt-dlp 收到后停止翻页，已经抓到的照样返回
-                    raise KeyboardInterrupt
+                stop()
                 if msg.startswith('[debug]'):
                     return
                 m = re.search(r'Downloading ~(\d+) comments', msg)
@@ -681,12 +691,13 @@ class Fetcher:
                 warns.append(msg)
 
         try:
-            core.ensure_js_runtime(url, st)
+            fastdl.cancellable(lambda: core.ensure_js_runtime(url, st), self.cancel.is_set)
         except Exception as fallback:  # noqa: BLE001 - 没装好 JS 运行环境也先试试
             logging.getLogger(__name__).info('准备评论运行环境失败：%s', type(fallback).__name__)
         opts = core.base_options(st, Log())
         opts['getcomments'] = True
         opts['skip_download'] = True
+        opts['vd_cancel_http'] = stop           # 网络卡住时好久都没有一行日志：等回应的时候也看着
         # max_comments：总数, 主评论数, 回复总数, 每条主评论的回复数, 层数。不要回复时要把层数设成 1：
         # yt-dlp 对「嵌在主评论里的回复」不看每层的上限
         per_thread = {'all': 'all', 'limit': str(max(1, o.sub_limit)), 'none': '0'}[o.sub_mode]
@@ -739,7 +750,7 @@ class Fetcher:
                 if self.cancel.is_set():
                     raise Canceled()
                 try:
-                    r = s.get('https://www.googleapis.com/youtube/v3/' + ep, params=params, timeout=20)
+                    r = self._ask(s.get, 'https://www.googleapis.com/youtube/v3/' + ep, params=params, timeout=20)
                 except requests.RequestException as e:
                     if attempt == 2:
                         raise CommentError(f'连不上官方接口（{e.__class__.__name__}），检查网络或代理') from None
@@ -864,7 +875,13 @@ class Fetcher:
         if who == 'douyin':
             from . import douyin_comments
             return self._finish(douyin_comments.fetch(self, url))
-        return self._finish(self._fetch_youtube(url) if who == 'youtube' else self._fetch_bili(url))
+        try:
+            result = self._fetch_youtube(url) if who == 'youtube' else self._fetch_bili(url)
+        except (Canceled, CommentError):
+            if self.cancel.is_set():        # 一条都没抓到就停了：别说成「短链接打不开」「还没有评论」
+                raise CommentError('已停止，还没抓到评论') from None
+            raise
+        return self._finish(result)
 
     def _fetch_bili(self, url):
         self._buvid()

@@ -21,6 +21,7 @@ from unittest import mock
 from app import comments
 from testkit import BRIDGE, PROGRAMS, needs, needs_program
 from . import _TMP
+from .support import _Server, core_settings
 
 
 def _reply(rpid, name='用户', text='评论', pinned=False):
@@ -131,6 +132,108 @@ class CommentRepliesTest(unittest.TestCase):
         f._pause = lambda: None
         r = f.fetch('https://www.bilibili.com/video/BV1xx411c7mD')
         self.assertEqual((r.n_main, r.n_sub, r.stopped), (1, 20, '已停止'))
+
+
+class CommentStuckTest(unittest.TestCase):
+    """网络卡住、请求没有回音时点停止、退出软件：马上去存已经抓到的。请求自己超时要 10 到 20 秒，退出最多只等 8 秒"""
+    BILI, SHORT, YT = 'https://www.bilibili.com/video/BV1xx411c7mD', 'https://b23.tv/abc1234', 'https://www.youtube.com/watch?v=aaaaaaaaaaa'
+    NONE = 0, '已停止，还没抓到评论'
+
+    def hang(self):
+        """卡在这儿，等一下就点停止"""
+        threading.Timer(0.3, self.cancel.set).start()
+        self.gate.wait(8)
+
+    def fetch(self, url, key='', max_main=0):
+        """抓一遍，返回 (存下几条主评论, 软件怎么说)"""
+        self.gate, self.cancel, start = threading.Event(), threading.Event(), time.monotonic()
+        o = comments.Options(formats=('csv',), images=False, avatars=False, sub_mode='all', max_main=max_main, out_root=tempfile.mkdtemp(dir=_TMP))
+        f = comments.Fetcher(o, cancel=self.cancel, settings=core_settings(), yt_key=key)
+        f._pause = lambda: None
+        try:
+            r = f.fetch(url)
+            with open(r.files['csv'], encoding='utf-8-sig', newline='') as file:
+                got = len(list(csv.reader(file))) - 1, r.stopped
+        except comments.CommentError as e:
+            got = 0, str(e)
+        finally:
+            took = time.monotonic() - start
+            self.gate.set()
+        self.assertLess(took, 5)
+        return got
+
+    def test_every_request(self):
+        import requests
+        pic = 'https://i.example.invalid/{}.png'.format
+        answers = {'/spi': {'data': {'b_3': 'x'}}, '/view': {'data': {'aid': 1, 'bvid': self.BILI[-12:], 'title': '标题'}},
+                   '/nav': {'data': {'wbi_img': {'img_url': pic('a' * 32), 'sub_url': pic('b' * 32)}}},
+                   '/main': {'data': _page([dict(_reply(1), rcount=50), _reply(2)])}, '/videos': {'items': [{'snippet': {'title': '标题'}}]},
+                   '/commentThreads': {'items': [{'snippet': {'totalReplyCount': 50, 'topLevelComment': {'id': 'A', 'snippet': {'textOriginal': '好'}}}}],
+                                       'nextPageToken': '2'}}
+
+        class Session(requests.Session):
+            def get(_me, url, **_k):
+                path = url[url.rindex('/'):]
+                asked.append(path)
+                if path == stuck and asked.count(path) == nth:
+                    self.hang()
+                    raise requests.ReadTimeout()
+                return SimpleNamespace(status_code=200, json=lambda: answers[path])
+        for url, stuck, nth, kw, want in (
+                (self.BILI, '/spi', 1, {}, self.NONE), (self.SHORT, '/abc1234', 1, {}, self.NONE), (self.BILI, '/view', 1, {}, self.NONE),
+                (self.BILI, '/nav', 1, {}, self.NONE), (self.BILI, '/main', 1, {}, self.NONE), (self.BILI, '/main', 2, {}, (2, '已停止')),
+                (self.BILI, '/reply', 1, {'max_main': 2}, (2, '已停止')), (self.YT, '/videos', 1, {'key': 'x'}, self.NONE),
+                (self.YT, '/commentThreads', 1, {'key': 'x'}, self.NONE), (self.YT, '/commentThreads', 2, {'key': 'x'}, (1, '已停止')),
+                (self.YT, '/comments', 1, {'key': 'x', 'max_main': 1}, (1, '已停止'))):
+            with self.subTest(stuck=stuck, nth=nth), mock.patch.object(requests, 'Session', Session):
+                asked = []
+                self.assertEqual(self.fetch(url, **kw), want)
+                self.assertEqual(asked[-1], stuck)
+
+    @needs('yt_dlp')
+    def test_yt_dlp(self):
+        """YouTube 不填密钥走 yt-dlp：没有回音、给了一半就不动，都一样。头一次用要先下载 Deno，那时候也能停"""
+        from app import core
+        core.yt()
+        from yt_dlp.extractor.common import InfoExtractor
+
+        def serve(h, _n):
+            body = json.dumps([{'id': h.path[1:], 'parent': 'root', 'text': '好', 'author': '@a'}]).encode()
+            if h.path == stuck and not half:
+                self.hang()
+            h.send_response(200)
+            h.send_header('Content-Length', str(len(body)))
+            h.end_headers()
+            h.wfile.write(body[:9])
+            if h.path == stuck and half:
+                self.hang()
+            h.wfile.write(body[9:])
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+
+        class YoutubeIE(InfoExtractor):             # 占住 YouTube 的位置：网页、每页评论都问自己的服务器要
+            _VALID_URL = r'https://www\.youtube\.com/watch\?v=(?P<id>.+)'
+
+            def page(me, name):
+                return me._download_json(f'http://127.0.0.1:{srv.port}/{name}', 'x')
+
+            def _real_extract(me, _url):
+                me.page('watch')
+                return {'id': 'x', 'title': '标题', 'url': 'https://v.example.invalid/x.mp4', '__post_extractor': me.extract_comments()}
+
+            def _get_comments(me):
+                for n in range(1, 9):
+                    yield from me.page(n)
+
+        def new_ydl(opts, real=core.new_ydl):
+            ydl = real(opts)
+            ydl.add_info_extractor(YoutubeIE())
+            return ydl
+        for stuck, half, want in (('Deno', False, self.NONE), ('/watch', False, self.NONE), ('/1', False, self.NONE),
+                                  ('/3', False, (2, '已停止')), ('/3', True, (2, '已停止'))):
+            with self.subTest(stuck=stuck, half=half), \
+                    mock.patch.multiple(core, new_ydl=new_ydl, ensure_js_runtime=lambda *_a: stuck == 'Deno' and self.hang()):
+                self.assertEqual(self.fetch(self.YT), want)
 
 
 class CommentPictureTest(unittest.TestCase):

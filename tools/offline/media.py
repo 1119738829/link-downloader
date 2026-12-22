@@ -7,7 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
-from testkit import PROGRAMS, needs, needs_program, BRIDGE
+from testkit import PROGRAMS, needs, needs_program, net_drive, unplugged, BRIDGE
 from app import core, fastdl
 from app.config import exe_name
 from .support import core_settings
@@ -1291,6 +1291,48 @@ class SameNameTest(unittest.TestCase):
                 self.manager._download(task)
                 self.verify([task])
                 self.assertIn('bytes=1024-' + str(len(self.data['/1.mp4']) - 1), self.ranges)
+
+    def test_network_drive_connected_later(self):
+        """保存位置是网络盘 Z:，没连上时点了下载、打开过软件：连上以后点重试能下完，下了一半的接着下，取消能清干净。
+        连上前后 Windows 说的真实位置不一样，原来每次都从头下完一整份，再报「下载文件位置已变化」"""
+        from pathlib import Path
+        from unittest.mock import patch
+        import yt_dlp
+        self.settings.connections = 1
+
+        def half(_ydl, name, *args, **kwargs):
+            Path(name + '.part').write_bytes(self.data['/1.mp4'][:1024])
+            raise OSError('模拟半途失败')
+
+        def run(task):
+            (self.manager.add if task.status == core.QUEUED else self.manager.resume)(task)
+            task._settled.wait(20)
+            return task.status
+        for i, what in enumerate(('没连上时点了下载', '下到一半', '取消')):
+            with self.subTest(what):
+                self.dest = self.root / f'Z{i}'
+                net_drive(self.dest, self.root / f'nas{i}')
+                self.ranges.clear()
+                task = self.task(1)
+                if what == '没连上时点了下载':
+                    with unplugged(self.dest):
+                        task = self.task(1)
+                        self.assertEqual(run(task), core.FAILED)
+                else:
+                    with patch.object(yt_dlp.YoutubeDL, 'dl', half):
+                        self.assertEqual(run(task), core.FAILED)
+                    with unplugged(self.dest):
+                        task, = self.restart(task)
+                    self.manager.restore(task)
+                if what == '取消':
+                    self.manager.cancel(task)
+                    self.assertEqual(os.listdir(self.dest), [])
+                    continue
+                self.assertEqual(run(task), core.DONE, task.error)
+                self.verify([task])
+                self.assertEqual(os.listdir(self.dest), [os.path.basename(task.filepath)])      # 只有这一份
+                size = len(self.data['/1.mp4'])
+                self.assertEqual('bytes=1024-' + str(size - 1) in self.ranges, what == '下到一半', self.ranges)
 
     @needs('PySide6')
     def test_failed_retry_queue(self):

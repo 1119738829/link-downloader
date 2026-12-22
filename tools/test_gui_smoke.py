@@ -31,7 +31,7 @@ import weakref
 from unittest import mock
 
 import guikit as kit
-from testkit import BRIDGE, ROOT, needs
+from testkit import BRIDGE, ROOT, needs, unplugged
 
 if kit.HAVE_QT:
     import shiboken6
@@ -43,7 +43,7 @@ if kit.HAVE_QT:
     from app import (
         ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
         episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, library_ui, login_check, login_ui,
-        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, taskbar, tg_ui, ui, update_ui, widgets,
+        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, ui, update_ui, widgets,
     )
     from link_agent import workspace
     from link_agent.runtime import execution_lock
@@ -1517,6 +1517,60 @@ class CardTest(kit.Smoke):
         done = [make(vid, st, recovery={'step': 'gif', 'path': 'x'}) for vid, st in (('p1', core.PAUSED), ('p2', core.QUEUED), ('p3', core.RUNNING))]
         kit.step(WIN._cancel_all, click('全部取消'))
         self.assertEqual(([os.path.exists(p) for _, p in done], WIN.manager.tasks), ([True] * 3, [done[2][0]]))
+        # 正在取消前面那个，空出来的位置正好轮到它接着处理：让它做完，别当成下到一半的删了
+        kit.reset()
+        (_, _), (last, path) = make('q1', core.QUEUED), make('q2', core.QUEUED, recovery={'step': 'gif', 'path': 'x'})
+        with mock.patch.object(WIN, 'notify') as notify, mock.patch.object(WIN.manager, 'cancel', side_effect=lambda t: (
+                WIN.manager._transition(last, core.RUNNING), core.DownloadManager.cancel(WIN.manager, t))):
+            kit.step(WIN._cancel_all, click('全部取消'))
+        self.assertEqual((os.path.exists(path), last._stop, WIN.manager.tasks), (True, None, [last]))
+        self.assertIn('已取消 1 个任务', notify.call_args.args[0])
+
+    def test_cleaning_while_unplugged(self):
+        """盘没插、网络盘没连上的时候，下到一半的一个都删不掉：说一声，任务留着，插好了再删。
+        原来说会删，其实没删，任务却没了，插回来以后那几个 GB 没有地方能清"""
+        def make(vid, status, home, temp=True):
+            with mock.patch.object(kit, 'SAVE', home):
+                t = kit.download(status, vid=vid)
+            if temp:
+                path = t.files.temp(os.path.join(home, vid + '.mp4')) + '.part'
+                with open(path, 'wb') as f:
+                    f.write(b'x')
+                t.files.remember(path)
+            return t
+
+        def click(text):
+            return ui.Dialog, lambda d: next(b for b in d.findChildren(QPushButton) if b.text() == text).click()
+        for late in (True, False):              # 软件开着的时候才拔的、打开软件时就没插
+            with self.subTest(late=late), mock.patch.object(WIN, 'notify') as notify:
+                kit.reset()
+                disk, gone = (os.path.join(kit.BOX, f'{name}{late}') for name in ('移动硬盘', '删掉的文件夹'))
+                os.mkdir(disk)
+                os.mkdir(gone)
+                kept = [make(st, st, disk) for st in (core.PAUSED, core.QUEUED, core.RUNNING, core.FAILED)]
+                make('new', core.QUEUED, disk, False)           # 还没开始下，没有要删的
+                make('lost', core.PAUSED, gone)                 # 盘在，只是文件夹被删了：里面的也一起没了，照常移除
+                shutil.rmtree(gone)
+                with unplugged(disk):
+                    for t in kept * (not late):
+                        data = json.loads(json.dumps(t.files.dump()))
+                        t.files = task_files.TaskFiles(disk)
+                        t.files.restore(data)
+                    kit.step(lambda: WIN._discard_failed(kept[3]))          # 不用问了
+                    self.assertIn('保存位置打不开', notify.call_args.args[0])
+                    with mock.patch.object(task_files, 'away', wraps=task_files.away) as away:
+                        kit.step(WIN._cancel_all, click('连失败的 1 个一起清掉'))
+                    self.assertRegex(notify.call_args.args[0], '^已取消 2 个任务。还有 4 个先留着：保存位置打不开')
+                    self.assertEqual(sorted(c.args[0] for c in away.call_args_list), sorted((disk, gone)))        # 一个位置只问一次
+                    self.assertEqual(WIN.manager.tasks, kept)
+                    self.assertEqual([(t.status, t._stop) for t in kept],
+                                     [(core.PAUSED, None), (core.PAUSED, None), (core.RUNNING, 'pause'), (core.FAILED, None)])
+                self.assertEqual(len(os.listdir(disk)), 4)
+                WIN.manager._transition(kept[2], core.PAUSED, _stop=None)
+                kit.step(lambda: WIN._discard_failed(kept[3]), click('清理并移除'))
+                self.assertEqual((WIN.manager.tasks, len(os.listdir(disk))), (kept[:3], 3))
+                kit.step(WIN._cancel_all, click('全部取消'))
+                self.assertEqual((WIN.manager.tasks, os.listdir(disk)), ([], []))
 
     def test_direct_copy(self):
         from app.core import direct_media
@@ -1627,6 +1681,45 @@ class CardTest(kit.Smoke):
             kit.step(lambda: WIN._download_row(token_of(row)),
                      (ui.Dialog, lambda d: next(b for b in kit.buttons(d) if b.text() == answer).click()))
             self.assertEqual(len(WIN.manager.tasks), n, answer)
+
+    def test_download_when_place_cannot_be_opened(self):
+        """保存位置打不开（NAS 没联网、盘没解锁）时点「下载」：照样进列表，卡片上说清楚是哪里的事。原来点了什么都不发生"""
+        row, = kit.parse('video')
+        with unplugged(kit.SAVE, 1231), kit.expect('下载失败'), mock.patch.object(core.DownloadManager, '_worker', kit.WORKER):
+            self.assertTrue(WIN._download_row(token_of(row)))
+            task, = WIN.manager.tasks
+            kit.spin(lambda: task.status == core.FAILED and task._settled.is_set(), why='报失败')
+        WIN._go('tasks')
+        kit.spin(least=4)
+        self.assertIn('失败：保存位置打不开', WIN.task_views[task.id].status.text())
+
+    def test_gallery_again_after_removing(self):
+        """图文有一张没下成，从列表移除以后再点「下载」：回到原来的文件夹，只补那一张。原来另开一个「(2)」整个重下"""
+        asked = []
+
+        def fetch(_ydl, urls, _headers, path, on_bytes, _stopped):
+            asked.append(urls[0])
+            if len(asked) == 17:
+                raise OSError('测试：没下成')
+            with open(path, 'wb') as f:
+                f.write(b'x')
+            on_bytes(1)
+            return 1, path
+
+        def download():
+            self.assertTrue(WIN._download_row(token_of(row)))
+            task, = WIN.manager.tasks
+            kit.spin(lambda: task.status in (core.FAILED, core.DONE) and task._settled.is_set(), why='图文下完')
+            return task
+        row, = kit.parse('gallery')
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(core.DownloadManager, '_worker', kit.WORKER):
+            with kit.expect('下载失败'):
+                task = download()
+            place = task._expected_name
+            self.assertEqual((task.status, len(os.listdir(place))), (core.FAILED, 16))
+            self.assertTrue(WIN._remove_task(task))
+            task = download()
+        self.assertEqual((task.status, task.filepath, len(os.listdir(place)), len(asked)), (core.DONE, place, 17, 18))
 
     def test_covers(self):
         """保存封面：封面还没下好时先记着，下好了再存"""
@@ -2318,6 +2411,23 @@ class QuitTest(kit.Smoke):
             kit.run_loop(lambda: kit.step(WIN._quit, (ui.Dialog, kit.agree)))
         self.assertTrue(os.path.exists(path))
         self.reopen()
+
+    def test_comment_window_in_front(self):
+        """评论窗口总在主窗口前面。开着它退出，「确定退出吗」会整个被盖住，看着像点了没反应：问的时候先收起来，不退再放回去"""
+        def leave(d):
+            if busy:
+                d._start()
+            else:
+                kit.download(core.RUNNING, live=True, recorded=65.0)        # 评论没在抓、窗口开着，问的是别的
+            seen = []
+            kit.step(WIN._quit, (ui.Dialog, lambda _d: seen.append(d.isVisible())))         # 按 Esc：不退
+            self.assertEqual((seen, d.isVisible(), d.running), ([False], True, busy))
+            d.cancel.set()
+            kit.spin(lambda: not d.running, why='停下来')
+        with mock.patch.object(comment_ui.comments.Fetcher, 'fetch', lambda f, _url: f.cancel.wait(20) and kit.fake_comments(f)):
+            for busy in (True, False):
+                with self.subTest(busy=busy):
+                    kit.step(lambda: WIN.open_comments(kit.INFOS['douyin']['webpage_url'], '甲'), (comment_ui.CommentDialog, leave))
 
     def test_restart_for_new_core(self):
         """「更新内核后重试」：重启以后，刚才像是内核过期的那几个链接自动重新解析"""
