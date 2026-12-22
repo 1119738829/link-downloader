@@ -372,14 +372,16 @@ class FragFixTest(unittest.TestCase):
             for name in os.listdir(self.dir):
                 os.remove(os.path.join(self.dir, name))
 
-    def crawl(self, bad, ranges=True, hang=None):
+    def crawl(self, bad, ranges=True, hang=None, shown=None):
         """每片 100 KB，这几片第一次给的时候一秒只给 10 KB（有 hang 的，给一点就不给了，连着，也没断），再要一次才正常。
-        ranges：让不让从中间接着要"""
+        ranges：让不让从中间接着要。shown：再要的时候先不出声，等到它"""
         self.parts = [(b'%03d-' % i) * 25600 for i in range(1, self.SEGS + 1)]
 
         def send(h, i, data):
             at = int(h.headers['Range'][6:].split('-')[0]) if ranges and h.headers.get('Range') else 0
             slow = i in bad and self.hits[i] == 1
+            if shown and i in bad and not slow:
+                shown.wait(5)
             h.send_response(206 if at else 200)
             if at:
                 h.send_header('Content-Range', f'bytes {at}-{len(data) - 1}/{len(data)}')
@@ -408,15 +410,16 @@ class FragFixTest(unittest.TestCase):
 
     def test_silent_fragment_is_replaced(self):
         """最后一片给一点就没有数据了：几秒就另开一条，卡片上说一声正在重新连接。以前要等 10 秒超时，卡片上什么都不说"""
-        hang = threading.Event()
+        hang, shown, note = threading.Event(), threading.Event(), '网络没有反应，正在重新连接'
         self.addCleanup(hang.set)
-        self.crawl((self.SEGS,), hang=hang)
+        self.crawl((self.SEGS,), hang=hang, shown=shown)
         with mock.patch.object(fastdl, 'STALL', 0.8):
-            for side, done, said in self.both():
+            for side, done, said in self.both(lambda said: note in said and shown.set()):
                 with self.subTest(side=side):
                     self.assertTrue(done)
-                    self.assertIn('网络没有反应，正在重新连接', said)
+                    self.assertIn(note, said)
                     self.assertTrue(self.content() == self.expect())
+                shown.clear()
 
     def test_cancel_while_waiting_to_try_again(self):
         """一片下不下来，要等几秒再试：卡片上说明原因；这时候点取消马上停，不等它过去"""
