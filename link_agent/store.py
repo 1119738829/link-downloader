@@ -10,6 +10,7 @@ import time
 from app.secure_store import dpapi
 
 from .catalog import public, select
+from .desktop import app_open, downloads
 from .runtime import Problem, check_local, check_member
 
 OFFER_TTL = 30 * 60
@@ -19,6 +20,8 @@ QUEUE_LIMIT = 20
 ACTIVE = ('queued', 'running', 'processing', 'publishing', 'canceling')
 INTERRUPTED = '执行进程已中断。请检查任务状态，确认后可按原选择重试。'
 EXPIRED = '选择已过期或不属于这个本地助手。请重新解析，再核对作品和档位。'
+# 客户端退出时通常会一起结束它启动的进程。软件接手的下载不受影响。
+BY_CLIENT = '「链接解析下载器」没有打开，下载由当前 AI 工具启动的进程完成，退出 AI 工具时可能中断。'
 # 轮询不把几兆字节的分片计划读进 Python，重试只需判断计划是否仍保留。
 SUMMARY_FIELDS = ('id,created,status,updated,attempt,phase,bytes,total,progress,code,message,expires,'
                   'plan IS NOT NULL AS retry_plan')
@@ -32,8 +35,7 @@ CREATE TABLE IF NOT EXISTS jobs(
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(status, created);
 CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS staging(id TEXT PRIMARY KEY, journal BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS runner(
-    id INTEGER PRIMARY KEY CHECK(id=1), independent INTEGER NOT NULL, in_job INTEGER NOT NULL, stop INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS runner(id INTEGER PRIMARY KEY CHECK(id=1), by_app INTEGER NOT NULL);
 """
 
 
@@ -62,31 +64,27 @@ def require_queue_slot(db):
         raise Problem('busy', '下载队列已满，请等待前面的任务完成。')
 
 
-def summary(job, runner=None, *, runtime=None):
+def summary(job, runner=None, *, files=False):
     state = job['status']
     doc = dict(job_id=job['id'], status=state, attempt=job['attempt'], phase=job['phase'],
                bytes_received=job['bytes'], total_bytes=job['total'] or None, percent=job['progress'],
                created_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(job['created'])))
     if job['message']:
         doc.update(message=job['message'], code=job['code'])
-    if state in ACTIVE:
-        doc['execution'] = 'starting'
-        if runner:
-            doc['execution'] = 'independent' if runner['independent'] else 'on_demand'
-            if not runner['independent']:
-                doc['notice'] = ('下载进程由当前客户端启动。客户端可能在退出时结束其进程树，'
-                                 '长任务建议使用独立下载模式。断开后可用任务号查询。')
-            doc['windows_job'] = bool(runner['in_job'])
+    if state in ACTIVE and runner:
+        doc['run_by_app'] = bool(runner['by_app'])
+        if not runner['by_app']:
+            doc['notice'] = BY_CLIENT + '断开后可用任务号查询。'
     if state == 'completed':
         doc.update(percent=100)
-        if runtime is not None:
+        if files:
             from .output import verify_files
             try:
-                doc['files'] = verify_files(runtime, unseal(job['result']))
+                doc['files'] = verify_files(unseal(job['result']))
             except (Problem, TypeError, KeyError, ValueError):
                 doc['files'] = []
             if not doc['files']:
-                doc['notice'] = '交付已记录，但无法读出成品回执。请检查默认下载目录，不会自动重下。'
+                doc['notice'] = '交付已记录，但无法读出成品回执。请检查下载文件夹，不会自动重下。'
             elif any(f['availability'] != 'available' for f in doc['files']):
                 doc['notice'] = '曾经交付成功，但原位置的文件已移动、更改或无法核对。不会自动重下或覆盖。'
     if state in ('interrupted', 'failed'):
@@ -151,12 +149,11 @@ class Store:
             if db.execute('SELECT count(*) FROM offers').fetchone()[0] >= 100:
                 raise Problem('busy', '短期解析记录已满，请稍后再试。')
             db.execute('INSERT INTO offers VALUES(?,?,?)', (key, now + OFFER_TTL, seal(catalog)))
-            runner = db.execute('SELECT independent,stop FROM runner').fetchone()
-        ready = bool(runner and runner['independent'] and runner['stop'] <= 0)
+        opened = app_open(self.runtime.desktop)
         result = dict(status='ready', inspection_id=key, expires_in_seconds=OFFER_TTL,
-                      independent=ready, **public(catalog))
-        if not ready:
-            result['notice'] = '当前按需执行。若要关掉对话后继续长下载，建议先从程序目录双击“1-开始使用”。'
+                      app_open=opened, **public(catalog))
+        if not opened:
+            result['notice'] = BY_CLIENT + '下载大文件前建议先打开软件。'
         return result
 
     def offer(self, key, db=None):
@@ -176,7 +173,7 @@ class Store:
             old = db.execute('SELECT id FROM jobs WHERE selection=?', (fingerprint,)).fetchone()
             if old:
                 return old[0], False
-            check_local(self.runtime.output)
+            check_local(downloads(self.runtime))
             plan = select(self.offer(inspection_id, db), item_id, option_id, images, save_cover)
             require_queue_slot(db)
             now = time.time()
@@ -211,7 +208,7 @@ class Store:
             if not summary(job).get('can_retry'):
                 raise Problem('retry', '任务无法直接重试，请先查询状态。原选择失效时需要重新解析。')
             require_queue_slot(db)
-            check_local(self.runtime.output)
+            check_local(downloads(self.runtime))
             db.execute("UPDATE jobs SET status='queued',updated=?,attempt=attempt+1,code='',message='',"
                        "progress=NULL,phase='',bytes=0,total=0 WHERE id=?", (time.time(), key))
         return True
@@ -242,8 +239,8 @@ class Store:
                        "WHERE status IN ('running','processing') OR (status='queued' AND updated<?)",
                        (INTERRUPTED, time.time(), time.time()-12))
             for job in db.execute("SELECT id,pending FROM jobs WHERE status='publishing'").fetchall():
-                recover_publish(self.runtime, db, job)
-            recover_staging(self.runtime, db)
+                recover_publish(db, job)
+            recover_staging(db)
 
     def reconcile(self):
         """只有持锁者能恢复现场。返回本次是否拿到过锁，启动子进程后仍需另行确认。"""
@@ -255,7 +252,7 @@ class Store:
     def status(self, key):
         self.reconcile()
         with self.db() as db:
-            doc = summary(lookup(db, key), db.execute('SELECT * FROM runner').fetchone(), runtime=self.runtime)
+            doc = summary(lookup(db, key), db.execute('SELECT * FROM runner').fetchone(), files=True)
             return self.with_selection(db, doc)
 
     @staticmethod
@@ -279,7 +276,7 @@ class Store:
             worker = db.execute('SELECT * FROM runner').fetchone()
             jobs = [self.with_selection(db, summary(job, worker))
                     for job in db.execute(f'SELECT {SUMMARY_FIELDS} FROM jobs ORDER BY created DESC,rowid DESC LIMIT 15')]
-        return dict(status='ok', independent=bool(worker and worker['independent']), jobs=jobs)
+        return dict(status='ok', app_open=app_open(self.runtime.desktop), jobs=jobs)
 
     def update(self, key, **changes):
         changes['updated'] = time.time()

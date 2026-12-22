@@ -73,7 +73,7 @@ def login_route(site, u, method):
     if site == 'X':
         return bool(x_query(u) and '/graphql/' in u.path)
     if site == '抖音' and u.hostname == 'v.douyin.com':
-        # 原软件在官方分享入口提交同域记录。后续 iesdouyin.com 是另一个域，只使用访客会话。
+        # 软件在官方分享入口提交同域记录。后续 iesdouyin.com 是另一个域，只使用访客会话。
         return method == 'GET' and not u.query and bool(re.fullmatch(r'/[\w-]{5,32}/?', u.path))
     if site == 'YouTube':
         return bool((u.path == '/watch' and re.fullmatch(r'[\w-]{11}', parse_qs(u.query).get('v', [''])[0]))

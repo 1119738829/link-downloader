@@ -12,6 +12,7 @@ import time
 import zlib
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
+from .proxy import AUTH, Route
 from .runtime import Problem
 
 MAX_URL = 8192
@@ -20,13 +21,14 @@ LOGIN = '网站要求登录或人工验证。请在本机确认访问权限，�
 ACCESS_DENIED = {
     401: '站点要求身份验证（HTTP 401）。请在本机检查登录状态。',
     403: '站点拒绝访问这项资源（HTTP 403）。请核对是否允许公开下载。',
-    407: '网络代理要求身份验证（HTTP 407）。已停止，助手不会索取代理账号。',
+    407: AUTH,
     412: '站点拒绝了当前请求（HTTP 412）。请稍后重试，不能据此判定未登录。',
     429: '站点限制了请求频率（HTTP 429）。已停止，请稍后再试。',
     451: '服务器报告该内容受到访问限制（HTTP 451）。已停止。',
 }
 UNSAFE = '只支持公开的 HTTP(S) 媒体，已拒绝不安全的地址或跳转。'
-NETWORK = '无法连接媒体服务器，请检查网络或重新解析。'
+NETWORK = ('连不上这个网站或媒体服务器，请检查网络后重试。要用代理才能打开的网站，请确认代理软件开着、线路可用。'
+           '这里用的代理和软件「设置 → 网络与登录」里填的一样，没填就跟随系统代理。')
 NO_MEDIA = '没有找到可验证的音视频或图片。动态网页可能需要登录或在网页中操作。'
 TOO_LARGE = '页面或媒体清单过大，请提供更具体的链接。'
 BAD_ENCODING = '服务器返回的压缩内容不完整或不受支持。'
@@ -95,6 +97,22 @@ class TransferReader(io.RawIOBase):
             super().close()
 
 
+# 代理软件的「假地址」：域名先解析到这几段保留地址，连上去时再由代理软件换回真正的网站。
+FAKE = [ipaddress.ip_network(n) for n in ('198.18.0.0/15', 'fc00::/18', 'fdfe:dcba:9876::/48')]
+
+
+def address_kind(value):
+    """域名解析结果分四种：public、fake（代理软件的假地址）、private（内网和本机）、unusable（过渡或被污染的地址）"""
+    address = ipaddress.ip_address(value)
+    if address.version == 6 and address.ipv4_mapped:
+        return address_kind(str(address.ipv4_mapped))
+    if any(address in net for net in FAKE if net.version == address.version):
+        return 'fake'
+    if public_ip(value):
+        return 'public'
+    return 'unusable' if address.version == 6 and (address.sixtofour or address.teredo) else 'private'
+
+
 def public_ip(value):
     address = ipaddress.ip_address(value)
     if address.version == 6:
@@ -145,6 +163,7 @@ def origin_referer(url):
 class Network:
     def __init__(self, runtime, *, check=None, timeout=12, limit=100, read_budget=32 * 1024**2):
         self.sample_origin = runtime.sample_origin
+        self.route = Route(runtime.desktop)
         self.check = check or (lambda: None)
         self.timeout = timeout
         self.limit = limit
@@ -204,20 +223,45 @@ class Network:
     def bili_cdn(u):
         return u.scheme == 'https' and u.hostname.endswith(('.bilivideo.com', '.bilivideo.cn'))
 
+    @staticmethod
+    def resolve(host, port, sample=False):
+        """返回能连的数字地址。只要有一个指向内网或本机就整个拒绝，防止域名改绑。"""
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        kinds = ['public' if sample and a[4][0] == '127.0.0.1' else address_kind(a[4][0]) for a in found]
+        if 'private' in kinds:
+            raise Problem('blocked_url', UNSAFE)
+        return [a for a, kind in zip(found, kinds) if kind != 'unusable']
+
+    @staticmethod
+    def check_name(host, port):
+        """域名交给代理解析之前，先看本机知不知道它是内网的。解析失败、被污染都不算，对端由证书核对。"""
+        with contextlib.suppress(OSError):
+            for found in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+                address = ipaddress.ip_address(found[4][0])
+                if address_kind(found[4][0]) == 'private' and not (address.is_loopback or address.is_unspecified):
+                    raise Problem('blocked_url', UNSAFE)
+
     def connection(self, u):
         port = u.port or (443 if u.scheme == 'https' else 80)
         host = u.hostname
-        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         sample = f'{u.scheme}://{u.netloc}' == self.sample_origin
-        if not addresses or not all(public_ip(a[4][0]) or (sample and a[4][0] == '127.0.0.1') for a in addresses):
-            raise Problem('blocked_url', UNSAFE)
-        # 保留 HTTP Host 和 TLS SNI。socket.connect 使用数字地址，不二次按域名解析。
-        for family, socktype, proto, _, endpoint in addresses[:4]:
+        proxy = None if sample else self.route.proxy(u.scheme, host)
+        if proxy and u.scheme == 'https':
+            self.check_name(host, port)
+            targets = [(host, port)]
+        else:
+            # 保留 HTTP Host 和 TLS SNI。连接使用数字地址，不二次按域名解析。明文连接走代理时也一样。
+            targets = self.resolve(host, port, sample)
+        for target in targets[:4]:
             self.check()
-            sock = socket.socket(family, socktype, proto)
+            sock = None
             try:
-                sock.settimeout(self.timeout)
-                sock.connect(endpoint)
+                if proxy:
+                    sock = proxy.dial(*(target if len(target) == 2 else target[4][:2]), self.timeout)
+                else:
+                    sock = socket.socket(*target[:3])
+                    sock.settimeout(self.timeout)
+                    sock.connect(target[4])
                 if u.scheme == 'https':
                     if self.ssl is None:
                         context = ssl.create_default_context()
@@ -233,8 +277,9 @@ class Network:
                     conn.response_class = self.transfer_response
                 conn.sock = sock
                 return conn
-            except OSError:
-                sock.close()
+            except (OSError, EOFError, http.client.HTTPException):
+                if sock:
+                    sock.close()
         raise Problem('network', NETWORK)
 
     def transfer_response(self, sock, *args, **kwargs):

@@ -11,10 +11,11 @@ from link_agent import douyin_page as page, page_process as process
 from link_agent.entry import parse_timeout
 from link_agent.inspect import Inspector
 from link_agent.local_login import parse_rows
+from link_agent.proxy import Route
 from link_agent.runtime import Problem, Runtime
 from link_agent.site_reader import Reader
 
-from .clients import isolated_env
+from .fixture import isolated_env
 from .test_local_login import TOKEN, YOUTUBE
 from .test_site_session import Transport
 
@@ -61,7 +62,7 @@ class DesktopPage(unittest.TestCase):
         self.wire.queue(302, [f'Location: {LANDING}?tracked=sample-secret'])
         raw = YOUTUBE.replace(b'youtube', b'douyin').replace(b'SAPISID', b'sessionid')
         with Reader(self.inspector, '抖音') as reader:
-            reader.session.authorize(self.inspector.net, parse_rows(raw)[1])
+            reader.session.authorize(self.inspector.net, parse_rows(raw, '抖音'))
             target = page.resolve(reader, SHORT + '?share=example')
             self.assertEqual(target, (WORK, LANDING))
             self.assertEqual(len(self.wire.sent), 1)
@@ -185,14 +186,14 @@ class DesktopPage(unittest.TestCase):
 
     def test_public_dns_is_pinned_and_default_is_deny(self):
         with mock.patch('socket.getaddrinfo', return_value=[(0, 0, 0, '', ('93.184.216.34', 443))]):
-            flags = process.destinations({'www.douyin.com'})
+            flags = process.destinations({'www.douyin.com'}, Route(None))
             self.assertIn('MAP www.douyin.com 93.184.216.34', flags[0])
             self.assertIn('MAP * ~NOTFOUND', flags[0])
             self.assertTrue(flags[-1].endswith('<-loopback>;https://www.douyin.com:443'))
         for host in ['127.0.0.1', '192.168.1.100', '169.254.169.254', '::1', '::ffff:10.0.0.1']:
             with mock.patch('socket.getaddrinfo', return_value=[(0, 0, 0, '', ('93.184.216.34', 443)),
                                                                (0, 0, 0, '', (host, 443))]), self.assertRaises(Problem):
-                process.destinations({'www.douyin.com'})
+                process.destinations({'www.douyin.com'}, Route(None))
 
     def test_private_pipe_offline_and_cleanup(self):
         exe = process.installed()

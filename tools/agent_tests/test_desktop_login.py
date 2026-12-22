@@ -1,14 +1,15 @@
-"""真实原软件保存函数写合成资料，原进程退出后由另一进程授权，再由隔离检查读回。"""
+"""用软件自己的保存函数写下合成的登录和设置，软件退出后，助手要能读到同样的内容，而且一个字节也不改。"""
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from unittest import TestCase
 
-from link_agent.local_login import site_login, state_path
-from link_agent.runtime import NO_WINDOW, ROOT, STATE_DIR, Runtime
+from link_agent.desktop import downloads, saved_proxy
+from link_agent.local_login import site_login
+from link_agent.runtime import NO_WINDOW, ROOT, Runtime
 
-from .clients import isolated_env
+from .fixture import isolated_env
 from .test_local_login import TOKEN
 
 SAVE = """
@@ -18,9 +19,16 @@ root = Path.cwd()
 sys.path.insert(0, sys.argv[1])
 appdata = root / 'roaming' / 'VideoDownloader'
 assert Path(os.environ['APPDATA']) == appdata.parent
-appdata.mkdir()
-(appdata / 'config.json').write_text('{}', encoding='utf-8')
+appdata.mkdir(exist_ok=True)
+if not sys.argv[3:]:
+    (appdata / 'config.json').write_text('{}', encoding='utf-8')
 from app import bilibili, site_login
+from app.config import Settings
+if sys.argv[3:]:
+    s = Settings.load()
+    s.ai_login, s.proxy, s.download_dir = True, 'http://127.0.0.1:7890', str(root / 'saved here')
+    s.save()
+    raise SystemExit
 assert Path(bilibili.COOKIE_PATH).parent == appdata
 assert Path(site_login.COOKIE_DIR).parent == appdata
 def sample(domain, name):
@@ -42,7 +50,7 @@ class DesktopLogin(TestCase):
             root = Path(folder)
             env = isolated_env(root)
             appdata = root / 'roaming' / 'VideoDownloader'
-            runtime = Runtime(root / 'local' / STATE_DIR, root / 'out', ())
+            runtime = Runtime(root / 'state', root / 'out', (), desktop=appdata)
             def run(*args):
                 result = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', *args],
                                         cwd=root, env=env, input=b'', capture_output=True,
@@ -54,14 +62,12 @@ class DesktopLogin(TestCase):
                 return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in appdata.rglob('*') if p.is_file()}
 
             run('-c', SAVE, ROOT, TOKEN)
-            before = snapshot()
             self.assertEqual(site_login(runtime, 'YouTube'), [])
-            # 独立入口指定临时程序目录，不改实际安装状态。
-            run('-c', "import sys; sys.path.insert(0,sys.argv[1]); from pathlib import Path; "
-                "from link_agent.entry import dispatch; from link_agent.runtime import default_runtime; "
-                "sys.exit(dispatch(default_runtime(), ['login-share'], package=Path.cwd()/'pkg'))", ROOT)
-            self.assertTrue(state_path(runtime).exists())
-            self.assertNotIn(TOKEN.encode(), state_path(runtime).read_bytes())
+            self.assertEqual((downloads(runtime), saved_proxy(appdata)), (root / 'out', ''))
+            run('-c', SAVE, ROOT, TOKEN, 'settings')
+            before = snapshot()
+            self.assertEqual(downloads(runtime), (root / 'saved here').resolve() / 'AI 下载')
+            self.assertEqual(saved_proxy(appdata), 'http://127.0.0.1:7890')
             for platform in ['YouTube', 'X', '抖音', '小红书', 'TikTok', '哔哩哔哩']:
                 with self.subTest(platform=platform):
                     record, = site_login(runtime, platform)

@@ -1,10 +1,8 @@
 """自制页面经过项目站点提取器和真正的 stdio 工具。所有外部网络由测试入口截断。"""
 import json
 
-from link_agent.local_login import change
-from link_agent.runtime import Runtime
 
-from .fixture import streams
+from .fixture import app_login, streams
 from .test_local_login import TOKEN, YOUTUBE
 from .mock_sites import BILI_SHORT, KUAISHOU, NOTE, NOTE_ID, SHORT, XHS_SHORT
 from .test_mcp import Harness
@@ -91,15 +89,13 @@ class Sites(Harness):
             self.assertFalse(self.site.has_credentials)
 
     async def test_local_login_is_not_part_of_the_wire_or_download_job(self):
-        rt = Runtime(self.root / 'db', self.root / 'files', ())
-        file = self.root / 'test.txt'
-        file.write_bytes(YOUTUBE.replace(b'youtube', b'xiaohongshu').replace(b'SAPISID', b'web_session'))
+        raw = YOUTUBE.replace(b'youtube', b'xiaohongshu').replace(b'SAPISID', b'web_session')
         self.note['title'] = TOKEN
         self.update()
         async with self.client() as client:
             tools = {t.name for t in (await client.list_tools()).tools}
             self.assertFalse(any('login' in t or 'cookie' in t for t in tools))
-            change(rt, 'login-import', source=file)
+            app_login(self.runtime.desktop, 'xiaohongshu.com', raw)
             doc = await self.call(client, 'inspect_media', text=NOTE)
             self.assertNotIn(TOKEN, json.dumps(doc))
             self.assertEqual(doc['items'][0]['title'], '小红书 作品')
@@ -110,18 +106,16 @@ class Sites(Harness):
             self.assertNotIn(TOKEN, json.dumps(await self.call(client, 'recent_downloads')))
             self.assertNotIn(TOKEN.encode(), self.database.read_bytes())
             self.assertFalse(self.site.has_credentials)
-            # 同一个服务进程下一次解析立即读取停用状态，不复用先前的内存登录。
-            change(rt, 'login-off')
+            # 在软件里关掉开关，同一个服务进程下一次解析就不再用登录。
+            app_login(self.runtime.desktop, share=False)
             self.note['title'] = '自制公开相册'
             self.update()
             doc = await self.call(client, 'inspect_media', text=NOTE)
             self.assertEqual(doc['items'][0]['title'], '自制公开相册')
 
     async def test_echoed_media_url_is_blocked_before_reading(self):
-        rt = Runtime(self.root / 'db', self.root / 'files', ())
-        file = self.root / 'test.txt'
-        file.write_bytes(YOUTUBE.replace(b'youtube', b'xiaohongshu').replace(b'SAPISID', b'web_session'))
-        change(rt, 'login-import', source=file)
+        app_login(self.runtime.desktop, 'xiaohongshu.com',
+                  YOUTUBE.replace(b'youtube', b'xiaohongshu').replace(b'SAPISID', b'web_session'))
         self.note['imageList'][0]['urlDefault'] += '?echo=' + TOKEN
         self.update()
         async with self.client() as client:

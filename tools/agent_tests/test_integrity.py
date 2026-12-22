@@ -107,19 +107,20 @@ class Filesystem(unittest.TestCase):
 
     def test_default_receipt_does_not_disclose_windows_account(self):
         profile = self.root / 'synthetic-profile'
-        output = profile / 'Downloads' / '链接解析下载器 AI'
+        output = profile / 'Downloads' / '链接解析下载器' / 'AI 下载'
         path = output / '下载 - 测试' / '视频.mp4'
         path.parent.mkdir(parents=True)
         path.write_bytes(b'local')
         private = {'path': str(path), '_stamp': identity(path)}
         with patch.object(Path, 'home', return_value=profile):
-            report, = verify_files(Runtime(self.data, output, ()), [dict(private)])
+            report, = verify_files([dict(private)])
             self.assertEqual(report['availability'], 'available')
-            self.assertEqual(report['path'], r'%USERPROFILE%\Downloads\链接解析下载器 AI\下载 - 测试\视频.mp4')
+            self.assertEqual(report['path'], r'%USERPROFILE%\Downloads\链接解析下载器\AI 下载\下载 - 测试\视频.mp4')
             self.assertNotIn('synthetic-profile', str(report))
-            other, = verify_files(self.runtime, [dict(private)])
-            self.assertEqual(other['availability'], 'unverified')
-            self.assertNotIn('path', other)
+        with patch.object(Path, 'home', return_value=self.root / 'someone-else'):
+            # 保存在用户文件夹以外（别的盘）时照实给出位置，不然找不到文件
+            report, = verify_files([dict(private)])
+            self.assertEqual((report['availability'], report['path']), ('available', str(path)))
 
 
 class Integrity(Harness):
@@ -164,11 +165,11 @@ class Integrity(Harness):
     async def test_cover_receipt_and_execution_notice(self):
         async with self.client() as client:
             doc = await self.inspect(client)
-            self.assertFalse(doc['independent'])
-            self.assertIn('notice', doc)
-            await self.independent(client)
+            self.assertFalse(doc['app_open'])
+            self.assertIn('没有打开', doc['notice'])
+            self.enterContext(self.desktop())
             doc = await self.inspect(client)
-            self.assertTrue(doc['independent'])
+            self.assertTrue(doc['app_open'])
             self.assertNotIn('notice', doc)
             opts = self.choice(doc, height=1080, cover=True)
             job = await self.wait_job(client, await self.call(client, 'start_download', **opts))

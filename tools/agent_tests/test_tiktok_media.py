@@ -33,7 +33,7 @@ class TikTokMedia(TestCase):
     def page(self, *headers, url=PAGE):
         self.wire.queue(headers=headers)
         with Reader(self.inspector, 'TikTok') as reader:
-            cookies = parse_rows(SAMPLE)[1]
+            cookies = parse_rows(SAMPLE, 'TikTok')
             self.assertEqual([c.name for c in cookies], ['sessionid'])
             reader.session.authorize(self.inspector.net, cookies)
             reader.urlopen(url)

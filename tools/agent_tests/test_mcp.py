@@ -1,8 +1,7 @@
 """必须经 MCP stdio 发现并调用工具，最后独立读取磁盘和音视频轨道。"""
 import asyncio
+import os
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,9 +9,9 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 from mcp_types import ElicitResult
 
-from .fixture import NO_WINDOW, sample_site, streams
+from app import APP_VERSION
 
-HOST = Path(__file__).with_name('host.py')
+from .fixture import open_app, sample_site, sandbox_runtime, streams
 
 
 class Harness(unittest.IsolatedAsyncioTestCase):
@@ -26,13 +25,18 @@ class Harness(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = self.base / self._testMethodName
         self.root.mkdir()
-        self.args = ['-I', '-B', str(HOST), str(self.site.server_port), str(self.root)]
-        self.params = StdioServerParameters(command=sys.executable, args=self.args, cwd=self.root)
+        self.runtime = sandbox_runtime(self.root, self.site.server_port)
+        command, *self.args = self.runtime.command
+        self.params = StdioServerParameters(command=command, args=self.args, cwd=self.root)
         self.site.requests.clear()
         self.site.has_credentials = False
 
-    def client(self, **kwargs):
-        return Client(self.params, read_timeout_seconds=35, **kwargs)
+    def client(self, *, elicitation_callback=None, **kwargs):
+        async def form(ctx, params):
+            # 协议里表单的最外层只有这几项。新版 Codex 见到别的，会直接当用户关掉了表单
+            self.assertLessEqual(set(params.requested_schema), {'$schema', 'type', 'properties', 'required'})
+            return await elicitation_callback(ctx, params)
+        return Client(self.params, read_timeout_seconds=35, elicitation_callback=elicitation_callback and form, **kwargs)
 
     async def call(self, client, tool, **arguments):
         result = await client.call_tool(tool, arguments)
@@ -63,7 +67,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
     async def finished(self, client, job):
         job = await self.wait_job(client, job)
         self.assertEqual(job['status'], 'completed', job)
-        paths = [Path(f['path']) for f in job['files']]
+        paths = [Path(os.path.expandvars(f['path'])) for f in job['files']]
         self.assertTrue(paths)
         for f, meta in zip(paths, job['files']):
             self.assertIn((self.root/'files').resolve(), f.resolve().parents)
@@ -83,26 +87,8 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         finally:
             db.close()
 
-    async def independent(self, client):
-        proc = subprocess.Popen([sys.executable, *self.args, 'independent'], cwd=self.root,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
-
-        async def stop():
-            if proc.poll() is None:
-                self.execute("UPDATE runner SET stop=1")
-                try:
-                    await asyncio.to_thread(proc.wait, 8)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                    self.fail("测试执行器没有按约定退出")
-        self.addAsyncCleanup(stop)
-        async with asyncio.timeout(8):
-            while not (await self.call(client, 'recent_downloads'))['independent']:
-                self.assertIsNone(proc.poll())
-                await asyncio.sleep(.2)
-        return proc
+    def desktop(self, **kwargs):
+        return open_app(self.runtime, **kwargs)
 
     async def wait_some_bytes(self, client, job):
         async with asyncio.timeout(8):
@@ -120,10 +106,13 @@ class Integration(Harness):
     async def test_connection_is_static_and_cannot_target_a_download(self):
         async with self.client() as client:
             doc = await self.call(client, 'get_status', job_id='connection')
-            self.assertEqual(set(doc), {'status', 'assistant_edition', 'supports_local_login', 'message'})
-            self.assertEqual(doc['status'], 'connected')
-            self.assertEqual(doc['assistant_edition'], 'Windows 登录版')
-            self.assertIs(doc['supports_local_login'], True)
+            self.assertEqual(set(doc), {'status', 'app', 'version', 'app_open', 'uses_saved_login', 'message'})
+            self.assertEqual((doc['status'], doc['version']), ('connected', APP_VERSION))
+            self.assertIs(doc['app_open'], False)
+            self.assertIs(doc['uses_saved_login'], False)
+            with self.desktop():
+                doc = await self.call(client, 'get_status', job_id='connection')
+                self.assertIs(doc['app_open'], True)
             for tool, args in [('cancel_download', {}), ('retry_download', dict(attempt=1, confirmed=True))]:
                 result = await self.call(client, tool, job_id='connection', **args)
                 self.assertEqual(result['code'], 'arguments')

@@ -16,7 +16,6 @@ class Lifecycle(Harness):
         self.site.pause = pause
         try:
             async with self.client() as client, self.client(mode='legacy') as other:
-                await self.independent(client)
                 one = await self.inspect(client, '/delay')
                 opts = self.choice(await self.inspect(client, '/six'), 'gallery')
                 self.site.short.add('/1.png')
@@ -80,8 +79,8 @@ class Lifecycle(Harness):
             self.site.pause = None
 
     async def test_queue_positions_and_cancel_before_transfer(self):
+        self.enterContext(self.desktop())
         async with self.client() as client:
-            await self.independent(client)
             one = await self.inspect(client, '/delay')
             gallery = await self.inspect(client, '/pictures')
             start = await self.call(client, 'start_download', **self.choice(one))
@@ -100,13 +99,15 @@ class Lifecycle(Harness):
             self.assertEqual(self.site.requests['/2.png', False], 0)
             self.assertEqual(len(await self.finished(client, start)), 1)
 
-    async def test_independent_survives_sdk_disconnect(self):
+    async def test_open_app_keeps_downloading_after_the_ai_tool_quits(self):
+        assistant = self.enterContext(self.desktop())
         async with self.client() as client:
-            await self.independent(client)
             doc = await self.inspect(client, '/delay')
             job = await self.call(client, 'start_download', **self.choice(doc))
-            self.assertEqual(job['execution'], 'independent')
             snapshot = await self.wait_some_bytes(client, job)
+            self.assertIs(snapshot['run_by_app'], True)
+            self.assertNotIn('notice', snapshot)
+            self.assertEqual(assistant.pending(), 1)
         # 上个 MCP 客户端已经回收整个进程树。在连接新客户端之前必须能看到下载仍在进行。
         await asyncio.sleep(.8)
         self.assertGreater(self.execute('SELECT bytes FROM jobs')[0][0], snapshot['bytes_received'])
@@ -115,16 +116,34 @@ class Lifecycle(Harness):
             self.assertEqual(recent['jobs'][0]['job_id'], job['job_id'])
             video, = await self.finished(client, recent['jobs'][0])
             self.assertEqual(streams(video)['streams'][0]['height'], 1080)
-        self.assertEqual(self.site.requests['/slow.mp4', False], 1)
+            self.assertEqual(self.site.requests['/slow.mp4', False], 1)
+            # 做完队列自己退出。再有新的，软件再启动一个。
+            async with asyncio.timeout(8):
+                while assistant.downloading():
+                    await asyncio.sleep(.1)
+            self.assertEqual((assistant.pending(), assistant.jobs()), (0, {'completed': 1}))
+            doc = await self.inspect(client, '/silent.mp4')
+            await self.finished(client, await self.call(client, 'start_download', **self.choice(doc)))
+            self.assertEqual(assistant.jobs(), {'completed': 2})
+
+    async def test_frozen_app_does_not_block_the_download(self):
+        self.enterContext(self.desktop(helps=False))
+        async with self.client() as client:
+            doc = await self.inspect(client, '/delay')
+            self.assertTrue(doc['app_open'])
+            job = await self.call(client, 'start_download', **self.choice(doc))
+            job = await self.wait_some_bytes(client, job)
+            self.assertIs(job['run_by_app'], False)
+            await self.finished(client, job)
 
     async def test_sdk_tree_termination_and_retry(self):
         async with self.client() as client:
             doc = await self.inspect(client, '/delay')
             args = self.choice(doc)
             job = await self.call(client, 'start_download', **args)
-            self.assertEqual(job['execution'], 'on_demand')
-            self.assertTrue(job['windows_job'])
-            await self.wait_some_bytes(client, job)
+            job = await self.wait_some_bytes(client, job)
+            self.assertIs(job['run_by_app'], False)
+            self.assertIn('没有打开', job['notice'])
         async with self.client() as client:
             same = await self.call(client, 'start_download', **args)
             self.assertEqual(same['job_id'], job['job_id'])
@@ -187,14 +206,13 @@ class Lifecycle(Harness):
             await self.finished(client, doc)
         self.assertEqual(self.site.requests['/slow.mp4', False], 1)
 
-    async def test_killed_independent_executor(self):
+    async def test_quitting_the_app_interrupts_its_download(self):
+        assistant = self.enterContext(self.desktop())
         async with self.client() as client:
-            proc = await self.independent(client)
             doc = await self.inspect(client, '/delay')
             job = await self.call(client, 'start_download', **self.choice(doc))
             await self.wait_some_bytes(client, job)
-            proc.kill()
-            await asyncio.to_thread(proc.wait, 5)
+            await asyncio.to_thread(assistant.stop)
             status = await self.call(client, 'get_status', job_id=job['job_id'])
             self.assertEqual(status['status'], 'interrupted')
             self.assertTrue(status['can_retry'])

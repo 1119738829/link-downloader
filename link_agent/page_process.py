@@ -1,9 +1,9 @@
 """Windows 上的临时无窗口网页进程。只通过继承的匿名管道通信，不连接已有浏览器。"""
+import base64
 import contextlib
 import json
 import os
 import queue
-import socket
 import subprocess
 import tempfile
 import threading
@@ -11,7 +11,8 @@ import time
 from collections import deque
 from pathlib import Path
 
-from .network import NETWORK, UNSAFE, public_ip
+from .network import NETWORK, Network
+from .proxy import Route
 from .runtime import NO_WINDOW, Problem, check_local
 
 UNAVAILABLE = '本机无窗口网页组件未能完成加载。请检查 Chrome 或 Edge 能否正常使用。'
@@ -30,24 +31,40 @@ def installed():
                     return check_local(exe)
 
 
-def destinations(hosts):
-    """固定 TLS 对端的公网地址。未列入的主机不解析，IP 字面量和本机回环也不得直连。"""
-    pins = []
-    allowed = []
+def directive(proxy):
+    """PAC 里的写法。这两种代理浏览器没法不弹窗地使用。"""
+    if proxy.user or proxy.password or proxy.kind == 'socks4':
+        raise Problem('proxy', '抖音网页组件用不了带密码的代理和 SOCKS4 代理，请换成不带密码的 http:// 或 socks5:// 代理。')
+    host = f'[{proxy.host}]' if ':' in proxy.host else proxy.host
+    return f"{'PROXY' if proxy.kind == 'http' else 'SOCKS5'} {host}:{proxy.port}"
+
+
+def destinations(hosts, route):
+    """名单里的主机直连时钉住核对过的地址，走代理时由 PAC 指路。名单之外的不解析，也连不出去。"""
+    table, rules = {}, []
     for host in sorted(hosts):
+        if proxy := route.proxy('https', host):
+            Network.check_name(host, 443)
+            table[host] = directive(proxy)
+            rules.append('EXCLUDE ' + proxy.host)
+            continue
         try:
-            ips = [a[4][0] for a in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
+            ips = [a[4][0] for a in Network.resolve(host, 443)]
         except OSError:
             continue
-        if not ips or not all(public_ip(ip) for ip in ips):
-            raise Problem('blocked_url', UNSAFE)
-        ip = next((ip for ip in ips if ':' not in ip), f'[{ips[0]}]')
-        allowed.append('https://' + host + ':443')
-        pins.append(f'MAP {host} {ip}')
-    if not allowed:
+        if ips:
+            table[host] = 'DIRECT'
+            rules.append(f"MAP {host} {next((ip for ip in ips if ':' not in ip), f'[{ips[0]}]')}")
+    if not table:
         raise Problem('network', NETWORK)
-    return ['--host-resolver-rules=' + ', '.join([*pins, 'MAP * ~NOTFOUND']),
-            '--proxy-server=http://blocked.invalid:9', '--proxy-bypass-list=<-loopback>;' + ';'.join(allowed)]
+    resolver = '--host-resolver-rules=' + ', '.join([*dict.fromkeys(rules), 'MAP * ~NOTFOUND'])
+    if set(table.values()) == {'DIRECT'}:
+        return [resolver, '--proxy-server=http://blocked.invalid:9',
+                '--proxy-bypass-list=<-loopback>;' + ';'.join(f'https://{host}:443' for host in table)]
+    pac = ('function FindProxyForURL(url, host) { var to = ' + json.dumps(table)
+           + '; return url.indexOf("https://") == 0 && to[host] || "PROXY blocked.invalid:9"; }')
+    return [resolver, '--proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,'
+            + base64.b64encode(pac.encode()).decode()]
 
 
 def launch(exe, directory, routing):
@@ -196,7 +213,7 @@ class Channel:
 @contextlib.contextmanager
 def open_page(runtime, executable, hosts):
     end = time.monotonic() + 23
-    routing = destinations(hosts)
+    routing = destinations(hosts, Route(runtime.desktop))
     base = check_local(runtime.home/'isolated')
     base.mkdir(parents=True, exist_ok=True)
     try:

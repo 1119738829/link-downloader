@@ -3,12 +3,14 @@ import re
 from typing import Literal
 
 from mcp.server.mcpserver import Elicit
-from pydantic import Field, create_model
+from pydantic import ConfigDict, Field, create_model
 
 from .runtime import Problem
 
 CANCEL = '0 · 暂不下载'
 ALL = '保存全部图片'
+# 协议里表单的最外层没有标题。新版 Codex 见到多出来的字段就当用户关掉了表单，所以去掉 pydantic 自动加的
+FORM = ConfigDict(json_schema_extra=lambda schema: schema.pop('title', None))
 
 
 def gallery_menu(item):
@@ -62,7 +64,7 @@ def ask(ctx, item):
                 else '保存图片时填“全部”或用逗号分隔，如 1,3。')
         fields['numbers'] = (str, Field(default='', title='图片序号', max_length=420,
                                         description=hint + '留空不会保存图片。'))
-    schema = create_model('MediaSelection', **fields)
+    schema = create_model('MediaSelection', __config__=FORM, **fields)
     return Elicit(f'作品《{item["title"]}》。选好提交即下载到本机，取消或选择第 0 项不会下载。', schema)
 
 

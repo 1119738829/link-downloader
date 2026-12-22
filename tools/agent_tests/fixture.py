@@ -2,8 +2,10 @@
 import collections
 import contextlib
 import json
+import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,26 +15,26 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'ffmpeg'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-PUBLIC_SAMPLE = 'https://developer.mozilla.org/shared-assets/videos/flower.mp4'
-# 来源及许可见 https://loremfile.dev/hls/ ，只用其 10 秒双档 CC0 样片。
-HLS_SAMPLE = 'https://loremfile.dev/hls/multi-bitrate/master.m3u8'
 
 
-def hls_request(doc):
-    assert doc['status'] == 'ready' and doc['independent'], doc.get('code')
-    item, = doc['items']
-    videos = {o['height']: o for o in item['options'] if o['kind'] == 'video'}
-    assert set(videos) == {360, 720} and 9.8 <= item['duration_seconds'] <= 10.3
-    assert all(o['has_audio'] for o in videos.values()) and videos[720]['width'] == 1280
-    print('真实点播档位', sorted(videos), '秒', item['duration_seconds'])
-    return dict(inspection_id=doc['inspection_id'], item_id=item['item_id'],
-                option_id=videos[720]['option_id'], confirmed=True)
-
-
-def check_hls_media(actual):
-    assert [s['codec_name'] for s in actual['streams']] == ['h264', 'aac']
-    assert (actual['streams'][0]['width'], actual['streams'][0]['height']) == (1280, 720)
-    assert 9.8 <= float(actual['format']['duration']) <= 10.3
+def isolated_env(root):
+    keep = ('SystemRoot', 'WINDIR', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData',
+            'SystemDrive', 'PATHEXT', 'COMSPEC', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE')
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    dirs = dict(HOME='user', USERPROFILE='user', LOCALAPPDATA='local', APPDATA='roaming',
+                CODEX_HOME='codex', CLAUDE_CONFIG_DIR='claude', TEMP='tmp', TMP='tmp')
+    for key, directory in dirs.items():
+        path = root / directory
+        path.mkdir(exist_ok=True)
+        env[key] = str(path)
+    # Windows 按 USERPROFILE 查询标准目录。缺少它们时 Chromium 无法区分临时与默认资料目录。
+    for child in ('Local', 'Roaming'):
+        (root/'user/AppData'/child).mkdir(parents=True, exist_ok=True)
+    env.update(PATH=os.path.join(os.environ['SystemRoot'], 'System32'), PYTHONUTF8='1',
+               PYTHONDONTWRITEBYTECODE='1', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+               DISABLE_TELEMETRY='1', NO_COLOR='1')
+    return env
 
 
 def reported_path(root, receipt):
@@ -40,9 +42,51 @@ def reported_path(root, receipt):
     name = Path(receipt['path'])
     assert name.parts[0] == '%USERPROFILE%' and '..' not in name.parts
     path = root / 'user' / name.relative_to('%USERPROFILE%')
-    assert root/'user/Downloads/链接解析下载器 AI' in path.resolve(strict=True).parents
+    assert root/'user/Downloads/链接解析下载器/AI 下载' in path.resolve(strict=True).parents
     assert receipt['availability'] == 'available' and path.stat().st_size == receipt['bytes']
     return path
+
+
+def app_login(desktop, domain=None, raw=b'', *, share=True):
+    """假装在软件里登录过一个网站，并打开（或关掉）了「用软件里的网站登录」"""
+    from app import secure_store
+    (desktop / 'cookies').mkdir(parents=True, exist_ok=True)
+    (desktop / 'config.json').write_text(json.dumps({'ai_login': share}), 'utf-8')
+    if domain:
+        (desktop / 'cookies' / f'site_{domain}.bin').write_bytes(secure_store.protect(raw))
+
+
+def sandbox_runtime(base, port):
+    """测试用的助手：记录、成品和「软件的数据目录」都在 base 里，只认本机的自制站点。"""
+    from link_agent.runtime import Runtime
+    command = (sys.executable, '-I', '-B', str(Path(__file__).with_name('host.py')), str(port), str(base))
+    return Runtime(base / 'db', base / 'files', command, sample_origin=f'http://127.0.0.1:{port}',
+                   desktop=base / 'app' / 'VideoDownloader', chat=base / 'chat')
+
+
+@contextlib.contextmanager
+def open_app(runtime, *, helps=True):
+    """软件开着：占住同一个系统通知，收到请求就启动下载进程，和主窗口的定时器做的一样。helps=False 是软件卡住了没反应"""
+    from app.ai_assistant import Assistant
+    from app.single_instance import SingleInstance, name_for
+    instance = SingleInstance(name_for(str(runtime.desktop)))
+    assistant, closing = Assistant(runtime), threading.Event()
+
+    def timer():
+        while not closing.wait(.15):
+            assistant.tick(instance.ai_requested())
+    thread = threading.Thread(target=timer, daemon=True)
+    if helps:
+        thread.start()
+    try:
+        assert instance.primary
+        yield assistant
+    finally:
+        closing.set()
+        if helps:
+            thread.join(5)
+        assistant.stop()
+        instance.close()
 
 
 def ffmpeg(folder, *args):

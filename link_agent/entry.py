@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 
+from .desktop import use_kernel
 from .runtime import Problem
 
 MAX_RESULT = 8 * 1024 * 1024
@@ -77,25 +78,18 @@ def inspect_remote(store, text):
             raise Problem('parser', '解析进程没有返回可用的选项。')
         return doc
     except (ValueError, OSError):
-        raise Problem('parser', '无法启动解析器或保存短期选项，请检查本机程序目录。') from None
+        raise Problem('parser', '无法启动解析器，请重新安装「链接解析下载器」后再试。') from None
 
 
-def dispatch(runtime, args, *, package=None):
+def dispatch(runtime, args):
     logging.disable(logging.CRITICAL)
-    if args and args[0].startswith('login-'):
-        from .launcher import LOGIN_ACTIONS, manage
-        if args[0] not in LOGIN_ACTIONS.values() or args[0] != 'login-import' and len(args) != 1:
-            return 2
-        return manage(runtime, args[0], package, source=args[1:])
-    if len(args) == 1 and args[0] in ('prepare', 'start', 'stop', 'disconnect'):
-        from .launcher import manage
-        return manage(runtime, args[0], package)
     runtime.prepare()
     if args == ['inspect']:
+        use_kernel(runtime.desktop)
         return parse_child(runtime)
-    if args in (['drain'], ['independent']):
+    if args in (['drain'], ['app-drain']):       # 后一种由软件启动
         from .worker import run_queue
-        return run_queue(runtime, independent=args[0] == 'independent')
+        return run_queue(runtime, by_app=args[0] == 'app-drain')
     if not args or args == ['serve']:
         from .server import make_server
         from .store import Store

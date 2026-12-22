@@ -8,9 +8,7 @@ from pathlib import Path
 
 from mcp import Client, StdioServerParameters
 
-from link_agent.runtime import STATE_DIR
-from .clients import isolated_env
-from .fixture import NO_WINDOW, ROOT, streams
+from .fixture import NO_WINDOW, ROOT, isolated_env, streams
 from .test_mcp import Harness
 
 
@@ -53,7 +51,9 @@ class Coexist(Harness):
                 self.assertEqual((await self.call(client, 'recent_downloads'))['jobs'], [])
                 blocked = await self.call(client, 'inspect_media', text='http://localhost/test')
                 self.assertEqual(blocked['code'], 'blocked_url')
-            self.assertTrue((self.root/'local'/STATE_DIR/'agent.db').is_file())
+            # 数据目录不在系统默认位置时，记录跟着数据目录走，不碰用户文件夹
+            self.assertTrue((box/'VideoDownloader'/'ai'/'agent.db').is_file())
+            self.assertFalse(list((self.root/'user').rglob('agent.db')))
         finally:
             (self.root/'agent-downloading').touch(exist_ok=True)
             (self.root/'agent-finished').touch()

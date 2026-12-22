@@ -5,6 +5,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .desktop import downloads
 from .runtime import Problem, check_local
 from .store import INTERRUPTED, seal, unseal
 
@@ -35,12 +36,12 @@ def cleanup(work, expected, owned):
             check_local(path).rmdir()
 
 
-def recover_staging(runtime, db):
+def recover_staging(db):
     for key, sealed in db.execute('SELECT id,journal FROM staging').fetchall():
         try:
             info = unseal(sealed)
-            work = runtime.output / info['work']
-            if work.parent != runtime.output or not work.name.startswith('.work-' + key[2:10] + '-'):
+            work = Path(info['work'])
+            if not work.name.startswith('.work-' + key[2:10] + '-'):
                 continue
             if check_local(work).exists():
                 cleanup(work, info['dir_id'], info['owned'])
@@ -66,20 +67,18 @@ def files(folder, records):
             for r in records]
 
 
-def verify_files(runtime, records):
+def verify_files(records):
     """交付成功是历史事实，当前文件可能已被用户移走或更改。只核对本机身份和属性。"""
     for record in records:
         path = Path(record.pop('path'))
         stamp = record.pop('_stamp', None)
         record['availability'] = 'unverified'
-        if not stamp or path.parent.parent != runtime.output or '..' in path.parts:
+        if not stamp or '..' in path.parts:
             continue
         # 对话可能经过远端模型。用资源管理器能直接识别的变量代替本机用户目录。
         home = Path.home()
-        if runtime.output.parent == home / 'Downloads':
-            record['path'] = str(Path('%USERPROFILE%') / path.relative_to(home))
-        else:
-            record['path'] = str(path)
+        inside = path.is_relative_to(home)
+        record['path'] = str(Path('%USERPROFILE%') / path.relative_to(home) if inside else path)
         try:
             record['availability'] = 'available' if identity(path) == stamp else 'changed'
         except FileNotFoundError:
@@ -89,13 +88,13 @@ def verify_files(runtime, records):
     return records
 
 
-def recover_publish(runtime, db, job):
+def recover_publish(db, job):
     """移动已成功但事务还未回写时，用文件身份确认，不能凭同名冒认。"""
     try:
         pending = unseal(job['pending'])
-        folder = runtime.output / pending['folder']
+        folder = Path(pending['folder'])
         records = pending['records']
-        if folder.parent != runtime.output or not records:
+        if not folder.is_absolute() or not records:
             raise ValueError()
     except (Problem, TypeError, KeyError, ValueError):
         # 单条回执无法解密，不能据此认领、删除或重下成品。放行队列中其他任务。
@@ -124,7 +123,7 @@ class Stage:
         self.job_id = job_id
         self.owned = {}
         self.records = []
-        self.output = check_local(store.runtime.output)
+        self.output = check_local(downloads(store.runtime))
         self.output.mkdir(parents=True, exist_ok=True)
         self.work = Path(tempfile.mkdtemp(prefix='.work-' + job_id[2:10] + '-', dir=self.output))
         self.ready = self.work / 'ready'
@@ -133,7 +132,7 @@ class Stage:
 
     def remember(self, path, stamp):
         self.owned[str(path.relative_to(self.work))] = stamp
-        journal = dict(work=self.work.name, dir_id=self.dir_id, owned=self.owned)
+        journal = dict(work=str(self.work), dir_id=self.dir_id, owned=self.owned)
         with self.store.db(True) as db:
             db.execute('INSERT OR REPLACE INTO staging VALUES(?,?)', (self.job_id, seal(journal)))
 
@@ -164,7 +163,7 @@ class Stage:
             folder = check_local(self.output / name)
             if folder.exists():
                 continue
-            pending = seal(dict(folder=name, records=self.records))
+            pending = seal(dict(folder=str(folder), records=self.records))
             self.store.update(self.job_id, status='publishing', phase='保存中', pending=pending)
             try:
                 # Windows 下 rename 对已存在的文件和文件夹均失败。不要使用 replace。

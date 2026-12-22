@@ -1,5 +1,4 @@
-"""串行处理本机队列。只有转码等短期子进程跟随当前执行器退出。"""
-import ctypes
+"""串行处理本机队列。软件开着时由软件启动，没开时由 AI 工具连着的助手启动，做完队列就退出。"""
 import hashlib
 import http.client
 import os
@@ -8,6 +7,7 @@ import time
 
 from app import proc_job
 
+from .desktop import app_open
 from .media import CHANGED, MAX_IMAGE, check_image, render
 from .network import NETWORK, Network
 from .output import Stage, owner
@@ -169,12 +169,6 @@ class Transfer:
             self.stage.close()
 
 
-def in_windows_job():
-    answer = ctypes.c_int()
-    ok = ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(-1), None, ctypes.byref(answer))
-    return not ok or bool(answer.value)
-
-
 def handle(store, row):
     key = row['id']
     failure = None
@@ -197,7 +191,7 @@ def handle(store, row):
             state = lookup(db, key, state_only=True)['status']
             if state == 'publishing':
                 from .output import recover_publish
-                recover_publish(store.runtime, db, lookup(db, key))
+                recover_publish(db, lookup(db, key))
             elif state == 'canceling' or failure.code == 'canceled':
                 db.execute("UPDATE jobs SET status='canceled',updated=?,phase='已取消',plan=NULL WHERE id=?",
                            (time.time(), key))
@@ -206,55 +200,54 @@ def handle(store, row):
                            (time.time(), failure.code, str(failure), key))
 
 
-def run_queue(runtime, independent=False):
+def run_queue(runtime, by_app=False):
     store = Store(runtime)
-    with store.execution_lock() as acquired:
-        if not acquired:
+    deadline = time.monotonic() + 4
+    while True:
+        with store.execution_lock() as acquired:
+            if acquired:
+                return drain(store, by_app)
+        # 别的进程可能只是在短暂核对现场，等它放开。真有另一个执行器在干活，就不用再来一个。
+        if time.monotonic() > deadline:
             return EXECUTOR_BUSY
-        store.recover_locked()
-        proc_job.install()
-        with store.db(True) as db:
-            db.execute("INSERT INTO runner(id,independent,in_job) VALUES(1,?,?)", (independent, in_windows_job()))
-        idle = time.monotonic()
-        try:
-            while True:
-                with store.db(True) as db:
-                    worker = db.execute('SELECT * FROM runner').fetchone()
-                    if worker['stop'] < 0:
-                        idle = time.monotonic()
-                        db.execute('UPDATE runner SET stop=0')
-                    # queued 状态下 updated 就是本次入队时间，重试排在已等待的任务之后。
-                    job = db.execute("SELECT id,expires,plan FROM jobs WHERE status='queued' "
-                                     "ORDER BY updated,rowid LIMIT 1").fetchone()
-                    if job:
-                        db.execute("UPDATE jobs SET status='running',updated=?,phase='准备下载' WHERE id=?",
-                                   (time.time(), job['id']))
-                    elif worker['stop'] > 0 or time.monotonic() - idle > (43200 if worker['independent'] else 1.0):
-                        db.execute('DELETE FROM runner')
-                        return 0
-                if job:
-                    handle(store, job)
-                    idle = time.monotonic()
-                else:
-                    time.sleep(.7 if independent else .25)
-        finally:
+        time.sleep(.1)
+
+
+def drain(store, by_app):
+    store.recover_locked()
+    proc_job.install()
+    with store.db(True) as db:
+        db.execute('INSERT INTO runner(id,by_app) VALUES(1,?)', (by_app,))
+    idle = time.monotonic()
+    try:
+        while True:
             with store.db(True) as db:
-                db.execute('DELETE FROM runner')
-
-
-def launch(store, independent=False):
-    # 用无名临时文件隔开 MCP 管道，也兼容 NUL 不可用的电脑。
-    import tempfile
-    with tempfile.TemporaryFile(dir=store.runtime.home) as empty:
-        return store.runtime.child('independent' if independent else 'drain',
-                                   stdin=empty, stdout=empty, stderr=empty)
+                # queued 状态下 updated 就是本次入队时间，重试排在已等待的任务之后。
+                job = db.execute("SELECT id,expires,plan FROM jobs WHERE status='queued' "
+                                 "ORDER BY updated,rowid LIMIT 1").fetchone()
+                if job:
+                    db.execute("UPDATE jobs SET status='running',updated=?,phase='准备下载' WHERE id=?",
+                               (time.time(), job['id']))
+                elif time.monotonic() - idle > 1:
+                    db.execute('DELETE FROM runner')
+                    return 0
+            if job:
+                handle(store, job)
+                idle = time.monotonic()
+            else:
+                time.sleep(.25)
+    finally:
+        with store.db(True) as db:
+            db.execute('DELETE FROM runner')
 
 
 def handoff(store, key):
-    """先持久化再接单，跨进程确认队列有消费者。进程在启动中消失也留可查询的记录。"""
+    """先持久化再接单，跨进程确认队列有消费者。软件开着就请软件下载，它没反应再自己启动一个。
+    进程在启动中消失也留可查询的记录。"""
     proc = None
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
+    begun = time.monotonic()
+    patience = 5 if app_open(store.runtime.desktop, ask=True) else 0
+    while (waited := time.monotonic() - begun) < patience + 8:
         with store.db() as db:
             state = lookup(db, key, state_only=True)['status']
             runner = db.execute('SELECT * FROM runner').fetchone()
@@ -266,11 +259,11 @@ def handoff(store, key):
                     break
                 store.recover_locked()
             continue
-        if proc is None or proc.poll() is not None:
+        if waited >= patience and (proc is None or proc.poll() is not None):
             if proc and proc.returncode != EXECUTOR_BUSY:
                 break
             try:
-                proc = launch(store)
+                proc = store.runtime.start('drain')
             except OSError:
                 break
         time.sleep(.08)

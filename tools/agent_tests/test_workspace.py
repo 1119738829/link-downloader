@@ -6,9 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app.ai_assistant import Assistant
 from link_agent import workspace
-from link_agent.runtime import Problem
-from link_agent.workspace import MANIFEST, PROJECT, configure, configure_projects
+from link_agent.runtime import Problem, Runtime
+from link_agent.workspace import MANIFEST, configure
 
 
 class Workspace(unittest.TestCase):
@@ -17,55 +18,51 @@ class Workspace(unittest.TestCase):
         self.project = self.root / '下载对话'
         self.command = (str(self.root / '示例 程序' / 'link_agent.exe'),)
 
-    def test_new_name_and_unmanaged_legacy_folder(self):
-        self.project.mkdir()
-        personal = self.project/'.mcp.json'
-        personal.write_bytes(b'personal')
-        configure_projects(self.root, self.command)
-        config = self.root/PROJECT/'.mcp.json'
-        self.assertTrue(config.is_file())
-        for name in ('CLAUDE.md', 'AGENTS.md', '.claude/skills/link-downloader/SKILL.md'):
-            rule = (self.root/PROJECT/name).read_text('utf-8')
-            self.assertIn('connection', rule)
-            self.assertIn(PROJECT, rule)
-        configure_projects(self.root, self.command, disconnect=True)
-        self.assertFalse(config.exists())
-        self.assertEqual(personal.read_bytes(), b'personal')
+    def test_app_prepares_refreshes_and_removes_the_folder(self):
+        assistant = Assistant(Runtime(self.root / 'home', self.root / 'out', self.command, chat=self.project))
+        self.assertFalse(assistant.ready())
+        assistant.refresh()                         # 没用过 AI 助手的人，不替他建文件夹
+        self.assertFalse(self.project.exists())
+        assistant.prepare()
+        self.assertTrue(assistant.ready())
+        # 软件换了位置（免安装版换文件夹）：下次打开软件时，记着的程序位置跟着变
+        moved = Assistant(Runtime(self.root / 'home', self.root / 'out', (r'D:\新位置\LinkDownloaderMCP.exe',), chat=self.project))
+        moved.refresh()
+        self.assertIn('新位置', (self.project / '.mcp.json').read_text('utf-8'))
+        (self.project / 'AGENTS.md').write_bytes(b'mine')
+        assistant.refresh()                         # 用户改过说明：不覆盖，也不报错打扰
+        self.assertEqual((self.project / 'AGENTS.md').read_bytes(), b'mine')
+        with self.assertRaises(Problem):
+            assistant.prepare()
+        moved.runtime.chat.joinpath('AGENTS.md').write_bytes((self.project / 'CLAUDE.md').read_bytes())
+        (self.project / '我的笔记.txt').write_bytes(b'note')
+        moved.remove()
+        self.assertEqual([f.name for f in self.project.rglob('*')], ['我的笔记.txt'])
+        (self.project / '我的笔记.txt').unlink()
+        moved.prepare()
+        moved.remove()
+        self.assertFalse(self.project.exists())
 
-    def test_upgrade_checks_both_projects_before_changes_and_disconnect(self):
-        configure(self.project, ('old.exe',), rules='old')
-        configure_projects(self.root, self.command)
-        fresh = self.root/PROJECT
-        self.assertEqual((self.project/'CLAUDE.md').read_bytes(), (fresh/'CLAUDE.md').read_bytes())
-        before = (fresh/'.mcp.json').read_bytes()
-        self.assertIn('link_agent.exe', before.decode())
-        old = self.project/'.mcp.json'
-        self.assertEqual(before, old.read_bytes())
-        old.write_bytes(b'changed')
-        for remove in [False, True]:
-            with self.assertRaises(Problem):
-                configure_projects(self.root, ('another.exe',), disconnect=remove)
-            self.assertEqual(old.read_bytes(), b'changed')
-            self.assertEqual((fresh/'.mcp.json').read_bytes(), before)
-        old.write_bytes(before)
-        personal = self.project/'my-file'
-        personal.write_bytes(b'mine')
-        configure_projects(self.root, self.command, disconnect=True)
-        for folder in [fresh, self.project]:
-            self.assertFalse((folder/MANIFEST).exists())
-            self.assertFalse((folder/'.mcp.json').exists())
-        self.assertEqual(personal.read_bytes(), b'mine')
+    def test_snippets_survive_spaces_and_chinese_in_the_path(self):
+        assistant = Assistant(Runtime(self.root, self.root, self.command, chat=self.project))
+        for kind, start in (('claude', 'claude mcp add --scope user link_downloader -- "'),
+                            ('codex', 'codex mcp add link_downloader -- "')):
+            text = assistant.snippet(kind)
+            self.assertTrue(text.startswith(start), text)
+            self.assertTrue(text.endswith(self.command[0] + '"'), text)
+        server = json.loads(assistant.snippet('json'))['mcpServers']['link_downloader']
+        self.assertEqual((server['command'], server['args']), (self.command[0], []))
 
-    def test_rollback_on_second_project_write_error(self):
+    def test_rollback_when_a_file_is_busy(self):
         configure(self.project, ('old.exe',), rules='old')
         orig = workspace.replace
+
         def fail(path, before, after):
             if path == self.project/'CLAUDE.md':
                 raise OSError('busy')
             orig(path, before, after)
         with patch.object(workspace, 'replace', side_effect=fail), self.assertRaises(OSError):
-            configure_projects(self.root, self.command)
-        self.assertFalse((self.root/PROJECT/'.mcp.json').exists())
+            configure(self.project, self.command)
         self.assertIn('old.exe', (self.project/'.mcp.json').read_text())
         self.assertEqual((self.project/'AGENTS.md').read_text(), 'old')
 
@@ -78,7 +75,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(list(claude), ['mcpServers'])
         for client in [codex['mcp_servers'], claude['mcpServers']]:
             server = client['link_downloader']
-            self.assertEqual([server['command'], *server['args']], [*command, 'serve'])
+            self.assertEqual([server['command'], *server['args']], [*command])
             self.assertNotIn('env', server)
         a = self.project / '.agents/skills/link-downloader'
         b = self.project / '.claude/skills/link-downloader'

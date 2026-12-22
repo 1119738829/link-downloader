@@ -1,6 +1,8 @@
 """下载助手唯一的 MCP 表面。工具参数不接受路径、命令、请求头、Cookie 或任意下载 URL。"""
 import json
+import sys
 import time
+from pathlib import Path
 from typing import Annotated
 
 from jsonschema import Draft202012Validator
@@ -9,8 +11,11 @@ from mcp.server.mcpserver import Context, ElicitationResult, Resolve
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
+from app import APP_VERSION
+
 from . import forms
 from .catalog import item_for, public
+from .desktop import app_open, shares_login
 from .entry import inspect_remote
 from .runtime import Problem
 from .store import ACTIVE
@@ -23,6 +28,8 @@ ASK_ITEM = '存在多个作品。未唯一指定时请先选作品，等待回�
 TEXT_CHOICE = ('按 menu_number 原样列出编号，with_cover_number 是同一视频另存封面的独立编号。'
                '0 表示暂不下载。图集按原图序号选择，不按格式编号选图。等待明确回复。')
 BAD_ARGS = Problem('arguments', '参数缺失、类型错误或包含未支持的字段。请核对工具定义。')
+UPDATED = Problem('restart', '「链接解析下载器」更新过了，这个对话连着的还是旧的下载助手。'
+                             '请新建对话，或在 AI 工具的 MCP 设置里重新连接 link_downloader。')
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 INSPECT = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
@@ -40,10 +47,22 @@ def result(doc):
                           structured_content=doc, is_error=doc.get('status') == 'error')
 
 
+def program():
+    """助手程序现在是哪一份。软件更新会换掉它，旧进程要是接着用新程序的解析器，两边版本就对不上。"""
+    try:
+        info = Path(sys.executable).stat()
+        return info.st_ino, info.st_size, info.st_mtime_ns
+    except OSError:
+        return None
+
+
 class LocalServer(MCPServer):
     validators = None
+    started = program()
 
     async def call_tool(self, name, arguments, context=None):
+        if program() != self.started:
+            return result(UPDATED.result())
         # SDK 默认验证报错可能回显原参数。先按工具公布的 JSON Schema 拒绝多余字段和隐式转换。
         if self.validators is None:
             self.validators = {t.name: Draft202012Validator(dict(t.input_schema, additionalProperties=False))
@@ -121,11 +140,12 @@ def make_server(store):
 
     @server.tool(title='检查助手连接或查询任务', annotations=READ)
     def get_status(job_id: StatusTarget, wait_seconds: Annotated[StrictInt, Field(ge=0, le=20)] = 0) -> CallToolResult:
-        """检查下载助手连接时 job_id 填 connection，只返回助手类型和能力，不查询账号或任务。
+        """检查下载助手连接时 job_id 填 connection，只返回版本、软件是否打开、是否允许用软件里的登录，不查询账号或任务。
         按任务号查询实际进度、保存位置或失败原因。可等待最多 20 秒，结束立即返回。重连后仍可查询。"""
         if job_id == 'connection':
-            return result(dict(status='connected', assistant_edition='Windows 登录版', supports_local_login=True,
-                               message='已连接支持本机登录的下载助手。仅核对程序类型，未检查账号或查询任务。'))
+            folder = store.runtime.desktop
+            return result(dict(status='connected', app='链接解析下载器', version=APP_VERSION, app_open=app_open(folder),
+                               uses_saved_login=shares_login(folder), message='已连上。没有检查账号，也没有查询任务。'))
         deadline = time.monotonic() + wait_seconds
         while True:
             doc = store.status(job_id)
@@ -136,7 +156,7 @@ def make_server(store):
 
     @server.tool(title='找回近期任务', annotations=READ)
     def recent_downloads() -> CallToolResult:
-        """按用户要求找回最近 15 个本地助手任务的编号和进度。仅在任务号遗失或需要检查接单状态时调用。"""
+        """按用户要求找回最近 15 个下载任务的编号和进度。仅在任务号遗失或需要检查接单状态时调用。"""
         return result(store.recent())
 
     @server.tool(title='取消未完成的下载', annotations=STOP)

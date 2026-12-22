@@ -32,7 +32,8 @@ class Window(unittest.TestCase):
         self.assertEqual(saved.read_bytes(), b'GUI history entry')
         with window.history._lock:
             self.assertEqual(window.history.conn.execute('SELECT COUNT(*) FROM downloads').fetchone()[0], 1)
-        self.assertFalse(list(Path(kit.BOX).rglob('agent.db')))
+        # 助手的记录只在自己的 ai 文件夹里，不和软件的数据混在一起
+        self.assertLessEqual({p.parent.name for p in Path(kit.BOX).rglob('agent.db')}, {'ai'})
         self.assertFalse(kit.OPENED)
         kit.clean('离屏共存检查')
 

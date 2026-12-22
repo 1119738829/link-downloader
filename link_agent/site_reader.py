@@ -8,15 +8,16 @@ from yt_dlp.networking import Request, Response
 from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.utils import DownloadError, ExtractorError
 
+from .desktop import NO_DENO, js_runtimes
 from .network import ACCESS_DENIED, LOGIN
 from .runtime import Problem
 from .site_session import SiteSession, login_route
 
 NO_INFO = '站点没有返回可核实的作品。请提供单个公开作品的完整分享链接。'
 VERIFY = '网站要求人工验证，已停止。请本人在网站确认能否播放，勿向聊天发送验证码或登录文件。'
-AUTH = '网站未接受当前访问身份。请在本机确认登录或重新导入该网站的文件，不要发到聊天。'
+AUTH = '网站不认现在的登录。请在软件「设置 → 网络与登录」里重新登录这个网站，不要把登录资料发到聊天里。'
 WEB_ONLY = ('抖音分享页只返回浏览器加载检查，未返回作品数据，已停止。'
-            '普通浏览器可能正常播放，无需反复导入登录文件。')
+            '普通浏览器可能正常播放，不用反复重新登录。')
 NO_FORMATS = 'YouTube 没有返回可核实的音视频格式。请检查链接及播放条件。'
 MAX_PAGE = 5 * 1024 * 1024
 
@@ -30,8 +31,9 @@ class Quiet:
 
 class Reader(YoutubeDL):
     def __init__(self, inspector, site):
-        from .youtube_runtime import local_js
-
+        js = js_runtimes(inspector.runtime) if site == 'YouTube' else {}
+        if site == 'YouTube' and not js:
+            inspector.warnings.append(NO_DENO)
         self.network = inspector.net
         self.last_issue = None
         self.rejected = set()
@@ -40,7 +42,7 @@ class Reader(YoutubeDL):
             'simulate': True, 'skip_download': True, 'noplaylist': True, 'playlistend': 12,
             'cachedir': False, 'proxy': '', 'extract_flat': 'in_playlist', 'extractor_retries': 0,
             'socket_timeout': 7, 'ignore_no_formats_error': False,
-            'js_runtimes': local_js(inspector.runtime) if site == 'YouTube' else {}, 'remote_components': set(),
+            'js_runtimes': js, 'remote_components': set(),
             'ffmpeg_location': str(inspector.runtime.home / '.disabled'),
         }, auto_init=False)
         self.session = SiteSession(site, self.cookiejar)

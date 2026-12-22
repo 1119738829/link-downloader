@@ -10,6 +10,7 @@ from .network import LOGIN, NO_MEDIA, origin_referer
 from .runtime import Problem
 from .segments import LIVE, PROTECTED
 
+NO_LOGIN = '软件里保存的登录用不了，这次按没登录解析。可以在软件「设置 → 网络与登录」里重新登录这个网站。'
 SITES = {
     '抖音': ('douyin.com', 'iesdouyin.com'),
     '快手': ('kuaishou.com', 'kuaishouapp.com', 'gifshow.com', 'chenzhongtech.com'),
@@ -261,7 +262,7 @@ def extract(inspector, url, depth=0, *, allow_login=False):
             try:
                 reader.session.authorize(inspector.net, site_login(inspector.runtime, site))
             except Problem:
-                inspector.warnings.append('本地登录不可用，本次以访客身份解析。可在本机重新登录或导入。')
+                inspector.warnings.append(NO_LOGIN)
         if site == '哔哩哔哩':
             from yt_dlp.extractor.bilibili import BiliBiliDynamicIE
             reader.add_info_extractor(BiliBiliDynamicIE())
