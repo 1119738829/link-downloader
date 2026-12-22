@@ -28,7 +28,7 @@ var downloadUAs = []string{"netdisk;P2SP;3.0.20.88", "LogStatistic", ua}
 
 // taskSource 是保存在下载任务里的信息。
 type taskSource struct {
-	Surl    string `json:"surl"` // 1 开头的完整短链 ID
+	Surl    string `json:"surl"` // 完整的短链 ID
 	Pwd     string `json:"pwd,omitempty"`
 	ShareID string `json:"shareId"`
 	UK      string `json:"uk"`

@@ -64,7 +64,8 @@ func findCodes(s string) []string {
 var megaKeyRe = regexp.MustCompile(`(?i)(?:密钥|解密密钥|key)\s*[:：=]?\s*#?([A-Za-z0-9_-]{22,43})\b`)
 
 var (
-	baiduRe     = regexp.MustCompile(`(?i)^https?://(?:pan|yun)\.baidu\.com/(?:p/)?s/(1[A-Za-z0-9_-]+)`) // /p/s/：分享二维码、新版 App 分享出来的格式
+	// /p/s/：分享二维码、新版 App 分享出来的格式。编号多是 1 开头，也有别的；别的至少 6 位才算，/s/9/…、/s/help 这类网页不是分享
+	baiduRe     = regexp.MustCompile(`(?i)^https?://(?:pan|yun)\.baidu\.com/(?:p/)?s/(1[A-Za-z0-9_-]+|[A-Za-z0-9_-]{6,})`)
 	baiduInitRe = regexp.MustCompile(`(?i)^https?://(?:pan|yun)\.baidu\.com/(?:share|wap)/init\?(?:[^#]*&)?surl=([A-Za-z0-9_-]+)`)
 	quarkRe     = regexp.MustCompile(`(?i)^https?://pan\.quark\.cn/s/([A-Za-z0-9]+)`)
 	pan123Re    = regexp.MustCompile(`(?i)^https?://(?:www\.)?(?:123pan\.com|123pan\.cn|123684\.com|123865\.com|123912\.com|123592\.com)/s/([A-Za-z0-9_-]+)`)
