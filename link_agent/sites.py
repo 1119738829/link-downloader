@@ -1,5 +1,6 @@
 """平台只负责定位作品。真实流、封面和音轨的判定与普通网页共用。"""
 import itertools
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
@@ -11,6 +12,7 @@ from .runtime import Problem
 from .segments import LIVE, PROTECTED
 
 NO_LOGIN = '软件里保存的登录用不了，这次按没登录解析。可以在软件「设置 → 网络与登录」里重新登录这个网站。'
+PARTS = ('这个视频分成好几 P，这里只列了第 {} P。要别的，在网址后面加 ?p=2（已经有 ? 的加 &p=2）再解析。全都要，请在软件里下。')
 SITES = {
     '汽水音乐': ('qishui.douyin.com', 'music.douyin.com'),       # 抖音的子域名，要先认它
     '抖音': ('douyin.com', 'iesdouyin.com'),
@@ -117,7 +119,9 @@ def checked_formats(inspector, info, ref, playback=None):
         def number(field):
             value = f.get(field)
             return value if isinstance(value, (int, float)) else 0
-        return f.get('vcodec') == 'none', number('height'), number('tbr')
+        sound = f.get('vcodec') == 'none'
+        # 配音很多的视频，核对的名额先给原声。不然轮不到它，画面就只能配上外语
+        return sound, number('height'), number('language_preference') if sound else 0, number('tbr')
     ordered = sorted((f for f in entries[:256] if isinstance(f, dict) and f.get('protocol') != 'mhtml'),
                      key=rank, reverse=True)
     primary, rest, keys = [], [], set()
@@ -277,6 +281,8 @@ def extract(inspector, url, depth=0, *, allow_login=False):
             info = reader.read(url, cls)
         if not info:
             raise Problem('site', NO_INFO)
+        if site == '哔哩哔哩' and (part := re.search(r'_p(\d+)$', str(info.get('id')))):
+            inspector.warnings.append(PARTS.format(part[1]))
         multiple = info.get('_type') in ('multi_video', 'playlist')
         entries = info.get('entries', []) if multiple else [info]
         last = None

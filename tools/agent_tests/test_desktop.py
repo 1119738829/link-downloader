@@ -1,4 +1,5 @@
 """借用软件的下载位置、YouTube 组件和系统通知。只读，自制的假数据目录。"""
+import base64
 import hashlib
 import json
 import os
@@ -10,13 +11,22 @@ from pathlib import Path
 from unittest import TestCase, mock, skipUnless
 
 from app.single_instance import SingleInstance, name_for
-from link_agent import desktop
+from link_agent import desktop, local_login
+from link_agent.catalog import media_item
 from link_agent.entry import parse_timeout
 from link_agent.inspect import Inspector
-from link_agent.runtime import NO_WINDOW, Runtime, default_runtime
+from link_agent.output import identity, verify_files
+from link_agent.runtime import NO_WINDOW, Problem, Runtime, default_runtime
 from link_agent.site_reader import Reader
 from link_agent.sites import candidates, checked_formats
+from link_agent.store import Store
 
+from .fixture import app_login
+
+
+def default_runtime_at(folder):
+    with mock.patch.dict(os.environ, APPDATA=str(folder.parent)):
+        return default_runtime()
 
 
 class Bridge(TestCase):
@@ -48,6 +58,62 @@ class Bridge(TestCase):
             self.assertEqual(desktop.downloads(self.runtime), moved.resolve() / 'AI 下载')
         finally:
             chosen.rmdir()
+
+    def junction(self, place):
+        """把一个文件夹搬到「另一个盘」，原处留个链接，和用 mklink /J 搬家一样"""
+        moved = self.root / '搬过去的' / place.name
+        moved.parent.mkdir(exist_ok=True)
+        place.rename(moved)
+        _winapi.CreateJunction(str(moved), str(place))
+        self.addCleanup(place.rmdir)
+        return moved
+
+    def test_data_folder_moved_away(self):
+        """软件的数据文件夹搬到了别的盘：登录开关、代理、保存位置、YouTube 组件照样读得到。原来都当成没设，也不说"""
+        from app import secure_store
+        row = b'\t'.join((b'.bilibili.com', b'TRUE', b'/', b'TRUE', b'0', b'SESSDATA', b'x' * 20)) + b'\n'
+        app_login(self.folder, 'bilibili.com', row)
+        exe = self.folder / 'runtime' / 'deno.exe'
+        exe.parent.mkdir()
+        exe.write_bytes(b'deno')
+        exe.with_name('runtime.json').write_text(json.dumps({'deno': {'sha256': hashlib.sha256(b'deno').hexdigest()}}))
+        self.config(ai_login=True, download_dir=str(self.root / '下载'),
+                    extra={'encrypted_proxy': base64.b64encode(secure_store.protect(b'http://127.0.0.1:7890')).decode()})
+        for moved in (None, self.junction(self.folder)):
+            self.assertTrue(desktop.shares_login(self.folder))
+            self.assertEqual(desktop.saved_proxy(self.folder), 'http://127.0.0.1:7890')
+            self.assertEqual(desktop.downloads(self.runtime), (self.root / '下载').resolve() / 'AI 下载')
+            self.assertEqual(desktop.deno(self.folder), (moved or self.folder).resolve() / 'runtime' / 'deno.exe')
+            self.assertEqual([c.name for c in local_login.site_login(self.runtime, '哔哩哔哩')], ['SESSDATA'])
+        instance = SingleInstance(name_for(str(self.folder)))       # 软件和助手靠同一个路径认出对方，不能一边换了一边没换
+        self.addCleanup(instance.close)
+        self.assertTrue(desktop.app_open(default_runtime_at(self.folder).desktop))
+        inner = self.junction(moved / 'cookies')                    # 里面的文件夹另外做成链接的，照旧不认
+        self.assertTrue(inner.is_dir())
+        with self.assertRaises(Problem):
+            local_login.site_login(self.runtime, '哔哩哔哩')
+
+    def test_user_folder_moved_away(self):
+        """整个用户文件夹搬到了别的盘：助手照样能用，给 AI 看的位置里也不带真实路径"""
+        user = self.root / '用户'
+        user.mkdir()
+        moved = self.junction(user)
+        with mock.patch.object(Path, 'home', return_value=user), mock.patch('app.single_instance.is_standard', return_value=True), \
+                mock.patch.dict(os.environ, APPDATA=str(self.folder.parent)):
+            runtime = default_runtime()
+            self.assertEqual((runtime.home, runtime.desktop), (moved.resolve() / '.link-downloader', self.folder))
+            with mock.patch.dict(os.environ):
+                runtime.prepare()
+            self.assertEqual(Store(runtime).recent()['jobs'], [])
+            done = desktop.downloads(runtime) / '下载 - 样品' / '视频.mp4'
+            done.parent.mkdir(parents=True)
+            done.write_bytes(b'x')
+            report, = verify_files([{'path': str(done), '_stamp': identity(done)}])
+            self.assertEqual((report['availability'], report['path']),
+                             ('available', r'%USERPROFILE%\Downloads\链接解析下载器\AI 下载\下载 - 样品\视频.mp4'))
+            self.junction(moved / '.link-downloader')               # 记录自己的文件夹是链接的，照旧不用
+            with self.assertRaises(Problem):
+                default_runtime().prepare()
 
     def test_damaged_settings_mean_defaults(self):
         for raw in (b'', b'[]', b'{"ai_login": true', b'{"ai_login": 1}', b'{"ai_login": "true"}', b'\\xff' * 9):
@@ -140,6 +206,33 @@ class Formats(TestCase):
         self.assertEqual(parse_timeout('https://example.org/file'), 42)
         self.assertEqual(parse_timeout('https://youtu.be/AAAAAAAAAAA'), 90)
         self.assertEqual(parse_timeout('https://b23.tv/1 https://v.douyin.com/2'), 135)
+
+    def test_the_original_voice_comes_first(self):
+        """配了很多种语言的视频：核对的名额有限，先给原声。原来码率低的原声轮不到，最高画质就配上了外语"""
+        def video(h):
+            return dict(vcodec='h264', acodec='none', height=h, width=h * 16 // 9, tbr=h * 3, url=f'https://v.googlevideo.com/{h}', protocol='https')
+
+        def voice(n, dubs):
+            own = n == dubs
+            return dict(vcodec='none', acodec='opus', tbr=90 if own else 130 + n, abr=90 if own else 130 + n, protocol='https',
+                        url=f'https://a.googlevideo.com/{n}', language_preference=10 if own else -1)
+        for dubs in (0, 1, 20):
+            formats = [voice(n, dubs) for n in range(dubs + 1)] + [video(h) for h in (144, 240, 360, 480, 720, 1080, 1440, 2160)]
+            table, asked = {f['url']: f for f in formats}, []
+
+            def read(url, ref, table=table, asked=asked):
+                asked.append(url)
+                return [{k: table[url].get(k, 0) for k in ('vcodec', 'acodec', 'width', 'height')} | dict(url=url, duration=9.0, protocol='https', filesize=1)]
+            inspector = Inspector(Runtime(Path.cwd(), Path.cwd(), ()))
+            inspector.read = read
+            item = media_item('多语言', checked_formats(inspector, {'formats': formats}, 'https://www.youtube.com/'), platform='YouTube')
+            own = f'https://a.googlevideo.com/{dubs}'
+            with self.subTest(dubs=dubs):
+                for option in item['options']:
+                    if option['kind'] == 'video':
+                        self.assertEqual(option['_streams'][-1]['url'], own)
+                self.assertEqual(next(o for o in item['options'] if o['kind'] == 'audio')['_streams'][0]['url'], own)
+                self.assertEqual(asked[0], own)
 
     def test_ordered_probes_use_fixed_request_budget(self):
         inspector = Inspector(Runtime(Path.cwd(), Path.cwd(), ()))

@@ -6,7 +6,7 @@ import time
 from app import login_check, secure_store
 
 from .desktop import shares_login
-from .runtime import Problem, check_local, read_regular
+from .runtime import Problem, check_local, read_regular, real
 from .site_session import PORTALS
 from .tiktok_media import NAME as PLAYBACK_NAME
 
@@ -75,9 +75,10 @@ def site_login(runtime, site):
     if not shares_login(runtime.desktop):
         return []
     try:
-        path = runtime.desktop / 'cookies' / f'site_{PORTALS[site][0]}.bin'
-        if site == '哔哩哔哩' and check_local(runtime.desktop / 'bilibili.bin').exists():
-            path = runtime.desktop / 'bilibili.bin'
+        folder = real(runtime.desktop)
+        path = folder / 'cookies' / f'site_{PORTALS[site][0]}.bin'
+        if site == '哔哩哔哩' and check_local(folder / 'bilibili.bin').exists():
+            path = folder / 'bilibili.bin'
         if not check_local(path).exists():
             return []
         data = read_regular(path, LIMIT + 4096)

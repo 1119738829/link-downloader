@@ -1,6 +1,8 @@
 """只使用测试目录创建连接点或硬链接。检查不会沿它们读写别处。"""
 import _winapi
 import concurrent.futures
+import hashlib
+import io
 import os
 import sqlite3
 import subprocess
@@ -8,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from link_agent import output, worker
@@ -190,6 +193,31 @@ class Delivery(unittest.TestCase):
         self.assertFalse(self.execute('SELECT * FROM staging'))
         self.assertFalse((self.out / '下载 - 样品').exists())
 
+    def test_very_deep_download_folder(self):
+        """下载文件夹很深：标题少写几个字，整个路径不超过 Windows 的上限。实在太深就直说，不能下完了才发现打不开"""
+        for length in (150, 199, 201):
+            self.out = self.root / 'o'
+            while len(str(self.out)) < length:
+                left = length - len(str(self.out)) - 1
+                self.out /= 'd' * (left if left <= 40 else 38)
+            store = Store(Runtime(self.root / 'db', self.out, ()))
+            with self.subTest(length=length):
+                if length > 200:
+                    with self.assertRaises(Problem) as caught:
+                        Stage(store, self.KEY)
+                    self.assertIn('路径太长', str(caught.exception))
+                    continue
+                stage = Stage(store, self.KEY)
+                self.addCleanup(stage.close)
+                with stage.create(stage.ready / '图片_01.jpeg') as f:
+                    f.write(b'picture')
+                stage.add(stage.ready / '图片_01.jpeg', dict(kind='image'))
+                stage.publish('很长的标题' * 12)
+                saved, = self.out.rglob('*.jpeg')
+                self.assertLessEqual(len(str(saved)), 259)
+                self.assertEqual((saved.read_bytes(), self.job()[1][0]['availability']), (b'picture', 'available'))
+                self.assertGreater(len(saved.parent.name), 25)
+
     def test_picture_briefly_occupied(self):
         stage = Stage(self.store, self.KEY)
         self.addCleanup(stage.close)
@@ -218,6 +246,73 @@ class Delivery(unittest.TestCase):
         plain = self.out / '平常下的.mp4'
         plain.write_bytes(b'x')
         self.assertEqual(acl(self.out / '下载 - 样品' / '视频.mp4'), acl(plain))
+
+
+class Pieces(Harness):
+    """YouTube 的文件一次 10 MB 地要，整个一次要会被限速。这里换成认本机的网站，每次 128 KB"""
+
+    def fetch(self, route, *, sliced=True, **source):
+        body = self.site.media[route]
+        self.runtime.home.mkdir(exist_ok=True)
+        store = Store(self.runtime)
+        with store.db(True) as db:
+            db.execute("INSERT OR REPLACE INTO jobs(id,selection,status,created,updated,expires) VALUES('d_1','x','running',0,0,0)")
+        source = dict(url=self.site.origin + route, filesize=len(body), etag=f'"{self.site.version}"', head_size=99,
+                      head_sha256=hashlib.sha256(body[:99]).hexdigest(), **source)
+        self.site.requests.clear()
+        transfer, out = worker.Transfer(store, 'd_1'), io.BytesIO()
+        with patch.object(worker, 'SLICE', 128 * 1024), patch.object(worker, 'RESERVE_BYTES', 1 << 40), \
+                patch.object(worker, 'urlsplit', lambda url: SimpleNamespace(hostname='r1.googlevideo.com' if sliced else 'example.org')):
+            try:
+                transfer.copy(source, out, '下载中')
+            except Problem as exc:
+                return exc.code, str(exc)
+        self.assertEqual(out.getvalue(), body)
+        self.assertEqual(transfer.received, len(body))
+        return self.site.requests[route, True], self.site.requests[route, False]
+
+    def test_big_files_come_in_pieces(self):
+        body = self.site.media['/high.mp4']
+        times = -(-len(body) // (128 * 1024))
+        self.assertGreater(times, 2)
+        self.assertEqual(self.fetch('/high.mp4'), (times, 0))
+        self.assertEqual(self.fetch('/high.mp4', sliced=False), (0, 1))
+        self.assertEqual(self.fetch('/1.png'), (0, 1))                          # 小文件一次要完
+        self.assertEqual(worker.slices(dict(url='https://r1.googlevideo.com/a', filesize=25 * 1024**2)),
+                         ['bytes=0-10485759', 'bytes=10485760-20971519', 'bytes=20971520-26214399'])
+        for source in (dict(filesize=0), dict(filesize=99 * 1024**2, span='bytes=5-9'), dict(filesize=10 * 1024**2)):
+            self.assertEqual(worker.slices(dict(source, url='https://r1.googlevideo.com/a')), [source.get('span', '')])
+        self.assertEqual(worker.slices(dict(url='https://googlevideo.com.example.org/a', filesize=99 * 1024**2)), [''])
+
+    def test_pieces_that_do_not_fit(self):
+        """中途网站换了文件、给错了位置：停下来，不能拼出一个坏的"""
+        self.site.wrong_range.add('/high.mp4')
+        self.addCleanup(self.site.wrong_range.discard, '/high.mp4')
+        self.assertEqual(self.fetch('/high.mp4')[0], 'range')
+        self.site.wrong_range.discard('/high.mp4')
+        version, real = self.site.version, worker.Transfer.report
+
+        def swap(transfer, *args, **kwargs):
+            if transfer.received >= 128 * 1024:
+                self.site.version = version + 1
+            return real(transfer, *args, **kwargs)
+        self.addCleanup(setattr, self.site, 'version', version)
+        with patch.object(worker.Transfer, 'report', swap):
+            self.assertEqual(self.fetch('/high.mp4')[0], 'changed')
+
+    def test_server_that_ignores_pieces(self):
+        with patch.object(worker, 'slices', lambda source: ['', 'bytes=131072-262143']):       # 第一次就整个给了
+            self.assertEqual(self.fetch('/high.mp4'), (0, 1))
+
+    def test_address_that_expired(self):
+        """下载地址放久了会失效，网站回的是 401、403：要说重新解析，不能让人以为这个作品不给下"""
+        self.addCleanup(self.site.reject_full.clear)
+        for status in (401, 403):
+            self.site.reject_full['/1.png'] = status
+            code, message = self.fetch('/1.png')
+            self.assertEqual(code, 'access')
+            self.assertIn('重新解析', message)
+            self.assertIn(str(status), message)
 
 
 class Integrity(Harness):

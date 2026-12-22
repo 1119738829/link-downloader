@@ -87,6 +87,21 @@ def probe(runtime, path, fmt=None):
         raise Problem('media', BAD_MEDIA) from None
 
 
+def sound_length(runtime, path):
+    """声音那一轨自己有多长（秒）。MP4 写在轨道上，MKV、WebM 多半写在标签里，都没写就是 0"""
+    cmd = [runtime.binary('ffprobe'), '-v', 'error', '-max_alloc', '134217728', '-select_streams', 'a:0',
+           '-show_entries', 'stream=duration:stream_tags=DURATION', '-of', 'json', *input_args(path)]
+    try:
+        out = subprocess.run(cmd, capture_output=True, input=b'', timeout=12, creationflags=NO_WINDOW).stdout
+        track = json.loads(out)['streams'][0]
+        if 'duration' in track:
+            return float(track['duration'])
+        hours, minutes, seconds = track['tags']['DURATION'].split(':')
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, subprocess.SubprocessError):
+        return 0
+
+
 def probe_bytes(runtime, data):
     with tempfile.NamedTemporaryFile(dir=runtime.home, suffix='.probe', delete_on_close=False) as f:
         f.write(data)
@@ -193,6 +208,9 @@ def render(runtime, paths, stage, option, progress, stopped):
         raise Problem('conversion', '成品仍有视频轨，已停止。')
     if actual['acodec'] != ('mp3' if kind == 'mp3' else audio['acodec']):
         raise Problem('changed', CHANGED)
-    if not actual['duration'] or (video['duration'] and actual['duration'] < video['duration'] * .98 - .25):
+    length = video['duration']
+    if kind != 'video' and actual['duration'] < length * .98 - .25:
+        length = sound_length(runtime, paths[-1])       # 只要声音：原来声音就比画面短的，不能算没下全
+    if not actual['duration'] or actual['duration'] < length * .98 - .25:
         raise Problem('incomplete', '成品时长异常，已停止保存。')
     return dest, actual

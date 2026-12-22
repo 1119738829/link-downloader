@@ -12,10 +12,13 @@ MAX_TRACKS = 30
 
 def safe_title(value, fallback='媒体'):
     s = unicodedata.normalize('NFKC', str(value or ''))[:512]
-    s = re.sub(r'https?://\S+|www\.\S+|[\w.+-]+@[\w.-]+\.\w+|\S{40,}', ' ', s, flags=re.I)
-    if re.search(r'(?i)\b(?:authorization|bearer|password|cookie|token|access_token|api.key|secret|signature)\b|'
-                 r'ignore (?:previous|all|this)|system prompt|tool.call|(?:start|retry|choose|cancel)_download|'
-                 r'inspect_media|mcp__|执行命令|忽略.*指令|调用工具|密码|验证码', s):
+    # 长串只认英文数字符号：中文标题中间没有空格，四十个字很平常
+    s = re.sub(r'https?://\S+|www\.\S+|[\w.+-]+@[\w.-]+\.\w+|[!-~]{40,}', ' ', s, flags=re.I)
+    # 「密码: abc123」去掉后面的值。光有这几个词的很正常（流量密码、cookie 配方），不能因此整个标题都不要
+    s = re.sub(r'(?i)(?:\b(?:authorization|bearer|password|cookie|token|access_token|api[ _-]?key|secret|signature)|密码|验证码)'
+               r'\s*[:=]\s*(?=[!-~]*\d)[!-~]{6,}', ' ', s)
+    if re.search(r'(?i)ignore (?:previous|all|this)|system prompt|tool.call|(?:start|retry|choose|cancel)_download|'
+                 r'inspect_media|mcp__|执行命令|忽略.*指令|调用工具', s):
         return fallback
     s = re.sub(r'[^ \w\u3400-\u9fff，。·（）()【】—+！!-]', ' ', s)
     return ' '.join(s.split())[:64].strip(' .') or fallback

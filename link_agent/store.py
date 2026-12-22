@@ -16,6 +16,7 @@ OFFER_TTL = 30 * 60
 JOB_TTL = 24 * 3600
 HISTORY_TTL = 30 * 86400
 QUEUE_LIMIT = 20
+ABANDONED = 15      # 干活的进程隔几秒记一次时间（worker.Transfer.stopped）。这么多秒没动静，就不再等软件来接
 ACTIVE = ('queued', 'running', 'processing', 'publishing', 'canceling')
 INTERRUPTED = '执行进程已中断。请检查任务状态，确认后可按原选择重试。'
 EXPIRED = '选择已过期或不属于这个本地助手。请重新解析，再核对作品和档位。'
@@ -236,12 +237,20 @@ class Store:
                 recover_publish(db, job)
             recover_staging(db)
 
-    def reconcile(self):
-        """只有持锁者能恢复现场。返回本次是否拿到过锁，启动子进程后仍需另行确认。"""
+    def reconcile(self, force=False):
+        """只有持锁者能恢复现场。返回本次是否拿到过锁，启动子进程后仍需另行确认。force：软件自己要退出了，不会再来接。"""
         with self.execution_lock() as acquired:
-            if acquired:
+            if acquired and (force or not self.left_to_app()):
                 self.recover_locked()
             return acquired
+
+    def left_to_app(self):
+        """干活的进程刚没了，软件又开着：先不动，它几秒内会来接着下（app/ai_assistant.py 的 tick）。
+        几个 AI 工具可以同时连着，这边查一下进度就抢先记成中断的话，软件就接不成了。"""
+        with self.db() as db:
+            last = db.execute("SELECT max(updated) FROM jobs WHERE EXISTS(SELECT 1 FROM runner) AND status IN "
+                              "('running','processing','publishing','canceling')").fetchone()[0]
+        return bool(last and 0 <= time.time() - last < ABANDONED and app_open(self.runtime.desktop))
 
     def runner(self, db):
         """谁在下。软件开着时，AI 工具自己在下的也不怕断：关掉它，软件会接着下。"""

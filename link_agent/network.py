@@ -4,6 +4,7 @@ import copy
 import http.client
 import io
 import ipaddress
+import itertools
 import re
 import socket
 import ssl
@@ -171,6 +172,7 @@ class Network:
         self.read_remaining = read_budget
         self.plan_remaining = 8 * 1024**2
         self.ssl = None
+        self.ipv6_failed = False
         self.interruptible = check is not None
         self._private = set()
         self._media_ids = {}
@@ -244,6 +246,13 @@ class Network:
                 if address_kind(found[4][0]) == 'private' and not (address.is_loopback or address.is_unspecified):
                     raise Problem('blocked_url', UNSAFE)
 
+    def ordered(self, targets):
+        """最多试四个：IPv4 和 IPv6 交替着来，免得四个全是连不上的 IPv6。IPv6 失败过一次，后面就先试 IPv4"""
+        six = [t for t in targets if t[0] == socket.AF_INET6]
+        four = [t for t in targets if t[0] != socket.AF_INET6]
+        first = (six, four) if targets and targets[0] in six and not self.ipv6_failed else (four, six)
+        return [t for pair in itertools.zip_longest(*first) for t in pair if t][:4]
+
     def connection(self, u):
         port = u.port or (443 if u.scheme == 'https' else 80)
         host = u.hostname
@@ -258,7 +267,7 @@ class Network:
             if u.scheme == 'http' and any(address_kind(t[4][0]) == 'fake' for t in targets):
                 # 假地址看不出代理软件最后连到哪里。明文没有证书可核对，可能被引到内网，改走 HTTPS。
                 return self.connection(u._replace(scheme='https'))
-        for target in targets[:4]:
+        for target in self.ordered(targets):
             self.check()
             sock = None
             try:
@@ -271,6 +280,10 @@ class Network:
                 if u.scheme == 'https':
                     if self.ssl is None:
                         context = ssl.create_default_context()
+                        # 和软件下载时一样，也认自带的那份根证书：有的电脑 Windows 的清单不全，会把正常网站当成连不上
+                        with contextlib.suppress(ImportError, OSError):
+                            import certifi
+                            context.load_verify_locations(certifi.where())
                         # 与标准 HTTPSConnection 一致，明确本机只解析 HTTP/1.1。
                         context.set_alpn_protocols(['http/1.1'])
                         self.ssl = context
@@ -284,6 +297,7 @@ class Network:
                 conn.sock = sock
                 return conn
             except (OSError, EOFError, http.client.HTTPException):
+                self.ipv6_failed |= target[0] == socket.AF_INET6
                 if sock:
                     sock.close()
         raise Problem('network', NETWORK)

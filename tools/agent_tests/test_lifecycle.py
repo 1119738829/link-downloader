@@ -240,4 +240,8 @@ class Lifecycle(Harness):
             self.assertFalse(list(output.glob('**/*.mp4')))
             self.assertEqual(foreign.read_bytes(), b'unchanged')
             self.assertEqual(self.site.requests['/silent.mp4', False], 0)
-            self.assertEqual((await self.call(client, 'start_download', **self.choice(doc)))['status'], 'canceled')
+            again = await self.call(client, 'start_download', **self.choice(doc))
+            self.assertEqual((again['status'], again['duplicate']), ('canceled', True))
+            self.assertIn('重新解析', again['notice'])               # 不会自己又下起来，但要说清楚怎么再下
+            job = await self.call(client, 'start_download', **self.choice(await self.inspect(client, '/silent.mp4')))
+            await self.finished(client, job)

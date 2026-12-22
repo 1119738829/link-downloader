@@ -56,6 +56,65 @@ class Takeover(Harness):
     async def test_app_takes_over_after_its_process_gave_up_waiting(self):
         await self.take_over(gave_up=True)
 
+    async def test_another_ai_tool_does_not_spoil_the_takeover(self):
+        """两个 AI 工具都连着，软件中途打开了，关掉正在下的那个：另一个查进度、看最近下载、接着下别的，都轮不到它来记成「已中断」"""
+        self.addCleanup(setattr, self.site, 'pause', None)
+        self.addCleanup(setattr, self.site, 'delay', self.site.delay)
+        async with self.client() as other:
+            for ask in ('get_status', 'recent_downloads', 'start_download'):
+                with self.subTest(ask=ask):
+                    pause, self.site.delay = threading.Event(), .01
+                    self.site.pause = pause
+                    extra = self.choice(await self.inspect(other, '/silent.mp4'))
+                    async with self.client() as client:
+                        job = await self.call(client, 'start_download', **self.choice(await self.inspect(client, '/delay')))
+                        await self.wait_some_bytes(client, job)
+                        app = self.desktop()
+                        assistant = app.__enter__()
+                        self.addCleanup(app.__exit__, None, None, None)
+                        async with asyncio.timeout(5):
+                            while not assistant._live:
+                                await asyncio.sleep(.05)
+                        self.site.pause = None
+                    pause.set()
+                    jobs = [job]
+                    if ask == 'recent_downloads':
+                        await self.call(other, ask)
+                    elif ask == 'start_download':
+                        jobs.append(await self.call(other, ask, **extra))
+                    for one in jobs:
+                        self.assertEqual((await self.wait_job(other, one))['status'], 'completed')
+                    app.__exit__(None, None, None)
+                    self.assertFalse(list((self.root / 'files').glob('.work-*')))
+
+    async def test_an_app_that_never_comes_is_not_waited_for(self):
+        """软件开着却卡住了：等它一会儿，一直没来就记成中断，不能永远显示在下"""
+        pause = self.site.pause = threading.Event()
+        self.addCleanup(pause.set)
+        self.addCleanup(setattr, self.site, 'pause', None)
+        async with self.client() as other:
+            async with self.client() as client:
+                job = await self.call(client, 'start_download', **self.choice(await self.inspect(client, '/delay')))
+                await self.wait_some_bytes(client, job)
+                self.enterContext(self.desktop(helps=False))
+            self.assertEqual((await self.call(other, 'get_status', job_id=job['job_id']))['status'], 'running')
+            self.execute("UPDATE jobs SET updated=updated-60 WHERE status='running'")
+            ended = await self.call(other, 'get_status', job_id=job['job_id'])
+            self.assertEqual((ended['status'], ended['can_retry']), ('interrupted', True))
+
+    async def test_a_stalled_download_still_counts_as_looked_after(self):
+        """连接卡着、一个字节都没来的时候，也隔几秒记一次时间"""
+        pause = self.site.pause = threading.Event()
+        self.addCleanup(pause.set)
+        self.addCleanup(setattr, self.site, 'pause', None)
+        async with self.client() as client:
+            job = await self.call(client, 'start_download', **self.choice(await self.inspect(client, '/delay')))
+            await self.wait_some_bytes(client, job)
+            (before,), = self.execute("SELECT updated FROM jobs WHERE status='running'")
+            async with asyncio.timeout(8):
+                while self.execute("SELECT updated FROM jobs WHERE status='running'")[0][0] - before < 3:
+                    await asyncio.sleep(.3)
+
     def test_waiting_behind_a_busy_queue_means_taking_it_over(self):
         """软件派去的进程要等锁，说明刚才还有人在下，等到了就接着下。锁空着，才是上次剩下的"""
         self.runtime.home.mkdir(parents=True)

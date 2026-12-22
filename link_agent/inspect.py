@@ -19,6 +19,7 @@ LIMITED = '部分来源无法核实，只列出已查到的选项。'
 
 def share_urls(text):
     from app.core import extract_urls
+    from .sites import site_name
 
     def encode_url(match):
         url = match[0]
@@ -27,6 +28,8 @@ def share_urls(text):
         if url.isascii():
             return url
         try:
+            if site_name(url):      # 这些网站的网址里没有汉字，后面紧跟着的是用户自己说的话。extract_urls 会在那里切断
+                return url
             parts = urlsplit(url)
             host = parts.netloc.encode('idna').decode('ascii')
             return quote(parts._replace(netloc=host).geturl(), safe="/%:@?&=,+;!$()~*[]-._'#")

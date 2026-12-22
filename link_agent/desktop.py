@@ -11,7 +11,7 @@ from pathlib import Path
 
 from app import secure_store
 
-from .runtime import FROZEN, Problem, check_local, media_digest, read_regular
+from .runtime import FROZEN, Problem, check_local, media_digest, read_regular, real
 
 FOLDER = 'AI 下载'
 NO_DENO = ('软件还没有 YouTube 组件，这次的清晰度可能不全，也可能解析失败。'
@@ -21,7 +21,7 @@ NO_DENO = ('软件还没有 YouTube 组件，这次的清晰度可能不全，�
 def settings(folder):
     """软件设置文件的原文。没装过、没打开过、读不出时是空的。"""
     try:
-        data = json.loads(read_regular(folder / 'config.json', 4 * 1024 * 1024)) if folder else {}
+        data = json.loads(read_regular(real(folder) / 'config.json', 4 * 1024 * 1024)) if folder else {}
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError, RecursionError, Problem):
         return {}
@@ -52,7 +52,7 @@ def downloads(runtime):
             return check_local(Path(chosen).resolve()) / FOLDER
         except (Problem, OSError, ValueError):
             pass
-    return runtime.output
+    return real(runtime.output.parent) / runtime.output.name
 
 
 def use_kernel(folder):
@@ -65,7 +65,7 @@ def use_kernel(folder):
 def deno(folder):
     """软件下载好的 YouTube 组件。和软件安装它时记下的校验值一致才用，否则返回 None。"""
     try:
-        path = check_local(folder / 'runtime' / 'deno.exe')
+        path = check_local(real(folder) / 'runtime' / 'deno.exe')
         expected = json.loads(read_regular(path.with_name('runtime.json'), 65536))['deno']['sha256']
         info = path.stat()
         if media_digest(path, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)) == expected:

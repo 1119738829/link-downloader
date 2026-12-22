@@ -1,7 +1,12 @@
 """在独立的 FFprobe 进程核对实际轨道、编码包、尺寸、图片魔数和后缀。"""
 import asyncio
+import contextlib
 import json
 import subprocess
+from types import SimpleNamespace
+from unittest import mock
+
+from link_agent import media
 
 from .fixture import BIN, NO_WINDOW, ffmpeg, streams
 from .test_mcp import Harness
@@ -25,6 +30,10 @@ class Formats(Harness):
                '-deadline', 'realtime', '-c:a', 'libvorbis', 'motion.webm')
         ffmpeg(folder, '-i', 'low.mp4', '-vf', 'scale=360:640,setsar=1', '-threads', '2', '-c:v', 'libx264',
                '-c:a', 'copy', '-movflags', '+faststart', 'vertical.mp4')
+        # 声音比画面短一截的视频，网上不少见
+        for name, how in [('brief.mp4', ('libx264', 'aac')), ('brief.webm', ('libvpx', 'libvorbis'))]:
+            ffmpeg(folder, '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4',
+                   '-c:v', how[0], '-pix_fmt', 'yuv420p', '-deadline', 'realtime', '-c:a', how[1], '-threads', '2', name)
         for ext in ('jpg', 'webp', 'gif', 'avif'):
             ffmpeg(folder, '-i', '1.png', '-frames:v', '1', '-threads', '2', 'still.' + ext)
             cls.site.media['/file-' + ext + '.png'] = (folder/('still.' + ext)).read_bytes()
@@ -32,7 +41,7 @@ class Formats(Harness):
         payload = (folder/'photo.jpg').read_bytes()
         cls.site.media['/cut.jpg'] = payload[:len(payload)//2]
         for path in folder.iterdir():
-            if path.name.startswith(('tone.', 'motion.', 'vertical.')):
+            if path.name.startswith(('tone.', 'motion.', 'vertical.', 'brief.')):
                 cls.site.media['/' + path.name] = path.read_bytes()
 
     async def test_copy_original_audio_packets(self):
@@ -60,6 +69,34 @@ class Formats(Harness):
                     original = await asyncio.to_thread(audio_packets, self.base/'samples'/source)
                     self.assertTrue(original)
                     self.assertEqual(await asyncio.to_thread(audio_packets, path), original)
+
+    async def test_sound_shorter_than_the_picture(self):
+        """只要声音的时候和声音自己比长短，不和画面比：原来这种视频的「原音轨」「MP3」每次都失败"""
+        async with self.client() as client:
+            for source in ('brief.mp4', 'brief.webm'):
+                doc = await self.inspect(client, '/' + source)
+                for kind in ('audio', 'mp3', 'video'):
+                    with self.subTest(source=source, kind=kind):
+                        path, = await self.finished(client, await self.call(client, 'start_download', **self.choice(doc, kind)))
+                        self.assertAlmostEqual(float(streams(path)['format']['duration']), 6 if kind == 'video' else 4, delta=.3)
+
+    def test_cut_short_is_still_noticed(self):
+        """处理到一半断了的成品不能交出去"""
+        folder = self.base / 'samples'
+        for source in ('brief.mp4', 'brief.webm', 'low.mp4'):
+            meta = media.probe(self.runtime, folder / source)
+            for kind in ('audio', 'mp3', 'video'):
+                ready = self.root / f'{source}-{kind}'
+                ready.mkdir()
+                stage = SimpleNamespace(ready=ready, create=lambda path: contextlib.nullcontext())
+                option = dict(kind=kind, has_audio=True, width=meta['width'], height=meta['height'])
+
+                def run(cmd, *, render_path, **_):
+                    subprocess.run([*cmd, '-t', '1', render_path], check=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                with self.subTest(source=source, kind=kind), mock.patch.object(media.ffmpeg_runner, 'run_ffmpeg', run), \
+                        self.assertRaises(media.Problem) as caught:
+                    media.render(self.runtime, [folder / source], stage, option, None, None)
+                self.assertEqual(caught.exception.code, 'incomplete')
 
     async def test_webm_and_vertical(self):
         async with self.client() as client:

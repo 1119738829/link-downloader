@@ -31,6 +31,8 @@ class PlainTls:
     def set_alpn_protocols(self, _):
         pass
 
+    load_verify_locations = set_alpn_protocols
+
     def wrap_socket(self, sock, server_hostname):
         self.names.append(server_hostname)
         return sock

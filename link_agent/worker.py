@@ -1,14 +1,16 @@
 """串行处理本机队列。软件开着时由软件启动，没开时由 AI 工具连着的助手启动，做完队列就退出。"""
+import contextlib
 import hashlib
 import http.client
 import shutil
 import time
+from urllib.parse import urlsplit
 
 from app import proc_job
 
 from .desktop import app_open
 from .media import CHANGED, MAX_IMAGE, check_image, render
-from .network import NETWORK, Network
+from .network import ACCESS_DENIED, NETWORK, Network
 from .output import Stage, move, owner
 from .runtime import Problem, check_local
 from .store import ACTIVE, Store, lookup, unseal
@@ -16,6 +18,19 @@ from .store import ACTIVE, Store, lookup, unseal
 MAX_BYTES = 64 * 1024**3
 RESERVE_BYTES = 32 * 1024**2
 EXECUTOR_BUSY = 75  # 仅表示本次没拿到执行锁，与入口参数错误、解释器启动失败区分。
+SLICE = 10 * 1024**2         # YouTube 一次要这么多，和 yt-dlp 一样
+CUT = '媒体传输中断或大小不符，未保存不完整文件。'
+# 解析时还能看，下的时候不给了，多半是放久了。只说「不让访问」会让人以为这个作品不能下
+STALE = {401: '要求身份验证', 403: '被拒绝了'}
+
+
+def slices(source):
+    """这个文件分几次要，每次的 Range。YouTube 的整个一次要完会被限速，所以每次 10 MB。
+    别的网站不这样做，有的见到 Range 反而出错。清单里自己写了区间的、不知道多大的，照旧一次要完。"""
+    size = source.get('filesize') or 0
+    if source.get('span') or size <= SLICE or not (urlsplit(source['url']).hostname or '').endswith('.googlevideo.com'):
+        return [source.get('span', '')]
+    return [f'bytes={at}-{min(at + SLICE, size) - 1}' for at in range(0, size, SLICE)]
 
 
 def available_space(folder):
@@ -28,7 +43,7 @@ class Transfer:
         self.runtime = store.runtime
         self.key = key
         self.stage = None
-        self.next_check = self.next_report = self.next_space_check = self.next_awake = 0
+        self.next_check = self.next_report = self.next_space_check = self.next_awake = self.next_beat = 0
         self.received = self.total = 0
         self.progress = None
         self.net = Network(self.runtime, check=self.check, limit=30000)
@@ -53,6 +68,9 @@ class Transfer:
         with self.store.db() as db:
             if lookup(db, self.key, state_only=True)['status'] == 'canceling':
                 return True
+        if now >= self.next_beat:       # 连接卡着、合并很久时没有进度可记，也要让别人知道还有人在管
+            self.next_beat = now + 4
+            self.store.update(self.key)
         if self.stage and now >= self.next_space_check:
             self.require_space()
         return False
@@ -71,49 +89,66 @@ class Transfer:
             self.store.update(self.key, bytes=self.received, total=self.total, phase=phase,
                               progress=self.progress)
 
+    @contextlib.contextmanager
+    def answer(self, source, span, playback):
+        try:
+            with self.net.open(source['url'], referer=source.get('referer', ''), span=span, playback=playback) as (response, _):
+                yield response
+        except Problem as exc:
+            for status, what in STALE.items():
+                if str(exc) == ACCESS_DENIED[status]:
+                    raise Problem('access', f'下载地址{what}（HTTP {status}），多半是放久过期了。请把原链接重新解析一次再选。') from None
+            raise
+
     def copy(self, source, dest, phase, limit=MAX_BYTES):
         self.check()
-        span = source.get('span', '')
         playback = None
         if '_playback' in source:
             from .tiktok_media import Playback
             playback = Playback.restore(self.net, source['_playback'])
-        with self.net.open(source['url'], referer=source.get('referer', ''), span=span,
-                           playback=playback) as (response, _):
-            size = response.getheader('Content-Length')
-            expected = source.get('filesize')
-            etag = source.get('etag')
-            if (response.status != (206 if span else 200)
-                    or (span and response.getheader('Content-Range', '').partition('/')[0] != 'bytes ' + span[6:])
-                    or (etag and etag != response.getheader('ETag'))):
-                raise Problem('changed', CHANGED)
-            if size is not None and (not size.isdecimal() or len(size) > 15 or int(size) > limit):
-                raise Problem('too_large', '媒体超过单次允许的大小。')
-            if size is not None and expected and expected != int(size):
-                raise Problem('changed', CHANGED)
-            if size is not None and not self.total and int(size) > RESERVE_BYTES:
-                self.require_space(int(size))
-            count = 0
-            digest = hashlib.sha256()
-            left = source.get('head_size', 0)
-            while True:
-                self.check()
-                block = response.read1(128 * 1024)
-                if not block:
-                    break
-                count += len(block)
-                self.received += len(block)
-                if count > limit or self.received > MAX_BYTES:
-                    raise Problem('too_large', '本次下载超过允许的大小。')
-                if left:
-                    digest.update(block[:left])
-                    left = max(0, left - len(block))
-                    if not left and digest.hexdigest() != source['head_sha256']:
-                        raise Problem('changed', CHANGED)
-                dest.write(block)
-                self.report(phase)
-            if left or not count or (size is not None and count != int(size)) or (expected and count != expected):
-                raise Problem('incomplete', '媒体传输中断或大小不符，未保存不完整文件。')
+        total, etag = source.get('filesize'), source.get('etag')
+        spans = slices(source)
+        count, digest, left = 0, hashlib.sha256(), source.get('head_size', 0)
+        for span in spans:
+            with self.answer(source, span, playback) as response:
+                size = response.getheader('Content-Length')
+                whole = len(spans) == 1 or not count and response.status == 200      # 后一种：不理会分段，一次全给了
+                expected = total if whole else min(SLICE, total - count)
+                part, _, of = response.getheader('Content-Range', '').partition('/')
+                if (response.status != (206 if span and (len(spans) == 1 or not whole) else 200)
+                        or response.status == 206 and (part != 'bytes ' + span[6:] or not whole and of != str(total))
+                        or etag and etag != response.getheader('ETag')):
+                    raise Problem('changed', CHANGED)
+                if size is not None and (not size.isdecimal() or len(size) > 15 or int(size) > limit):
+                    raise Problem('too_large', '媒体超过单次允许的大小。')
+                if size is not None and expected and expected != int(size):
+                    raise Problem('changed', CHANGED)
+                if size is not None and not self.total and int(size) > RESERVE_BYTES:
+                    self.require_space(int(size))
+                begun = count
+                while True:
+                    self.check()
+                    block = response.read1(128 * 1024)
+                    if not block:
+                        break
+                    count += len(block)
+                    self.received += len(block)
+                    if count > limit or self.received > MAX_BYTES:
+                        raise Problem('too_large', '本次下载超过允许的大小。')
+                    if left:
+                        digest.update(block[:left])
+                        left = max(0, left - len(block))
+                        if not left and digest.hexdigest() != source['head_sha256']:
+                            raise Problem('changed', CHANGED)
+                    dest.write(block)
+                    self.report(phase)
+                got = count - begun
+                if not got or (size is not None and got != int(size)) or (expected and got != expected):
+                    raise Problem('incomplete', CUT)
+            if whole:
+                break
+        if left:
+            raise Problem('incomplete', CUT)
 
     def image(self, source, name):
         temp = self.stage.work / (name + '.bin')
@@ -260,8 +295,9 @@ def handoff(store, key):
             with store.execution_lock() as free:
                 if not free:
                     break
-                store.recover_locked()
-            continue
+                if waited >= patience or not store.left_to_app():
+                    store.recover_locked()
+                    continue
         if waited >= patience and (proc is None or proc.poll() is not None):
             if proc and proc.returncode != EXECUTOR_BUSY:
                 break

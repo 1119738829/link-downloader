@@ -117,6 +117,15 @@ def merge_json(raw, command):
     return encode(data).encode()
 
 
+def _notes_after(table):
+    """一段设置最后面的备注，多半说的是下一段：拿走这一段时留下。没有备注就什么也不留"""
+    lines = table.splitlines(keepends=True)
+    while lines and (lines[-1].isspace() or lines[-1].lstrip().startswith('#')):
+        lines.pop()
+    rest = table[sum(map(len, lines)):]
+    return '' if rest.isspace() else rest
+
+
 def merge_toml(raw, command):
     """和 merge_json 一样。标准库只会读不会写，所以按行改，用户的备注和排版不动，改完再读一遍核对。"""
     text = raw.decode()
@@ -126,7 +135,7 @@ def merge_toml(raw, command):
     head = re.compile(rf'[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*"?{SERVER}"?[ \t]*([.\]])')
     if command is None:
         del wanted['mcp_servers'][SERVER]
-        tables = [t for t in tables if not head.match(t)]
+        tables = [_notes_after(t) if head.match(t) else t for t in tables]
     else:
         ours.update(command=command[0], args=[*command[1:]])
         for i, table in enumerate(tables):

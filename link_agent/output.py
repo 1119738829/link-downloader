@@ -6,11 +6,12 @@ import time
 from pathlib import Path
 
 from .desktop import downloads
-from .runtime import Problem, check_local
+from .runtime import Problem, check_local, real
 from .store import INTERRUPTED, seal, unseal
 
 # 刚写好的文件常被杀毒软件、搜索索引、同步盘短暂开着，Windows 这时不让改名。和软件自己下载时一样，共等十秒左右
 WAITS = (.3, .7, 1.5, 3, 5)
+LONGEST = 259       # Windows 上完整路径最多这么长
 OCCUPIED = '文件已经下好，但一直被别的程序占着（多半是杀毒软件或同步盘），没能改成正式的文件夹名。先放在原处，可以直接用。'
 
 
@@ -90,9 +91,8 @@ def verify_files(records):
         if not stamp or '..' in path.parts:
             continue
         # 对话可能经过远端模型。用资源管理器能直接识别的变量代替本机用户目录。
-        home = Path.home()
-        inside = path.is_relative_to(home)
-        record['path'] = str(Path('%USERPROFILE%') / path.relative_to(home) if inside else path)
+        home = next((h for h in (Path.home(), real(Path.home())) if path.is_relative_to(h)), None)
+        record['path'] = str(Path('%USERPROFILE%') / path.relative_to(home) if home else path)
         try:
             record['availability'] = 'available' if identity(path) == stamp else 'changed'
         except FileNotFoundError:
@@ -138,6 +138,8 @@ class Stage:
         self.owned = {}
         self.records = []
         self.output = check_local(downloads(store.runtime))
+        if len(str(self.output)) > LONGEST - 59:
+            raise Problem('output', '下载文件夹的路径太长了，Windows 存不进去。请在软件里换一个短一点的下载文件夹，再重试。')
         self.output.mkdir(parents=True, exist_ok=True)
         # 不用 mkdtemp：它在 Windows 上只给本人权限，成品会带着走，共享给电视或别的账户时就打不开。
         self.work = self.output / f'.work-{job_id[2:10]}-{secrets.token_hex(6)}'
@@ -176,9 +178,11 @@ class Stage:
     def publish(self, title):
         if not self.records or not matches(self.ready, self.records):
             raise Problem('changed', '暂存目录有变化，已停止保存。')
+        # 下载文件夹很深时标题少写几个字，不然整个路径超长，文件存下了却打不开
+        room = LONGEST - len(str(self.output)) - len('\\下载 -  (1000)\\') - max(len(row['name']) for row in self.records)
         for n in range(1, 1001):
             # 固定前缀防止 Windows 保留设备名。标题由 catalog 清理，不参与临时路径或命令。
-            name = '下载 - ' + title[:52].strip(' .') + (f' ({n})' if n > 1 else '')
+            name = '下载 - ' + title[:min(52, room)].strip(' .') + (f' ({n})' if n > 1 else '')
             folder = check_local(self.output / name)
             if folder.exists():
                 continue

@@ -1,14 +1,16 @@
 """离线、合成响应。检查标准请求行为和每一次跳转的信任边界。"""
 import http.client
 import io
+import json
 import socket
 from pathlib import Path
 from unittest import TestCase, mock
 
-from yt_dlp.networking import Request
+from yt_dlp.networking import Request, Response
 from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.utils import ExtractorError
 
+from link_agent import sites
 from link_agent.inspect import Inspector
 from link_agent.runtime import Problem, Runtime
 from link_agent.site_reader import Reader
@@ -43,6 +45,38 @@ class Transport:
 
     def close(self):
         pass
+
+
+class Parts(TestCase):
+    """B站一个网址里有好几 P，只列得出一 P：要说一声，不然用户以为全下完了"""
+
+    def warnings(self, count, url, **login):
+        pages = [dict(cid=1000 + i, page=i, part=f'第 {i} 讲', duration=9) for i in range(1, count + 1)]
+        state = dict(videoData=dict(bvid='BV1xx411c7mD', aid=1, cid=1001, title='全套课程', pages=pages, owner=dict(name='x', mid=1), stat={}, duration=9))
+        play = dict(code=0, data=dict(timelength=9000, accept_quality=[80], support_formats=[], dash=dict(
+            video=[dict(id=80, base_url='https://a.bilivideo.com/v.m4s', codecs='avc1.640032', width=1920, height=1080, bandwidth=9, frame_rate='30')])))
+
+        def answer(_reader, req):
+            asked = req if isinstance(req, str) else req.url
+            key = dict(wbi_img=dict(img_url=f'https://i0.hdslb.com/{"a1" * 16}.png', sub_url=f'https://i0.hdslb.com/{"b2" * 16}.png'))
+            body = json.dumps(dict(code=0, data=pages) if 'pagelist' in asked else play if 'playurl' in asked else dict(code=0, data=key))
+            if '/video/' in asked:
+                body = f'<title>x</title><script>window.__INITIAL_STATE__={json.dumps(state)};(function(){{}})</script><script>window.__playinfo__={json.dumps(play)}</script>'
+            return Response(io.BytesIO(body.encode()), asked, {'content-type': 'text/html'}, 200, 'OK')
+        inspector = Inspector(Runtime(Path.cwd(), Path.cwd(), ()))
+        with mock.patch.object(Reader, 'urlopen', answer), mock.patch.object(sites, 'to_item', lambda _i, info, *_: info):
+            item, = sites.extract(inspector, url, **login)
+        return item['id'], inspector.warnings
+
+    def test_other_parts_are_mentioned(self):
+        page = 'https://www.bilibili.com/video/BV1xx411c7mD'
+        self.assertEqual(self.warnings(1, page), ('BV1xx411c7mD', []))
+        for url, part in ((page, 1), (page + '/?p=1', 1), (page + '/?p=2', 2)):
+            for login in ({}, dict(allow_login=True)):
+                with self.subTest(url=url, login=login):
+                    got, (note,) = self.warnings(3, url, **login)
+                    self.assertEqual(got, f'BV1xx411c7mD_p{part}')
+                    self.assertIn(f'这里只列了第 {part} P', note)
 
 
 class Session(TestCase):

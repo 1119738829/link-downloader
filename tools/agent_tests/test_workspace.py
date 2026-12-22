@@ -79,6 +79,17 @@ class Workspace(unittest.TestCase):
         self.assertEqual(configure(self.project, self.command, disconnect=True), [])
         self.assertEqual(codex.read_text('utf-8'), before + after.lstrip())
 
+    def test_notes_about_the_next_section_stay(self):
+        """两段设置之间的备注说的是下一段，移除自己这一段时留着"""
+        note = '# 下面是公司的服务\n# 别删\n'
+        for after in ('[mcp_servers.other]\ncommand = "x"\n', ''):
+            configure(self.project, self.command)
+            codex = self.project / '.codex/config.toml'
+            codex.write_text(toml_config(self.command) + '\n' + APPROVAL + '\n' + note + after, 'utf-8')
+            self.assertEqual(configure(self.project, self.command, disconnect=True), [])
+            self.assertEqual(codex.read_text('utf-8').lstrip(), note + after)
+            codex.unlink()
+
     def test_a_config_it_cannot_read_is_left_and_named(self):
         codex = self.project / '.codex/config.toml'
         for text in ('not toml [', '[mcp_servers.other]\ncommand = "x"\n', f'mcp_servers.{SERVER} = {{ command = "x" }}\n'):

@@ -109,7 +109,7 @@ class Assistant:
             self._proc.kill()
             self._proc.wait(5)
             with contextlib.suppress(Problem, sqlite3.Error, OSError):
-                Store(self.runtime).reconcile()
+                Store(self.runtime).reconcile(force=True)
 
     # ------------------------------------------------------------ 看状态
     def output(self):

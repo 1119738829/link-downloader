@@ -28,6 +28,7 @@ ASK_ITEM = '存在多个作品。未唯一指定时请先选作品，等待回�
 TEXT_CHOICE = ('按 menu_number 原样列出编号，with_cover_number 是同一视频另存封面的独立编号。'
                '0 表示暂不下载。图集按原图序号选择，不按格式编号选图。等待明确回复。')
 BAD_ARGS = Problem('arguments', '参数缺失、类型错误或包含未支持的字段。请核对工具定义。')
+CANCELED = '这一项之前取消过，用同一次解析的选项不会再下。还想要的话，把原链接重新解析一次再选。'
 UPDATED = Problem('restart', '「链接解析下载器」更新过了，这个对话连着的还是旧的下载助手。'
                              '请新建对话，或在 AI 工具的 MCP 设置里重新连接 link_downloader。')
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
@@ -86,6 +87,8 @@ def make_server(store):
     def enqueue(key, item, option, images, cover):
         job, fresh = store.enqueue(key, item, option, images, cover)
         doc = handoff(store, job) if fresh else store.status(job)
+        if doc['status'] == 'canceled' and not fresh:
+            doc['notice'] = CANCELED
         return result(dict(doc, duplicate=not fresh))
 
     @server.tool(title='解析媒体', annotations=INSPECT)

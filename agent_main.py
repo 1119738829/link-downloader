@@ -15,12 +15,13 @@ def main():
 if __name__ == '__main__':
     try:
         code = main()
-    except Exception:  # noqa: BLE001
-        # 没有窗口的程序启动失败时，不弹出含本机路径的 Python 回溯窗口
-        if sys.stderr is not None:
-            try:
-                sys.stderr.write('Link Downloader could not start. Please reinstall the app and try again.\n')
-            except (ValueError, OSError):
-                pass
+    except Exception as exc:  # noqa: BLE001
+        # 没有窗口的程序启动失败时，不弹出含本机路径的 Python 回溯窗口。自己写的原因（文件夹是链接、不在本机硬盘上）不含路径，照实说
+        why = str(exc) if type(exc).__name__ == 'Problem' else 'Please reinstall the app and try again.'
+        try:
+            sys.stderr.buffer.write(f'Link Downloader could not start. {why}\n'.encode())
+            sys.stderr.buffer.flush()
+        except (AttributeError, ValueError, OSError):
+            pass
         code = 1
     raise SystemExit(code)

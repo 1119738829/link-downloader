@@ -48,6 +48,14 @@ def check_local(path):
     return path
 
 
+def real(path):
+    """用户把整个文件夹搬到别的盘、原处留了链接的，用搬过去的位置。再往里的文件和子文件夹是链接，照旧不认（check_local）"""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return path
+
+
 def read_regular(path, limit):
     """读一个普通文件。不跟随链接，超过大小或不是普通文件就报错。"""
     check_local(path)
@@ -155,11 +163,12 @@ def default_runtime():
         raise Problem('platform', 'AI 助手目前只支持 Windows。')
     from app.single_instance import is_standard
 
-    exe, user = Path(sys.executable), Path.home()
+    exe, user = Path(sys.executable), real(Path.home())
     command = ((str(exe.with_name(PROGRAM)),) if FROZEN else
                (str(exe.with_name('python.exe')), '-I', '-B', '-X', 'utf8', str(ROOT / 'agent_main.py')))
-    desktop = Path(os.environ.get('APPDATA') or user / 'AppData' / 'Roaming') / 'VideoDownloader'
+    # 照系统给的写：软件开没开、子进程从哪里找软件，靠的都是这个路径的原样
+    desktop = Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming') / 'VideoDownloader'
     home, chat = user / '.link-downloader', user / '链接解析下载器 AI'
     if not is_standard(desktop):
-        home, chat = desktop / 'ai', desktop / 'ai-chat'
+        home, chat = real(desktop) / 'ai', real(desktop) / 'ai-chat'
     return Runtime(home, user / 'Downloads' / '链接解析下载器' / 'AI 下载', command, desktop=desktop, chat=chat)
