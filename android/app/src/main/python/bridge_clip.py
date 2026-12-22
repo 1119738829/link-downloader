@@ -87,7 +87,8 @@ _clip_renew_lock = threading.Lock()
 def _clip_reader(key, opt, info, f, callback):
     from app import clip
     core = bridge._core
-    ydl = core.new_ydl(core.base_options(bridge._settings(), core._Logger()))
+    # 服务器不回应时，点取消、不要了（closed）都马上停，不等它超时
+    ydl = core.new_ydl(dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=lambda: r.closed or callback.is_cancelled()))
 
     def urls(x):
         return (x.get('url_candidates') or [x['url']]) if x else []
@@ -120,7 +121,7 @@ def _clip_fragments(info, f, fid, start, end, out_dir, callback, frag):
         if cut:
             f['fragments'] = cut[0]
     elif (f.get('protocol') or '').startswith('m3u8'):
-        with core.new_ydl(core.base_options(bridge._settings(), core._Logger())) as ydl:
+        with core.new_ydl(dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=callback.is_cancelled)) as ydl:
             resp = ydl.urlopen(Request(f['url'], headers=bridge._headers(info, f)))
             cut = clip.trim_m3u8(resp.read().decode('utf-8', 'ignore'), start, end)
             if cut:

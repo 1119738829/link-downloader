@@ -629,17 +629,20 @@ class DolbyVisionMergeTest(unittest.TestCase):
         except OSError:
             pass
 
-    def download(self, section=None, precise=False, files=1):
+    def prepare(self, update=lambda t: None):
         url = f'http://127.0.0.1:{self.srv.port}/'
         info = {'id': 'v1', 'title': '测试', 'webpage_url': url, 'extractor': 'generic', 'extractor_key': 'Generic', 'duration': 4,
                 'formats': [{'format_id': 'a', 'url': url + 'a.m4a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2'},
                             {'format_id': 'v', 'url': url + 'v.mp4', 'ext': 'mp4', 'vcodec': 'dvh1.08.01', 'acodec': 'none'}]}
         opt = core.QualityOption('杜比视界', '杜比视界', 'v+a', 'video', streams=[('v', 0), ('a', 0)])
         v = core.ParsedVideo(url=url, info=info, title='测试', platform='网页', duration=4, uploader='', options=[opt])
-        t = core.DownloadTask(v, opt, self.dir)
-        t.section, t.precise = section, precise
-        mgr = core.DownloadManager(lambda: core_settings(), lambda t: None, lambda lv, m: None)
+        mgr = core.DownloadManager(lambda: core_settings(), update, lambda lv, m: None)
         mgr._download_extras = lambda t, lg: None
+        return mgr, core.DownloadTask(v, opt, self.dir)
+
+    def download(self, section=None, precise=False, files=1):
+        mgr, t = self.prepare()
+        t.section, t.precise = section, precise
         mgr._download(t)
         self.assertEqual((t.status, t.error), (core.DONE, ''))
         self.assertEqual(len(os.listdir(self.dir)), files, os.listdir(self.dir))
@@ -674,6 +677,23 @@ class DolbyVisionMergeTest(unittest.TestCase):
         self.assertEqual(stamps, [os.stat(os.path.join(self.dir, output)).st_ino])
         with open(neighbor, 'rb') as f:
             self.assertEqual(f.read(), b'other')
+
+    def test_cancel_while_merging(self):
+        """合并几个 GB 的视频要好几分钟：点取消马上停，什么都不留下。以前要等它做完，还显示「已完成」（2.9.5）"""
+        at = []
+
+        def update(t):
+            if t.status == core.MERGING and not at:
+                at.append(time.monotonic() + 0.5)
+                threading.Timer(0.5, setattr, (t, '_stop', 'cancel')).start()
+        mgr, t = self.prepare(update)
+        build = mgr._build_opts
+        # -re：照播放的速度读，4 秒的片子要合并 4 秒
+        mgr._build_opts = lambda task, log: (o := build(task, log)) | {'postprocessor_args': {**o['postprocessor_args'], 'merger+ffmpeg_i1': ['-re']}}
+        mgr._download(t)
+        self.assertEqual((t.status, t.error), (core.CANCELED, ''))
+        self.assertLess(time.monotonic() - at[0], 1.5)
+        self.assertEqual(os.listdir(self.dir), [])
 
     def test_section_keeps_dolby_vision(self):
         self.assertIn(b'dvvC', self.download((1, 3)))

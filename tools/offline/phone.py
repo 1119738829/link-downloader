@@ -1061,6 +1061,29 @@ class PhoneOfflineTest(unittest.TestCase):
         r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
         self.assertEqual((r.get('error'), len(calls)), (None, 1))
 
+    def test_cancel_clip_while_server_is_silent(self):
+        """只下一段：服务器收了请求不回话，点取消马上停，不等它超时。直链、分片都一样"""
+        hold, asked = threading.Event(), []
+
+        def silent(_h, _n):
+            asked.append(time.monotonic())      # 从这时候算起：软件要是一直卡着，连「取消了没有」都不会来问
+            hold.wait(20)
+        srv = _Server(silent)
+        self.addCleanup(srv.close)
+        self.addCleanup(hold.set)
+        url = f'http://127.0.0.1:{srv.port}/'
+        for f in ({'url': url + 'a.mp4', 'protocol': 'http', 'ext': 'mp4'}, {'url': url + 'a.m3u8', 'protocol': 'm3u8_native', 'ext': 'mp4'}):
+            with self.subTest(protocol=f['protocol']):
+                self.b._infos['off'] = ({'id': 'v', 'title': 'v', 'webpage_url': url, 'duration': 240, 'formats': [{'format_id': '0', **f}]},
+                                        [core.QualityOption('原画', '原画', '0', 'video', streams=[('0', 0)])])
+                self.addCleanup(self.b._infos.pop, 'off', None)
+                asked.clear()
+                cb = types.SimpleNamespace(on_progress=lambda *a: None, on_retry=lambda *a: None,
+                                           is_cancelled=lambda: bool(asked) and time.monotonic() > asked[0] + 0.3)
+                r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
+                self.assertTrue(r.get('cancelled'), r)
+                self.assertLess(time.monotonic() - asked[0], 2)
+
     def test_network_lost_before_the_first_segment(self):
         """刚拿到 m3u8 就断网，一片都还没下成：等网络好了接着下，不换清晰度"""
         self.net.before = lambda q, name: name[0] == 's' and not self.said and setattr(self.net, 'mode', 'drop')

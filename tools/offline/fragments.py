@@ -103,7 +103,7 @@ class FragFixTest(unittest.TestCase):
         self.token = [1, 10 ** 9]   # 地址里的令牌、还能用几次
         self.upto = self.SEGS       # 这个地址只给到第几片，再往后就过期了
         self.hits = {}
-        self.manifest = None
+        self.manifest = self.send = None        # 换个法子回应清单、某一片：回应了就返回真
         self.srv = _Server(self.serve)
         self.addCleanup(self.srv.close)
         self.url = f'http://127.0.0.1:{self.srv.port}/index.m3u8'
@@ -129,6 +129,8 @@ class FragFixTest(unittest.TestCase):
             elif isinstance(self.bad.get(i), int):
                 status = self.bad[i]
             self.token[1] -= 1
+            if status == 200 and self.send and self.send(h, i, data):
+                return
         h.send_response(status)
         h.send_header('Content-Type', 'application/vnd.apple.mpegurl' if path.endswith('.m3u8') else 'video/mp2t')
         cut = status == 200 and not path.endswith('.m3u8') and self.bad.get(i) == 'cut'
@@ -146,9 +148,9 @@ class FragFixTest(unittest.TestCase):
                              options=[opt])
         return core.DownloadTask(v, opt, self.dir)
 
-    def run_task(self, task, reparse=None):
+    def run_task(self, task, reparse=None, update=None):
         logs = []
-        mgr = core.DownloadManager(lambda: core_settings(), lambda t: None, lambda lv, m: logs.append(m))
+        mgr = core.DownloadManager(lambda: core_settings(), update or (lambda t: None), lambda lv, m: logs.append(m))
         opts = mgr._build_opts
         mgr._build_opts = lambda t, lg: dict(opts(t, lg), fixup='never')     # 测试数据不是真的视频
         mgr._reparse = reparse or (lambda t, info, lg: info)
@@ -342,6 +344,138 @@ class FragFixTest(unittest.TestCase):
         finally:
             release.set()
             worker.join(8)
+
+    def both(self, cancel=lambda said: False):
+        """电脑版、手机版各下一遍：交出 (哪一边, 下好了没有, 卡片上出现过的说明)。cancel(说明) 返回真就点取消"""
+        for phone in (False, True):
+            said = []
+            self.hits.clear()
+            if phone:
+                result, _ = self.phone_download(stages=said, cancelled=lambda: cancel(said))
+                self.assertIn(result.get('error'), (None, '已取消'))
+                done = 'error' not in result
+            else:
+                task, over = self.task(), threading.Event()
+
+                def watch():
+                    while not over.wait(0.05):
+                        if cancel(said):
+                            task._stop = 'cancel'
+                user = threading.Thread(target=watch)
+                user.start()
+                self.run_task(task, update=lambda t: said.append(t.retry))
+                over.set()
+                user.join()
+                self.assertIn(task.status, (core.DONE, core.CANCELED), task.error)
+                done = task.status == core.DONE
+            yield '手机版' if phone else '电脑版', done, said
+            for name in os.listdir(self.dir):
+                os.remove(os.path.join(self.dir, name))
+
+    def crawl(self, bad, ranges=True, hang=None):
+        """每片 100 KB，这几片第一次给的时候一秒只给 10 KB（有 hang 的，给一点就不给了，连着，也没断），再要一次才正常。
+        ranges：让不让从中间接着要"""
+        self.parts = [(b'%03d-' % i) * 25600 for i in range(1, self.SEGS + 1)]
+
+        def send(h, i, data):
+            at = int(h.headers['Range'][6:].split('-')[0]) if ranges and h.headers.get('Range') else 0
+            slow = i in bad and self.hits[i] == 1
+            h.send_response(206 if at else 200)
+            if at:
+                h.send_header('Content-Range', f'bytes {at}-{len(data) - 1}/{len(data)}')
+            h.send_header('Content-Length', str(len(data) - at))
+            h.end_headers()
+            while at < len(data):
+                step = 1024 if slow else len(data)
+                h.wfile.write(data[at:at + step])
+                at += step
+                if slow:
+                    hang.wait(9) if hang else time.sleep(0.1)
+            return True
+        self.send = send
+
+    def test_crawling_fragment_is_replaced(self):
+        """有几片连接没断，一秒只给几 KB：另开一条接着要，内容一个字节不差。以前几片都这样，进度条就停住不走"""
+        bad = (12, 20, self.SEGS)
+        for ranges in (True, False):
+            self.crawl(bad, ranges)
+            with mock.patch.object(fastdl, 'SPARE_WAIT', 0.5):
+                for side, done, _ in self.both():
+                    with self.subTest(side=side, ranges=ranges):
+                        self.assertTrue(done)
+                        self.assertEqual([self.hits[i] for i in bad], [2, 2, 2])
+                        self.assertTrue(self.content() == self.expect())
+
+    def test_silent_fragment_is_replaced(self):
+        """最后一片给一点就没有数据了：几秒就另开一条，卡片上说一声正在重新连接。以前要等 10 秒超时，卡片上什么都不说"""
+        hang = threading.Event()
+        self.addCleanup(hang.set)
+        self.crawl((self.SEGS,), hang=hang)
+        with mock.patch.object(fastdl, 'STALL', 0.8):
+            for side, done, said in self.both():
+                with self.subTest(side=side):
+                    self.assertTrue(done)
+                    self.assertIn('网络没有反应，正在重新连接', said)
+                    self.assertTrue(self.content() == self.expect())
+
+    def test_cancel_while_waiting_to_try_again(self):
+        """一片下不下来，要等几秒再试：卡片上说明原因；这时候点取消马上停，不等它过去"""
+        self.bad, at = {self.SEGS: 503}, []
+
+        def cancel(said):
+            if '服务器出错（503），正在重试（1/10）' in said and not at:
+                at.append(time.monotonic())
+            return bool(at)
+        with mock.patch.object(core, '_retry_sleep', lambda n: 6):
+            for side, done, said in self.both(cancel):
+                with self.subTest(side=side):
+                    self.assertFalse(done)
+                    self.assertLess(time.monotonic() - at.pop(), 1.5)
+                    self.assertEqual(self.hits[self.SEGS], 1)
+
+    def lock(self, give):
+        """每一片都加密，密钥单独要。give(请求, 第几次)：给密钥之前做的事，返回真就不给了"""
+        from yt_dlp.aes import aes_cbc_encrypt_bytes
+        key, asked = bytes(range(16)), []
+        self.parts = [aes_cbc_encrypt_bytes(p + bytes([16]) * 16, key, bytes(16)) for p in self.parts]       # 2000 个字节正好整块，要再补一块
+
+        def manifest(h, _n):
+            if h.path.startswith('/key'):
+                asked.append(1)
+                if give(h, len(asked)):
+                    return True
+                data = key
+            else:
+                data = ('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI="key.m3u8",IV=0x' + '0' * 32 + '\n' + ''.join(
+                    f'#EXTINF:2,\n{i}.ts?1\n' for i in range(1, self.SEGS + 1)) + '#EXT-X-ENDLIST\n').encode()
+            h.send_response(200)
+            h.send_header('Content-Length', str(len(data)))
+            h.end_headers()
+            h.wfile.write(data)
+            return True
+        self.manifest = manifest
+        return asked
+
+    def test_key_fails_once(self):
+        """分片加了密，密钥第一次没要到（连上就断了）：再要一次就行，不能整个任务失败"""
+        want = self.expect()
+        asked = self.lock(lambda h, n: n == 1)
+        for side, done, _ in self.both():
+            with self.subTest(side=side):
+                self.assertTrue(done)
+                self.assertEqual(len(asked), 2)
+                self.assertTrue(self.content() == want)
+            asked.clear()
+
+    def test_cancel_while_waiting_for_the_key(self):
+        hold, at = threading.Event(), []
+        self.addCleanup(hold.set)
+        self.lock(lambda h, n: at.append(time.monotonic()) or hold.wait(9) or True)
+        for side, done, _ in self.both(lambda said: bool(at) and time.monotonic() > at[0] + 0.3):
+            with self.subTest(side=side):
+                self.assertFalse(done)
+                self.assertLess(time.monotonic() - at[0], 2)
+            at.clear()
 
     def test_missing_segments_are_skipped_and_reported(self):
         self.bad = {12: 404, 29: 404}
@@ -663,18 +797,18 @@ class FragFixTest(unittest.TestCase):
         self.assertEqual(seen, list(range(0, self.SEGS + 1)))
         self.assertEqual(self.content(), self.expect())
 
-    def phone_download(self, options=1):
+    def phone_download(self, options=1, stages=None, cancelled=lambda: False):
         """手机版的下载（android_bridge.download）：返回 (结果, 进度里出现过的说明)"""
         sys.path.insert(0, BRIDGE)
         import android_bridge as b
-        stages = []
+        stages = [] if stages is None else stages
 
         class _Cb:
             def on_progress(self, done, total, speed, stage):
                 stages.append(stage)
 
             def is_cancelled(self):
-                return False
+                return cancelled()          # 手机上是界面线程改的，下载这边每 0.1 秒问一次
 
         saved = (b._core, b._refresh_info, b._download_subs, b._video_result)
         b._core = core

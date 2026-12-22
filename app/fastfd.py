@@ -178,9 +178,10 @@ def fd_class():
                     return self._plain(filename, info_dict)
                 except Exception as e:  # noqa: BLE001
                     if not stopping():
-                        if isinstance(e, HTTPError) and e.status < 500 and e.status != 429:
-                            raise       # 403 / 404 / 410：地址过期了，交给上面重新解析（进度文件留着，换了地址接着下）
-                        if not isinstance(e, (TransportError, fastdl.DownloadFailed, *_RETRYABLE)):
+                        if isinstance(e, HTTPError):
+                            if e.status < 500 and e.status != 429:
+                                raise   # 403 / 404 / 410：地址过期了，交给上面重新解析（进度文件留着，换了地址接着下）
+                        elif not isinstance(e, (TransportError, fastdl.DownloadFailed, *_RETRYABLE)):
                             raise
                         # 断网、服务器出错：等一会儿再试（和 yt-dlp 自己的下载器一样按 retry_sleep_functions 等），
                         # 只有可续传进度确实增加才重置计数。每次从头收到同一段也会增加 fetched，
