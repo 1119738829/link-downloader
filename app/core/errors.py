@@ -58,6 +58,9 @@ RULES = (
     Rule('soon', r'live event will begin|Premieres? (?:in|will)|will begin (?:in|shortly)', '还没有开始播（预告）：等开播 / 首播以后再解析'),
     Rule('ended', r'live (?:event has ended|stream recording is not available)', '直播已经结束了，没有能下载的回放（有的要等网站处理一阵才出来）'),
     Rule('lock', r'WinError 32|being used by another process|另一个程序正在使用此文件', FILE_LOCKED),
+    Rule('blocked', r'(?:Pre|Post)processing:.*Permission denied',
+         '下载完了，但 ffmpeg 往下载文件夹里写不了文件，没法合并：多半是安全软件拦了它，或者开了 Windows 的「受控制的文件夹访问」。'
+         '把软件文件夹里的 ffmpeg.exe 加进信任，或者换一个下载文件夹，再点重试'),
     Rule('access', r'\[WinError 5\]|\[Errno 13\]', NO_WRITE_ACCESS),
     Rule('bot', r'not a bot', 'YouTube 暂时拦截了当前网络（多半是代理 / VPN 节点被风控）：换一个节点后重试；经常出现的话，在 设置 → 网络与登录 里登录 YouTube', tags=('login', 'yt')),
     Rule('limited', r'rate-limited by YouTube|captcha challenge before playback',
@@ -85,6 +88,7 @@ RULES = (
     Rule('4xx', r'HTTP Error 4\d\d', '网站不让访问：过一会儿再重试', '网站不让访问', '链接可能复制得不完整：在浏览器里打开看看，能看到视频的话，点「分享」重新复制一次{node}。', tags=('maybe',)),
     Rule('network', r'timed out|Timeout|Connection|getaddrinfo|Network|SSL|EOF occurred|ProxyError|Unable to download',
          'NETWORK_FAIL', tags=('retry',)),
+    Rule('processing', r'(?:Pre|Post)processing:.*Conversion failed!', '下载完了，但是合并 / 转换没有成功：点重试会接着处理，不用重新下'),
     Rule('ffmpeg', r'ffmpeg|ffprobe', 'ffmpeg 处理失败（请确认程序目录下的 ffmpeg 文件夹完整）'),
     Rule('missing', r'unavailable|has been (?:removed|deleted)|was deleted|not available|no longer (?:available|exist)|does not exist|doesn.t exist|已删除|不存在',
          '视频不可用（可能已删除、私密或地区限制）', '这个视频看不了', '可能已经删除、设成了私密，或者当前的地区不能看。在浏览器里打开这个链接看看{node2}。', tags=('maybe',)),

@@ -1,4 +1,5 @@
 """电脑版下载队列、进度与收尾。"""
+import contextlib
 import copy
 import glob
 import os
@@ -48,6 +49,105 @@ def _final_ext(task):
     fmt = next((f for f in task.video.info.get('formats') or [] if f.get('format_id') == task.option.format),
                task.video.info)
     return (fmt.get('ext') or '').lower()
+
+
+def _cover_optional(ydl, task, log, staged):
+    """封面的三步（下载、转成 JPG、写进文件）出了错，只是没有封面，不能连累视频。
+    yt-dlp 会先记着转 JPG 的错，等画面和声音都下完了才报：不合并，留下两个半成品（点开一个有画面没声音），整个任务算失败。
+    返回一个列表，下完以后里面有东西就是封面没存下来。staged：文件都在本任务自己的临时文件夹里，旁边的不会是用户的，能改名、能删"""
+    lost = []
+    if not (hasattr(ydl, 'run_pp') and hasattr(ydl, '_write_thumbnails')):
+        return lost             # 解析内核能单独更新，哪天里面改了名字：封面照它自己的办法来，视频照样能下
+    from yt_dlp.utils import DownloadCancelled, prepend_extension, replace_extension
+    from .gallery import sniff_ext
+    run_pp, write = ydl.run_pp, ydl._write_thumbnails
+
+    def remove(*paths):
+        for path in paths:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+    def real_ext(path):
+        try:
+            with open(path, 'rb') as f:
+                return sniff_ext(f.read(32))
+        except OSError:
+            return ''
+
+    def give_up(step, reason):
+        lost.append(step)
+        log('warning', f'[任务{task.id}] 封面处理不了，视频不受影响：{reason}')
+
+    def write_thumbnails(label, info, filename, *args, **kw):
+        if not info.get('thumbnails'):
+            return write(label, info, filename, *args, **kw)
+        folder = os.path.dirname(filename)
+        before = set(os.listdir(folder)) if staged else set()
+        try:
+            got = write(label, info, filename, *args, **kw)
+        except DownloadCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            got = []
+            give_up('download', e)
+        else:
+            if not got:
+                give_up('download', '没有下载下来')
+        if staged:              # 下到一半断开的：yt-dlp 不要了，但是文件还在
+            new = set(os.listdir(folder)) - before - {os.path.basename(p) for p, _ in got or ()}
+            remove(*(os.path.join(folder, n) for n in new))
+        return got
+
+    def rename(thumb, info):
+        """ffmpeg 按扩展名去解图片，内容其实是别的格式就会失败（网址写着 .png，给的是 JPG）：改成真的那种。不用改返回 False"""
+        path = thumb['filepath']
+        stem, ext = os.path.splitext(path)
+        real = real_ext(path)
+        if not staged or not real or real == ext[1:].lower().replace('jpeg', 'jpg'):
+            return False
+        thumb['filepath'] = f'{stem}.{real}'
+        os.replace(path, thumb['filepath'])
+        moves = info['__files_to_move']
+        moves[thumb['filepath']] = replace_extension(moves.pop(path), real)
+        return True
+
+    def convert(pp, info, thumb):
+        try:
+            info = run_pp(pp, info)
+        except DownloadCancelled:
+            raise
+        except Exception:
+            if not rename(thumb, info):
+                raise
+            info = run_pp(pp, info)
+        if not real_ext(thumb['filepath']):         # 网址写着 .jpg 的不用转，也就没有人看过里面是什么
+            raise ValueError('下到的不是图片')
+        return info
+
+    def run(pp, info):
+        step = pp.pp_key()
+        thumb = next((t for t in info.get('thumbnails') or () if t.get('filepath')), None)
+        if step not in ('ThumbnailsConvertor', 'EmbedThumbnail') or not thumb:
+            return run_pp(pp, info)
+        try:
+            return convert(pp, info, thumb) if step == 'ThumbnailsConvertor' else run_pp(pp, info)
+        except DownloadCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 - 封面怎么坏的都一样：不要了，视频照常
+            path = thumb['filepath']
+            if step == 'EmbedThumbnail':
+                remove(prepend_extension(info['filepath'], 'temp'))
+                if task.save_cover and real_ext(path):
+                    log('warning', f'[任务{task.id}] 封面没能写进文件里，单独存着的那张还在：{e}')
+                    return info
+            give_up(step, e)
+            del thumb['filepath']
+            info.get('__files_to_move', {}).pop(path, None)
+            if staged:
+                remove(path, os.path.splitext(path)[0] + '.jpg')
+            return info
+    ydl.run_pp, ydl._write_thumbnails = run, write_thumbnails
+    return lost
 
 
 class _Stopped(Exception):
@@ -336,7 +436,8 @@ class DownloadManager:
     REPARSE_IDLE, REPARSE_MAX = 2, 20
     _EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|Requested format|'
                              + re.escape(fastdl.PAGE_TEXT) + '|' + re.escape(fragfix.CHANGED), re.I)
-    _LOCKED_RE = re.compile(r'WinError 32|being used by another process|另一个程序正在使用此文件', re.I)
+    # 最后一种是 ffmpeg 碰上了：它不说是被占用，只说没有权限
+    _LOCKED_RE = re.compile(r'WinError 32|being used by another process|另一个程序正在使用此文件|processing:.*Permission denied', re.I)
 
     @staticmethod
     def _source(task):
@@ -456,6 +557,7 @@ class DownloadManager:
                     task._expected_name = ydl.prepare_filename({**info, 'ext': 'm4a'} if extract else info)
                     first_name = first_name or task._expected_name
                     staged = task.files.watch(ydl, task) and not extract
+                    no_cover = _cover_optional(ydl, task, self.log, staged)
                     if task.live:
                         remux = os.path.splitext(task._expected_name)[0] + '.mp4'
                         if os.path.lexists(remux):
@@ -496,6 +598,8 @@ class DownloadManager:
                 if task.note and not task.live:
                     self.log('warning', f'[任务{task.id}] {task.note}（跳过的分片：'
                                         f'{"、".join(str(n) for _s, n in sorted(task._frag.missing))}）')
+                if no_cover and task.save_cover:
+                    task.note = '；'.join(x for x in (task.note, '封面没有存下来：图片下载不了，或者打不开') if x)
                 self._drop_old_partials(task, first_name)
                 if staged:
                     self._checkpoint(task, 'fix')
@@ -521,13 +625,6 @@ class DownloadManager:
                     return
                 if task._stop:
                     break
-                # 只是封面嵌入失败时视频本身已经下好了，不算失败
-                if 'Thumbnail' in str(e) and task.filepath and os.path.exists(task.filepath):
-                    self.log('warning', f'[任务{task.id}] 封面嵌入失败（视频已下载）：{e}')
-                    if staged:
-                        task.files.publish(task, task.filepath)
-                    self._finish(task)
-                    return
             if task._frag.offline and task._frag.reconnect and not task.live:
                 if not self._network_again(task):
                     break

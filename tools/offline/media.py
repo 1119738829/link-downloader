@@ -1336,6 +1336,84 @@ class SameNameTest(unittest.TestCase):
         self.assertEqual(user.read_bytes(), b'old')
         self.assertEqual(Path(task.filepath).read_bytes(), self.data['/2.mp4'])
 
+    def test_bad_cover_keeps_video(self):
+        """封面坏了（换成了网页、只下到一半、内容和扩展名对不上）：视频照样合并，有画面有声音，不留临时文件夹。
+        原来是画面和声音都下完了才报「Preprocessing: Conversion failed!」，留下两个半成品，点开一个有画面没声音"""
+        import shutil
+        from pathlib import Path
+        from .support import _Server
+        subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', '-map', '0:v', '-c', 'copy', 'v.mp4', '-map', '0:a', '-c', 'copy', 'a.m4a',
+                        '-frames:v', '1', 'c.png', '-frames:v', '1', 'c.jpg'], cwd=self.root, check=True)
+        self.data.update({'/' + n: (self.root / n).read_bytes() for n in ('v.mp4', 'a.m4a')})
+        png, jpg = ((self.root / n).read_bytes() for n in ('c.png', 'c.jpg'))
+        page = b'<!DOCTYPE html><html><body>login</body></html>'
+
+        def serve(h, n):
+            body = {'ok.png': png, 'jpeg.png': jpg, 'page.png': page, 'page.jpg': page, 'half.png': png[:200], 'cut.png': png}[h.path[1:]]
+            h.send_response(200)
+            h.send_header('Content-Length', str(len(body)))
+            h.end_headers()
+            h.wfile.write(body[:60] if h.path == '/cut.png' else body)
+        covers = _Server(serve)
+        self.addCleanup(covers.close)
+        logs = []
+        self.manager.log = lambda level, msg, *a: logs.append(f'{level} {msg}')
+        ffprobe = str(Path(PROGRAMS['ffmpeg']).with_name('ffprobe.exe' if os.name == 'nt' else 'ffprobe'))
+        both, only_save, only_embed = (True, True), (True, False), (False, True)        # 保存封面、写进视频
+        for name, good, (save, embed) in (('ok.png', True, both), ('ok.png', True, only_save), ('jpeg.png', True, both), ('jpeg.png', True, only_embed),
+                                          ('page.png', False, both), ('page.png', False, only_embed), ('page.jpg', False, both), ('page.jpg', False, only_save),
+                                          ('half.png', False, both), ('cut.png', False, both), ('', False, both)):
+            with self.subTest(cover=name, save=save, embed=embed):
+                for p in self.dest.iterdir():
+                    shutil.rmtree(p) if p.is_dir() else p.unlink()
+                logs.clear()
+                task = self.task(1)
+                url = task.video.url.rsplit('/', 1)[0]
+                task.video.info.update(formats=[dict(format_id='v', url=url + '/v.mp4', ext='mp4', vcodec='avc1', acodec='none'),
+                                                dict(format_id='a', url=url + '/a.m4a', ext='m4a', vcodec='none', acodec='mp4a')])
+                if name:
+                    task.video.info['thumbnail'] = f'http://127.0.0.1:{covers.port}/{name}'
+                task.option.format, task.save_cover, self.settings.embed_cover = 'v+a', save, embed
+                self.manager._download(task)
+                self.assertEqual(task.status, core.DONE, (task.error, task.error_raw))
+                kinds = subprocess.check_output([ffprobe, '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', task.filepath], text=True).split()
+                self.assertEqual(kinds, ['video', 'audio'] + ['video'] * (good and embed))
+                self.assertEqual(sorted(p.suffix or p.name for p in self.dest.iterdir()), ['.jpg', '.mp4'] if good and save else ['.mp4'])
+                self.assertEqual('封面' in task.note, bool(name) and save and not good, task.note)
+                if name in ('page.png', 'half.png'):        # 日志里要有真正的原因，光有「Conversion failed!」查不了
+                    self.assertRegex('\n'.join(logs), 'warning .*封面.*(Invalid PNG signature|Invalid data found|chunk too big)')
+
+    def test_live_cover_never_deletes_neighbors(self):
+        """录直播时文件直接写在用户的文件夹里：旁边同名的图可能是用户自己的，打不开也不能删"""
+        from types import SimpleNamespace
+        from app.core.manager import _cover_optional
+        mine = self.dest / '直播.jpg'
+        mine.write_bytes(b'not a picture')
+        info = {'thumbnails': [{'url': 'http://x/a.jpg', 'filepath': str(mine)}], '__files_to_move': {}, 'filepath': str(self.dest / '直播.ts')}
+        ydl = SimpleNamespace(run_pp=lambda pp, info: info, _write_thumbnails=lambda *a: [])
+        lost = _cover_optional(ydl, SimpleNamespace(id=1, save_cover=True), lambda *a: None, False)
+        ydl.run_pp(SimpleNamespace(pp_key=lambda: 'ThumbnailsConvertor'), info)
+        self.assertEqual((len(lost), mine.read_bytes(), info['thumbnails'][0].get('filepath')), (1, b'not a picture', None))
+        # 解析内核能单独更新：以后里面改了名字，封面这层就不管了，视频照样能下
+        self.assertEqual(_cover_optional(SimpleNamespace(run_pp=1), None, None, True), [])
+
+    def test_cover_kept_when_only_embedding_fails(self):
+        """封面本身是好的、只是没写进视频里：要保存的封面照样留着"""
+        from unittest.mock import patch
+        from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
+        subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', '-frames:v', '1', 'c.png'], cwd=self.root, check=True)
+        self.data['/c.png'] = (self.root / 'c.png').read_bytes()
+        task = self.task(1)
+        task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/c.png'
+        task.save_cover = True
+
+        def fail(pp, info):
+            raise OSError('写不进去')
+        with patch.object(EmbedThumbnailPP, 'run', fail):
+            self.manager._download(task)
+        self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+        self.assertEqual(sorted(p.suffix or p.name for p in self.dest.iterdir()), ['.jpg', '.mp4'])
+
     def test_failed_neighbors(self):
         from pathlib import Path
         from unittest.mock import patch

@@ -46,6 +46,18 @@ class FriendlyErrorTest(unittest.TestCase):
         raw = 'ERROR: [twitter] 123: Unable to download JSON metadata: <urlopen error [Errno 11001] getaddrinfo failed>'
         self.assertEqual(core.friendly_error(Exception(raw), 'https://twitter.com/a/status/123')[0], core.NEED_PROXY)
 
+    def test_ffmpeg_failure_hints(self):
+        """合并、转换失败：说人话，说得出原因的说原因。原来卡片上只有一句英文「Preprocessing: Conversion failed!」"""
+        for raw, want in (('Preprocessing: Conversion failed!', '合并 / 转换没有成功'), ('Postprocessing: Conversion failed!', '合并 / 转换没有成功'),
+                          ('Postprocessing: Error opening output files: Permission denied', 'ffmpeg.exe 加进信任'),
+                          ('Postprocessing: Conversion failed!（No space left on device）', '磁盘空间不足')):
+            hint, kept = core.friendly_error(Exception('ERROR: ' + raw))
+            self.assertIn(want, hint)
+            self.assertEqual(kept, raw)
+        # 别的程序（杀毒软件检查刚写完的文件）只占一会儿的：先等一下再试
+        self.assertTrue(core.DownloadManager._LOCKED_RE.search('ERROR: Postprocessing: Conversion failed!（Permission denied）'))
+        self.assertFalse(core.DownloadManager._LOCKED_RE.search('ERROR: unable to open for writing: [Errno 13] Permission denied'))
+
     def test_extractor_chinese_message_is_used(self):
         raw = 'ERROR: [DouyinShare] 7311: 抖音未返回作品数据（可能已删除或设为私密）; please report this issue'
         self.assertEqual(core.friendly_error(Exception(raw))[0], '抖音未返回作品数据（可能已删除或设为私密）')
@@ -190,6 +202,16 @@ class ExplainTest(unittest.TestCase):
                 for title in ('', '海边日落 免费视频', 'Are We There Yet? (2005)', '验证胶囊'):
                     self.assertEqual(e.nothing_found(url, None, check=_login('none'), title=title).head, '这个网页里没有找到视频', title)
         self.assertEqual(g.help, help_guide.FAIL)
+
+    def test_secure_covers(self):
+        """B站的封面地址改成 https（没加密的在有的网络里会被换成网页）；合集里的每一集也改；别的网站不动"""
+        info = {'thumbnail': 'http://i0.hdslb.com/a.png', 'thumbnails': [{'url': 'http://i1.hdslb.com/b.jpg'}, {'id': '1'}],
+                'entries': [{'thumbnail': 'http://archive.biliimg.hdslb.com/c.png'}, None, {'thumbnail': 'http://example.com/hdslb.com/d.png'}]}
+        self.assertIs(core.secure_covers(info), info)
+        self.assertEqual((info['thumbnail'], info['thumbnails'][0]['url']), ('https://i0.hdslb.com/a.png', 'https://i1.hdslb.com/b.jpg'))
+        self.assertEqual([e and e['thumbnail'] for e in info['entries']],
+                         ['https://archive.biliimg.hdslb.com/c.png', None, 'http://example.com/hdslb.com/d.png'])
+        self.assertEqual(core.secure_covers({'id': 'a'}), {'id': 'a'})
 
     def test_channel_page(self):
         """YouTube 频道主页：视频、Shorts 各是一个列表，拆成一层才能在选集窗口里列出来（以前报「无法展开播放列表」）"""
@@ -595,6 +617,8 @@ class CodeTest(unittest.TestCase):
             'offline': ('is offline', 'is online'), 'soon': ('will begin shortly', 'will end shortly'),
             'ended': ('live event has ended', 'live event has begun'),
             'lock': ('[WinError 32]', '[WinError 5]'), 'access': ('[Errno 13]', '[Errno 130]'),
+            'blocked': ('Postprocessing: x: Permission denied', 'unable to open for writing: Permission denied'),
+            'processing': ('Preprocessing: Conversion failed!', 'Conversion failed!'),
             'bot': ('not a bot', 'not a member'), 'limited': ('rate-limited by YouTube', 'rate-limited'),
             'login': ('sign in', 'sign out'), 'private': ('Private video', 'Public video'),
             'member': ('members-only', 'members'), 'yuanbao': ('腾讯元宝网页', '腾讯视频'),

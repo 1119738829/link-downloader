@@ -216,7 +216,8 @@ class TaskView(Card):
             if task.recovery and task.filepath:
                 status += '（右键打开所在文件夹查看原文件，重试只继续处理）'
             elif task.downloaded and task.files.dump()['files']:
-                status += '（保留了临时文件，重试时核对续传）'
+                # 有人点开里面的半成品，以为下到的视频没有声音
+                status += '（「.vd-」开头的文件夹里是半成品，可能没有声音；重试会接着用）'
         if changed('status', status):
             self.status.setText(status)
         tip = task.error_raw or task.error or status

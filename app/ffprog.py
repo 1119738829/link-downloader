@@ -4,7 +4,9 @@
 「合并音视频…」和来回走的进度条。几小时的合集要等好几分钟，用户不知道是卡住了还是快好了。
 
 办法：给 ffmpeg 加 -progress，它每半秒往一个小文件里添一段（写到片子的第几秒、写了多少字节）；
-另开一个线程读这个文件的结尾，报给任务。ffmpeg 的命令、输出和出错时的处理都不动。
+另开一个线程读这个文件的结尾，报给任务。ffmpeg 的命令和输出都不动。
+
+出错时 yt-dlp 只报 ffmpeg 说的最后一行，常常是没有用的「Conversion failed!」：把前面几行写进日志，认得的原因补在报错后面。
 """
 import os
 import re
@@ -86,6 +88,16 @@ def _tail(path, size=600):
         return ''
 
 
+# 说得清原因的几句话，电脑的问题排在文件的问题前面。只取这几个字：整行里有文件路径，标题里的字会让 core/errors.py 认错
+_REASONS = ('No space left on device', 'Permission denied', 'Cannot allocate memory', 'File too large', 'Input/output error',
+            'Invalid PNG signature', 'chunk too big', 'No JPEG data found', 'image data not found', 'Invalid data found')
+
+
+def reason(output):
+    """ffmpeg 输出的一大段话 → 真正的原因；认不出是空的"""
+    return next((x for x in _REASONS if x in (output or '')), '')
+
+
 def install():
     """给 yt-dlp 跑 ffmpeg 的后处理器打补丁（整个程序只打一次）"""
     from . import extractors
@@ -93,7 +105,7 @@ def install():
 
 
 def _install():
-    from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+    from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegPostProcessorError
     if getattr(FFmpegPostProcessor, '_vd_ffprog', False):
         return
     run = FFmpegPostProcessor.real_run_ffmpeg
@@ -128,9 +140,23 @@ def _install():
                 except Exception:  # noqa: BLE001  报进度出什么岔子都不能碍着 ffmpeg
                     return
         threading.Thread(target=watch, daemon=True, name='ffprog').start()
+        said, debug = [], self.write_debug
+
+        def listen(text, *args, **kwargs):          # 出错时，ffmpeg 说的话 yt-dlp 只交给它
+            said.append(str(text))
+            return debug(text, *args, **kwargs)
+        self.write_debug = listen
         try:
             return run(self, patched, output_path_opts, **kw)
+        except FFmpegPostProcessorError as e:
+            output = said[-1] if said else ''
+            self.to_screen('ffmpeg 出错了，最后说的是：\n' + '\n'.join([x.strip() for x in output.splitlines() if x.strip()][-12:]))
+            why = reason(output)
+            if why and why not in str(e):
+                raise FFmpegPostProcessorError(f'{e}（{why}）') from None
+            raise
         finally:
+            del self.write_debug
             done.set()
             try:
                 os.remove(steps)

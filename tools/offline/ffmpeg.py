@@ -233,6 +233,13 @@ class PostProgressTest(unittest.TestCase):
         self.assertEqual([ffprog.post_text(*a) for a in ((None, None), (0, 5), (0.43, None), (0.431, 12), (1.0, 1))],
                          ['', '', ' 43%', ' 43% · 还要约 12 秒', ' 99% · 还要约 1 秒'])           # 没做完不写 100%
 
+    def test_reason(self):
+        """ffmpeg 失败时最后一行常常是没有用的「Conversion failed!」：从前面的话里找原因，电脑的问题优先"""
+        self.assertEqual(ffprog.reason('[png @ 0001] Invalid PNG signature 0x3C.\n[out#0/image2 @ 1] x\nConversion failed!\n'), 'Invalid PNG signature')
+        self.assertEqual(ffprog.reason('[h264 @ 1] Invalid data found\n[out#0/mp4 @ 1] Error writing trailer: No space left on device\nConversion failed!'),
+                         'No space left on device')
+        self.assertEqual((ffprog.reason(''), ffprog.reason('Conversion failed!')), ('', ''))
+
     def test_postprocessor_reports(self):
         """给 ffmpeg 加上 -progress，另一个线程读它写的文件报给任务；ffmpeg 的参数、结果、出错都照原样"""
         from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegPostProcessorError

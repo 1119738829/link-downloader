@@ -143,6 +143,7 @@ _NO_PICTURE_RE = _extractors_api._NO_PICTURE_RE
 _site_cookies = _extractors_api._site_cookies
 _endless = _extractors_api._endless
 tidy_live = _extractors_api.tidy_live
+secure_covers = _extractors_api.secure_covers
 name_hls_audio = _extractors_api.name_hls_audio
 _AUDIO_CODECS = _extractors_api._AUDIO_CODECS
 one_list = _extractors_api.one_list
@@ -253,7 +254,7 @@ __all__ = (
     'worth_retry', 'retry_reason', 'OUTDATED_TEXT', 'OUTDATED_LATEST_TEXT', 'parse_message', 'JS_RUNTIME_TEXT',
     'ensure_js_runtime', 'looks_outdated', 'base_options', 'BROWSER_COOKIE_TTL', 'browser_mode_cookies',
     'COOKIE_DIR', 'imported_plain', 'folder_cookies', 'cookie_file_names', 'SITE_PREFIX',
-    'adopt_stray_cookie_files', 'ydl_opener', 'pick_fast_urls', 'page_fetch', 'new_ydl', 'tidy_live',
+    'adopt_stray_cookie_files', 'ydl_opener', 'pick_fast_urls', 'page_fetch', 'new_ydl', 'tidy_live', 'secure_covers',
     'name_hls_audio', 'one_list', 'past_bot_check', 'extract', 'QualityOption', 'CODEC_PREFS', 'codec_family',
     'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'GALLERY_TAG', 'is_gallery',
     'gallery_summary', 'short_summary', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'SUB_ZH',
