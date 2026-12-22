@@ -6,6 +6,7 @@ from unittest import TestCase
 from mcp_types import ElicitResult
 
 from link_agent import forms
+from link_agent.server import BLINK
 
 from .test_mcp import Harness
 
@@ -60,6 +61,7 @@ class Choices(Harness):
 
     async def test_multiple_works_before_format_and_declined_form(self):
         async def decline(ctx, params):
+            await asyncio.sleep(BLINK + .1)         # 人看见了，点了关闭
             return ElicitResult(action='decline')
 
         async with self.client(mode='legacy', elicitation_callback=decline) as client:
@@ -73,7 +75,34 @@ class Choices(Harness):
                                     item_id=offer['items'][1]['item_id'])
             self.assertEqual(reply['status'], 'not_submitted')
             self.assertEqual(reply['reason'], 'form_closed')
+            self.assertIn('直接回复', reply['message'])
             self.assertEqual((await self.call(client, 'recent_downloads'))['jobs'], [])
+
+    async def test_form_refused_before_anyone_could_see_it(self):
+        """Codex 开着「完全访问」时不弹选择框，马上替用户回「拒绝」。原来就当用户不想下，停在那里；
+        现在把选项列在对话里，回个编号就能下。人自己关掉的照旧算不下（两种协议都一样）"""
+        waits = []
+
+        async def answer(ctx, params):
+            wait, action = waits.pop(0)
+            await asyncio.sleep(wait)
+            return ElicitResult(action=action)
+
+        for mode in ('legacy', '2026-07-28'):
+            with self.subTest(mode=mode):
+                async with self.client(mode=mode, elicitation_callback=answer) as client:
+                    offer = await self.inspect(client, '/video')
+                    item, = offer['items']
+                    args = dict(inspection_id=offer['inspection_id'], item_id=item['item_id'])
+                    waits[:] = [(0, 'decline'), (BLINK + .1, 'cancel'), (0, 'cancel')]
+                    for expected in ('awaiting_choice', 'not_submitted', 'awaiting_choice'):
+                        reply = await self.call(client, 'choose_download', **args)
+                        self.assertEqual(reply['status'], expected, reply)
+                    self.assertEqual(reply['item'], item)
+                    self.assertIn('没有给用户看到', reply['message'])
+                    self.assertIn('menu_number', reply['message'])
+                    self.assertEqual((await self.call(client, 'recent_downloads'))['jobs'], [])
+                    self.assertFalse((self.root/'files').exists())
 
     async def test_offer_expires_while_selecting(self):
         async def answer(ctx, params):

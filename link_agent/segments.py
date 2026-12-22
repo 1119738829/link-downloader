@@ -2,6 +2,8 @@
 import hashlib
 import math
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 from xml.etree import ElementTree
 
@@ -16,6 +18,29 @@ PARTIAL = '部分清单档位无法核实或数量过多，只列出已经探测
 UNSUPPORTED = '这份媒体清单不完整或超出了支持范围，请提供普通点播链接。'
 LIVE = '这是直播或尚未结束的清单，本地助手只保存点播内容。'
 PROTECTED = '检测到受保护或加密的媒体，已停止处理。'
+
+
+def together(work, items, soft=()):
+    """最多三个一起做，按原来的次序给出 [(结果, 错)]。每个请求都要重新连一次，网站离得远时一个一个问，一条推文要等二十多秒。
+    错的种类在 soft 里，只算这一个不行。别的错一出，还没开始的就不再去问，直接报最前面的那个错。"""
+    stop = threading.Event()
+
+    def one(item):
+        if stop.is_set():
+            return None, None
+        try:
+            return work(item), None
+        except Exception as exc:
+            if getattr(exc, 'code', None) not in soft:
+                stop.set()
+            return None, exc
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        done = list(pool.map(one, items))
+    for _, exc in done:
+        if exc and getattr(exc, 'code', None) not in soft:
+            raise exc
+    return done
 
 
 def segment(net, base, uri, ref, byte_range=''):
@@ -145,20 +170,22 @@ def hls_master(runtime, net, text, base, ref, warnings):
             res = re.fullmatch(r'[0-9]{1,6}x([0-9]{1,6})', attrs.get('RESOLUTION', ''))
             variants.append((int(res[1]) if res else 0, attrs.get('AUDIO'), line))
             attrs = None
-    found, sounds = [], {}
+    sounds, locks = {}, {name: threading.Lock() for name in groups}
 
-    def read_variant(group, addr):
+    def read_variant(variant):
+        _, group, addr = variant
         media, final = get_manifest(net, urljoin(base, addr), ref)
         video, = hls(runtime, net, media, final, ref, warnings, True)
         if group and group not in groups and video['acodec'] == 'none':
             raise Problem('manifest', UNSUPPORTED)
         if video['acodec'] == 'none' and group in groups:
-            if group not in sounds:
-                data, audio_url = get_manifest(net, urljoin(base, groups[group]), ref)
-                sound, = hls(runtime, net, data, audio_url, ref, warnings, True)
-                if sound['acodec'] == 'none' or sound['vcodec'] != 'none':
-                    raise Problem('manifest', UNSUPPORTED)
-                sounds[group] = sound
+            with locks[group]:                  # 几档画面共用一条声音时只读一次
+                if group not in sounds:
+                    data, audio_url = get_manifest(net, urljoin(base, groups[group]), ref)
+                    sound, = hls(runtime, net, data, audio_url, ref, warnings, True)
+                    if sound['acodec'] == 'none' or sound['vcodec'] != 'none':
+                        raise Problem('manifest', UNSUPPORTED)
+                    sounds[group] = sound
             video['paired'] = sounds[group]
         elif video['acodec'] == 'none':
             video['silent'] = True
@@ -167,20 +194,14 @@ def hls_master(runtime, net, text, base, ref, warnings):
     # 清单的分辨率只用于安排检查顺序。真正给用户看的尺寸来自分片。
     if len(variants) > MAX_VARIANTS:
         variants.sort(key=lambda v: v[0], reverse=True)
-    last = None
-    for _, group, addr in variants[:MAX_VARIANTS]:
-        try:
-            found.append(read_variant(group, addr))
-        except Problem as exc:
-            # 只在提供选项之前容忍单档不可达。保护、验证、危险地址和清单错误仍中止。
-            if exc.code not in ('http', 'network', 'timeout', 'encoding'):
-                raise
-            last = exc
+    # 只在提供选项之前容忍单档不可达。保护、验证、危险地址和清单错误仍中止。
+    done = together(read_variant, variants[:MAX_VARIANTS], ('http', 'network', 'timeout', 'encoding'))
+    found = [video for video, _ in done if video]
     if not found:
-        raise last or Problem('manifest', UNSUPPORTED)
+        raise next((exc for _, exc in reversed(done) if exc), None) or Problem('manifest', UNSUPPORTED)
     if len(found) != len(variants) and PARTIAL not in warnings:
         warnings.append(PARTIAL)
-    return found + list(sounds.values())
+    return found + [sounds[g] for g in dict.fromkeys(v[1] for v in variants) if g in sounds]
 
 
 def template_value(text, rep, number, timestamp):
@@ -261,8 +282,9 @@ def dash(runtime, net, text, url, ref, warnings):
         raise Problem('manifest', UNSUPPORTED)
     duration = parse_mpd(text)['duration']
     period = root.find('Period')
-    streams = []
-    for group, rep in dash_representations(period, warnings):
+
+    def read(pair):
+        group, rep = pair
         base = url
         for node in (root, period, group, rep):
             base = urljoin(base, node.findtext('BaseURL', '').strip())
@@ -275,8 +297,9 @@ def dash(runtime, net, text, url, ref, warnings):
         parts = [segment(net, base, init, ref)]
         for n, t in enumerate(timeline(tmpl, duration), int(tmpl.get('startNumber', 1))):
             parts.append(segment(net, base, template_value(tmpl.get('media'), rep, n, t), ref))
-        streams.append(track(runtime, net, parts, duration, True, 'http_dash_segments'))
-    return streams
+        return track(runtime, net, parts, duration, True, 'http_dash_segments')
+
+    return [stream for stream, _ in together(read, dash_representations(period, warnings))]
 
 
 def parse(runtime, net, url, ref, text, warnings):

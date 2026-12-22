@@ -10,6 +10,7 @@ from mcp import Client, StdioServerParameters
 from mcp_types import ElicitResult
 
 from app import APP_VERSION
+from link_agent.server import BLINK
 
 from .fixture import open_app, sample_site, sandbox_runtime, streams
 
@@ -167,6 +168,7 @@ class Integration(Harness):
             forms.append(form)
             action = answers.pop(0)
             if action in ('cancel', 'decline'):
+                await asyncio.sleep(BLINK + .1)         # 人看见了才关的
                 return ElicitResult(action=action)
             chosen = options[0] if action == 'default' else next(v for v in options if '720' in v and '封面' not in v)
             return ElicitResult(action='accept', content={'choice': chosen})

@@ -22,6 +22,12 @@ from .store import ACTIVE
 from .worker import handoff
 
 NOT_SUBMITTED = {'status': 'not_submitted', 'message': '没有提交下载。请等用户明确选择，不要自动重试。'}
+CLOSED = ('用户没有提交选择框，没有创建下载任务。请停止，不要自动重试。'
+          '告诉用户：还想下载的话，直接回复要哪一个就行。')
+# Codex 开着「完全访问」时不弹选择框，马上替用户回「拒绝」。人看清、关掉一个框不会这么快，比这更快的就当没弹过
+BLINK = 1
+NO_FORM = '客户端不提供表单。'
+HIDDEN = '选择框没有给用户看到（Codex 开着「完全访问」时就是这样），用户还没有选，请在对话里问。'
 ASK_FORMAT = ('用户只给链接、未指定保存方式时，先调用一次 choose_download 让用户在表单中亲自选择，'
               '不要先自行编号。明确只看信息时不弹表单。已明确指定且有对应选项时按指示提交。')
 ASK_ITEM = '存在多个作品。未唯一指定时请先选作品，等待回复。作品序号与格式编号分开，选定作品后再决定保存方式。'
@@ -105,7 +111,11 @@ def make_server(store):
                                 + doc['next_step'])
         return result(doc)
 
+    asked = {}
+
     def ask(ctx: Context, inspection_id, item_id):
+        if not ctx.request_state:           # 新协议分两趟：第二趟带着答案再来一次，时间从头一趟算
+            asked[inspection_id, item_id] = time.monotonic()
         return forms.ask(ctx, item_for(store.offer(inspection_id), item_id))
 
     @server.tool(title='选择并下载', annotations=WRITE)
@@ -114,13 +124,14 @@ def make_server(store):
         """对解析出的唯一作品或用户已选定的作品请求原生选择表单。仅在用户通过表单提交选项时保存。
         awaiting_choice 时用编号或原生提问收集选择。not_submitted 表示未同意，不自动改用其他工具。"""
         item = item_for(store.offer(inspection_id), item_id)
-        if answer.action != 'accept':
-            return result(dict(NOT_SUBMITTED, reason='form_closed',
-                               message='客户端取消或拒绝了表单，没有创建下载任务。请停止，不要自动重试。'))
-        if answer.data is None:
+        took = time.monotonic() - asked.pop((inspection_id, item_id), 0)
+        refused = answer.action != 'accept'
+        if refused and took > BLINK:
+            return result(dict(NOT_SUBMITTED, reason='form_closed', message=CLOSED))
+        if refused or answer.data is None:
             visible = public(item)
             forms.number_public_options(visible)
-            return result(dict(status='awaiting_choice', item=visible, message='客户端不提供表单。' + TEXT_CHOICE))
+            return result(dict(status='awaiting_choice', item=visible, message=(HIDDEN if refused else NO_FORM) + TEXT_CHOICE))
         chosen = forms.decode(item, answer.data)
         if not chosen:
             value = answer.data.choice

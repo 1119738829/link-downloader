@@ -162,13 +162,13 @@ def checked_formats(inspector, info, ref, playback=None):
         return [], issue
 
     def parallel(fmt):
-        # 仅对两个平台的常规媒体 CDN 做小批量并发。站点登录、网页和清单仍串行。
+        # 仅对这几个平台的常规媒体 CDN 做小批量并发。站点登录、网页仍串行，清单一份一份来（里面的各档最多三个一起）。
         urls = [u for u in candidates(fmt) if isinstance(u, str)]
         try:
             return (bool(urls) and fmt.get('protocol') in (None, 'https')
                     and not fmt.get('fragments')
                     and all(urlsplit(u).scheme == 'https' and (urlsplit(u).hostname or '').endswith(
-                        ('.googlevideo.com', '.bilivideo.com', '.bilivideo.cn')) for u in urls))
+                        ('.googlevideo.com', '.bilivideo.com', '.bilivideo.cn', '.twimg.com')) for u in urls))
         except ValueError:
             return False
 

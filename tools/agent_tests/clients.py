@@ -10,9 +10,11 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
+from link_agent.server import BLINK
 from link_agent.workspace import SERVER, configure
 
 from .fixture import NO_WINDOW, ROOT, isolated_env, open_app, sample_site, sandbox_runtime, streams
@@ -70,6 +72,8 @@ class Codex:
             if action == 'gallery':
                 content['numbers'] = '1,3'
             result = dict(action='accept', content=content)
+        else:
+            time.sleep(BLINK + .1)          # 人看见了才关的，不会一瞬间就回
         print('  表单', action, '多选' if multi else '单选')
         self.send(dict(id=request['id'], result=result))
 
@@ -88,13 +92,13 @@ class Codex:
                     return msg['result']
         raise RuntimeError('客户端连接提前结束。')
 
-    async def discover(self, folder):
+    async def discover(self, folder, **thread):
         await self.rpc('initialize', clientInfo={'name': 'link_downloader_qa', 'title': 'Local test', 'version': '1.0'},
                        capabilities={'experimentalApi': True})
         self.send({'method': 'initialized'})
         skills = await self.rpc('skills/list', cwds=[str(folder)], forceReload=True)
         assert any(s.get('name') == 'link-downloader' for ws in skills['data'] for s in ws['skills'])
-        start = await self.rpc('thread/start', cwd=str(folder), ephemeral=True, sandbox='read-only')
+        start = await self.rpc('thread/start', cwd=str(folder), ephemeral=True, **{'sandbox': 'read-only', **thread})
         self.tid = start['thread']['id']
         status = await self.rpc('mcpServerStatus/list', threadId=self.tid)
         return next((set(s.get('tools', {})) for s in status['data'] if s['name'] == SERVER), set())
@@ -152,6 +156,17 @@ async def check_codex(exe, env, root, project, site, runtime):
         _, images = await client.finish(await client.choose(doc, 'gallery'))
         assert [a.read_bytes() for a in images] == [site.media[f'/{i}.png'] for i in (1, 3)]
         print('Codex 取消、1080p 加封面、MP3、图集选图，成品核对通过')
+    async with process(env, project, exe, 'app-server', '--stdio') as proc:
+        client = Codex(proc)
+        await client.discover(project, sandbox='danger-full-access', approvalPolicy='never')
+        doc = await client.call('inspect_media', text=site.origin + '/video')
+        where = dict(inspection_id=doc['inspection_id'], item_id=doc['items'][0]['item_id'])
+        reply = await client.call('choose_download', **where)       # 不弹框，马上替用户回「拒绝」；弹了的话上面 product_form 会报错
+        assert reply['status'] == 'awaiting_choice' and '没有给用户看到' in reply['message'], reply['status']
+        option = next(o for o in reply['item']['options'] if o['kind'] == 'video')
+        _, (video,) = await client.finish(await client.call('start_download', option_id=option['option_id'], confirmed=True, **where))
+        assert streams(video)['streams'][0]['height'] == option['height']
+        print('Codex 开着「完全访问」：选择框弹不出来，改成在对话里列选项，选好能下')
     for opened in (True, False):
         before = site.requests['/slow.mp4', False]
         with open_app(runtime) if opened else contextlib.nullcontext():

@@ -2,13 +2,15 @@
 import gzip
 import io
 import json
+import threading
+import time
 import zlib
 from unittest import TestCase
 
 from link_agent import entry
 from link_agent.network import Network
 from link_agent.runtime import Problem, Runtime
-from link_agent.segments import segment
+from link_agent.segments import segment, together
 
 from .fixture import ROOT, VIDEO, streams
 from .test_mcp import Harness
@@ -38,6 +40,38 @@ class Limits(TestCase):
         with self.assertRaises(Problem) as caught:
             segment(net, base, 'chunk-2.ts', 'https://example.org/')
         self.assertEqual(caught.exception.code, 'too_large')
+
+    def test_reads_three_at_a_time(self):
+        """清单里的各档一起核对，最多三个：离得远的网站，一个一个问要等二十多秒，太慢的还会超时。次序不变；被网站拒绝就不再往下问"""
+        lock, busy, peak, asked = threading.Lock(), [0], [0], []
+
+        def work(item):
+            name, error = item
+            with lock:
+                asked.append(name)
+                busy[0] += 1
+                peak[0] = max(peak[0], busy[0])
+            time.sleep(.02 if error else .1 - name * .008)      # 后面的先回来
+            with lock:
+                busy[0] -= 1
+            if error:
+                raise error if isinstance(error, Exception) else Problem(error, '不行')
+            return name
+
+        self.assertEqual(together(work, [(i, None) for i in range(9)]), [(i, None) for i in range(9)])
+        self.assertEqual(peak[0], 3)
+        done = together(work, [(0, None), (1, 'http'), (2, None), (3, 'network'), (4, None)], ('http', 'network'))
+        self.assertEqual([(value, exc and exc.code) for value, exc in done],
+                         [(0, None), (None, 'http'), (2, None), (None, 'network'), (4, None)])
+        for error, kind in (('access', Problem), (ValueError('清单坏了'), ValueError)):
+            with self.subTest(error=error):
+                asked.clear()
+                with self.assertRaises(kind):
+                    together(work, [(0, None), (1, error), *((i, None) for i in range(2, 9))], ('http',))
+                self.assertLessEqual(len(asked), 4)             # 出错时已经在问的让它问完，没开始的不问了
+        with self.assertRaises(Problem) as caught:              # 前后都出错，报前面那个
+            together(work, [(0, None), (1, 'protected'), (2, 'access')])
+        self.assertEqual(caught.exception.code, 'protected')
 
 
 class Responses(Harness):

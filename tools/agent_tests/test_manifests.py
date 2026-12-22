@@ -24,6 +24,23 @@ class Manifests(Harness):
             saved, = await self.finished(client, job)
             self.assertEqual([s['codec_name'] for s in streams(saved)['streams']], ['h264', 'aac'])
 
+    async def test_shared_sound_is_read_once(self):
+        """几档画面共用一条声音：一起核对时声音也只读一次，选项的次序和清单里一样"""
+        folder = self.base/'samples'
+        ffmpeg(folder, '-i', 'silent.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '1',
+               '-hls_playlist_type', 'vod', 'small.m3u8')
+        self.site.media.update({'/' + p.name: p.read_bytes() for p in folder.glob('small*')})
+        self.site.media['/shared.m3u8'] = self.site.media['/separate.m3u8'] + b''.join(
+            b'#EXT-X-STREAM-INF:BANDWIDTH=180000,RESOLUTION=640x360,AUDIO="a"\n%s\n' % name for name in (b'small.m3u8', b'small.m3u8?2', b'small.m3u8?3'))
+        before = self.site.requests['/sound.m3u8', False]
+        async with self.client() as client:
+            doc = await self.inspect(client, '/shared.m3u8')
+        self.assertFalse(doc['warnings'])
+        options = doc['items'][0]['options']
+        self.assertEqual({(o['height'], o['has_audio']) for o in options if o['kind'] == 'video'}, {(720, True), (360, True)})
+        self.assertEqual(options[0]['height'], 720)
+        self.assertEqual(self.site.requests['/sound.m3u8', False] - before, 1)
+
     async def test_inaccessible_hls_variant_disclosed(self):
         failed = b'#EXT-X-STREAM-INF:BANDWIDTH=4100000,RESOLUTION=1920x1080\nmissing.m3u8\n'
         master = self.site.media['/master.m3u8']
