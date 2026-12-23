@@ -113,6 +113,7 @@ class TaskFiles:
         self._made = set()          # 为了存文件新建的文件夹：取消以后空着的话收回
         self._lent = set()          # 归了别的任务的文件
         self._cut = {}              # 下到一半盘不见了、来不及登记的：{「.vd-」文件夹: 里面哪几个名字是自己的}
+        self._editing = ''          # 正在原地改的成品，见 editing
         self._kept = None           # 移动硬盘没插、网络盘没连上时打开的软件：登记的先原样留着
 
     def _inside(self, path):
@@ -374,11 +375,21 @@ class TaskFiles:
                         name = os.path.basename(path)
                         exact.update(name + x for x in ('', '.part', '.part.vdstate', '.part.vdstate.tmp', '.ytdl', '.ytdl.tmp'))
                 now = signature(folder, True)
-                if now == identity:
+                if now == identity and os.path.dirname(self._editing) != folder:
                     self._cut.pop(folder, None)
                     self._claim(folder, exact)
-                elif last and now is None and not os.path.isdir(self.root):
-                    self._cut[folder] = sorted(exact)
+                elif now == identity or last and now is None and not os.path.isdir(self.root):
+                    self._cut[folder] = sorted(exact | {os.path.basename(self._editing)} - {''})
+
+    @contextlib.contextmanager
+    def editing(self, path):
+        """往 MP4 里写封面是在原来的文件里改：后面的几个 GB 要整个往后挪，慢的盘要好几分钟，退出软件时等不完。
+        挪到一半的放得开头、后面全是花的，不能登记成下好的；记进 _cut，重新打开时清掉重下"""
+        self._editing = path and os.path.abspath(path)
+        try:
+            yield
+        finally:
+            self._editing = ''
 
     def _claim(self, folder, exact):
         with contextlib.suppress(OSError):

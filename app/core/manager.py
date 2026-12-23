@@ -164,7 +164,11 @@ def _cover_optional(ydl, task, log, staged):
         if step not in ('ThumbnailsConvertor', 'EmbedThumbnail') or not thumb:
             return run_pp(pp, info)
         try:
-            return convert(pp, info, thumb) if step == 'ThumbnailsConvertor' else run_pp(pp, info)
+            if step == 'ThumbnailsConvertor':
+                return convert(pp, info, thumb)
+            # 这几种是 ffmpeg 另写一份再换上去的，写到一半退出，原来的还是好的
+            with task.files.editing('' if info.get('ext') in ('mp3', 'mkv', 'mka') else info['filepath']):
+                return run_pp(pp, info)
         except DownloadCancelled:
             if staged and step == 'ThumbnailsConvertor':        # 转到一半的也不留，原因同上
                 remove(thumb['filepath'], os.path.splitext(thumb['filepath'])[0] + '.jpg')
@@ -438,8 +442,6 @@ class DownloadManager:
                     return not self._wait(task, core._retry_sleep(n - 1))
                 opts.update(vd_manifests=manifests, vd_manifest_retry=retry)
         ffprog.install()
-        if task.overwrite:
-            opts['overwrites'] = True
         if task.section:
             # 只下载一段：yt-dlp 交给 ffmpeg 按时间跳转读取，不用下完整视频
             from yt_dlp.utils import download_range_func
@@ -451,6 +453,9 @@ class DownloadManager:
         if task.live:
             opts.update(external_downloader={'http': 'ffmpeg'}, nopart=True, merge_output_format='ts',
                         vd_finish=lambda: self._finishing(task))
+            # 目录放在文件末尾，写封面一下就好。yt-dlp 默认放在开头，写封面要把录到的全往后挪，几个 GB 在慢的盘上要几分钟，
+            # 这时候退出软件，后半段就花了，又没法重录
+            opts['postprocessor_args']['videoremuxer+ffmpeg_o'] = ['-movflags', '-faststart']
         if task.option.convert == 'm4a':
             # 下载器只负责临时视频，取音轨后才有能保存、分享或备份的文件。
             return opts
@@ -633,6 +638,8 @@ class DownloadManager:
                     task._expected_name = ydl.prepare_filename({**info, 'ext': 'm4a'} if extract else info)
                     first_name = first_name or task._expected_name
                     own = task.files.watch(ydl, task)       # 文件都放在本任务自己的临时文件夹里
+                    if task.overwrite and not own:          # 点了「重新下载」：在临时文件夹里的碰不到以前的那份，不用说。
+                        ydl.params['overwrites'] = True     # 说了的话，暂停、出错以后再来，这一次下完、只差合并或转换的也会被删掉重下
                     staged = own and not extract
                     no_cover = _cover_optional(ydl, task, self.log, staged)
                     if task.live:

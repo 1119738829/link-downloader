@@ -753,6 +753,23 @@ class GalleryCancelTest(unittest.TestCase):
                 later.cleanup()
                 self.assertEqual(os.listdir(home), [])
 
+    def test_exit_while_editing(self):
+        """成品正在原来的文件里改（往 MP4 里写封面）时退出：不管它叫什么，重新打开都清掉重下，不能当成下好的。改完了的不算"""
+        from app.task_files import TaskFiles
+        files = TaskFiles(str(self.dest))
+        done = os.path.splitext(files.temp(str(self.dest / '片子.webm')))[0] + '.mp4'
+        for text in ('whole', 'half'):
+            with open(done, 'w') as f, files.editing(done):
+                f.write(text)
+                files.collect()
+                saved = json.loads(json.dumps(files.dump()))
+        files.collect()
+        self.assertEqual((files.dump()['cut'], os.path.exists(done)), ({}, True))
+        again = TaskFiles(str(self.dest))
+        again.restore(saved)
+        again.drop_cut()
+        self.assertEqual(os.listdir(self.dest), [])
+
     def test_drive_or_folder_gone(self):
         """盘进不去，和只是文件夹被删了，要分得开：前一种登记的文件还在那个盘上，后一种已经没了"""
         from app.task_files import away

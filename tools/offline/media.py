@@ -893,7 +893,7 @@ class OriginalAudioTest(unittest.TestCase):
         ff('-f', 'lavfi', '-i', 'color=size=160x120:rate=10:duration=2', '-c:v', 'libx264', 'silent.mp4')
         for codec, name in [('aac', 'good.mp4'), ('libmp3lame', 'other.mp4')]:
             ff('-i', 'silent.mp4', '-f', 'lavfi', '-i', 'sine=duration=2', '-c:v', 'copy', '-c:a', codec, name)
-        (folder / 'bad.mp4').write_bytes(b'damaged' * 128)
+        (folder / 'bad.mp4').write_bytes(b'damaged\0' * 128)
 
         def serve(h, n):
             body = (folder / sample).read_bytes()
@@ -1046,10 +1046,9 @@ class SameNameTest(unittest.TestCase):
             self.assertEqual(output_paths(task.outputs, ''), [(task.filepath, task.outputs[0]['stamp'])])
 
     def test_conversion_breaks_halfway(self):
-        """转 MP3 转到一半出错（被别的软件结束、盘满了）：重试只再转一次，不用重下，文件夹里只剩成品"""
+        """转 MP3 转到一半出错（被别的软件结束、盘满了）：重试只再转一次，不用重下，文件夹里只剩成品。以前下过、点了「重新下载」的也一样"""
         from yt_dlp.postprocessor import ffmpeg
-        task, popen, broken = self.task(1), ffmpeg.Popen, []
-        task.option.kind, task.option.convert = 'audio', 'mp3'
+        popen, broken = ffmpeg.Popen, []
 
         class Killed(popen):
             def communicate(self, *args, **kw):         # 写了几秒，还没写完就没了
@@ -1060,14 +1059,20 @@ class SameNameTest(unittest.TestCase):
                     with open(self.args[-1].removeprefix('file:'), 'wb') as f:
                         f.write(b'half')
                 return super().communicate(*args, **kw)
-        with mock.patch.object(ffmpeg, 'Popen', Killed):
-            self.manager._download(task)
-        self.assertEqual((task.status, len(broken)), (core.FAILED, 1), task.error)
-        sent = self.srv.count
-        self.manager._download(task)
-        self.assertEqual((task.status, self.srv.count - sent), (core.DONE, 0), task.error)
-        self.assertEqual(os.listdir(self.dest), [os.path.basename(task.filepath)])
-        self.assertGreater(os.path.getsize(task.filepath), 1000)
+        for again in (False, True):
+            with self.subTest(again=again):
+                task = self.task(1)
+                task.option.kind, task.option.convert, task.overwrite = 'audio', 'mp3', again
+                broken.clear()
+                with mock.patch.object(ffmpeg, 'Popen', Killed):
+                    self.manager._download(task)
+                self.assertEqual((task.status, len(broken)), (core.FAILED, 1), task.error)
+                sent = self.srv.count
+                self.manager._download(task)
+                self.assertEqual((task.status, self.srv.count - sent), (core.DONE, 0), task.error)
+                self.assertEqual(os.listdir(self.dest), [os.path.basename(task.filepath)])
+                self.assertGreater(os.path.getsize(task.filepath), 1000)
+                os.remove(task.filepath)
 
     def test_sequential(self):
         for template in ('title_id', 'title_quality'):
@@ -1501,6 +1506,41 @@ class SameNameTest(unittest.TestCase):
                     self.manager._download(task)
                 self.assertEqual((len(reached), task.status, task.error), (1, core.CANCELED, ''))
                 self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_exit_while_embedding_the_cover(self):
+        """往 MP4 里写封面，要把后面的数据整个往后挪，大文件在慢的盘上要好几分钟：挪到一半退出软件，重新打开不能当成下好的。
+        原来只再写一遍封面就显示「已完成」，存下来的放到后面全是花的"""
+        import mutagen._util
+        from app import task_store
+        for args in (['-c', 'copy', '-movflags', '+faststart', 'web.mp4'], ['-frames:v', '1', 'c.jpg']):
+            subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', *args], cwd=self.root, check=True)
+        self.data.update({'/1.mp4': (self.root / 'web.mp4').read_bytes(), '/c.jpg': (self.root / 'c.jpg').read_bytes()})
+        task = self.task(1)
+        task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/c.jpg'
+
+        class Gone(BaseException):
+            """任务刚存好，进程就没了"""
+
+        def half(f, dest, src, count, *_args):
+            f.seek(src + count - count // 2)
+            tail = f.read(count // 2)
+            f.seek(dest + count - count // 2)
+            f.write(tail)
+            f.flush()
+            task_store.save([task])
+            raise Gone
+
+        def content(path):
+            return subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-i', str(path), '-map', '0:v:0', '-map', '0:a:0', '-f', 'md5', '-'],
+                                  capture_output=True, stdin=subprocess.DEVNULL).stdout
+        with mock.patch.object(task_store, 'PATH', str(self.root / 'tasks.json')):
+            with mock.patch.object(mutagen._util, 'move_bytes', half), self.assertRaises(Gone):
+                self.manager._download(task)
+            task, = task_store.load()
+        self.manager._download(task)
+        self.assertEqual((task.status, task.error), (core.DONE, ''))
+        self.assertEqual(os.listdir(self.dest), [os.path.basename(task.filepath)])
+        self.assertEqual(content(task.filepath), content(self.root / '1.mp4'))
 
     def test_paused_while_getting_the_cover(self):
         """下到一半的视频点「继续」，要先重下一遍封面：正好这时候又点暂停、退出软件，再继续还是接着下。

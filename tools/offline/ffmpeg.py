@@ -473,6 +473,38 @@ class LiveTest(unittest.TestCase):
             self.assertEqual((t.status, sorted(os.listdir(out))), want, stop)
 
     @needs('yt_dlp')
+    @needs_program('ffmpeg')
+    def test_cover_moves_nothing(self):
+        """录完转成 MP4、写上封面：目录在文件末尾，录到的画面不用往后挪。挪几个 GB 要好几分钟，挪到一半退出软件，后半段就花了，又没法重录"""
+        folder = tempfile.mkdtemp(dir=_TMP)
+
+        def ff(*args):
+            return subprocess.run([_FFMPEG, '-v', 'error', *args], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout
+        ff('-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=3', '-f', 'lavfi', '-i', 'sine=duration=3', '-c:v', 'libx264', 'live.flv')
+        ff('-i', 'live.flv', '-frames:v', '1', 'cover.jpg')
+
+        def handler(h, _n):
+            h.send_response(200)
+            h.end_headers()                     # 不说有多大，发完就断开：对方下播了
+            with open(os.path.join(folder, h.path[1:]), 'rb') as f:
+                h.wfile.write(f.read())
+        srv = _Server(handler)
+        self.addCleanup(srv.close)
+        site, s = f'http://127.0.0.1:{srv.port}/', core_settings()
+        s.embed_cover = True
+        info = {'id': '1', 'title': '某某的直播', 'is_live': True, 'extractor': 'generic', 'extractor_key': 'Generic', 'webpage_url': site,
+                'thumbnail': site + 'cover.jpg', 'formats': [{'format_id': '0', 'ext': 'ts', 'vcodec': 'avc1', 'acodec': 'mp4a', 'url': site + 'live.flv'}]}
+        t = self.task(info)
+        t.out_dir = out = tempfile.mkdtemp(dir=_TMP)
+        core.DownloadManager(lambda: s, lambda _t: None, lambda *a: None)._download(t)
+        self.assertEqual((t.status, os.listdir(out), t.filepath[-4:]), (core.DONE, [os.path.basename(t.filepath)], '.mp4'), t.error)
+        with open(t.filepath, 'rb') as f:
+            data = f.read()
+        self.assertLess(data.index(b'mdat'), data.index(b'moov'))
+        self.assertIn(b'covr', data)
+        self.assertEqual(*(ff('-i', name, '-map', '0:v:0', '-map', '0:a:0', '-f', 'md5', '-') for name in ('live.flv', t.filepath)))
+
+    @needs('yt_dlp')
     def test_flv_address(self):
         """直播间网页里找到的 .flv 地址：服务器不说有多大的是直播，说了的是普通文件"""
         def handler(h, _n):
