@@ -1483,6 +1483,54 @@ class SameNameTest(unittest.TestCase):
                 self.assertEqual((len(reached), task.status, task.error), (1, core.CANCELED, ''))
                 self.assertEqual(list(self.dest.iterdir()), [])
 
+    def test_paused_while_getting_the_cover(self):
+        """下到一半的视频点「继续」，要先重下一遍封面：正好这时候又点暂停、退出软件，再继续还是接着下。
+        原来留下半张封面，当成临时文件夹被人动过，已经下好的几个 GB 全不要了，还一直占着磁盘"""
+        from unittest import mock
+        import yt_dlp
+        from yt_dlp.postprocessor import FFmpegThumbnailsConvertorPP
+        subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', '-frames:v', '1', 'c.png', '-frames:v', '1', 'c.jpg'], cwd=self.root, check=True)
+        self.data.update({'/' + n: (self.root / n).read_bytes() for n in ('c.png', 'c.jpg')})
+        self.settings.connections = 1
+
+        def half(_ydl, name, *args, **kwargs):
+            with open(name + '.part', 'wb') as f:
+                f.write(self.data['/1.mp4'][:1024])
+            raise OSError('模拟半途失败')
+
+        def broken(source, dest, *args):           # 正在下封面
+            dest.write(source.read(100))
+            task._stop = stop
+            source.read()
+            raise yt_dlp.utils.DownloadCancelled()
+
+        def convert(pp, name, ext):                 # 正在转成 JPG
+            with open(name.rsplit('.', 1)[0] + '.' + ext, 'wb') as f:
+                f.write(b'half')
+            task._stop = stop
+            raise yt_dlp.utils.DownloadCancelled()
+        for cover, owner, name, fake in (('c.jpg', sys.modules[yt_dlp.YoutubeDL.__module__].shutil, 'copyfileobj', broken),
+                                         ('c.png', FFmpegThumbnailsConvertorPP, 'convert_thumbnail', convert)):
+            for stop in ('pause', 'cancel'):
+                with self.subTest(cover, stop=stop):
+                    task = self.task(1, title=cover + stop)
+                    task.save_cover, task.video.info['thumbnail'] = True, task.video.url.rsplit('/', 1)[0] + '/' + cover
+                    with mock.patch.object(yt_dlp.YoutubeDL, 'dl', half):
+                        self.manager._download(task)
+                    self.assertEqual(task.status, core.FAILED)
+                    with mock.patch.object(owner, name, fake):
+                        self.manager._download(task)
+                    if stop == 'cancel':
+                        self.assertEqual((task.status, list(self.dest.glob('.vd-*'))), (core.CANCELED, []))
+                        continue
+                    self.assertEqual(task.status, core.PAUSED)
+                    task, = self.restart(task)
+                    self.ranges.clear()
+                    self.manager._download(task)
+                    self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+                    self.assertIn('bytes=1024-' + str(len(self.data['/1.mp4']) - 1), self.ranges)
+                    self.assertEqual(list(self.dest.glob('.vd-*')), [])
+
     def test_audio_says_nothing_about_covers(self):
         """「仅音频」是从视频里取的音轨，本来就不下封面：开着「封面」也不能说「封面没有存下来」"""
         task = self.task(1)

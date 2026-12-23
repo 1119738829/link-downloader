@@ -70,6 +70,7 @@ def _cover_optional(ydl, task, log, staged):
         return lost             # 没要封面，或者像「仅音频」那样本来就不下
     from yt_dlp.utils import DownloadCancelled, prepend_extension, replace_extension
     from ..ffmpeg_runner import run_ffmpeg
+    from ..task_files import signature
     from .gallery import sniff_ext
     run_pp, write = ydl.run_pp, ydl._write_thumbnails
 
@@ -82,6 +83,12 @@ def _cover_optional(ydl, task, log, staged):
             except OSError:             # 杀毒软件正好占着：登记下来，收尾时再删一次，不然「.vd-」文件夹会留下
                 if staged:
                     task.files.remember(path)
+
+    def listing(folder):
+        try:
+            return {n: signature(os.path.join(folder, n)) for n in os.listdir(folder)}
+        except OSError:             # 盘不见了
+            return None
 
     def real_ext(path):
         try:
@@ -97,21 +104,21 @@ def _cover_optional(ydl, task, log, staged):
     def write_thumbnails(label, info, filename, *args, **kw):
         if not info.get('thumbnails'):
             return write(label, info, filename, *args, **kw)
-        folder = os.path.dirname(filename)
-        before = set(os.listdir(folder)) if staged else set()
+        folder, got = os.path.dirname(filename), []
+        before = listing(folder)
         try:
             got = write(label, info, filename, *args, **kw)
+            if not got:
+                give_up('download', '没有下载下来')
         except (DownloadCancelled, fastdl.Cancelled):
             raise
         except Exception as e:  # noqa: BLE001
-            got = []
             give_up('download', e)
-        else:
-            if not got:
-                give_up('download', '没有下载下来')
-        if staged:              # 下到一半断开的：yt-dlp 不要了，但是文件还在
-            new = set(os.listdir(folder)) - before - {os.path.basename(p) for p, _ in got or ()}
-            remove(*(os.path.join(folder, n) for n in new))
+        finally:
+            # 下到一半断开的、点了暂停的：yt-dlp 不要了，但是文件还在。留着的话，再点「继续」就当成临时文件夹被人动过，视频从头下
+            if staged and before is not None:
+                whole = {os.path.basename(p) for p, _ in got or ()}
+                remove(*(os.path.join(folder, n) for n, stamp in (listing(folder) or {}).items() if n not in whole and stamp != before.get(n)))
         return got
 
     def to_jpg(info, thumb):
@@ -159,6 +166,8 @@ def _cover_optional(ydl, task, log, staged):
         try:
             return convert(pp, info, thumb) if step == 'ThumbnailsConvertor' else run_pp(pp, info)
         except DownloadCancelled:
+            if staged and step == 'ThumbnailsConvertor':        # 转到一半的也不留，原因同上
+                remove(thumb['filepath'], os.path.splitext(thumb['filepath'])[0] + '.jpg')
             raise
         except Exception as e:  # noqa: BLE001 - 封面怎么坏的都一样：不要了，视频照常
             path = thumb['filepath']
