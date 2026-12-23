@@ -116,6 +116,22 @@ class StallTest(unittest.TestCase):
         gives[0]()                      # 还两次只算一次
         self.assertEqual([bool(self.pace.take()) for _ in range(2)], [True, False])
 
+    def test_old_one_recovers(self):
+        """旧的缓过来了、新的还没追上：不要新的。服务器不让从中间接着要的，新的得从头重下，留着会一直抢网速，抢到旧的下完。
+        旧的还是慢、一点都没有的，接着等新的。几点几分是直接给的，不真的等"""
+        fresh = fastdl.Pace()                   # 还不知道平常多快
+        for pace, got, kept in ((self.pace, 300, False), (self.pace, 8, True), (self.pace, 0, True), (fresh, 300, False), (fresh, 0, True)):
+            self.pace = pace
+            with self.subTest(known=bool(pace.usual()), got=got), self.reader(_Body(self.DATA, hang=0), lambda at: _Body(self.DATA, at, hang=at)) as reader:
+                reader._take(self.DATA[:200 * KB], reader._born)        # 一下子来了这么多，然后就没动静了
+                now = reader._born + 1
+                reader._relieve(now)
+                self.assertTrue(reader._spare)
+                if got:
+                    reader._take(self.DATA[:got * KB], now + 0.5)
+                reader._relieve(now + 1)
+                self.assertEqual(bool(reader._spare), kept)
+
     @needs('yt_dlp')
     def test_where_to_continue(self):
         """从半路接着要：大小、位置、内容标记有一样对不上就不要，不能把两份内容拼在一起"""

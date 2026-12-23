@@ -274,7 +274,7 @@ class InterruptibleResponse:
     """只让后台线程接触网络，文件、进度和清理仍由下载线程负责。要得多的，到手多少先给多少，最多攒半秒：
     yt-dlp 一次最多要 4 MB，等收齐了才给的话，慢的时候进度条几分钟不动。
     给了 again（见 continuation）和 pace 的，连接慢得离谱、几秒没有数据时另开一条接着要：新的追上了旧的才换过去；
-    没连上、服务器不肯、追不上，都照旧用旧的，不会比不换更差。
+    没连上、服务器不肯、追不上、旧的自己缓过来了，都照旧用旧的。
     """
 
     def __init__(self, response, stopped, again=None, pace=None, size=0, on_stall=None):
@@ -343,7 +343,11 @@ class InterruptibleResponse:
         if self._on_stall and self._pace.silent(self._last):
             self._on_stall()
         if self._spare:
-            self._race(now)
+            if not self._race(now) and self._spare and now - self._mark >= SPARE_WAIT and not self._pace.crawling(
+                    self._window / (now - self._mark), self._size - self._got, CRAWL_WAIT):
+                # 旧的缓过来了，新的还没追上：不要新的。服务器不让从中间接着要的，新的得从头重下，留着会一直抢网速，抢到旧的下完
+                self._drop_spare()
+                self._mark, self._window, self._next = now, 0, now + self._hold
             return
         if self._opened >= SPARE_MAX or now < self._next:
             return
@@ -358,6 +362,7 @@ class InterruptibleResponse:
         if give:
             self._opened += 1
             self._hold *= 2                     # 换过还慢：下次多看一会儿，免得网慢的时候反复重连
+            self._mark, self._window = now, 0   # 从现在起重新量旧的：看它有没有缓过来
             self._spare = _Spare(self._again, self._got, give)
 
     def _race(self, now):
