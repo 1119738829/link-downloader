@@ -200,7 +200,7 @@ def friendly_error(exc, url=None):
     m = re.search(r'\[[A-Za-z][\w:.-]*\]\s*(?:[A-Za-z0-9_-]+:)?\s*([^\x00-\x7f].*)$', msg)
     if m and re.search(r'[一-鿿]', m.group(1)):
         return m.group(1).split('; please report')[0].strip(), raw
-    for text in (fragfix.TOO_MANY, fragfix.CHANGED, fastdl.PAGE_TEXT):
+    for text in (fragfix.TOO_MANY, fragfix.CHANGED, fragfix.LOCKED, fastdl.PAGE_TEXT):
         if text in msg:
             return text, raw
     host = _url_host(url)

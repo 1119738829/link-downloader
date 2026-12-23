@@ -77,7 +77,7 @@ ours = bridge._part_download._aes_cbc
 print(bool(Cryptodome.AES), aes.aes_cbc_decrypt_bytes is ours, fragment.aes_cbc_decrypt_bytes is ours)
 got = []
 if fragment.aes_cbc_decrypt_bytes is ours:
-    fragment.FragmentFD.decrypter.__globals__['aes_cbc_decrypt_bytes'] = lambda *a: got.append(a) or b'video' + bytes([11]) * 11
+    fragment.aes_cbc_decrypt_bytes = lambda *a: got.append(a) or b'video' + bytes([11]) * 11
     with YoutubeDL({'quiet': True}, auto_init=False) as ydl:
         one = fragment.FragmentFD(ydl, {}).decrypter({})
         print(one({'decrypt_info': {'METHOD': 'AES-128', 'KEY': b'k' * 16}, 'media_sequence': 7}, b'x' * 16))

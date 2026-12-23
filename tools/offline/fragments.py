@@ -97,7 +97,7 @@ class FragFixTest(unittest.TestCase):
     def setUp(self):
         core.yt()
         self.dir = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
-        self.parts = [(b'%03d-' % i) * 500 for i in range(1, self.SEGS + 1)]
+        self.parts = [(b'%04dmoof' % i) * 250 for i in range(1, self.SEGS + 1)]         # 开头像视频：加密的解出来不像就当成没解开
         self.bad = {}               # 第几片 → 状态码 / 'cut'（传一半断开）
         self.lag = lambda i: 0
         self.token = [1, 10 ** 9]   # 地址里的令牌、还能用几次
@@ -468,7 +468,7 @@ class FragFixTest(unittest.TestCase):
             if phone:
                 result, _ = self.phone_download(stages=said, cancelled=lambda: cancel(said))
                 self.assertIn(result.get('error'), (None, '已取消'))
-                done = 'error' not in result
+                done, self.note = 'error' not in result, result.get('note')
             else:
                 task, over = self.task(), threading.Event()
 
@@ -482,7 +482,7 @@ class FragFixTest(unittest.TestCase):
                 over.set()
                 user.join()
                 self.assertIn(task.status, (core.DONE, core.CANCELED), task.error)
-                done = task.status == core.DONE
+                done, self.note = task.status == core.DONE, task.note
             yield '手机版' if phone else '电脑版', done, said
             for name in os.listdir(self.dir):
                 os.remove(os.path.join(self.dir, name))
@@ -490,7 +490,7 @@ class FragFixTest(unittest.TestCase):
     def crawl(self, bad, ranges=True, hang=None, shown=None):
         """每片 100 KB，这几片第一次给的时候一秒只给 10 KB（有 hang 的，给一点就不给了，连着，也没断），再要一次才正常。
         ranges：让不让从中间接着要。shown：再要的时候先不出声，等到它"""
-        self.parts = [(b'%03d-' % i) * 25600 for i in range(1, self.SEGS + 1)]
+        self.parts = [(b'%04dmoof' % i) * 12800 for i in range(1, self.SEGS + 1)]
 
         def send(h, i, data):
             at = int(h.headers['Range'][6:].split('-')[0]) if ranges and h.headers.get('Range') else 0
@@ -551,18 +551,19 @@ class FragFixTest(unittest.TestCase):
                     self.assertLess(time.monotonic() - at.pop(), 1.5)
                     self.assertEqual(self.hits[self.SEGS], 1)
 
-    def lock(self, give):
-        """每一片都加密，密钥单独要。give(请求, 第几次)：给密钥之前做的事，返回真就不给了"""
+    def lock(self, give=lambda h, n: False, tail=bytes([16]) * 16, change=lambda data: data):
+        """每一片都加密，密钥（self.key）单独要。give(请求, 第几次)：给密钥之前做的事，返回真就不给了。
+        tail：末尾补的，2000 个字节正好整块，按规矩要再补一块；change：加密以后再改"""
         from yt_dlp.aes import aes_cbc_encrypt_bytes
-        key, asked = bytes(range(16)), []
-        self.parts = [aes_cbc_encrypt_bytes(p + bytes([16]) * 16, key, bytes(16)) for p in self.parts]       # 2000 个字节正好整块，要再补一块
+        self.key, asked = bytes(range(16)), []
+        self.parts = [change(aes_cbc_encrypt_bytes(p + tail, self.key, bytes(16))) for p in self.parts]
 
         def manifest(h, _n):
             if h.path.startswith('/key'):
                 asked.append(1)
                 if give(h, len(asked)):
                     return True
-                data = key
+                data = self.key
             else:
                 data = ('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI="key.m3u8",IV=0x' + '0' * 32 + '\n' + ''.join(
                     f'#EXTINF:2,\n{i}.ts?1\n' for i in range(1, self.SEGS + 1)) + '#EXT-X-ENDLIST\n').encode()
@@ -594,6 +595,65 @@ class FragFixTest(unittest.TestCase):
                 self.assertFalse(done)
                 self.assertLess(time.monotonic() - at[0], 2)
             at.clear()
+
+    def test_sloppy_padding(self):
+        """加密的分片按规矩要补齐到 16 的倍数，补几个字节就写几。有的网站不补、补的是 0、多几个字节、少几个字节，播放器照样放：
+        一样要能下。以前有的报错，有的多删掉一截画面，有的整片都当成空的"""
+        plain, wrong = self.parts, b'\x05' * 15 + b'\xc8'
+        for name, tail, change, extra in (('没补', b'', bytes, b''), ('补 0', bytes(16), bytes, bytes(16)), ('写错了', wrong, bytes, wrong),
+                                          ('多三个', bytes([16]) * 16, lambda d: d + b'abc', b''),
+                                          ('少五个', bytes([16]) * 16, lambda d: d[:-5], b'')):
+            self.parts = plain
+            self.lock(tail=tail, change=change)
+            for side, done, _ in self.both():
+                with self.subTest(name, side=side):
+                    self.assertTrue(done)
+                    self.assertTrue(self.content() == b''.join(p + extra for p in plain))
+                    twice = sum(n - 1 for n in self.hits.values())          # 长度不对的，头几片多要一次核对，后面的不再核对
+                    self.assertTrue(0 < twice < self.SEGS if len(self.parts[0]) % 16 else not twice, self.hits)
+
+    def test_bad_locked_fragment_is_fetched_again(self):
+        """加密视频有一片给错了：没收完（没写一共多长，半路断了），或者回了一句话。再要一次就好；一直不给就跳过，说一声。
+        以前坏的那片留在磁盘上，点多少次「重试」都不重新下，永远停在这里"""
+        plain, bad = self.parts, 9
+        self.lock()
+
+        def send(h, i, data):
+            if i != bad or self.hits[i] > broken:
+                return False
+            h.close_connection = True
+            h.send_response(200)
+            h.end_headers()
+            h.wfile.write(data[:1000 + 7 * self.hits[i]] if cut else b'{"code": 1, "msg": "busy"}')
+            return True
+        self.send = send
+        for cut, broken, hits in ((True, 1, 2), (True, 2, 3), (True, 99, 6), (False, 1, 2), (False, 2, 3), (False, 99, 3)):
+            for side, done, _ in self.both():
+                with self.subTest(side=side, cut=cut, broken=broken):
+                    self.assertTrue(done)
+                    self.assertEqual(self.hits[bad], hits)
+                    self.assertTrue(self.content() == b''.join(p for i, p in enumerate(plain, 1) if i != bad or broken < 99))
+                    self.assertEqual(self.note, '有 1 小段视频（约 2 秒）一直下不下来，已跳过；想要完整的可以过会儿重新下载' if broken == 99 else '')
+
+    def test_wrong_key(self):
+        """密钥不对（网站自己又加了一道，或者给的是登录网页）：直说解不开，不能存下来一个放不了的文件还显示「下载完成」。
+        密钥给对了，点「重试」就好"""
+        want = self.expect()
+        self.lock()
+        right = self.key
+        for wrong in (bytes(16), bytes(32), b'', b'<html>login</html>'):
+            for phone in (False, True):
+                with self.subTest(wrong, phone=phone):
+                    task = self.task()
+                    for self.key, error in ((wrong, core.fragfix.LOCKED), (right, '')):
+                        if phone:
+                            self.assertEqual(self.phone_download()[0].get('error', ''), error)
+                        else:
+                            self.run_task(task)
+                            self.assertEqual((task.status, task.error), (core.FAILED if error else core.DONE, error))
+                    self.assertTrue(self.content() == want)
+                for name in os.listdir(self.dir):
+                    os.remove(os.path.join(self.dir, name))
 
     def test_missing_segments_are_skipped_and_reported(self):
         self.bad = {12: 404, 29: 404}

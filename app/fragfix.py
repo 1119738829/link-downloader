@@ -31,7 +31,11 @@ yt-dlp 的两个毛病（都只在几个线程一起下分片时出现）：
 - 连接没断、没超时，只是一秒给几 KB：yt-dlp 一直等着，8 条连接都这样进度条就停住不走，也没有任何提示。
   和这个任务平常的速度比，慢得离谱的另开一条接着要（fastdl.InterruptibleResponse，平常多快记在 pace 里）；
 - 手机版没带解密用的 Cryptodome，加密的 HLS（AES-128，很多小网站都是）yt-dlp 就用纯 Python 一个字节一个字节地算，一秒几十 KB：
-  收完了还要解很久，进度条停住不动，暂停、取消也要等它解完这一片。换成系统自带的（aes_cbc，2026-12-22 在红米上发现）。
+  收完了还要解很久，进度条停住不动，暂停、取消也要等它解完这一片。换成系统自带的（aes_cbc，2026-12-22 在红米上发现）；
+- 加密的分片按规矩补齐到 16 的倍数，补几个字节就写几。有的网站不补、或者补的是 0，播放器照样能放，yt-dlp 却报错，或者把整片当成空的。
+  零头丢掉，补得不对的不去掉（unpad）。长度不是 16 的倍数，也可能是没收完：先再要一次（FragState.uneven）；
+- 解出来的不像视频：这一片给错了（服务器忙，回了一句话），或者密钥不对（网站自己又加了一道）。以前要么存下来一个放不了的文件，
+  要么报错停下来，坏的那片还留在磁盘上，再点多少次「重试」都不重新下。现在丢掉它，按「这一片下不下来」处理（2026-12-23 复查发现）。
 """
 import logging
 import math
@@ -54,6 +58,7 @@ _STALL_RE = re.compile(r'Read timed out|read operation timed out|Operation timed
 _THIS_ONE = ('Giving up after', 'Did not get any data blocks')       # 这一片自己下不下来时 yt-dlp 报的错：重试完了 / 是空的
 TOO_MANY = '服务器上缺了太多段视频，下不完整：地址可能过期了，重新解析（或回到网页重新找一次）后再试'
 CHANGED = '服务器给的分片和上次的对不上：地址可能过期了，重新解析（或回到网页重新找一次）后再试'
+LOCKED = '视频加了密，网站给的密钥解不开：重新解析后再试，还是这样就是网站自己的加密办法，下不了'
 aes_cbc = None              # 手机版换成系统自带的解密：(data, key, iv) → 明文。第一次用 yt-dlp 之前填（android_bridge.init）
 
 
@@ -75,6 +80,8 @@ class FragState:
         self._alive = set()     # 这一轮刚重新拿到 m3u8 的（哪一路）
         self._fresh = set()     # 这一轮真的从网上下成过的（哪一路）
         self._good = {}         # 哪一路 → 最近真的从网上下成的那一片：(网址, 请求头)
+        self._sizes = {}        # 长度不是 16 的倍数的加密分片 → 收到过多少
+        self._loose = set()     # 加密的分片本来就没补齐的（哪一路）
         self.pace = fastdl.Pace()
 
     def next_round(self):
@@ -149,6 +156,19 @@ class FragState:
                 self._fresh.add(key[0])
                 self._good[key[0]] = (url, headers)
 
+    def uneven(self, key, size):
+        """加密的一片收到了 size 个字节，要不要再要一次。长度不是 16 的倍数，多半是没收完（服务器没写一共多长，半路断了看不出来）。
+        两次一样长，就是网站自己没补齐，这一路后面的都不用再核对"""
+        with self._lock:
+            if not size % 16 or key[0] in self._loose:
+                return False
+            seen = self._sizes.setdefault(key, set())
+            if size in seen:
+                self._loose.add(key[0])
+                return False
+            seen.add(size)
+            return True
+
     def stopping(self, key):
         """这一轮已经有片停下来了（马上要报错）：还没开始的片不用再下"""
         with self._lock:
@@ -221,7 +241,8 @@ class FragState:
         return 'skip'
 
 
-_now = threading.local()        # frag：这个线程正在下哪一片：(FragState, (哪一路, 第几片))；joining：正在按顺序拼起来（解密的密钥在这时候要）
+# frag：这个线程正在下哪一片：(FragState, (哪一路, 第几片))；joining：正在按顺序拼起来（解密的密钥在这时候要），是 yt-dlp 的 ctx
+_now = threading.local()
 
 
 def requesting_fragment():
@@ -231,7 +252,20 @@ def requesting_fragment():
 
 
 def joining():
-    return getattr(_now, 'joining', False)
+    return getattr(_now, 'joining', None) is not None
+
+
+def unpad(data):
+    """去掉解密以后末尾补的几个字节，补得不对的不动。yt-dlp 只看最后一个字节：是几就删几个，是 0 就整片都没了"""
+    n = data[-1] if data else 0
+    return data[:-n] if 0 < n <= 16 and data.endswith(bytes([n]) * n) else data
+
+
+def is_media(data):
+    """解出来的像不像视频、声音、字幕。密钥不对的话是一堆乱码"""
+    return bool(data[:1] == b'G' and not len(data) % 188
+                or re.match(rb'.{4}[a-z]{4}|ID3|\xff[\xe0-\xff]|\x0b\x77|\x1aE\xdf\xa3|\x00?\x00\x00\x01|(?:\xef\xbb\xbf)?WEBVTT', data, re.S)
+                or re.search(rb'G(?:.{187}G){2}', data[:1 << 16], re.S))         # TS，前面可能垫了一截假的图片
 
 
 def strip_id3(path):
@@ -327,6 +361,8 @@ def install(target):
     elif target == 'manifest':
         from yt_dlp.downloader.hls import HlsFD
         readable = HlsFD.can_download
+    elif target == 'locked':
+        opener = FragmentFD.decrypter
 
     def state_of(fd, info_dict):
         s = (getattr(fd, 'params', None) or {}).get('vd_frag')
@@ -361,7 +397,14 @@ def install(target):
         def others(status=0):
             return state.net(key[0], lambda *good: probe(self.ydl, *good), status)
         try:
-            ok = one(self, ctx, frag_url, info_dict, headers, request_data)
+            ok, again = one(self, ctx, frag_url, info_dict, headers, request_data), 0
+            while ok and n in ctx.get('vd_locked', ()) and state.uneven(key, os.path.getsize(name)):
+                ctx.pop('fragment_filename_sanitized', None)
+                self.try_remove(name)
+                had, again = False, again + 1
+                if again > 2:
+                    raise DownloadError('Giving up after 3 tries: IncompleteRead')          # 每次收到的都不一样长
+                ok = one(self, ctx, frag_url, info_dict, headers, request_data)
         except HTTPError as e:
             err, status = e, getattr(e, 'status', 0)
             act = state.refused(key, status, self.params.get('fragment_retries') or 0)
@@ -431,6 +474,8 @@ def install(target):
                     first[0].get('url') or urllib.parse.urljoin(info_dict.get('fragment_base_url') or '', first[0].get('path') or '')) or ''
             if url.startswith('http'):
                 state.sample(stream, url, info_dict.get('http_headers'))
+            if isinstance(fragments, list):
+                ctx['vd_locked'] = {f.get('frag_index') for f in fragments if encrypted(f)}
             # 除了决定跳过的，哪一片下不下来都算失败、停下来（不悄悄跳过）
             is_fatal = (lambda idx: (stream, idx + 1) not in state.missing)
         pack = kw.pop('pack_func', None) or (lambda content, idx: content)
@@ -445,7 +490,7 @@ def install(target):
             good += len(data)
             ctx['vd_merged'] = idx          # 断点文件里记的就是它
             return b''
-        _now.joining = True
+        _now.joining = ctx
         try:
             return whole(self, ctx, fragments, info_dict, is_fatal=is_fatal, pack_func=pack_func, **kw)
         except BaseException:
@@ -463,7 +508,30 @@ def install(target):
                 logging.getLogger(__name__).info('改名失败后补存分片进度失败：%s', type(fallback).__name__)
             raise
         finally:
-            _now.joining = False
+            _now.joining = None
+
+    def encrypted(frag):
+        return (frag.get('decrypt_info') or {}).get('METHOD') == 'AES-128'
+
+    def decrypter(self, info_dict):
+        unlock, state = opener(self, info_dict), state_of(self, info_dict)
+
+        def decrypt_fragment(frag, content):
+            if not content or not encrypted(frag):
+                return unlock(frag, content)
+            try:
+                data = unlock(frag, content[:len(content) // 16 * 16])
+            except ValueError as e:         # 密钥、IV 的长度不对
+                raise DownloadError(f'unable to download video data: {LOCKED}：{e}') from e
+            if state is None or is_media(data):
+                return data
+            # 不留着：yt-dlp 看它还在就当成下好了，再点多少次「重试」都停在这一片
+            ctx, n = _now.joining, frag['frag_index']
+            self.try_remove(ctx.pop('fragment_filename_sanitized'))
+            if state.failed((str(ctx.get('filename') or ''), n), 'ok') == 'skip':
+                return b''
+            raise DownloadError(f'unable to download video data: {LOCKED}（分片 {n}）')
+        return decrypt_fragment
 
     def can_download(manifest, *args, **kw):
         """拿到的不是 m3u8，是公共 Wi-Fi 的登录网页、地址过期后给的网页：yt-dlp 把网页的每一行当成一片；
@@ -486,6 +554,8 @@ def install(target):
         fragment.HttpQuietDownloader.report_retry = _report_retry
     elif target == 'part':
         FragmentFD._download_fragment = _download_fragment
+    elif target == 'locked':
+        FragmentFD.decrypter, fragment.unpad_pkcs7 = decrypter, unpad
     elif target == 'append':
         FragmentFD.download_and_append_fragments = download_and_append_fragments
         FragmentFD._prepare_and_start_frag_download = _prepare_and_start_frag_download
