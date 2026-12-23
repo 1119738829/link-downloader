@@ -239,13 +239,13 @@ class FragFixTest(unittest.TestCase):
         self.assertTrue(self.content() == self.expect())
 
     def test_server_gives_only_part_of_the_rest(self):
-        """断了以后从中间要，服务器只肯先给一截（206，写着 a-b/总大小）：接着要，不能当成下完了"""
+        """断了以后从中间要，服务器一次只肯给一截（206，写着 a-b/总大小）：接着要到底，不能当成下完了，也不能要十来次就放弃"""
         data, ranges = os.urandom(400 * 1024), []
 
         def send(h, asked):
             ranges.append(asked)
             a = int(asked[6:-1]) if asked else 0
-            b = min(a + 90 * 1024, len(data)) - 1 if asked else len(data) - 1
+            b = min(a + 20 * 1024, len(data)) - 1 if asked else len(data) - 1
             h.send_response(206 if asked else 200)
             if asked:
                 h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
@@ -260,7 +260,7 @@ class FragFixTest(unittest.TestCase):
         self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
         want, self.parts[6] = self.parts[6], data
         self.assertTrue(self.content() == self.expect())
-        self.assertGreater(len(ranges), 3)
+        self.assertGreater(len(ranges), 12)
         # 一条连接下的直链
         self.parts[6], self.dir = want, tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
         ranges.clear()
@@ -274,7 +274,7 @@ class FragFixTest(unittest.TestCase):
             self.run_task(task)
         self.assertEqual(task.status, core.DONE, task.error)
         self.assertTrue(self.content() == data)
-        self.assertGreater(len(ranges), 3)
+        self.assertGreater(len(ranges), 12)
 
     def test_manifest_timeout_then_partial_read(self):
         from app.core import session

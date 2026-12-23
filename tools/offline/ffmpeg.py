@@ -719,6 +719,37 @@ class DolbyVisionMergeTest(unittest.TestCase):
         self.assertLess(time.monotonic() - at[0], 1.5)
         self.assertEqual(os.listdir(self.dir), [])
 
+    def test_exit_while_merging(self):
+        """合并、转 MP3 做到一半退出软件：马上停下。重新打开点「继续」只再做一遍，不用重下，也不留半截文件"""
+        from app import task_store
+        for convert, slow in (('', 'merger+ffmpeg_i1'), ('mp3', 'extractaudio+ffmpeg_i')):
+            with self.subTest(convert or '合并'):
+                at = []
+
+                def update(t):
+                    if t.status == core.MERGING and not at:
+                        at.append(time.monotonic() + 0.5)
+                        threading.Timer(0.5, mgr.pause_for_exit).start()
+                mgr, t = self.prepare(update)
+                mgr.tasks.append(t)
+                if convert:
+                    t.option.kind, t.option.format, t.option.streams, t.option.convert = 'audio', 'a', [('a', 0)], convert
+                build = mgr._build_opts
+                mgr._build_opts = lambda task, log: (o := build(task, log)) | {'postprocessor_args': {**o['postprocessor_args'], slow: ['-re']}}
+                mgr._download(t)
+                self.assertEqual((t.status, t.error), (core.PAUSED, ''))
+                self.assertLess(time.monotonic() - at[0], 1.5)
+                left = [name for _, _, names in os.walk(self.dir) for name in names]
+                self.assertEqual([n for n in left if '.temp.' in n or n.endswith('.mp3')], [], left)
+                with mock.patch.object(task_store, 'PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')):
+                    task_store.save([t])
+                    t, = task_store.load()              # 重新打开软件
+                mgr._build_opts, asked = build, self.srv.count
+                mgr._download(t)
+                self.assertEqual((t.status, t.error, self.srv.count - asked), (core.DONE, '', 0))
+                self.assertEqual(os.listdir(self.dir), [os.path.basename(t.filepath)])
+                os.remove(t.filepath)
+
     def test_section_keeps_dolby_vision(self):
         self.assertIn(b'dvvC', self.download((1, 3)))
 

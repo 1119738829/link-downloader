@@ -181,7 +181,8 @@ def _patch_urlopen(ydl):
         if not isinstance(req, Request):
             return fastdl.InterruptibleResponse(response, stopped)
         again, size = fastdl.continuation(req, response, urlopen) if state else (None, 0)
-        fastdl.expect_rest(req, response)
+        if pieces := fastdl.in_pieces(req, response, urlopen):
+            response, again, size = pieces, None, 0
         return fastdl.InterruptibleResponse(response, stopped, again, state and state.pace, size, on_stall)
     interruptible.raw = urlopen     # 多连接下载自己管停下和换连接，不用再包一层
     ydl.urlopen = interruptible if stop or stop_http else urlopen

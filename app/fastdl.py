@@ -460,14 +460,44 @@ def continuation(request, response, send):
     return again, size
 
 
-def expect_rest(request, response):
-    """从中间要到末尾，服务器只肯先给一截（206 里写着 a-b/总大小，b 没到头）：yt-dlp 只核对 Content-Length，会当成下完了。
-    把长度改成到末尾还差多少，它收完这一截就知道没完，自己从断的地方接着要"""
+def in_pieces(request, response, send):
+    """从中间要到末尾，服务器只肯先给一截（206 里写着 a-b/总大小，b 没到头）：返回一个能一直读到末尾的响应，别的情况是 None"""
     asked = re.fullmatch(r'bytes=(\d+)-', request.headers.get('Range') or '')
     span = _CONTENT_RANGE.fullmatch(_header(response, 'Content-Range').strip())
     if (asked and span and _status(response) == 206 and span[1] == asked[1] and span[3] != '*'
             and int(span[2]) + 1 < int(span[3]) and _header(response, 'Content-Length')):
-        response.headers.replace_header('Content-Length', str(int(span[3]) - int(span[1])))
+        return _Pieces(request, response, send, int(span[1]), int(span[3]))
+
+
+class _Pieces:
+    """收完一截自己接着要下一截，读的那边看起来和一次给完一样。yt-dlp 只核对 Content-Length，不管的话收完一截就当成下完了；
+    只把长度改对，让它自己接着要，一截又算一次重试，十来截就放弃了"""
+
+    def __init__(self, request, response, send, at, end):
+        self._request, self._now, self._send, self._at, self._end = request, response, send, at, end
+        self._got = 0           # 这一截到手多少：一点都没给的不接着要，免得没完没了
+        response.headers.replace_header('Content-Length', str(end - at))
+
+    def read(self, size=None):
+        if size is None:
+            return b''.join(iter(lambda: self.read(MB), b''))
+        data = self._now.read(size)
+        while not data and self._got and self._at < self._end:
+            self._now.close()
+            fresh = self._request.copy()
+            fresh.headers['Range'] = f'bytes={self._at}-'
+            self._now, self._got = self._send(fresh), 0
+            span = _CONTENT_RANGE.fullmatch(_header(self._now, 'Content-Range').strip())
+            if _status(self._now) != 206 or not span or (int(span[1]), span[3]) != (self._at, str(self._end)):
+                from yt_dlp.networking.exceptions import IncompleteRead
+                raise IncompleteRead(partial=0)         # 当成断了：由 yt-dlp 从这里重试
+            data = self._now.read(size)
+        self._at += len(data)
+        self._got += len(data)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._now, name)
 
 
 def connect(urlopen, url, headers, is_cancelled):

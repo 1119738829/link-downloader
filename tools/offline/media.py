@@ -1456,6 +1456,29 @@ class SameNameTest(unittest.TestCase):
                 if name in ('page.png', 'half.png'):        # 日志里要有真正的原因，光有「Conversion failed!」查不了
                     self.assertRegex('\n'.join(logs), 'warning .*封面.*(Invalid PNG signature|Invalid data found|chunk too big)')
 
+    def test_cancel_while_embedding_the_cover(self):
+        """正在把封面写进文件时点了取消：算取消，什么都不留下。原来视频照样显示「已完成」，MP3 会留在隐藏的临时文件夹里"""
+        from unittest import mock
+        from yt_dlp.postprocessor import EmbedThumbnailPP
+        subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', '-frames:v', '1', 'c.jpg'], cwd=self.root, check=True)
+        self.data['/c.jpg'] = (self.root / 'c.jpg').read_bytes()
+        real = EmbedThumbnailPP.run
+        for convert in ('', 'mp3'):
+            with self.subTest(convert or 'mp4'):
+                task, reached = self.task(1), []
+                task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/c.jpg'
+                if convert:
+                    task.option.kind, task.option.convert = 'audio', convert
+
+                def run(pp, info):
+                    reached.append(info['filepath'])
+                    task._stop = 'cancel'
+                    return real(pp, info)
+                with mock.patch.object(EmbedThumbnailPP, 'run', run):
+                    self.manager._download(task)
+                self.assertEqual((len(reached), task.status, task.error), (1, core.CANCELED, ''))
+                self.assertEqual(list(self.dest.iterdir()), [])
+
     def test_audio_says_nothing_about_covers(self):
         """「仅音频」是从视频里取的音轨，本来就不下封面：开着「封面」也不能说「封面没有存下来」"""
         task = self.task(1)

@@ -407,7 +407,9 @@ class DownloadManager:
             'external_downloader_args': {'ffmpeg_o': ['-strict', 'unofficial']},      # 只下一段时是 ffmpeg 直接下载
             'vd_cancel': stopped,
             'vd_cancel_http': stopped,                       # 封面、单连接下载这些请求也一样：服务器不回应时，不用等它超时
-            'vd_post_stop': lambda: task._stop == 'cancel',  # 正在合并、转换时点了取消：结束 ffmpeg，不等它做完
+            # 正在合并、转换时点了取消、退出软件（合并时只有退出才会记 pause）：结束 ffmpeg，不等它做完。退出时不管它的话，
+            # 留下的半截文件没人认得，重新打开以后要整个重下
+            'vd_post_stop': lambda: task._stop in ('cancel', 'pause'),
             'vd_frag': task._frag,                           # 分片下不下来时怎么办，见 fragfix.py
         })
         if not (task.live or task.section):
@@ -629,6 +631,10 @@ class DownloadManager:
                         result = ydl.process_ie_result(job, download=True)
                     finally:
                         task.files.collect(last=True)
+                        if task.filepath and not task.live:         # 合并、转换出来的成品，collect 认不得：现在取消、出错了就没人收拾
+                            task.files.remember(task.filepath)
+                if task._stop == 'cancel':          # 写封面那一步停不下来（不是 ffmpeg 写的），写完了再认
+                    raise y.DownloadCancelled()
                 path = (result.get('requested_downloads') or [{}])[0].get('filepath') or result.get('filepath')
                 if extract:
                     task.filepath = ''
