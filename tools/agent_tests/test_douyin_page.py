@@ -122,7 +122,7 @@ class DesktopPage(unittest.TestCase):
 
     def test_multiple_encodings_and_no_playback_url_reconstruction(self):
         urls = [MEDIA, MEDIA+'?backup=2', 'file:///unsafe']
-        obj = dict(aweme_id=WORK, desc='sample-secret', video=dict(
+        obj = dict(aweme_id=WORK, desc='自制 #风景\n第二行', author=dict(nickname='sample-secret'), video=dict(
             play_addr=dict(url_list=urls), origin_cover=dict(url_list=['https://media.example.org/1.jpg']),
             bit_rate=[{'play_addr': dict(url_list=urls)}, {'play_addr': dict(url_list=[MEDIA+'?second=1'])},
                       {'play_addr': dict(url_list=[MEDIA+'?secret=1']), 'is_encrypted': True}]))
@@ -130,7 +130,8 @@ class DesktopPage(unittest.TestCase):
         self.assertEqual(len(out['formats']), 2)
         self.assertEqual(out['formats'][0]['url_candidates'], [urls[1]])
         self.assertFalse(any(s in str(out) for s in ('secret', 'file:', 'snssdk.com')))
-        self.assertEqual(out['thumbnail'], 'https://media.example.org/1.jpg')
+        self.assertEqual((out['thumbnail'], out['title']), ('https://media.example.org/1.jpg', '自制 #风景 第二行'))
+        self.assertEqual(page.media(dict(obj, desc=None), WORK)['title'], f'抖音_{WORK}')
 
     def test_page_never_substitutes_recommendations_or_protected_media(self):
         for obj, code in [(dict(DETAIL_ITEM, aweme_id='123'), 'mismatch'),

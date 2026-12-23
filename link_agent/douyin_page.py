@@ -101,7 +101,7 @@ def media(obj, work):
     status = obj.get('status') or {}
     if isinstance(status, dict) and any(status.get(k) for k in ('is_delete', 'is_private', 'is_prohibited')):
         raise Problem('access', DENIED)
-    info = dict(id=work, title='抖音作品', formats=[])
+    info = dict(id=work, title=' '.join(str(obj.get('desc') or '').split()) or f'抖音_{work}', formats=[])
     pictures = obj.get('images')
     if pictures:
         if not isinstance(pictures, list) or len(pictures) > MAX_IMAGES:

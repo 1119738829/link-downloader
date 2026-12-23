@@ -389,8 +389,9 @@ def extract(inspector, url, depth=0, *, allow_login=False):
                                  and login_route(site, urlsplit(target), 'GET'))
                     items.extend(extract(inspector, target, depth+1, allow_login=canonical) or [])
                 else:
-                    if reader.session.local:
-                        # 不让登录后的页面标题、用户名或账号信息进入会话和默认文件名。
+                    try:
+                        inspector.net.check_private(entry.get('title'))
+                    except Problem:         # 标题里带着登录资料、账号编号的，不进会话和文件名
                         entry = dict(entry, title=f'{site} 作品')
                     items.append(to_item(inspector, entry, site, url, reader.session.playback))
             except Problem as exc:

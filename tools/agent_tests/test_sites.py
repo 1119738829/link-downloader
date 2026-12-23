@@ -148,6 +148,10 @@ class Sites(Harness):
             self.assertNotIn(TOKEN, json.dumps(await self.call(client, 'recent_downloads')))
             self.assertNotIn(TOKEN.encode(), self.database.read_bytes())
             self.assertFalse(self.site.has_credentials)
+            self.note['title'] = '自制图文'            # 标题里没有登录资料的照实写，不然下几个就分不清了
+            self.update()
+            doc = await self.call(client, 'inspect_media', text=NOTE)
+            self.assertEqual(doc['items'][0]['title'], '自制图文')
             # 在软件里关掉开关，同一个服务进程下一次解析就不再用登录。
             app_login(self.runtime.desktop, share=False)
             self.note['title'] = '自制公开相册'
