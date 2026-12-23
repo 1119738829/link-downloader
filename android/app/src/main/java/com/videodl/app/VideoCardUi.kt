@@ -102,7 +102,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
         }
         if (item.state == "error") ErrorNote(item.error, item.errorBody, if (item.help.isEmpty()) null else ({ vm.helpTitle = item.help }))
         if (item.state == "ok") {
-            val canComments = (item.platform.startsWith("B站") || item.platform in setOf("YouTube", "抖音")) && commentSupported(item.url)
+            val canComments = (item.platform.startsWith("B站") || item.platform in setOf("YouTube", "抖音")) && commentSupported(item.pageUrl)
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // 下过很多种清晰度、好几段的：只写两个，和电脑版一样
@@ -115,7 +115,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 }
                 LinkTag(LineIcons.Info, "详细信息") { vm.detailsItem = item }
                 if (canComments) LinkTag(LineIcons.Chat, "评论" + if (item.commentCount > 0) " " + fmtCount(item.commentCount) else "") {
-                    vm.openComments(item.url, item.title, item.commentCount)
+                    vm.openComments(item.pageUrl, item.title, item.commentCount)
                 }
                 item.collection?.let { c ->
                     val pos = when {

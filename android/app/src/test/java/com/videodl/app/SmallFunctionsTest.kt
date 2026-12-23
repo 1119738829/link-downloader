@@ -145,6 +145,12 @@ class CommentLinkTest {
         "https://live.douyin.com/812" to ("" to "https://live.douyin.com/812"),
         "https://qishui.douyin.com/s/abc/" to ("" to "https://qishui.douyin.com/s/abc/"),
         "https://www.bilibili.com/video/av12" to ("bili" to "bili:av12"),
+        "https://www.bilibili.com/bangumi/play/ep12" to ("bili" to "bili:ep12"),
+        "https://m.bilibili.com/zh-Hans/bangumi/play/ep12" to ("bili" to "bili:ep12"),
+        "https://www.bilibili.com/cheese/play/ep12" to ("" to "bili:ep12"),     // 课程的编号是另一套，抓不了
+        "https://example.org/podcast/ep12-title" to ("" to "bili:ep12"),        // 别的网站的网址里也会有这样的字
+        "https://example.org/av12/" to ("" to "bili:av12"),
+        "https://www.bilibili.com/s/video/av12" to ("bili" to "bili:av12"),
         "https://youtu.be/abcdefghi_1" to ("youtube" to "yt:abcdefghi_1"),
     ) { commentPlatform(it) to commentKey(it) }
 }

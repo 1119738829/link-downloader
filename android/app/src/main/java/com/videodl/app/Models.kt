@@ -106,6 +106,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var latestError = ""                           // 查到已经是最新内核时换上的报错（不再叫人去更新内核）
     val identity = Any()             // 卡片重解析后仍能找到自己的任务，不用让任务一直拿着卡片
     var key = ""                    // 这次解析
+    var pageUrl = ""                // 作品自己的网址。贴的是短链时，看它才知道是视频还是图文
     var videoKey = ""               // 同一个视频，重新解析也不变
     var generation = 0
     var fromCollection = false

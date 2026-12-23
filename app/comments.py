@@ -61,8 +61,8 @@ class Canceled(Exception):
     pass
 
 
-_BILI = re.compile(r'(bilibili\.com/(video|bangumi/play|list/)|b23\.tv/|bili2233\.cn/|\bBV[0-9A-Za-z]{10}\b'
-                   r'|\bav\d+\b|\bep\d+\b)', re.I)
+_BILI = re.compile(r'(bilibili\.com/(video|list/|\S*(bangumi/play|\bav\d+\b))|b23\.tv/|bili2233\.cn/'
+                   r'|\bBV[0-9A-Za-z]{10}\b)', re.I)         # 课程（cheese/play/ep…）的编号是另一套，抓不了
 _YT_ID = re.compile(r'(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([0-9A-Za-z_-]{11})')
 _DY = re.compile(r'https?://(?:v\.douyin\.com/[\w-]+|(?:www\.|m\.)?(?:ies)?douyin\.com/(?:'
                  r'(?:share/)?(?:video|note|slides)/(\d+)(?=[/?#]|$)|[^?#\s]*\?(?:[^#\s]*&)?(?:modal|aweme)_id=(\d+)(?=[&#]|$)))', re.I)
@@ -228,7 +228,7 @@ class Fetcher:
         return p
 
     def _get(self, path, params, sign=False):
-        """GET 接口，返回 data。被限流（412）时等 5 / 15 / 40 秒再试，网络错误重试两次。"""
+        """GET 接口，返回 data（番剧的接口叫 result）。被限流（412）时等 5 / 15 / 40 秒再试，网络错误重试两次。"""
         import requests
         waits = [5, 15, 40]
         net_fail = 0
@@ -256,7 +256,7 @@ class Fetcher:
                 continue
             if code != 0:
                 raise CommentError(_ERRORS.get(code) or f'B站返回错误 {code}：{j.get("message") or ""}'.strip())
-            return j.get('data') or {}
+            return j.get('data') or j.get('result') or {}
 
     def _buvid(self):
         """没有 buvid3 时（比如没登录）先领一个，不然评论接口容易被拒"""
@@ -279,7 +279,7 @@ class Fetcher:
                 url = self._ask(self.s.get, url, allow_redirects=True, timeout=12).url
             except Exception as e:  # noqa: BLE001
                 raise CommentError('短链接打不开，检查一下网络') from e
-        ep = re.search(r'\bep(\d+)', url)
+        ep = re.search(r'bangumi/play/ep(\d+)', url)
         bv = re.search(r'\b(BV[0-9A-Za-z]{10})', url)
         av = re.search(r'\bav(\d+)', url, re.I)
         params = None
@@ -289,7 +289,7 @@ class Fetcher:
             params = {'aid': av.group(1)}
         elif ep:
             d = self._get('/pgc/view/web/season', {'ep_id': ep.group(1)})
-            eps = d.get('episodes') or []
+            eps = [x for part in (d, *(d.get('section') or [])) for x in part.get('episodes') or []]         # 预告、花絮在 section 里
             e = next((x for x in eps if str(x.get('id') or x.get('ep_id')) == ep.group(1)), None)
             if not e or not e.get('aid'):
                 raise CommentError('没找到这一集')

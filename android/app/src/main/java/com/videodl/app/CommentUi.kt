@@ -167,7 +167,7 @@ class CommentCallback(private val onProgress: (JSONObject) -> Unit) {
     fun is_cancelled(): Boolean = cancelled
 }
 
-private val BILI_RE = Regex("(bilibili\\.com/(video|bangumi/play|list/)|b23\\.tv/|bili2233\\.cn/|\\bBV[0-9A-Za-z]{10}\\b|\\bav\\d+\\b|\\bep\\d+\\b)",
+private val BILI_RE = Regex("(bilibili\\.com/(video|list/|\\S*(bangumi/play|\\bav\\d+\\b))|b23\\.tv/|bili2233\\.cn/|\\bBV[0-9A-Za-z]{10}\\b)",
     RegexOption.IGNORE_CASE)
 private val YT_RE = Regex("(?:youtube\\.com/(?:watch\\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\\.be/)([0-9A-Za-z_-]{11})")
 

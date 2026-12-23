@@ -763,6 +763,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.key = r.getString("key")
         PyBridge.retain(item.key)
         item.videoKey = r.getString("video_key")
+        item.pageUrl = r.optString("url")
         item.title = r.getString("title")
         item.platform = r.optString("platform")
         item.uploader = r.optString("uploader")

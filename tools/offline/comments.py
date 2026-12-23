@@ -112,6 +112,49 @@ class CsvTest(unittest.TestCase):
             self.assertEqual(r[10].lstrip('\t'), n)        # 内容列也处理了，去掉前缀后和原文一样
 
 
+class BangumiCommentTest(unittest.TestCase):
+    """番剧的某一集：B站这个接口的数据放在 result 里，不像别的放在 data 里。预告、花絮在 section 里"""
+    SEASON = {'code': 0, 'message': 'success', 'result': {
+        'episodes': [{'id': 101, 'aid': 11}, {'id': 102, 'aid': 12}],
+        'section': [{'title': '预告', 'episodes': [{'id': 201, 'aid': 21}]}, {'title': '没有内容', 'episodes': None}]}}
+
+    def resolve(self, url):
+        def get(url, params=None, **_k):
+            asked.append((url.rsplit('/', 1)[-1], params))
+            if url.endswith('/season'):
+                return SimpleNamespace(status_code=200, json=lambda: self.SEASON)
+            if url.endswith('/view'):
+                return SimpleNamespace(status_code=200, json=lambda: {'code': 0, 'data': {'aid': params['aid'], 'bvid': 'BV1xx411c7mD', 'title': '第 1 话'}})
+            return SimpleNamespace(url='https://www.bilibili.com/' + url.rsplit('/', 1)[-1].replace('_', '/'))
+        asked = []
+        f = comments.Fetcher(comments.Options(), settings=core_settings())
+        f.s = SimpleNamespace(get=get, cookies=[])
+        try:
+            return f.resolve(url)['aid'], asked
+        except comments.CommentError as e:
+            return str(e), asked
+
+    def test_episode(self):
+        for url, aid in (('https://www.bilibili.com/bangumi/play/ep101', 11), ('https://m.bilibili.com/bangumi/play/ep102?share=1', 12),
+                         ('https://www.bilibili.com/bangumi/play/ep201', 21), ('https://b23.tv/bangumi_play_ep102', 12)):
+            with self.subTest(url):
+                got, asked = self.resolve(url)
+                self.assertEqual((got, asked[-1]), (aid, ('view', {'aid': aid})))
+        self.assertEqual(self.resolve('https://www.bilibili.com/bangumi/play/ep999')[0], '没找到这一集')
+
+    def test_course_is_not_an_episode(self):
+        """课程也写成 ep 加数字，编号是另一套。当成番剧去问，会抓到别的视频的评论"""
+        url = 'https://www.bilibili.com/cheese/play/ep101'
+        for u in (url, 'https://example.org/podcast/ep101-title', 'https://example.org/av11/'):         # 别的网站的网址里也会有这样的字
+            self.assertFalse(comments.supported(u), u)
+        for u in ('https://www.bilibili.com/s/video/av11', 'https://m.bilibili.com/zh-Hans/bangumi/play/ep101'):
+            self.assertTrue(comments.supported(u), u)
+        for u in (url, 'https://b23.tv/cheese_play_ep101', 'https://example.org/podcast/ep101-title'):
+            got, asked = self.resolve(u)
+            self.assertIn('抓不了评论', got)
+            self.assertNotIn('season', [a for a, _ in asked])
+
+
 class CommentRepliesTest(unittest.TestCase):
     def test_stop_inside_a_thread_keeps_its_replies(self):
         """楼中楼抓到一半停止：这一层已经抓到的回复也要保留（以前整层丢掉）"""
