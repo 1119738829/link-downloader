@@ -45,8 +45,9 @@ class Assistant:
     def refresh(self):
         """软件更新、换了文件夹以后，对话文件夹里记的程序位置要跟着变。用户改过的不动。"""
         if FROZEN:              # 更新时正被 AI 工具用着的旧助手，安装器改名留在这里（installer.iss）。还在用就下次再删
-            with contextlib.suppress(OSError):
-                (ROOT / 'mcp.old').unlink(missing_ok=True)
+            for old in ROOT.glob('mcp*.old'):
+                with contextlib.suppress(OSError):
+                    old.unlink()
         if self.ready():
             with contextlib.suppress(Problem, OSError):
                 self.prepare()

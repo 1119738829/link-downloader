@@ -61,7 +61,7 @@ class Package(TestCase):
         for staged in ('entry.new', 'mcp.new'):                       # 先放进新运行库，核对清单后再换上
             self.assertIn(f'DestName: "{staged}"', setup)
             self.assertIn(f"'{staged}': require(", build)
-        self.assertIn('mcp.old', text('app', 'ai_assistant.py'))
+        self.assertIn("glob('mcp*.old')", text('app', 'ai_assistant.py'))
         for file in ('SKILL.md', 'agents/openai.yaml'):
             self.assertIn(f"'{file}'", spec)
             self.assertTrue((ROOT / 'skills' / 'link-downloader' / file).is_file())

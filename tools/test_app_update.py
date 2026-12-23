@@ -644,8 +644,10 @@ class InstallHere(unittest.TestCase):
         self.spawn.assert_not_called()
 
     def test_uninstaller_was_deleted(self):
-        """卸载程序被杀毒软件、清理工具删掉了：系统里登记的正是这里，照样能更新"""
+        """卸载程序被杀毒软件、清理工具删掉了，照样能更新。记录也没了，就看系统里登记的是不是这里"""
         self.uninstall.unlink()
+        self.assertEqual(self.installer.directory(), self.root)
+        self.dat.unlink()
         self.assertIsNone(self.installer.directory())
         self.registered.return_value = True
         self.assertEqual(self.installer.directory(), self.root)
@@ -673,7 +675,9 @@ class InstallHere(unittest.TestCase):
         self.assertIn('AppId={' + self.installer.APP_ID + '\n', setup)
         self.assertIn('CloseApplications=no', setup)
         self.assertNotIn('[InstallDelete]', setup)
-        self.assertNotIn("KillArgs('')", setup)
+        # 安装、更新时不许结束任何程序，只有用户自己点卸载才行
+        self.assertEqual(setup.count('StopOurs('), 2)
+        self.assertIn('StopOurs(Dir)', setup.partition('procedure CurUninstallStepChanged(')[2])
         self.assertIn('GetCustomSetupExitCode', setup)
 
     def test_recheck_before_launch_and_refuse_unwritable_target(self):
@@ -682,7 +686,7 @@ class InstallHere(unittest.TestCase):
             self.installer.launch(self.launcher, self.digest)
         self.launcher.write_bytes(b'new')
         with mock.patch.object(tempfile, 'TemporaryFile', side_effect=PermissionError):
-            with self.assertRaisesRegex(RuntimeError, '写入'):
+            with self.assertRaisesRegex(RuntimeError, '以管理员身份运行'):
                 self.installer.launch(self.launcher, self.digest)
         self.spawn.assert_not_called()
         self.assertEqual(self.exe.read_bytes(), b'old')

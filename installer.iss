@@ -83,17 +83,10 @@ Source: "{#SrcDir}\ffmpeg\*"; DestDir: "{app}\{#RuntimeDir}\ffmpeg"; Flags: igno
 Source: "{#InstalledExe}"; DestDir: "{app}\{#RuntimeDir}"; DestName: "entry.new"; Flags: ignoreversion
 Source: "{#InstalledMcp}"; DestDir: "{app}\{#RuntimeDir}"; DestName: "mcp.new"; Flags: ignoreversion
 
-[UninstallDelete]
-Type: files; Name: "{app}\{#AppExe}"
-Type: files; Name: "{app}\{#McpExe}"
-Type: files; Name: "{app}\{#RuntimeDir}\mcp.old"
-Type: filesandordirs; Name: "{app}\{#RuntimeDir}.old"
-Type: files; Name: "{app}\LinkDownloader.previous-{#AppVersion}.exe"
-
 [Icons]
 ; 带上 AppUserModelID：系统通知最上面才显示「链接解析下载器」和图标（没有的话显示 VideoDownloader.App）
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelID}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon; AppUserModelID: "{#AppUserModelID}"
+Name: "{code:Programs}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelID}"
+Name: "{code:Desktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon; AppUserModelID: "{#AppUserModelID}"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "现在打开{#AppName}"; Flags: nowait postinstall skipifsilent; Check: CanStart
@@ -102,12 +95,11 @@ Filename: "{app}\{#AppExe}"; Description: "现在打开{#AppName}"; Flags: nowai
 Filename: "{app}\{#AppExe}"; Flags: nowait postinstall skipifnotsilent; Check: StartAfterUpdate
 
 [UninstallRun]
-; 卸载前先结束从安装文件夹里运行的程序（软件本身、网盘引擎、ffmpeg 等）。按路径找、不按进程名，
-; 别处同名的程序（比如另一份解压版）不会被关掉。命令参数由 [Code] 里的 KillArgs 生成。
-; RunOnceId 不要改：2.7.0 及以前在卸载记录里留了两条按进程名结束的命令（taskkill /im，会把别处同名的也关掉）。
-; 卸载记录里同一个 RunOnceId 只执行最新的一条，所以用同样的两个 RunOnceId 把它们都盖掉（两条命令是一样的）。
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:KillArgs}"; Flags: runhidden; RunOnceId: "KillApp"
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:KillArgs}"; Flags: runhidden; RunOnceId: "KillEngine"
+; 这两条什么也不做，用来盖掉旧版留在卸载记录里的命令：同一个 RunOnceId 只执行最新的一条，名字不要改。
+; 2.7.0 及以前按进程名结束，别处同名的也关掉；2.8.1 到 2.9.2 把安装文件夹里的程序都关掉，住在一起的别的软件也没了。
+; 卸载时关程序、收文件在 [Code] 的 CurUninstallStepChanged
+Filename: "{cmd}"; Parameters: "/c exit"; Flags: runhidden; RunOnceId: "KillApp"
+Filename: "{cmd}"; Parameters: "/c exit"; Flags: runhidden; RunOnceId: "KillEngine"
 
 [Messages]
 chs.WelcomeLabel2=将在你的电脑上安装 [name/ver]。%n%n一个输入框，解析视频和网盘分享链接。%n%n设置、历史记录和登录信息保存在你的用户数据文件夹里，以后升级或重装都不会丢。
@@ -117,24 +109,7 @@ chs.ErrorCreatingTemp=这个文件写不进去，多半是杀毒软件（360、�
 chs.ErrorReplacingExistingFile=旧版的这个文件换不掉：杀毒软件正在检查它，或者有别的程序占着它。%n%n请等几秒再点「重试」；还不行，就退出杀毒软件、关掉正连着本软件的 AI 工具（Codex、Claude Code），或者重启电脑再安装。%n不要点「跳过」：新旧文件混在一起，软件会打不开。%n%n系统给的原因：
 
 [Code]
-// powershell.exe 的参数：结束从安装文件夹里运行的所有程序（软件本身、网盘引擎、ffmpeg 等，新旧 exe 名都算）。
-// 只认路径在安装文件夹里的进程，不按进程名：别处的同名程序（另一份解压版、别的软件的 ffmpeg）不会被误杀。
-// 跳过 unins*：卸载时卸载程序自己也在安装文件夹里。
-// 仅供用户主动卸载。
-function KillArgs(Param: String): String;
-var
-  Dir, Q: String;
-begin
-  Dir := ExpandConstant('{app}');
-  Q := '''';
-  StringChangeEx(Dir, Q, Q + Q, True);   // PowerShell 单引号字符串里的 ' 要写两遍
-  // Escape：文件夹名里的 [ ] 不能当通配符
-  Result := '-NoProfile -NonInteractive -Command "Get-Process | Where-Object Path -like ([WildcardPattern]::Escape(' +
-            Q + Dir + Q + ') + ' + Q + '\*' + Q + ') | Where-Object Name -notlike ' + Q + 'unins*' + Q +
-            ' | Stop-Process -Force -ErrorAction SilentlyContinue"';
-end;
-
-// 只等发起更新的那一个进程自行退出，不终止任何进程。静默升级不清目录。
+// 安装、更新时只等发起更新的那一个进程自行退出，不结束任何程序，也不清文件夹。
 function OpenProcess(Access: Cardinal; Inherit: Boolean; Pid: Cardinal): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: THandle; Millis: Cardinal): Cardinal;
@@ -149,6 +124,10 @@ function SetFileAttributes(Path: String; Attr: Cardinal): Boolean;
   external 'SetFileAttributesW@kernel32.dll stdcall';
 function OpenPath(Path: String; Access, Share, Security, Creation, Flags, Template: Cardinal): THandle;
   external 'CreateFileW@kernel32.dll stdcall';
+function EnumProcesses(Pids: String; Size: Cardinal; var Got: Cardinal): Boolean;
+  external 'K32EnumProcesses@kernel32.dll stdcall';
+function TerminateProcess(Process: THandle; Code: Cardinal): Boolean;
+  external 'TerminateProcess@kernel32.dll stdcall';
 function CurrentProcessId(): Cardinal;
   external 'GetCurrentProcessId@kernel32.dll stdcall';
 function DeviceIoControl(Device: THandle; Code, Give, GiveSize: Cardinal; Data: String; Size: Cardinal; var Got: Cardinal; Overlapped: Cardinal): Boolean;
@@ -172,7 +151,7 @@ function QueryProcess(Process: THandle; Kind: Cardinal; var Info: TProcessInfo; 
 var
   UpdateDir, OldDigest, Backup, Pending, Leftover: String;
   ParentPid: Cardinal;
-  Activated, CreatedBackup, McpComplete: Boolean;
+  Activated, CreatedBackup, McpComplete, AskDir: Boolean;
 
 function CanStart(): Boolean;
 begin
@@ -197,6 +176,24 @@ begin
   Result := (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0);
 end;
 
+// 文件的指纹。杀毒软件会独占着检查刚写好的、刚退出的程序：隔一会儿再读，一直读不了就是空的
+function Digest(const Path: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to 32 do
+  begin
+    if not FileExists(Path) then Exit;
+    try
+      Result := GetSHA256OfFile(Path);
+      Exit;
+    except
+      Sleep(250);
+    end;
+  end;
+end;
+
 // 这个文件夹里软件的入口，新旧名字都认。没有就是空的
 function EntryIn(const Dir: String): String;
 begin
@@ -218,8 +215,8 @@ begin
   try
     repeat
       FileName := Path + Rec.Name;
-      if (not IsLink(FileName)) and FileExists(ChangeFileExt(FileName, '.exe')) and
-         (not IsLink(ChangeFileExt(FileName, '.exe'))) and LoadStringFromFile(FileName, Data) then
+      // 只剩记录、卸载程序没了的也算：装一遍正好补回来
+      if not IsLink(FileName) and not IsLink(ChangeFileExt(FileName, '.exe')) and LoadStringFromFile(FileName, Data) then
       begin
         Result := (Pos('Inno Setup Uninstall Log (b) 64-bit', String(Data)) = 1) and
                   (CompareText(String(Copy(Data, 65, 38)), AppKey) = 0);
@@ -289,6 +286,17 @@ begin
   end;
 end;
 
+// 桌面、开始菜单也可能搬到了别的盘、原处留着链接：图标直接放到真正的位置
+function Desktop(Param: String): String;
+begin
+  Result := RealDir(ExpandConstant('{autodesktop}'));
+end;
+
+function Programs(Param: String): String;
+begin
+  Result := RealDir(ExpandConstant('{autoprograms}'));
+end;
+
 // 系统里登记的安装位置。没装过是空的
 function RegisteredDir(): String;
 begin
@@ -299,7 +307,7 @@ begin
     Result := '';
 end;
 
-// 这里放的是不是安装版。卸载程序会被杀毒软件、清理工具删掉，登记的就是这里也算：重装一遍正好补回来
+// 这里放的是不是安装版。卸载程序和记录都被清理掉了，登记的就是这里也算
 function Installed(const Dir: String): Boolean;
 begin
   Result := KnownInstall(Dir) or ((EntryIn(Dir) <> '') and (CompareText(RegisteredDir(), Dir) = 0));
@@ -434,14 +442,26 @@ begin
       Exit;
     end;
     UpdateDir := ExtractFileDir(Old);
-    try
-      OldDigest := GetSHA256OfFile(Old);
-    except
+    OldDigest := Digest(Old);
+    if OldDigest = '' then
+    begin
       MsgBox('读不了原来的程序，多半是杀毒软件正在检查它。过一会儿再更新。' + #13#10#13#10 + NotInstalled, mbError, MB_OK);
       Exit;
     end;
   end;
   Result := True;
+end;
+
+// 用「浏览」选中原来的安装文件夹，Inno 会在后面再接一层默认的名字，照那样装就成了旧的里面又套一份：去掉接上的这一层
+function NextButtonClick(PageID: Integer): Boolean;
+var
+  Dir: String;
+begin
+  Result := True;
+  if (PageID <> wpSelectDir) or WizardSilent then Exit;
+  Dir := RemoveBackslashUnlessRoot(WizardForm.DirEdit.Text);
+  if (CompareText(ExtractFileName(Dir), '{#AppName}') = 0) and not DirExists(Dir) and Installed(ExtractFileDir(Dir)) then
+    WizardForm.DirEdit.Text := ExtractFileDir(Dir);
 end;
 
 procedure InitializeWizard();
@@ -460,7 +480,7 @@ begin
   Result := False;
   ManifestFile := Stage + '\installed-files.sha256';
   if not FileExists(ManifestFile) or IsLink(ManifestFile) then Exit;
-  if CompareText(GetSHA256OfFile(ManifestFile), '{#GetSHA256OfFile(Manifest)}') <> 0 then Exit;
+  if CompareText(Digest(ManifestFile), '{#GetSHA256OfFile(Manifest)}') <> 0 then Exit;
   if not LoadStringsFromFile(ManifestFile, Names) or (GetArrayLength(Names) = 0) then Exit;
   for I := 0 to GetArrayLength(Names) - 1 do
   begin
@@ -474,7 +494,16 @@ begin
   Result := True;
 end;
 
-// 软件还开着，它的 exe 就换不掉。刚退出时杀毒软件也可能还占着，先等几秒再说。用户不想等了返回 True
+// 清单读得出来吗。更新到一半断电，它可能还在，里面却是空的
+function Readable(const ManifestFile: String): Boolean;
+var
+  Names: TArrayOfString;
+begin
+  Result := LoadStringsFromFile(ManifestFile, Names) and (GetArrayLength(Names) > 0) and (Copy(Names[0], 65, 1) = ' ');
+end;
+
+// 软件还开着，它的 exe 就换不掉。手动装的时候，别处的免安装版、退回去的旧版开着也不行：同一时间只能开一份，
+// 装好以后点「现在打开」，出来的还是旧的。刚退出时杀毒软件也可能还占着，先等几秒再说。用户不想等了返回 True
 function StillOpen(const Exe: String): Boolean;
 var
   H: THandle;
@@ -483,9 +512,13 @@ begin
   repeat
     for I := 1 to 12 do
     begin
-      H := OpenPath(Exe, $40000000, 7, 0, 3, 0, 0);
-      Result := (H = $FFFFFFFF) and (DLLGetLastError = 32);
-      if H <> $FFFFFFFF then CloseHandle(H);
+      Result := not WizardSilent and CheckForMutexes('Local\{#AppUserModelID}.Mutex');
+      if not Result and (Exe <> '') then
+      begin
+        H := OpenPath(Exe, $40000000, 7, 0, 3, 0, 0);
+        Result := (H = $FFFFFFFF) and (DLLGetLastError = 32);
+        if H <> $FFFFFFFF then CloseHandle(H);
+      end;
       if not Result then Exit;
       Sleep(250);
     end;
@@ -493,18 +526,18 @@ begin
     '右键点屏幕右下角的托盘图标，选「退出」，再回来点「重试」。', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
 end;
 
-// 更新的、装过的就装回原处，不再问。原处已经没有了（盘没插、搬走了）的要能另选
+// 更新的、装过的就装回原处，不再问。原处已经没有了（盘没插、搬走了）、写不进去的要能另选
 function ShouldSkipPage(PageID: Integer): Boolean;
 var
   Dir: String;
 begin
   Dir := RemoveBackslashUnlessRoot(WizardDirValue);
-  Result := (PageID = wpSelectDir) and ((UpdateDir <> '') or (DirExists(Dir) and (CompareText(RegisteredDir(), Dir) = 0)));
+  Result := (PageID = wpSelectDir) and not AskDir and ((UpdateDir <> '') or (DirExists(Dir) and (CompareText(RegisteredDir(), Dir) = 0)));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Dir, Exe, Stage: String;
+  Dir, Exe, Stage, Old: String;
   H: THandle;
 begin
   Dir := ExpandConstant('{app}');
@@ -543,18 +576,15 @@ begin
   if FileExists(Stage) or IsLink(Stage) or IsLink(Dir + '\{#AppExe}') or IsLink(Dir + '\{#OldAppExe}') then Exit;
   Backup := Dir + '\LinkDownloader.previous-{#AppVersion}.exe';
   if IsLink(Backup) then Exit;
-  if Exe <> '' then
-  begin
-    Result := '这个文件夹里放的是免安装版，不能装在一起。请点「上一步」换一个文件夹。设置、历史记录和登录信息都会保留。';
-    if not Installed(Dir) then Exit;
-    Result := '{#AppName} 还开着。退出以后再装。';
-    if StillOpen(Exe) then Exit;
-    Result := '原来的程序刚才变了，已停止。请再更新一次。';
-    if (OldDigest <> '') and (CompareText(GetSHA256OfFile(Exe), OldDigest) <> 0) then Exit;
-  end;
-  // 没有清单的，是上次没装完、撤回时有文件正被占着剩下的。先挪开，装好再删，没装成就放回去
+  Result := '这个文件夹里放的是免安装版，不能装在一起。请点「上一步」换一个文件夹。设置、历史记录和登录信息都会保留。';
+  if (Exe <> '') and not Installed(Dir) then Exit;
+  Result := '{#AppName} 还开着。退出以后再装。';
+  if StillOpen(Exe) then Exit;
+  Result := '原来的程序刚才变了，已停止。请再更新一次。';
+  if (Exe <> '') and (OldDigest <> '') and (CompareText(Digest(Exe), OldDigest) <> 0) then Exit;
+  // 上次没装完剩下的：没有清单，清单读不出来（断过电），或者这里已经没有软件在用它。先挪开，装好再删，没装成就放回去
   Leftover := Stage + '.old';
-  if DirExists(Stage) and not FileExists(Stage + '\installed-files.sha256') then
+  if DirExists(Stage) and ((Exe = '') or not Readable(Stage + '\installed-files.sha256')) and not OwnRuntime(Stage) then
   begin
     if DirExists(Leftover) then DelTree(Stage, True, True, True) else RenameFile(Stage, Leftover);
     Result := '上次没装完的文件还被别的程序占着。请重启电脑，再装一次。' + #13#10 + Stage;
@@ -565,23 +595,50 @@ begin
     Result := '这里已经有一份 {#AppVersion}，内容和这个安装包不一样（以前装过测试包？）。' + #13#10 +
               '请先卸载软件，再装一次。设置、历史记录和登录信息都会保留。' + #13#10#13#10 + Stage;
     if not OwnRuntime(Stage) then Exit;
-    // 同版本修复，保留原来的回退入口
-    if (Exe <> '') and (CompareText(GetSHA256OfFile(Exe), '{#GetSHA256OfFile(InstalledExe)}') = 0) then Exe := '';
   end;
-  if Exe <> '' then
+  if Exe <> '' then Old := Digest(Exe);
+  // 装的就是现在这一版：不用再留，原来留着的旧版不动
+  if (Exe <> '') and (CompareText(Old, '{#GetSHA256OfFile(InstalledExe)}') <> 0) then
   begin
-    // 已经有的，和现在的程序一样就是上次更新断在半路留下的，接着用；不一样的不能盖掉
-    Result := '旧版备份位置已被使用，未覆盖。请先移走这个文件：' + #13#10 + Backup;
-    if not FileExists(Backup) then
+    // 已经有的，和现在的程序一样就是上次更新断在半路留下的，接着用。不一样的是更早的旧版（装回过上一版），
+    // 那份不动，这份的名字里多几位指纹
+    if FileExists(Backup) and (Digest(Backup) <> Old) then
     begin
-      Result := '无法在原安装目录保存旧版。请检查剩余空间和写入权限，再重新更新。';
-      if not FileCopy(Exe, Backup, True) then Exit;
-      CreatedBackup := True;
+      Backup := ChangeFileExt(Backup, '') + '-' + Copy(Old, 1, 8) + '.exe';
+      if not IsLink(Backup) and (Digest(Backup) <> Old) then DeleteFile(Backup);
     end;
-    if GetSHA256OfFile(Backup) <> GetSHA256OfFile(Exe) then Exit;
+    if not FileExists(Backup) and not FileCopy(Exe, Backup, True) then
+    begin
+      Result := '写不进原来的安装文件夹：' + #13#10 + Dir + #13#10#13#10;
+      if UpdateDir <> '' then Result := Result + '请右键点软件的图标，选「以管理员身份运行」，再更新一次。磁盘满了也会这样。'
+      else Result := Result + '请右键点这个安装包，选「以管理员身份运行」，再装一次；也可以点「上一步」换一个文件夹。磁盘满了也会这样。';
+      AskDir := True;
+      DeleteFile(Backup);
+      Exit;
+    end;
     CreatedBackup := True;
+    Result := '没能留好原来的版本，已停止。请看看磁盘是不是满了，再装一次。';
+    if IsLink(Backup) or (Digest(Backup) <> Old) then Exit;
   end;
   Result := '';
+end;
+
+// 换上新的程序。刚写好的、刚退出的，杀毒软件常常还要占一两秒：隔一会儿再换，还不行就问
+procedure Swap(const Fresh, Target: String);
+var
+  Why: String;
+  I: Integer;
+begin
+  repeat
+    for I := 1 to 32 do
+    begin
+      if MoveFileEx(Fresh, Target, $9) then Exit;
+      Sleep(250);
+    end;
+    Why := '新版的程序换不上去：' + SysErrorMessage(DLLGetLastError) + #13#10#13#10;
+  until SuppressibleMsgBox(Why + '多半是杀毒软件正在检查它，或者软件又被打开了。请退出软件，过几秒再点「重试」。',
+                           mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
+  RaiseException(Why + '请退出软件和杀毒软件，再装一次。');
 end;
 
 procedure ActivateVersion();
@@ -592,14 +649,14 @@ var
   I: Integer;
 begin
   Base := ExpandConstant('{app}\{#RuntimeDir}\');
-  if CompareText(GetSHA256OfFile(Base + 'installed-files.sha256'), '{#GetSHA256OfFile(Manifest)}') <> 0 then
+  if CompareText(Digest(Base + 'installed-files.sha256'), '{#GetSHA256OfFile(Manifest)}') <> 0 then
     RaiseException('安装文件清单不完整。');
   if not LoadStringsFromFile(Base + 'installed-files.sha256', List) or (GetArrayLength(List) = 0) then
     RaiseException('没有读到安装文件清单。');
   for I := 0 to GetArrayLength(List) - 1 do
   begin
     Name := Copy(List[I], 66, MaxInt);
-    Complete := FileExists(Base + Name) and (CompareText(GetSHA256OfFile(Base + Name), Copy(List[I], 1, 64)) = 0);
+    Complete := CompareText(Digest(Base + Name), Copy(List[I], 1, 64)) = 0;
     if CompareText(Name, 'mcp.new') = 0 then
       McpComplete := Complete    // 少了它只是 AI 助手用不了，软件照常更新
     else if not Complete then
@@ -609,8 +666,7 @@ begin
   // 同一卷内原子替换入口。旧入口的副本和它原来的整套运行库仍在原目录。只读的换不掉，先去掉它的只读
   Exe := ExpandConstant('{app}\{#AppExe}');
   if FileExists(Exe) and ((FileAttributes(Exe) and 1) <> 0) then SetFileAttributes(Exe, FileAttributes(Exe) and not 1);
-  if not MoveFileEx(Pending, Exe, $9) then
-    RaiseException('新版的程序换不上去：' + SysErrorMessage(DLLGetLastError) + #13#10#13#10 + '请退出软件，再装一次。');
+  Swap(Pending, Exe);
   Activated := True;
   // 旧名字的入口也要收走（副本已经留好了），不然任务栏上固定的图标打开的还是旧版
   Exe := ExpandConstant('{app}\{#OldAppExe}');
@@ -626,14 +682,23 @@ end;
 procedure ActivateMcp();
 var
   Target, Fresh, Aside: String;
+  I: Integer;
 begin
   Target := ExpandConstant('{app}\{#McpExe}');
   Fresh := ExpandConstant('{app}\{#RuntimeDir}\mcp.new');
-  Aside := ExpandConstant('{app}\{#RuntimeDir}\mcp.old');
-  if not McpComplete or IsLink(Target) or IsLink(Aside) then Exit;
-  if MoveFileEx(Fresh, Target, $9) then Exit;
-  if not MoveFileEx(Target, Aside, $9) then Exit;
-  if not MoveFileEx(Fresh, Target, $9) then MoveFileEx(Aside, Target, $8);
+  if not McpComplete or IsLink(Target) then Exit;
+  for I := 1 to 32 do
+  begin
+    if MoveFileEx(Fresh, Target, $9) then Exit;
+    // 更早的那份也可能还有人开着，换个名字
+    Aside := ExpandConstant('{app}\{#RuntimeDir}\mcp') + IntToStr(I) + '.old';
+    if not IsLink(Aside) and MoveFileEx(Target, Aside, $9) then
+    begin
+      if MoveFileEx(Fresh, Target, $9) then Exit;
+      MoveFileEx(Aside, Target, $8);
+    end;
+    Sleep(250);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -674,9 +739,93 @@ begin
   if Activated or not CreatedBackup or not FileExists(Backup) then Exit;
   Exe := EntryIn(ExpandConstant('{app}'));
   if Exe <> '' then
-    if GetSHA256OfFile(Backup) = GetSHA256OfFile(Exe) then
+    if Digest(Backup) = Digest(Exe) then
     begin
       SetFileAttributes(Backup, FileAttributes(Backup) and not 1);
       DeleteFile(Backup);
     end;
+end;
+
+// 安装文件夹里的这个程序是不是我们自己的：入口、助手、留着的旧版，还有运行库里的。
+// 同一个文件夹里别的软件不算：有人把软件直接装在放了很多软件的文件夹里
+function Ours(const Dir, FileName: String): Boolean;
+var
+  Name: String;
+begin
+  Name := Lowercase(FileName);
+  if Pos('\', Name) = 0 then
+    Result := (Name = Lowercase('{#AppExe}')) or (Name = Lowercase('{#McpExe}')) or (Name = '{#OldAppExe}') or
+              (Pos('linkdownloader.previous-', Name) = 1)
+  else if (Name = 'ffmpeg\ffmpeg.exe') or (Name = 'ffmpeg\ffprobe.exe') then
+    Result := FileExists(Dir + '_internal\pan-engine.exe')
+  else
+    Result := ((Pos('_internal-', Name) = 1) and (Pos(Copy(Name, 11, 1), '0123456789') > 0)) or (Name = '_internal\pan-engine.exe');
+end;
+
+// 系统报的是程序真正的位置，从链接那边打开的也认得出来
+procedure StopOurs(const Dir: String);
+var
+  Pids, Path: String;
+  Got, Size: Cardinal;
+  H: THandle;
+  I: Integer;
+begin
+  Pids := StringOfChar(#0, 16384);       // 每个进程号占两个字
+  if not EnumProcesses(Pids, 32768, Got) then Exit;
+  for I := 0 to Integer(Got) div 4 - 1 do
+  begin
+    H := OpenProcess($101001, False, Ord(Pids[2 * I + 1]) + Ord(Pids[2 * I + 2]) * 65536);
+    if H = 0 then Continue;
+    Size := 2000;
+    Path := StringOfChar(#0, Size);
+    if ProcessPath(H, 0, Path, Size) then
+    begin
+      SetLength(Path, Size);
+      if (CompareText(Copy(Path, 1, Length(Dir)), Dir) = 0) and Ours(Dir, Copy(Path, Length(Dir) + 1, MaxInt)) and
+         TerminateProcess(H, 1) then WaitForSingleObject(H, 5000);
+    end;
+    CloseHandle(H);
+  end;
+end;
+
+// 2.9.2 及以前的运行库叫 _internal，别的软件也爱用这个名字。里面有我们的网盘引擎，旁边又没有别的程序，才是只有我们在用的
+function OldRuntime(const Dir: String): Boolean;
+var
+  Rec: TFindRec;
+begin
+  Result := FileExists(Dir + '_internal\pan-engine.exe');
+  if not Result or not FindFirst(Dir + '*.exe', Rec) then Exit;
+  try
+    repeat
+      Result := Ours(Dir, Rec.Name) or (Pos('unins', Lowercase(Rec.Name)) = 1);
+    until not Result or not FindNext(Rec);
+  finally
+    FindClose(Rec);
+  end;
+end;
+
+// 按名字收，不只靠卸载记录：文件夹搬过、更新断在半路的，记录里没有它们
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Dir: String;
+  I: Integer;
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  Dir := AddBackslash(RealDir(ExtractFileDir(ExpandConstant('{uninstallexe}'))));
+  StopOurs(Dir);
+  if OldRuntime(Dir) then
+  begin
+    DelTree(Dir + '_internal', True, True, True);
+    DeleteFile(Dir + 'ffmpeg\ffmpeg.exe');
+    DeleteFile(Dir + 'ffmpeg\ffprobe.exe');
+    DelTree(Dir + 'ffmpeg\av*-*.dll', False, True, False);
+    DelTree(Dir + 'ffmpeg\sw*-*.dll', False, True, False);
+    DeleteFile(Dir + 'ffmpeg\LICENSE.txt');
+    RemoveDir(Dir + 'ffmpeg');
+  end;
+  for I := 0 to 9 do DelTree(Dir + '_internal-' + IntToStr(I) + '*', False, True, True);
+  DelTree(Dir + 'LinkDownloader.previous-*.exe', False, True, False);
+  DelTree(Dir + 'is-??????????.tmp', False, True, False);      // 装到一半断电，安装程序自己的临时文件
+  DeleteFile(Dir + '{#AppExe}');
+  DeleteFile(Dir + '{#McpExe}');
 end;

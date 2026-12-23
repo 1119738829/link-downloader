@@ -27,8 +27,8 @@ def _registered(root):
 
 
 def directory():
-    """看同目录里有没有与安装器同 AppId 的卸载记录，不能把别的软件的卸载程序当成自己的。登记的位置可能是旧的，不能只看它；
-    卸载程序被杀毒软件、清理工具删掉了，登记的又正是这里，才算：更新一遍正好补回来"""
+    """看同目录里有没有与安装器同 AppId 的卸载记录，不能把别的软件的卸载程序当成自己的。只剩记录、卸载程序没了的也算：更新一遍正好补回来。
+    记录也被清理掉了，才看登记的是不是这里：登记的位置可能是旧的，不能只看它"""
     if not getattr(sys, 'frozen', False):
         return None
     exe = Path(sys.executable)
@@ -40,8 +40,7 @@ def directory():
         if any(map(_link, (root, *root.parents))):
             root = root.resolve(strict=True)
         for log in root.glob('unins[0-9][0-9][0-9].dat'):
-            uninstaller = log.with_suffix('.exe')
-            if _link(log) or _link(uninstaller) or not uninstaller.is_file():
+            if _link(log) or _link(log.with_suffix('.exe')):
                 continue
             with log.open('rb') as stream:
                 head = stream.read(104)
@@ -62,7 +61,7 @@ def launch(path, digest):
         with tempfile.TemporaryFile(dir=root):
             pass
     except OSError as exc:
-        raise RuntimeError(f'无法写入当前安装目录 {root}。请让管理员授予这个目录的写入权限后重试。') from exc
+        raise RuntimeError(f'写不进安装文件夹 {root}。请右键点软件的图标，选「以管理员身份运行」，再更新一次。磁盘满了也会这样。') from exc
     path = Path(path)
     if (not path.is_absolute() or not re.fullmatch(r'LinkDownloader-[\d.]+-windows-setup\.exe', path.name)
             or _link(path) or not digest or fsutil.sha256(path) != digest):
