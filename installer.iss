@@ -96,7 +96,7 @@ Filename: "{app}\{#AppExe}"; Flags: nowait postinstall skipifnotsilent; Check: S
 
 [UninstallRun]
 ; 这两条什么也不做，用来盖掉旧版留在卸载记录里的命令：同一个 RunOnceId 只执行最新的一条，名字不要改。
-; 2.7.0 及以前按进程名结束，别处同名的也关掉；2.8.1 到 2.9.2 把安装文件夹里的程序都关掉，住在一起的别的软件也没了。
+; 2.7.0 及以前按进程名结束，别处同名的也关掉；2.7.1 到 2.9.2 把安装文件夹里的程序都关掉，住在一起的别的软件也没了。
 ; 卸载时关程序、收文件在 [Code] 的 CurUninstallStepChanged
 Filename: "{cmd}"; Parameters: "/c exit"; Flags: runhidden; RunOnceId: "KillApp"
 Filename: "{cmd}"; Parameters: "/c exit"; Flags: runhidden; RunOnceId: "KillEngine"

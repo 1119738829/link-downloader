@@ -157,6 +157,14 @@ class CommentJobTest {
         null to "保存文件失败：",
     ) { saveError(it) }
 
+    /** 下视频时也一样，别的错照原样说 */
+    @Test
+    fun full() = table(
+        java.io.IOException("write failed: ENOSPC (No space left on device)") to "手机的存储空间不够，清理一些空间再试",
+        java.io.IOException("write failed: EIO (I/O error)") to null,
+        java.io.IOException() to null,
+    ) { storageFull(it) }
+
     /** 图片没存成也不当没事 */
     @Test
     fun lostPictures() = table(

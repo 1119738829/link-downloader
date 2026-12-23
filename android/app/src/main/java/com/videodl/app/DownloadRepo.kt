@@ -724,7 +724,7 @@ object DownloadRepo {
                     }
                 } catch (e: Exception) {
                     finishAttempt(task)
-                    setStatus(task, TaskStatus.FAILED, e.message ?: e.javaClass.simpleName)
+                    setStatus(task, TaskStatus.FAILED, storageFull(e) ?: e.message ?: e.javaClass.simpleName)
                     Notifier.failed(app, task)
                 } finally {
                     // 暂停的留着，继续时接着下。合并、保存时出错的不留：万一是下坏了，重试要从头下

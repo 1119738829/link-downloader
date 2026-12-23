@@ -227,9 +227,10 @@ internal fun picsNote(lost: List<Throwable>): List<String> = if (lost.isEmpty())
     listOf("有 ${lost.size} 张图片没能存进「图片」文件夹：" + lost.first().message.orEmpty().let { if ("ENOSPC" in it) "手机的存储空间不够" else it })
 
 /** 抓好了，存进「下载」时出错。存储满了的，和 bridge_comments._net_error 说一样的话 */
-internal fun saveError(e: Throwable?): String = e?.message.orEmpty().let {
-    if ("ENOSPC" in it) "手机的存储空间不够，清理一些空间再试" else "保存文件失败：$it"
-}
+internal fun saveError(e: Throwable?): String = storageFull(e) ?: "保存文件失败：${e?.message.orEmpty()}"
+
+/** 存储满了时，系统给的是一句英文。下视频和抓评论都说一样的话；不是存储满了就是 null */
+internal fun storageFull(e: Throwable?): String? = if ("ENOSPC" in e?.message.orEmpty()) "手机的存储空间不够，清理一些空间再试" else null
 
 // ================================================================ 「抓取评论」窗口
 
