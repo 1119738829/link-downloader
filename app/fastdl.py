@@ -489,13 +489,17 @@ class _Pieces:
             return b''.join(iter(lambda: self.read(MB), b''))
         data = self._now.read(size)
         while not data and self._got and self._at < self._end:
+            from yt_dlp.networking.exceptions import HTTPError, IncompleteRead
             self._now.close()
             fresh = self._request.copy()
             fresh.headers['Range'] = f'bytes={self._at}-'
-            self._now, self._got = self._send(fresh), 0
+            try:
+                self._now, self._got = self._send(fresh), 0
+            except HTTPError as e:                  # 偶尔忙一次（502）：读的那边只认「断了」，别的错会让整个任务失败
+                e.close()
+                raise IncompleteRead(partial=0) from None
             span = _CONTENT_RANGE.fullmatch(_header(self._now, 'Content-Range').strip())
             if _status(self._now) != 206 or not span or (int(span[1]), span[3]) != (self._at, str(self._end)):
-                from yt_dlp.networking.exceptions import IncompleteRead
                 raise IncompleteRead(partial=0)         # 当成断了：由 yt-dlp 从这里重试
             data = self._now.read(size)
         self._at += len(data)

@@ -240,10 +240,14 @@ class FragFixTest(unittest.TestCase):
 
     def test_server_gives_only_part_of_the_rest(self):
         """断了以后从中间要，服务器一次只肯给一截（206，写着 a-b/总大小）：接着要到底，不能当成下完了，也不能要十来次就放弃"""
-        data, ranges, silent = os.urandom(400 * 1024), [], False
+        data, ranges, silent, busy = os.urandom(400 * 1024), [], False, []
 
         def send(h, asked):
             ranges.append(asked)
+            if busy and len(ranges) == 5:           # 要下一截时碰上一次忙：等一下接着要，不能整个任务失败
+                h.send_response(busy.pop())
+                h.end_headers()
+                return True
             a = int(asked[6:-1]) if asked else 0
             b = min(a + 20 * 1024, len(data)) - 1 if asked else len(data) - 1
             h.send_response(206 if asked else 200)
@@ -268,19 +272,21 @@ class FragFixTest(unittest.TestCase):
                 self.assertTrue(self.content() == self.expect())
                 self.assertGreater(len(ranges), 12)
         # 一条连接下的直链
-        silent, self.dir = False, tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
-        ranges.clear()
+        silent = False
         srv = _Server(lambda h, n: send(h, h.headers.get('Range')))
         self.addCleanup(srv.close)
-        task = self.task()
-        task.video.info['formats'][0].update(url=f'http://127.0.0.1:{srv.port}/a.mp4', protocol='http')
         settings = core_settings()
         settings.connections = 1
-        with mock.patch(f'{__name__}.core_settings', lambda: settings):
-            self.run_task(task)
-        self.assertEqual(task.status, core.DONE, task.error)
-        self.assertTrue(self.content() == data)
-        self.assertGreater(len(ranges), 12)
+        for busy in ([], [502]):
+            with self.subTest(busy=busy), mock.patch(f'{__name__}.core_settings', lambda: settings):
+                self.dir = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
+                ranges.clear()
+                task = self.task()
+                task.video.info['formats'][0].update(url=f'http://127.0.0.1:{srv.port}/a.mp4', protocol='http')
+                self.run_task(task)
+                self.assertEqual((task.status, busy), (core.DONE, []), task.error)
+                self.assertTrue(self.content() == data)
+                self.assertGreater(len(ranges), 12)
 
     def test_manifest_timeout_then_partial_read(self):
         from app.core import session
