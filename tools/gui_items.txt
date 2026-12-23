@@ -63,7 +63,6 @@ MainWindow	按钮	YouTube N
 MainWindow	按钮	下载
 MainWindow	按钮	从列表移除
 MainWindow	按钮	从列表移除（不删文件）
-MainWindow	按钮	任务 vN
 MainWindow	按钮	全部 N
 MainWindow	按钮	全部取消
 MainWindow	按钮	全部暂停
@@ -459,6 +458,7 @@ MainWindow	按钮	不要了（已经录到的会删掉）
 MainWindow	按钮	以后两个都留
 MainWindow	按钮	以后只要原视频
 MainWindow	按钮	以后把字幕放进视频文件里
+MainWindow	按钮	任务 vN
 MainWindow	按钮	就要弹幕版
 MainWindow	按钮	暂停 [灰]
 MainWindow	按钮	知道了，不再提示
