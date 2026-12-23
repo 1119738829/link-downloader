@@ -1199,7 +1199,7 @@ class CardTest(kit.Smoke):
 
     def test_result_cards(self):
         """解析结果：视频、图文、直播、普通网页、带合集的、列表"""
-        more = {'series': {**kit.VIDEO, 'id': 's', 'collection': kit.collection_info()},
+        more = {'song': kit.SONG, 'series': {**kit.VIDEO, 'id': 's', 'collection': kit.collection_info()},
                 'lazy': {**kit.VIDEO, 'id': 'z', 'collection': kit.collection_info(entries=None, current=-1)}}
         with (mock.patch.dict(kit.INFOS, more),
               mock.patch.object(collection, 'load_lazy', lambda col, _flat: col.update(entries=kit.collection_info()['entries']))):
@@ -1211,6 +1211,8 @@ class CardTest(kit.Smoke):
                 with self.subTest(key):
                     self.check(key, make)
                     row, = kit.parse(key)
+                    notes = [x.text() for x in row.card.findChildren(QLabel) if '只有一段试听' in x.text()]
+                    self.assertEqual(notes, ['这首歌要会员才能听整首，下载下来只有一段试听：1:00（整首 3:20）'] if key == 'song' else [])
                     kit.each_item(row.combo)
 
         def parsing():

@@ -119,6 +119,8 @@ def _one(item, room):
     count = item['image_count']
     about = [item['platform'], f'{count} 张图片' if count > 1 else _clock(item['duration_seconds']) if item['duration_seconds'] else '']
     title = f'《{item["title"]}》（{"，".join(x for x in about if x)}）要保存哪一种？'
+    if item.get('notice'):
+        title = item['notice'] + '。' + title
     if count > 1:
         title += '只要其中几张的，直接写序号，比如 1、3。'
         if 'available_images' in item:
@@ -139,7 +141,7 @@ def _many(items, room):
         if len(set(links)) > 1:         # 前面有链接没解析出来时，也要对得上用户发的顺序
             where = f'第 {item["link_index"]} 个链接' + (f'的第 {item["position"]} 个' if links.count(item['link_index']) > 1 else '')
         name = item['title'] if len(item['title']) <= 24 else item['title'][:24] + '…'
-        out.append((f'{where}《{name}》', '，'.join(x for x in (r.name, r.detail) if x), [r.pick]))
+        out.append((f'{where}《{name}》', '，'.join(x for x in ('只有一段试听' * ('notice' in item), r.name, r.detail) if x), [r.pick]))
     title = f'找到 {len(items)} 个作品，要下载哪些？想要别的清晰度，或者只要声音，直接写，比如「第 2 个只要声音」。'
     if len(out) > room:
         title += f'下面没列全，一共 {len(items)} 个，后面的写序号。'

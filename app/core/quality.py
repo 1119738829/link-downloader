@@ -222,6 +222,13 @@ def short_summary(info, options, length=''):
     return ' · '.join(x for x in (length, f'最高 {best}' if best else '') if x)
 
 
+def preview_note(info):
+    """要会员的歌，网页只给一段试听：下载前就说清楚。别的是空的"""
+    text = next((f['vd_preview'] for f in (info or {}).get('formats') or [] if f.get('vd_preview')), '')
+    part, _, full = text.removeprefix('试听 ').partition(' / 整首 ')
+    return f'这首歌要会员才能听整首，下载下来只有一段试听：{part}（整首 {full}）' if full else ''
+
+
 def gallery_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     """图文帖的选项：有实况图时「图片 + 实况视频」排第一（帖子里的东西全要），再是「只要图片」；
     背景音乐是普通的音频格式，照常列在后面。"""

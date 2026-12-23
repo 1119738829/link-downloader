@@ -797,6 +797,8 @@ class ResultsPage:
             strip = GalleryStrip(core.gallery_items(v.info), self.gallery_images, row.pick)
             strip.clicked.connect(lambda _=False: open_picker(self, token))
             col.addWidget(strip)
+        if note := core.preview_note(v.info):
+            col.addWidget(label(note, 'st_warn', wrap=True))
         col.addStretch(1)
 
         act = QHBoxLayout()

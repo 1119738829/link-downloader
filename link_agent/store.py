@@ -185,6 +185,8 @@ class Store:
             receipt.update(cover=bool(plan['cover']), image_count=len(plan['images']))
             if plan['images']:
                 receipt['images'] = [number for number, _ in plan['images']]
+            if plan['notice']:
+                receipt['notice'] = plan['notice']
             db.execute('INSERT INTO receipts VALUES(?,?)', (key, seal(receipt)))
             return key, True
 

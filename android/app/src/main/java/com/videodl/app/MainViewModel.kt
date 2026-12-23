@@ -769,6 +769,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.duration = r.optDouble("duration", 0.0)
         item.thumbnail = r.optString("thumbnail")
         item.locked = r.optString("locked")
+        item.notice = r.optString("notice")
         item.options = qualityOptions(r)
 
         item.danmaku = r.optBoolean("danmaku")

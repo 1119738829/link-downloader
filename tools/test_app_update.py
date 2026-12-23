@@ -6,6 +6,8 @@ import hashlib
 import http.server
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -600,6 +602,7 @@ class InstallHere(unittest.TestCase):
         self.digest = hashlib.sha256(b'new').hexdigest()
         self.enterContext(mock.patch.object(sys, 'frozen', True, create=True))
         self.enterContext(mock.patch.object(sys, 'executable', str(self.exe)))
+        self.spawn_real, self.python = subprocess.Popen, sys._base_executable
         self.spawn = self.enterContext(mock.patch.object(installer.subprocess, 'Popen'))
         self.enterContext(mock.patch.object(installer.proc_job, 'detached'))
         self.is_registered = installer._registered
@@ -631,6 +634,66 @@ class InstallHere(unittest.TestCase):
                 self.installer.launch(self.launcher, self.digest)
             os.rmdir(link)
             self.assertIn('/DIR=' + str(self.root), self.spawn.call_args.args[0])
+
+    def old_files(self, *names):
+        for name in names:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'x')
+
+    def test_drops_older_versions_only(self):
+        """新版开起来以后收走旧版。更新的那一份可能正在装，别的软件的、用户自己的都不能碰"""
+        ours = ['LinkDownloader.previous-2.9.5.exe', 'LinkDownloader.previous-2.9.3-0a1b2c3d.exe', '_internal-2.9.3/a/b.dll', '_internal-2.9.4.old/c.dll',
+                '_internal/pan-engine.exe', '_internal/x/y.pyd', 'ffmpeg/ffmpeg.exe', 'ffmpeg/avcodec-62.dll', 'ffmpeg/LICENSE.txt']
+        keep = ['LinkDownloader.exe', 'LinkDownloaderMCP.exe', '_internal-2.9.5/python313.dll', '_internal-2.9.10/new.dll', '_internal-2.9.10.old/new.dll',
+                'LinkDownloader.previous-2.9.10.exe', '_internal-mine/a.dll', '_internal-2.9.3-mine/a.dll', 'unins001.exe', 'unins001.dat', 'ffmpeg/我的.txt']
+        self.old_files(*ours, *keep[1:8])
+        (self.root / keep[-1]).write_bytes(b'x')
+        os.chmod(self.root / ours[0], 0o444)
+        os.chmod(self.root / ours[2], 0o444)
+        with mock.patch('app.APP_VERSION', '2.9.5'), mock.patch.object(sys, '_MEIPASS', str(self.root / '_internal-2.9.5'), create=True):
+            self.assertEqual(self.installer.drop_old(), 3)
+            self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()), sorted(keep))
+            self.assertEqual(self.installer.drop_old(), 0)
+
+    def test_keeps_old_files_when_unsure(self):
+        """旁边有别的程序时 _internal 可能是它在用；运行库对不上、是免安装版的，什么都不删"""
+        self.old_files('_internal/pan-engine.exe', 'ffmpeg/ffmpeg.exe', '_internal-2.9.5/a.dll', '_internal-2.9.3/a.dll')
+        old = self.root / '_internal-2.9.3'
+        with mock.patch('app.APP_VERSION', '2.9.5'), mock.patch.object(sys, '_MEIPASS', str(self.base), create=True) as _:
+            self.assertEqual(self.installer.drop_old(), 0)
+            sys._MEIPASS = str(self.root / '_internal-2.9.5')
+            with mock.patch.object(sys, 'executable', str(self.root / 'LinkDownloader.previous-2.9.6.exe')):
+                self.assertEqual(self.installer.drop_old(), 0)
+            self.assertTrue(old.is_dir())
+            self.old_files('别的软件.exe')
+            self.assertEqual(self.installer.drop_old(), 1)
+        self.assertFalse(old.exists())
+        self.assertTrue((self.root / '_internal/pan-engine.exe').is_file() and (self.root / 'ffmpeg/ffmpeg.exe').is_file())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
+    def test_old_files_in_use_wait_for_next_time(self):
+        """AI 工具还连着旧的助手：旧运行库一个文件都不能少，它退了再删。链接指到别处的不跟过去"""
+        import _winapi
+        self.old_files('_internal-2.9.5/a.dll', '_internal-2.9.3/a.dll', '_internal-2.9.3/z.dll', '../别处/留着.txt')
+        old = self.root / '_internal-2.9.3'
+        _winapi.CreateJunction(str(self.base / '别处'), str(self.root / '_internal-2.9.2'))
+        _winapi.CreateJunction(str(self.base / '别处'), str(old / '链接'))
+        with mock.patch('app.APP_VERSION', '2.9.5'), mock.patch.object(sys, '_MEIPASS', str(self.root / '_internal-2.9.5'), create=True):
+            self.old_files('_internal/pan-engine.exe', '_internal/a.dll', 'ffmpeg/avcodec-62.dll')
+            before = sorted(self.root.rglob('*'))
+            used = [self.root / folder / 'used.dll' for folder in ('_internal-2.9.3', '_internal')]
+            for path in used:           # 真的有程序在用：它的文件夹照样能改名，不能靠这个认
+                shutil.copy(os.path.join(os.environ['SystemRoot'], 'System32', 'version.dll'), path)
+            code = 'import ctypes, sys; [ctypes.WinDLL(p) for p in sys.argv[1:]]; print(1, flush=True); sys.stdin.read()'
+            with self.spawn_real([self.python, '-c', code, *map(str, used)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as busy:
+                self.assertEqual(busy.stdout.readline().strip(), b'1')
+                self.assertEqual(self.installer.drop_old(), 0)
+                self.assertEqual(sorted(p for p in self.root.rglob('*') if p not in used), before)
+                busy.stdin.close()
+            self.assertEqual(self.installer.drop_old(), 2)
+        self.assertFalse(old.exists())
+        self.assertTrue((self.base / '别处/留着.txt').is_file())
 
     def test_portable_source_and_foreign_uninstaller(self):
         with mock.patch.object(sys, 'frozen', False):

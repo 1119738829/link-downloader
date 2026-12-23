@@ -341,6 +341,10 @@ VIDEO = {'id': 'x', 'title': '标题很长' * 20, 'extractor_key': 'BiliBili', '
          'uploader': '作者', 'duration': 4212, 'comment_count': 243000, 'thumbnail': 'https://a/cover.png',
          'subtitles': {'danmaku': _SUB, 'zh-Hans': _SUB, 'en': _SUB}, 'language': 'en',
          'formats': [_format(h) for h in (360, 480, 720, 1080)]}
+SONG = {**VIDEO, 'id': 'song', 'title': '自制歌曲 - 测试（试听片段）', 'extractor_key': 'QishuiTrack', 'webpage_url': 'https://music.douyin.com/qishui/share/track?track_id=1',
+        'duration': 60, 'comment_count': None, 'subtitles': {'歌词': [{'ext': 'lrc', 'data': '[00:01.00]词'}]},
+        'formats': [{'format_id': 'audio', 'url': 'https://a/song', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 132,
+                     'vd_preview': '试听 1:00 / 整首 3:20'}]}         # 要会员的歌
 PICTURES = [{'url': f'https://a/{i}.jpg', 'urls': [f'https://a/{i}.jpg'], 'thumb': f'https://a/t{i}.jpg', 'ext': 'jpg',
              'width': 1080, 'height': 1440} for i in range(17)]
 INFOS = {           # https://example.com/<名字> 解析出来的样子

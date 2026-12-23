@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 from . import (
     ai_assistant, collection, comments, explain, help_guide, APP_NAME, APP_VERSION, avatar, bilibili, browser, core,
-    core_update, greetings, icons, pan, proc_job, runtime_update, logsafe, task_events, task_files, task_store, taskbar, theme, ui,
+    core_update, greetings, icons, install_update, pan, proc_job, runtime_update, logsafe, task_events, task_files, task_store, taskbar, theme, ui,
 )
 from .bili_dialog import BiliLoginDialog
 from .config import DATA, ROOT, Settings, ffmpeg_dir
@@ -1555,6 +1555,15 @@ def setup_app(argv):
 APP_ID = 'VideoDownloader.App'
 
 
+def _drop_old():
+    try:
+        count = install_update.drop_old()
+        if count:
+            log.info('更新前的旧版程序文件已删掉，共 %d 份', count)
+    except Exception:  # noqa: BLE001 - 删不掉只是多占地方
+        log.warning('旧版程序文件没有删成', exc_info=True)
+
+
 def run(instance=None):
     _setup_logging()
     if sys.platform == 'win32':
@@ -1600,6 +1609,7 @@ def run(instance=None):
         activation_timer.timeout.connect(poll)
         activation_timer.start(150)
         QTimer.singleShot(3000, lambda: win._bg(win.ai.refresh, what='看 AI 助手的状态'))
+    QTimer.singleShot(30_000, lambda: threading.Thread(target=_drop_old, daemon=True).start())
     sys.exit(app.exec())
 
 

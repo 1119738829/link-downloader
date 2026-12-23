@@ -41,7 +41,8 @@ def ask(ctx, item):
         fields['numbers'] = (str, Field(default='', title='图片序号', max_length=420,
                                         description='只要其中几张的写在这里，比如 1、3。' + hint + '空着就是全部。'))
     schema = create_model('MediaSelection', __config__=FORM, **fields)
-    return Elicit(f'作品《{item["title"]}》。选好提交就下载到本机，取消或选「暂不下载」不会下载。', schema)
+    note = item['notice'] + '。' if 'notice' in item else ''
+    return Elicit(f'作品《{item["title"]}》。{note}选好提交就下载到本机，取消或选「暂不下载」不会下载。', schema)
 
 
 def decode(item, data):

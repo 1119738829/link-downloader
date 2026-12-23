@@ -665,6 +665,8 @@ class QishuiTest(unittest.TestCase):
         """要会员的歌：网页给的是中间一段。名字和选项里都写明，歌词从这一段的开头算"""
         info, _ = self.run_ie(previewStart=60, previewEnd=120)
         self.assertEqual((info['title'], info['duration']), ('测试 的歌 - 甲、乙（试听片段）', 60))
+        self.assertEqual(core.preview_note(info), '这首歌要会员才能听整首，下载下来只有一段试听：1:00（整首 3:20）')
+        self.assertEqual(core.preview_note(self.run_ie()[0]), '')
         self.assertEqual([o.label for o in core.build_options(info)],
                          ['仅音频 · 试听 1:00 / 整首 3:20 · AAC · 132 kbps · M4A · 967 KB', '仅音频 · 试听 1:00 / 整首 3:20 · 转为 MP3'])
         lines = ['[00:01.23]第一句', '[00:40.00]第二句']

@@ -128,6 +128,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 }
             }
             if (item.images.size > 1) GalleryStrip(item) { vm.galleryItem = item }     // 图文帖：选择要哪几张
+            if (item.notice.isNotEmpty()) Text(item.notice, color = P.warn, fontSize = 12.sp, lineHeight = 17.sp,
+                modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(10.dp))
             QualitySelector(item, vm)
             // 选了 120 帧弹幕、清晰度又很高：提前说这台手机会怎么处理（查编码器能力放在后台线程）

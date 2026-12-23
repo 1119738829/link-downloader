@@ -261,6 +261,7 @@ def _video_result(info, url, s, logger, probe=True):
         'duration': info.get('duration') or 0,
         'thumbnail': _cover_url(info),
         'locked': logger.locked_formats,
+        'notice': core.preview_note(info),
         'subs': subs,
         'danmaku': core.has_danmaku(info),
         'comment_count': info.get('comment_count') or 0,

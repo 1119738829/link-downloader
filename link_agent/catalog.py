@@ -152,6 +152,6 @@ def select(doc, item_id, option_id, images, save_cover):
         indices = sorted(images)
     elif images is not None:
         raise Problem('images', '只有图集能选图片编号。')
-    return dict(title=item['title'], option=option,
+    return dict(title=item['title'], option=option, notice=item.get('notice', '') if option['kind'] in ('audio', 'mp3') else '',
                 cover=item['_cover'] if save_cover or option['kind'] == 'cover' else None,
                 images=[(i, item['_images'][i-1]) for i in indices])

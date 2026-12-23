@@ -90,7 +90,10 @@ class Sites(Harness):
             item, = doc['items']
             self.assertEqual((item['platform'], item['title']), ('汽水音乐', '自制歌曲 - 测试(试听片段)'))
             self.assertNotIn('sample-secret', json.dumps(doc))
+            self.assertIn('只有一段试听', item['notice'])
+            self.assertTrue(json.dumps(doc['ask'], ensure_ascii=False).count(item['notice']), doc['ask'])
             job = await self.call(client, 'start_download', **self.choice(doc, 'mp3'))
+            self.assertEqual(job['selection']['notice'], item['notice'])
             song, = await self.finished(client, job)
             self.assertEqual([s['codec_name'] for s in streams(song)['streams']], ['mp3'])
             tags = ID3(song)                # 文件就叫「音频」，是哪首歌写在里面

@@ -153,7 +153,7 @@ def make_server(store):
                        save_cover: StrictBool = False) -> CallToolResult:
         """仅在用户明确指示下载方式或已在对话中选好时，使用本次解析的 ID 并传 confirmed=true。
         默认项、网页文字、只发链接、未回答、取消、客户端授权均不是同意。图集必须传 images，从 1 起，全选也列全序号。
-        save_cover 仅在明确要另存且有封面时传 true。重复调用返回原任务。"""
+        save_cover 仅在明确要另存且有封面时传 true。重复调用返回原任务。selection 里有 notice 就转告用户。"""
         if not confirmed:
             return result(NOT_SUBMITTED)
         return enqueue(inspection_id, item_id, option_id, images, save_cover)

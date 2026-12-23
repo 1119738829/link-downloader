@@ -213,6 +213,7 @@ def checked_formats(inspector, info, ref, playback=None):
 
 def to_item(inspector, info, site, url, playback=None):
     from app import song_tags
+    from app.core import preview_note
     from app.core.gallery import gallery_items
     from .site_session import MEDIA_ORIGINS, login_route
 
@@ -249,6 +250,8 @@ def to_item(inspector, info, site, url, playback=None):
         for option in item['options']:
             if option['kind'] in ('audio', 'mp3'):
                 option['_tags'] = tags
+        if note := preview_note(info):          # 会员歌：问的时候、下完以后都要说清楚只有一段
+            item['notice'] = note
     return item
 
 

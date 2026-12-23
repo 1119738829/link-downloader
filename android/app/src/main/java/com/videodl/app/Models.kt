@@ -85,6 +85,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var thumbnail by mutableStateOf("")
     var error by mutableStateOf("")
     var locked by mutableStateOf("")
+    var notice by mutableStateOf("")               // 下载前要知道的：会员歌只有一段试听
     var options by mutableStateOf(listOf<QualityOpt>())
     var selected by mutableStateOf(0)
     var subs by mutableStateOf(listOf<String>())

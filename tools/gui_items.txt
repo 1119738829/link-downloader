@@ -348,9 +348,11 @@ CoverDialog	文字	N × N · PNG · N KB
 DetailsDialog	按钮	复制全部 ¦ 复制标题 ¦ 关闭
 DetailsDialog	文字	B站
 DetailsDialog	文字	N 张
+DetailsDialog	文字	N:N
 DetailsDialog	文字	N:N:N
 DetailsDialog	文字	TwitterPhoto
 DetailsDialog	文字	https:/​/​abc.com/​v/​N
+DetailsDialog	文字	https:/​/​music.douyin.com/​qishui/​share/​track?​track_​id=…
 DetailsDialog	文字	https:/​/​www.bilibili.com/​video/​BVNxxNcNmD
 DetailsDialog	文字	https:/​/​www.douyin.com/​video/​N
 DetailsDialog	文字	https:/​/​x.com/​a/​status/​N
@@ -362,7 +364,9 @@ DetailsDialog	文字	抖音
 DetailsDialog	文字	数据
 DetailsDialog	文字	时长
 DetailsDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
+DetailsDialog	文字	汽水音乐
 DetailsDialog	文字	网页
+DetailsDialog	文字	自制歌曲 - 测试（试听片段）
 DetailsDialog	文字	评论 N
 DetailsDialog	文字	评论 N.N 万
 EpisodeDialog	下拉	投稿（N） ¦ 收藏（N）
@@ -378,6 +382,7 @@ GalleryPicker	文字	已选 N / N 张
 GalleryPicker	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
 GalleryPicker	文字	选择要下载的图片
 MainWindow	下拉	Np · H.N · N.N MB ¦ Np · H.N · N.N MB ¦ Np · H.N · N.N MB ¦ Np · H.N · N.N MB ¦ 仅音频 · 转为 MPN
+MainWindow	下拉	仅音频 · 试听 N:N / 整首 N:N · AAC · N kbps · MNA · 约 N KB ¦ 仅音频 · 试听 N:N / 整首 N:N · 转为 MPN
 MainWindow	按钮	合集 N/N · 选集
 MainWindow	按钮	合集 · 选集
 MainWindow	按钮	录制
@@ -385,26 +390,36 @@ MainWindow	按钮	找网页里的其它视频
 MainWindow	按钮	评论 N
 MainWindow	按钮	选择视频…
 MainWindow	文字	主页
+MainWindow	文字	作者 · N:N
 MainWindow	文字	作者 · 投稿 N 个 · 共 N 个列表
 MainWindow	文字	作者 · 正在直播 · 最高 Np
 MainWindow	文字	合集名字
+MainWindow	文字	歌词
 MainWindow	文字	正在重试
+MainWindow	文字	自制歌曲 - 测试（试听片段）
+MainWindow	文字	这首歌要会员才能听整首，下载下来只有一段试听：N:N（整首 N:N）
 QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 抓取评论… ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	下载 ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	录制 ¦ 保存封面 ¦ 预览封面 ¦ 抓取评论… ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 SectionDialog	下拉	Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
+SectionDialog	下拉	仅音频 · 试听 N:N / 整首 N:N · AAC · N kbps · MNA · 约 N KB ¦ 仅音频 · 试听 N:N / 整首 N:N · 转为 MPN
 SectionDialog	按钮	精确剪切（重新编码切点附近，起止时间精确到帧；稍慢） ¦ 取消 ¦ 下载这一段
 SectionDialog	文字	将下载 N:N ～ N:N:N，共 N:N:N
+SectionDialog	文字	将下载 N:N ～ N:N，共 N:N
 SectionDialog	文字	开始时间
 SectionDialog	文字	总长 N:N:N。时间可以写成 N:N、N（秒）、N:N:N 或 N分N秒。
+SectionDialog	文字	总长 N:N。时间可以写成 N:N、N（秒）、N:N:N 或 N分N秒。
 SectionDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
 SectionDialog	文字	清晰度
 SectionDialog	文字	结束时间
+SectionDialog	文字	自制歌曲 - 测试（试听片段）
 SectionDialog	输入	例如 N:N
 TaskView	按钮	结束录制（录到的存成 MPN） ¦ 不要了（已经录到的会删掉） ¦ 打开所在文件夹
+TaskView	文字	N MB / N KB
 TaskView	文字	Np
 TaskView	文字	正在连接直播…
+TaskView	文字	试听 + 歌词
 
 [CardTest.test_sniff_cards]
 LoginDialog	文字	已经在 Edge 窗口里打开 abc.com。 在那个窗口里登录，或者做完网站弹出来的验证，看得到视频就行。然后关掉那个…
@@ -633,7 +648,6 @@ DetailsDialog	文字	N B
 DetailsDialog	文字	N-N-N N:N
 DetailsDialog	文字	N.N GB
 DetailsDialog	文字	N.N Mbps
-DetailsDialog	文字	N:N
 DetailsDialog	文字	N×N · N 帧
 DetailsDialog	文字	N、今天去了一趟山里，路上下着小雨，雾很大，走到半山腰的时候太阳突然出来了。 N、今天去了一趟山里，路上下着小雨，雾很大…
 DetailsDialog	文字	YouTube
@@ -740,9 +754,6 @@ _Row	文字	[NP] · 自己的分区 · 刚刚
 _Row	文字	旧视频
 _Row	文字	视频号
 _Row	文字	解析过的视频
-
-[DialogTest.test_open_section]
-SectionDialog	文字	将下载 N:N ～ N:N，共 N:N
 
 [DialogTest.test_open_settings]
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 跟随系统 ¦ 浅色 ¦ 深色 ¦ 选择图片…
