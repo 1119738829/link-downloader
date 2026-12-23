@@ -1457,24 +1457,28 @@ class SameNameTest(unittest.TestCase):
                     self.assertRegex('\n'.join(logs), 'warning .*封面.*(Invalid PNG signature|Invalid data found|chunk too big)')
 
     def test_cancel_while_embedding_the_cover(self):
-        """正在把封面写进文件时点了取消：算取消，什么都不留下。原来视频照样显示「已完成」，MP3 会留在隐藏的临时文件夹里"""
+        """正在把封面写进文件、MP3 刚转好时点了取消：算取消，什么都不留下。原来视频照样显示「已完成」，MP3 会留在隐藏的临时文件夹里"""
         from unittest import mock
-        from yt_dlp.postprocessor import EmbedThumbnailPP
+        from yt_dlp.postprocessor import EmbedThumbnailPP, FFmpegExtractAudioPP
         subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', '-frames:v', '1', 'c.jpg'], cwd=self.root, check=True)
         self.data['/c.jpg'] = (self.root / 'c.jpg').read_bytes()
-        real = EmbedThumbnailPP.run
-        for convert in ('', 'mp3'):
-            with self.subTest(convert or 'mp4'):
-                task, reached = self.task(1), []
-                task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/c.jpg'
+        for convert, step in (('', EmbedThumbnailPP), ('mp3', EmbedThumbnailPP), ('mp3', FFmpegExtractAudioPP)):
+            with self.subTest(convert or 'mp4', step=step.__name__):
+                task, reached, real = self.task(1), [], step.run
+                if step is EmbedThumbnailPP:
+                    task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/c.jpg'
                 if convert:
                     task.option.kind, task.option.convert = 'audio', convert
 
                 def run(pp, info):
                     reached.append(info['filepath'])
-                    task._stop = 'cancel'
-                    return real(pp, info)
-                with mock.patch.object(EmbedThumbnailPP, 'run', run):
+                    if step is EmbedThumbnailPP:
+                        task._stop = 'cancel'
+                    try:
+                        return real(pp, info)
+                    finally:
+                        task._stop = 'cancel'
+                with mock.patch.object(step, 'run', run):
                     self.manager._download(task)
                 self.assertEqual((len(reached), task.status, task.error), (1, core.CANCELED, ''))
                 self.assertEqual(list(self.dest.iterdir()), [])

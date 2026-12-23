@@ -621,7 +621,8 @@ class DownloadManager:
                     extract = task.option.convert == 'm4a'
                     task._expected_name = ydl.prepare_filename({**info, 'ext': 'm4a'} if extract else info)
                     first_name = first_name or task._expected_name
-                    staged = task.files.watch(ydl, task) and not extract
+                    own = task.files.watch(ydl, task)       # 文件都放在本任务自己的临时文件夹里
+                    staged = own and not extract
                     no_cover = _cover_optional(ydl, task, self.log, staged)
                     if task.live:
                         remux = os.path.splitext(task._expected_name)[0] + '.mp4'
@@ -634,11 +635,13 @@ class DownloadManager:
                         result = ydl.process_ie_result(job, download=True)
                     finally:
                         task.files.collect(last=True)
-                        if task.filepath and not task.live:         # 合并、转换出来的成品，collect 认不得：现在取消、出错了就没人收拾
+                        if own and task.filepath:       # 合并、转换出来的成品，collect 认不得：现在取消、出错了就没人收拾
                             task.files.remember(task.filepath)
-                if task._stop == 'cancel':          # 写封面那一步停不下来（不是 ffmpeg 写的），写完了再认
-                    raise y.DownloadCancelled()
                 path = (result.get('requested_downloads') or [{}])[0].get('filepath') or result.get('filepath')
+                if task._stop == 'cancel':          # 写封面那一步停不下来（不是 ffmpeg 写的），写完了再认
+                    if own and path:
+                        task.files.remember(path)
+                    raise y.DownloadCancelled()
                 if extract:
                     task.filepath = ''
                     try:
