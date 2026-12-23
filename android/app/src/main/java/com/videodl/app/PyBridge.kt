@@ -117,6 +117,9 @@ object PyBridge {
     fun historyAdd(key: String, choice: String, uri: String, size: Long, outputs: List<SavedOutput>, suffix: String = "") =
         module.callAttr("history_add", key, choice, uri, size, suffix, JSONArray(outputs.map { it.json() }).toString()).toLong()
 
+    /** 图文存成什么名字：标题一样的别的作品用过 [name] 了，就换成「标题 (2)」（见 bridge_history.gallery_name） */
+    fun galleryName(key: String, name: String): String = module.callAttr("gallery_name", key, name).toString()
+
     fun historyItem(id: Long) = module.callAttr("history_item", id).toString()
         .takeUnless { it.isEmpty() || it == "null" }?.let { JSONObject(it) }
 

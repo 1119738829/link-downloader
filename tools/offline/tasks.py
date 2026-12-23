@@ -1,4 +1,5 @@
 """下载任务、文件归属、谷歌云盘和打包。"""
+import contextlib
 import hashlib
 import json
 import ntpath
@@ -304,7 +305,7 @@ class GalleryCancelTest(unittest.TestCase):
         self.enterContext(mock.patch.object(core, 'fetch_file', self.fetch))
 
     def fetch(self, _ydl, urls, _headers, path, on_bytes, _stopped):
-        post, i = re.search(r'(\w+)/(\d+)\.jpg', urls[0]).groups()
+        post, i = re.search(r'(\w+)/(\d+)\b', urls[0]).groups()
         i = int(i)
         self.asked.append(i)
         if self.gate:
@@ -326,9 +327,10 @@ class GalleryCancelTest(unittest.TestCase):
         on_bytes(3)
         return 3, path
 
-    def make(self, post='g1', count=8, title='旅行', wait=True, **k):
-        info = {'id': post, 'title': title, 'vd_gallery': [{'url': f'https://example.invalid/{post}/{i}.jpg', 'ext': 'jpg'} for i in range(1, count + 1)]}
-        opt = core.gallery_options(info)[0]
+    def make(self, post='g1', count=8, title='旅行', wait=True, info=None, live=False, **k):
+        info = info or {'id': post, 'title': title, 'vd_gallery': [
+            {'url': f'https://example.invalid/{post}/{i}.jpg', 'ext': 'jpg', 'live': live and {'url': f'https://example.invalid/{post}/{i}.mp4'}} for i in range(1, count + 1)]}
+        opt, title = core.gallery_options(info)[0], info['title']
         self.task = core.DownloadTask(core.ParsedVideo(f'https://example.invalid/{post}', info, title, '网页', 0, '', [opt]), opt, str(self.dest))
         for name, value in k.items():
             setattr(self.task, name, value)
@@ -337,7 +339,7 @@ class GalleryCancelTest(unittest.TestCase):
 
     def settle(self, task):
         task._settled.wait(20)
-        if self.history and task.status == core.DONE:
+        if self.history and task.status in (core.DONE, core.EXISTS):        # 和 task_events.py 一样，「已存在」的也记
             self.history.add(task)
         return task
 
@@ -481,28 +483,178 @@ class GalleryCancelTest(unittest.TestCase):
                 self.assertEqual((task.status, self.again(task)), (core.FAILED, core.DONE))
                 self.assertEqual(self.inside(), {'旅行': 'a' * count, '旅行 (2)': 'b' * count})
 
+    @contextlib.contextmanager
+    def version_2_9_2(self):
+        """用 2.9.2 的办法下：不看名字是谁的，也不登记"""
+        def place(_manager, task, paths, target):
+            task._expected_name = target
+            return paths
+        self.open_history(':memory:')
+        self.manager.tasks.clear()
+        with mock.patch.object(core.DownloadManager, '_gallery_place', place):
+            yield
+
+    def had(self, post):
+        """再点「下载」时会不会问「已经下载过了」"""
+        return [h['exists'] for h in self.history.lookup({'id': post})]
+
     def test_same_title_left_by_2_9_2(self):
         """2.9.2 把同名的几篇存进了一个文件夹：没下完的，更新以后接着下要换到自己的文件夹。原来显示「已存在」，里面是别人的图"""
         self.text, home = None, self.dest
-
-        def old(_manager, task, paths, target):         # 2.9.2：不看名字是谁的
-            task._expected_name = target
-            return paths
         for what, posts, want in (('甲下好了', (('a', 3, ()), ('b', 5, (5,))), {'旅行': 'aaab', '旅行 (2)': 'bbbbb'}),
                                   ('都没下完', (('a', 3, (3,)), ('b', 5, (5,))), {'旅行': 'aabb', '旅行 (2)': 'aaa', '旅行 (3)': 'bbbbb'}),
+                                  ('乙补了甲缺的那张', (('a', 3, (2,)), ('b', 3, ())), {'旅行': 'aba', '旅行 (2)': 'aaa'}),
                                   ('只有一张图', (('b', 1, (1,)), ('a', 1, ())), {'旅行': 'a', '旅行 (2)': 'b'})):
             with self.subTest(what):
                 self.dest = home / what
                 self.dest.mkdir()
-                self.open_history(':memory:')
-                self.manager.tasks.clear()
-                self.manager.placed = lambda key, path: None
-                with mock.patch.object(core.DownloadManager, '_gallery_place', old):
+                with self.version_2_9_2():
                     for post, count, self.bad in posts:
                         self.make(post, count)
-                self.bad, self.manager.placed = (), self.history.placed
+                self.bad = ()
                 self.assertEqual([self.again(t) for t in self.reopen()], [core.DONE] * sum(bool(bad) for _, _, bad in posts))
                 self.assertEqual(self.inside(), want)
+        with self.subTest('乙补了甲缺的那张，更新以后先重新下载乙'):
+            self.dest = home / '先乙'
+            self.dest.mkdir()
+            with self.version_2_9_2():
+                for post, self.bad in (('a', (2,)), ('b', ())):
+                    self.make(post, 3)
+            half, = self.reopen()
+            self.assertEqual((self.make('b', 3, overwrite=True).status, self.again(half)), (core.DONE, core.DONE))
+            self.assertEqual(self.inside(), {'旅行': 'aba', '旅行 (2)': 'bbb', '旅行 (3)': 'aaa'})
+
+    def test_x_posts_without_words(self):
+        """X 上同一个作者没写字的几条图片，标题都叫「甲 的图片」：各存各的，同一条再点一次还认得自己那份。
+        2.9.2 第二条显示「已存在」，一张都没下（议题 74）"""
+        import yt_dlp
+        from yt_dlp.extractor.twitter import TwitterIE
+        from app import extractors
+        extractors._patch_twitter()
+        ie = TwitterIE(yt_dlp.YoutubeDL({'quiet': True}))
+
+        def tweet(post, count):                 # 没写字时，接口给的文字是图片自己的短链接，每条不一样
+            media = [{'type': 'photo', 'media_url_https': f'https://pbs.twimg.com/media/{post}/{i}.jpg'} for i in range(1, count + 1)]
+            status = {'full_text': f'https://t.co/{post}', 'user': {'name': '甲', 'screen_name': 'jia'}, 'extended_entities': {'media': media}}
+            with mock.patch.object(ie, '_call_graphql_api'), mock.patch.object(ie, '_graphql_to_legacy', return_value=status):
+                return {**ie._real_extract(f'https://x.com/jia/status/20{ord(post)}'), 'extractor_key': 'Twitter'}
+        self.text, home = None, self.dest
+        for one, two in ((1, 1), (3, 3), (2, 4)):
+            with self.subTest(one=one, two=two):
+                self.dest = home / f'{one}-{two}'
+                self.dest.mkdir()
+                tasks = [self.make(info=tweet(*post)) for post in (('a', one), ('b', two), ('a', one), ('b', two))]
+                self.assertEqual([t.status for t in tasks], [core.DONE, core.DONE, core.EXISTS, core.EXISTS])
+                self.assertEqual([t.filepath for t in tasks[2:]], [t.filepath for t in tasks[:2]])
+                self.assertEqual(self.inside(), {'甲 的图片': 'a' * one, '甲 的图片 (2)': 'b' * two})
+
+    def test_same_title_recorded_by_2_9_2(self):
+        """2.9.2 显示「已存在」的那篇其实没下，下载记录却写着存在前一篇那里。更新以后再下它：不能说下载过，存进自己的文件夹。
+        原来先问「已经下载过了」，选「重新下载」就把前一篇的图盖掉"""
+        self.text, home, had = None, self.dest, self.had
+        for what, one, two, live in (('只有一张图', 1, 1, False), ('一样多', 3, 3, False), ('后一篇图更多', 3, 5, False),
+                                     ('后一篇有实况视频', 3, 3, True), ('2.8 的，没有记是哪些图', 3, 3, False)):
+            with self.subTest(what):
+                self.dest = home / what
+                self.dest.mkdir()
+                with self.version_2_9_2():
+                    self.assertEqual([self.make('a', one).status, self.make('b', two, live=live).status],
+                                     [core.DONE, core.DONE if two > one or live else core.EXISTS])
+                self.manager.tasks.clear()
+                before = self.names()
+                if what.startswith('2.8'):
+                    self.history.conn.execute('UPDATE downloads SET meta=NULL')
+                else:                                   # 前一篇的还是它自己的，不另存
+                    self.assertEqual((self.make('a', one).status, self.names()), (core.EXISTS, before))
+                self.assertEqual((had('a'), had('b')), ([True], [False]))
+                self.assertEqual(self.make('b', two, live=live, overwrite=True).status, core.DONE)
+                self.assertEqual([n for n in self.names() if '(2)' not in n[0]], before)       # 前一篇的一张都没动
+                self.assertEqual((self.inside()['旅行 (2)'], self.make('b', two, live=live).status, had('b')), ('b' * two, core.EXISTS, [True]))
+        with self.subTest('一起下的，互相盖掉了'):
+            # 里面谁的都不全：两篇都不能说下载过，各另存一份完整的。原来先下了一篇，剩下的那篇就又变成「已经下载过了」
+            self.dest = home / '混着'
+            self.dest.mkdir()
+            with self.version_2_9_2():
+                self.make('a', 3), self.make('b', 3, overwrite=True), self.make('a', 3, overwrite=True, pick={2, 3})
+            self.manager.tasks.clear()
+            self.assertEqual((self.inside(), had('a'), had('b')), ({'旅行': 'baa'}, [False], [False]))
+            self.assertEqual((self.make('b', 3).status, had('a'), had('b')), (core.DONE, [False], [True]))
+            self.assertEqual((self.make('a', 3).status, had('a'), had('b')), (core.DONE, [True], [True]))
+            self.assertEqual(self.inside(), {'旅行': 'baa', '旅行 (2)': 'bbb', '旅行 (3)': 'aaa'})
+
+        with self.subTest('一起下的，一篇刚存好、还没记下来就被另一篇盖掉'):       # 两条记录里是同一个文件，看不出是谁的
+            self.dest = home / '同一个'
+            self.dest.mkdir()
+            with self.version_2_9_2():
+                self.make('a', 1), self.make('b', 1, overwrite=True)
+            self.manager.tasks.clear()
+            self.history.conn.execute('UPDATE downloads SET meta=(SELECT meta FROM downloads ORDER BY ts DESC LIMIT 1)')
+            self.assertEqual((had('a'), had('b')), ([False], [False]))
+            self.make('a', 1, overwrite=True)
+            self.assertEqual(self.inside(), {'旅行': 'b', '旅行 (2)': 'a'})
+
+    def test_picked_in_2_9_2(self):
+        """2.9.2 里只选了几张的：里面只有它自己的图，还归它；选的那张其实是前一篇的，不能说下载过"""
+        self.text, home = None, self.dest
+        for what, first, second, had in (('前一篇选了两张', dict(count=4, pick=(1, 2)), dict(count=2), [True, False]),
+                                         ('后一篇只选了一张', dict(count=3), dict(count=4, pick=(3,)), [True, False]),
+                                         ('两篇各一张', dict(count=4, pick=(1,)), dict(count=4, pick=(3,)), [False, False])):
+            with self.subTest(what):
+                self.dest = home / what
+                self.dest.mkdir()
+                with self.version_2_9_2():
+                    self.make('a', **first), self.make('b', **second)
+                self.manager.tasks.clear()
+                self.assertEqual([h for post in 'ab' for h in self.had(post)], had)
+                self.assertEqual(self.make('b', second['count']).status, core.DONE)
+                self.assertEqual(self.make('a', first['count']).status, core.EXISTS if what.startswith('后') else core.DONE)
+                self.assertEqual(sorted(x for x in self.inside().values() if len(set(x)) == 1), sorted(['a' * first['count'], 'b' * second['count']]))
+
+    def test_only_record_left_by_2_9_2(self):
+        """2.9.2 里前一篇的下载记录清空过，只剩后一篇「已存在」的那条，看不出图是谁的：选「重新下载」就另存一份，前一篇的一张都不能盖掉"""
+        self.text = None
+        with self.version_2_9_2():
+            self.make('a', 3)
+            self.history.clear()
+            self.assertEqual(self.make('b', 3).status, core.EXISTS)
+        self.manager.tasks.clear()
+        self.assertEqual(self.make('b', 3, overwrite=True).status, core.DONE)
+        self.assertEqual(self.inside(), {'旅行': 'aaa', '旅行 (2)': 'bbb'})
+        self.make('b', 3, overwrite=True)                       # 现在知道是它的了，再重新下载就在原来那里
+        self.assertEqual(self.inside(), {'旅行': 'aaa', '旅行 (2)': 'bbb'})
+
+    def test_one_picture_beside_a_folder(self):
+        """标题一样的两篇，一篇只有一张图，一篇有好几张：好几张的那篇只选一张、已经有了，不能记成另一篇的那张图"""
+        self.text = None
+        self.open_history(':memory:')
+        self.make('a', 1), self.make('b', 3)
+        task = self.make('b', 3, pick=(2,))
+        self.assertEqual((task.status, os.path.basename(task.filepath), self.had('b')), (core.EXISTS, '旅行 [图文]', [True]))
+
+    def test_title_like_a_file_name(self):
+        """标题自己就像文件名（「a.jpg」）、文件名里只有标题的两篇一起下：也要分开存"""
+        from app.task_files import TaskFiles
+        self.text, both_named, makedirs = None, threading.Barrier(2), TaskFiles.makedirs
+
+        def later(files, *a):                   # 两篇都定好了名字才建文件夹
+            both_named.wait(20)
+            makedirs(files, *a)
+        with mock.patch.object(TaskFiles, 'makedirs', later), \
+                mock.patch.object(self.manager, '_outtmpl', lambda t, s: os.path.join(t.out_dir, '%(title)s.%(ext)s')):
+            both = [self.make(post, 2, 'a.jpg', wait=False) for post in 'ab']
+            self.assertEqual([self.settle(t).status for t in both], [core.DONE] * 2)
+        self.assertEqual(sorted(''.join(p.read_text() for p in folder.iterdir()) for folder in self.dest.iterdir()), ['aa', 'bb'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows 上只差大小写的才是同一个文件夹')
+    def test_another_case_recorded_by_2_9_2(self):
+        """2.9.2 里标题只差大小写的两篇，也是后一篇没下、记的是前一篇的文件夹"""
+        self.text = None
+        with self.version_2_9_2():
+            self.assertEqual([self.make('a', 2, 'Good Morning').status, self.make('b', 2, 'Good morning').status], [core.DONE, core.EXISTS])
+        self.manager.tasks.clear()
+        self.assertEqual([h['exists'] for post in 'ab' for h in self.history.lookup({'id': post})], [True, False])
+        self.assertEqual(self.make('b', 2, 'Good morning', overwrite=True).status, core.DONE)
+        self.assertEqual(self.inside(), {'Good Morning': 'aa', 'Good morning (2)': 'bb'})
 
     def test_again_after_removing(self):
         """有一张没下成、从列表里移除了，再下同一篇：回到原来的文件夹，只补没下成的那张，关掉软件再打开也一样。

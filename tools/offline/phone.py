@@ -394,6 +394,32 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertEqual(json.loads(self.b.parsed_details(self.key, self.url))['texts'], [['标题', '标题'], ['简介', '第一行\n第二行']])
         self.assertEqual((self.b.history_details(n + 1, '', ''), self.b.parsed_details('没有这个', '')), ('{}', '{}'))
 
+    def test_gallery_names(self):
+        """标题一样的图文（X 上同一个作者没写字的都叫「甲 的图片」）存进手机时各用各的名字，同一条再下、补下别的几张还用原来的。
+        原来全混在相册里的同一个文件夹，分不清是哪条的（议题 74）"""
+        def save(post, title='甲 的图片', name=None):          # name：Kotlin 那边去掉不能用的字、截短以后的
+            info = dict(id=post, title=title, vd_gallery=[dict(url=f'https://example.invalid/{post}.jpg', ext='jpg')])
+            key = self.b.results.remember((info, core.gallery_options(info)))
+            try:
+                got = self.b.gallery_name(key, name or title)
+                self.b.history_add(key, 0, f'content://media/{post}', 1)
+                return got
+            finally:
+                self.b.release_result(key)
+        names = [save(f'p{i}') for i in range(40)]
+        self.assertEqual((names[:3], len(set(names))), (['甲 的图片', '甲 的图片 (2)', '甲 的图片 (3)'], 40))
+        self.assertEqual([save('p0'), save('p2')], [names[0], names[2]])
+        # 以前的版本没有登记，都存在第一个名字里：新的一条不能再放进去，原来那条还是它自己的
+        self.h.add_record(':old', '乙 的图片', 'X', '', '', '原图', 'content://media/0', 1, count=1)
+        self.assertEqual([save(post, '乙 的图片') for post in ('new', 'new', 'old')], ['乙 的图片 (2)', '乙 的图片 (2)', '乙 的图片'])
+        # 以前就有两条混在第一个名字里的：分不清哪张是谁的，再下哪条都另起一个，不再往里放
+        for post in ('o1', 'o2'):
+            self.h.add_record(f':{post}', '丙 的图片', 'X', '', '', '原图', f'content://media/{post}', 1, count=1)
+        self.assertEqual([save(post, '丙 的图片') for post in ('o1', 'o2', 'o1', 'o2')], ['丙 的图片 (2)', '丙 的图片 (3)'] * 2)
+        # 手机上只差大小写的是同一个文件夹；标题前 40 个字一样的，截短以后也重名
+        self.assertEqual([save('u1', 'Tom'), save('u2', 'TOM')], ['Tom', 'TOM (2)'])
+        self.assertEqual([save(f'l{i}', '长' * 50 + str(i), '长' * 40) for i in (1, 2)], ['长' * 40, '长' * 40 + ' (2)'])
+
     def test_choice_and_identity(self):
         token = self.b.video_resume_token(self.key, self.choice)
         self.assertTrue(token)

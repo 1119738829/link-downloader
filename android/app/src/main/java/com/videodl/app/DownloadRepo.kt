@@ -741,7 +741,8 @@ object DownloadRepo {
         val tree = Storage.tree(app)
         beforeSaving(tree != null, stop)
         setStatus(task, TaskStatus.SAVING)
-        val title = Storage.safeName(r.getString("title"), 40)
+        // 标题一样的几篇（X 上没写字的都叫「某某 的图片」）各用各的名字：混在一个文件夹里分不开
+        val title = Storage.safeName(r.getString("title"), 40).let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
         val multi = files.size > 1 || r.optInt("count", files.size) > 1
         val folder = if (multi) title else ""

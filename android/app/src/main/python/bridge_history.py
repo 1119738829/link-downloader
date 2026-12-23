@@ -21,6 +21,13 @@ def history_add(key, index, uri, size, suffix='', outputs=''):
                         meta=meta)
 
 
+def gallery_name(key, name):
+    """图文存进手机时用什么名字，标题一样的几篇不混在一起（见 History.own_name）"""
+    from app.history import video_key
+    info, _ = results.video(key)
+    return bridge._history.own_name(video_key(info), name, info.get('title') or info.get('id'))
+
+
 def history_item(row_id):
     row = bridge._history.record(int(row_id))
     return json.dumps(row if row and row.get('kind') == 'video' else None, ensure_ascii=False)

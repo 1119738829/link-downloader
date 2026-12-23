@@ -274,6 +274,7 @@ danmaku_prepare = _part_extras.danmaku_prepare
 _download_subs = _part_extras._download_subs
 
 history_add = _part_history.history_add
+gallery_name = _part_history.gallery_name
 history_item = _part_history.history_item
 video_resume_token = _part_resume.video_resume_token
 video_resume = _part_resume.video_resume
