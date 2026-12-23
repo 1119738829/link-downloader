@@ -1507,6 +1507,43 @@ class SameNameTest(unittest.TestCase):
                 self.assertEqual((len(reached), task.status, task.error), (1, core.CANCELED, ''))
                 self.assertEqual(list(self.dest.iterdir()), [])
 
+    def test_error_while_embedding_the_cover(self):
+        """往 MP4 里写封面写到一半出错（网络盘断了一下，马上又好了）：后半截已经挪乱了，不能显示「已完成」。重试会重新下。
+        原来 yt-dlp 只记一行日志，拿这个乱了的让 ffmpeg 再抄一份带封面的，照样算下好了"""
+        import mutagen._util
+        for args in (['-c', 'copy', '-movflags', '+faststart', 'web.mp4'], ['-frames:v', '1', 'c.jpg']):
+            subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-y', '-i', '1.mp4', *args], cwd=self.root, check=True)
+        self.data.update({'/1.mp4': (self.root / 'web.mp4').read_bytes(), '/c.jpg': (self.root / 'c.jpg').read_bytes()})
+        task = self.task(1)
+        task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/c.jpg'
+
+        def half(f, dest, src, count, *_args):
+            f.seek(src + count - count // 2)
+            tail = f.read(count // 2)
+            f.seek(dest + count - count // 2)
+            f.write(tail)
+            raise OSError(22, 'Invalid argument')
+
+        def content(path):
+            return subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-i', str(path), '-map', '0:v:0', '-map', '0:a:0', '-f', 'md5', '-'],
+                                  capture_output=True, stdin=subprocess.DEVNULL).stdout
+        with mock.patch.object(mutagen._util, 'move_bytes', half):
+            self.manager._download(task)
+        self.assertEqual(task.status, core.FAILED)
+        self.assertIn('写封面写到一半出错', task.error)
+        self.manager._download(task)
+        self.assertEqual((task.status, task.error), (core.DONE, ''))
+        self.assertEqual(os.listdir(self.dest), [os.path.basename(task.filepath)])
+        self.assertEqual(content(task.filepath), content(self.root / '1.mp4'))
+        # 还没动到文件就写不成的（盘满了、图的格式不认）：文件是好的，照旧换 ffmpeg 写，不算失败
+        self.data['/2.mp4'] = self.data['/1.mp4']
+        task = self.task(2, '另一个')
+        task.video.info['thumbnail'] = task.video.url.rsplit('/', 1)[0] + '/c.jpg'
+        with mock.patch('mutagen.mp4.MP4.save', side_effect=OSError(28, 'No space left on device')):
+            self.manager._download(task)
+        self.assertEqual((task.status, task.error), (core.DONE, ''))
+        self.assertEqual(content(task.filepath), content(self.root / '1.mp4'))
+
     def test_exit_while_embedding_the_cover(self):
         """往 MP4 里写封面，要把后面的数据整个往后挪，大文件在慢的盘上要好几分钟：挪到一半退出软件，重新打开不能当成下好的。
         原来只再写一遍封面就显示「已完成」，存下来的放到后面全是花的"""

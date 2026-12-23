@@ -70,7 +70,7 @@ def _cover_optional(ydl, task, log, staged):
         return lost             # 没要封面，或者像「仅音频」那样本来就不下
     from yt_dlp.utils import DownloadCancelled, prepend_extension, replace_extension
     from ..ffmpeg_runner import run_ffmpeg
-    from ..task_files import signature
+    from ..task_files import Torn, signature
     from .gallery import sniff_ext
     run_pp, write = ydl.run_pp, ydl._write_thumbnails
 
@@ -167,8 +167,21 @@ def _cover_optional(ydl, task, log, staged):
             if step == 'ThumbnailsConvertor':
                 return convert(pp, info, thumb)
             # 这几种是 ffmpeg 另写一份再换上去的，写到一半退出，原来的还是好的
-            with task.files.editing('' if info.get('ext') in ('mp3', 'mkv', 'mka') else info['filepath']):
-                return run_pp(pp, info)
+            path = '' if info.get('ext') in ('mp3', 'mkv', 'mka') else info['filepath']
+            size, warn = _file_size(path), pp.report_warning
+
+            def report_warning(text, *args, **kw):      # 写到一半出错，后半截已经挪乱了：yt-dlp 只说一声，还拿它让 ffmpeg 再抄一份
+                if 'using mutagen' in text and _file_size(path) != size:
+                    raise Torn
+                warn(text, *args, **kw)
+            pp.report_warning = report_warning
+            try:
+                with task.files.editing(path):
+                    return run_pp(pp, info)
+            finally:
+                del pp.report_warning
+        except Torn:
+            raise
         except DownloadCancelled:
             if staged and step == 'ThumbnailsConvertor':        # 转到一半的也不留，原因同上
                 remove(thumb['filepath'], os.path.splitext(thumb['filepath'])[0] + '.jpg')

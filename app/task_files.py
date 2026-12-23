@@ -99,6 +99,13 @@ def away(folder):
     return not os.path.isdir(folder)
 
 
+class Torn(Exception):
+    """成品在原来的文件里改，改到一半出错了：不能当成下好的"""
+
+    def __init__(self):
+        super().__init__('写封面写到一半出错了，存下来的后半截放不了：保存位置可能断开过一下。连好以后再重试，会重新下载')
+
+
 class TaskFiles:
     def __init__(self, root):
         self.root = _real(root)
@@ -388,8 +395,12 @@ class TaskFiles:
         self._editing = path and os.path.abspath(path)
         try:
             yield
-        finally:
+        except Torn:            # 改到一半出错的也一样：不登记，重试、取消时清掉
+            raise
+        except BaseException:
             self._editing = ''
+            raise
+        self._editing = ''
 
     def _claim(self, folder, exact):
         with contextlib.suppress(OSError):
