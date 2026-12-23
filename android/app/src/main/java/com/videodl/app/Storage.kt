@@ -365,20 +365,27 @@ object Storage {
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = numbered(displayName, { name ->
+        val taken = { name: String ->
             resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID),
                 "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf("$relativePath/", name), null)
                 ?.use { it.moveToFirst() } == true
-        }) { name ->
+        }
+        // 重名太多，安卓 10 在新建时报错。11 起写的时候用的是「.pending-」开头的临时名字，最后换成正式名字时才报：两处都要接着编号
+        var used = displayName
+        val uri = numbered(displayName, taken) { name ->
+            used = name
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             resolver.insert(collection, values) ?: error("无法在「$relativePath」创建文件")
         }
         publishPending(
             write = { resolver.openOutputStream(uri)!!.use(write) },
             publish = {
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                numbered(used, taken) { name ->
+                    values.clear()
+                    if (name != used) values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
             },
             discard = { resolver.delete(uri, "${MediaStore.MediaColumns.IS_PENDING} = 1", null) })
         return uri
