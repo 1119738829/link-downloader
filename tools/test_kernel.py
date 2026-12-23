@@ -20,10 +20,14 @@ from app import core_update as cu
 class ContractTest(unittest.TestCase):
     """独立启动，在第一次打补丁前核对上游的接口和实际输出。"""
     def test_targets(self):
-        from app import extractors
+        from app import core, extractors
         for key in extractors.PATCHES:
             with self.subTest(key=key):
                 extractors.check_patch(key)
+        # 登记过的，打开解析器时一个不漏都换上。这三个例外：ffmpeg 的用到了才换，urlopen 是写在子类里的
+        with core.new_ydl({'quiet': True}):
+            pass
+        self.assertEqual(set(extractors.PATCHES) - extractors._attempted, {'ffmpeg', 'ffprog', 'urlopen'})
 
     def test_messages(self):
         from app import core

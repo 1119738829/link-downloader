@@ -507,6 +507,8 @@ class DownloadManager:
                     task.files.finished(task.filepath, changed=True)
                     self.log('info', f'[任务{task.id}] 已修正 X 视频文件里的一处格式错误（不改的话安卓手机的相册放不了）')
             elif tags := song_tags.of(task.video.info):
+                if task.section:
+                    tags.pop('lyrics', None)        # 歌词的时间是从整首的开头算的，和片段对不上。另存的 .lrc 也不给
                 task.files.check(task.filepath)
                 try:
                     song_tags.write(task.filepath, tags)

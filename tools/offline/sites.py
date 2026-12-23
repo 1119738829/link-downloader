@@ -827,13 +827,13 @@ class SongTagsTest(unittest.TestCase):
         tags = MP4(path).tags
         return 'mp4', [tags[k][0] for k in ('\xa9nam', '\xa9ART', '\xa9alb')], tags['\xa9lyr'], len(tags.get('covr', []))
 
-    def download(self, convert='', cover=True):
+    def download(self, convert='', cover=True, section=None):
         settings, logs = core_settings(), []
         settings.embed_cover = cover
         man = core.DownloadManager(lambda: settings, lambda t: None, lambda level, msg, *a: logs.append(msg))
         opt = next(o for o in core.build_options(self.info) if o.convert == convert)
         task = core.DownloadTask(core.ParsedVideo(self.info['webpage_url'], self.info, self.info['title'], '汽水音乐', 1, '', [opt]), opt, self.saved)
-        task.save_subs = False              # 歌词不另存，也要写进文件
+        task.save_subs, task.section = False, section           # 歌词不另存，也要写进文件
         man._download(task)
         self.assertEqual(task.status, core.DONE, (task.error, task.error_raw))
         return task, logs
@@ -848,6 +848,28 @@ class SongTagsTest(unittest.TestCase):
                     if not convert:
                         self.assertEqual(self.sound(task.filepath), self.sound(os.path.join(self.dir, 'a.m4a')))
                     os.remove(task.filepath)
+
+    def test_in_pieces(self):
+        """分成一段一段的 M4A，每段里写着声音在文件的哪里：前面写进歌词、嵌进封面，每一段的位置都要跟着改，不然放几秒以后全是杂音"""
+        source = os.path.join(self.dir, 'pieces.m4a')
+        subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-i', 'a.m4a', '-c', 'copy', '-movflags', 'frag_keyframe+empty_moov',
+                        '-frag_duration', '300000', source], cwd=self.dir, check=True)
+        with open(source, 'rb') as f:
+            self.assertGreater(f.read().count(b'moof'), 3)
+        self.info['formats'][0]['url'] = self.info['formats'][0]['url'].replace('a.m4a', 'pieces.m4a')
+        for cover in (True, False):
+            with self.subTest(cover=cover):
+                task, _ = self.download(cover=cover)
+                self.assertEqual(self.read(task.filepath), ('mp4', ['测试 的歌', '甲、乙', '专辑'], [self.LINES], int(cover)))
+                self.assertEqual(self.sound(task.filepath), self.sound(source))
+                os.remove(task.filepath)
+
+    def test_part_of_a_song(self):
+        """只下一段：歌词的时间是从整首的开头算的，对不上，不写。别的照写"""
+        task, _ = self.download(section=(0.5, 1.5))
+        from mutagen.mp4 import MP4
+        tags = MP4(task.filepath).tags
+        self.assertEqual((tags['\xa9nam'], tags['\xa9ART'], tags.get('\xa9lyr'), len(tags['covr'])), (['测试 的歌'], ['甲、乙'], None, 1))
 
     def test_disk_full(self):
         """写不进去：歌照样存下来，和下到的一模一样，不留半截文件；卡片上说一声"""

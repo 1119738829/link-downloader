@@ -1309,8 +1309,12 @@ PATCHES = {
                 'self ctx fragments info_dict :is_fatal? :pack_func? :finish_func? :tpe? :interrupt_trigger?'),
                ('downloader.fragment', 'FragmentFD', '_prepare_and_start_frag_download', 'self ctx info_dict')],
     'aes': [('aes', '', 'aes_cbc_decrypt_bytes', 'data key iv'), ('downloader.fragment', '', 'aes_cbc_decrypt_bytes', 'data key iv')],
+    'locked': [('downloader.fragment', 'FragmentFD', 'decrypter', 'self info_dict'), ('downloader.fragment', '', 'unpad_pkcs7', 'data')],
     'ffmpeg': [('downloader.external', 'FFmpegFD', '_call_downloader', 'self tmpfilename info_dict'),
                ('downloader.external', '', 'Popen', 'args *remaining :env? :text? :shell? **kwargs')],
+    'moof': [('mutagen.mp4', 'MP4Tags', '_MP4Tags__update_offsets', 'self fileobj atoms delta offset'),
+             ('mutagen.mp4', 'MP4Tags', '_MP4Tags__update_offset_table', 'self fileobj fmt atom delta offset'),
+             ('mutagen.mp4', 'MP4Tags', '_MP4Tags__update_tfhd', 'self fileobj atom delta offset')],
     'urlopen': [('YoutubeDL', 'YoutubeDL', 'urlopen', 'self req')],
     'ffprog': [('postprocessor.ffmpeg', 'FFmpegPostProcessor', 'real_run_ffmpeg',
                 'self input_path_opts output_path_opts :expected_retcodes?')],
@@ -1322,7 +1326,7 @@ _log = logging.getLogger(__name__)
 
 def check_patch(key):
     for module, cls, name, params in PATCHES[key]:
-        owner = importlib.import_module('yt_dlp.' + module)
+        owner = importlib.import_module(module if module.startswith('mutagen') else 'yt_dlp.' + module)
         owner = getattr(owner, cls) if cls else owner
         if key == 'ffmpeg' and name not in vars(owner):
             raise AttributeError(name)
@@ -1350,14 +1354,15 @@ def install_once(key, apply):
 
 def register(ydl):
     """全局补丁只做一次。每个解析器都要单独登记自定义站点。"""
-    from . import fastfd, fragfix
+    from . import fastfd, fragfix, song_tags
     install_once('bilibili', _patch_bilibili)
     install_once('twitter', _patch_twitter)
     install_once('instagram', _patch_instagram)
     for key in ('tiktok_web', 'tiktok_app'):
         install_once(key, lambda k=key: _patch_tiktok(PATCHES[k][0][2]))
     install_once('direct', fastfd.install)
-    for key in ('manifest', 'marker', 'retry', 'part', 'append', 'aes'):
+    install_once('moof', song_tags.install)
+    for key in ('manifest', 'marker', 'retry', 'part', 'append', 'aes', 'locked'):
         install_once(key, lambda k=key: fragfix.install(k))
     for ie in (*CUSTOM_EXTRACTORS, _tiktok_photo_ie):
         try:

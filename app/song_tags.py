@@ -2,7 +2,9 @@
 
 播放器的列表认的是写在文件里的这些，不看文件名：不写的话歌手是「未知」，把歌挪到别处、发给别人，歌词也丢了。
 - 歌词带着时间（LRC 的写法）放进「歌词」那一栏，本地播放器大多能跟着滚动。另存的 .lrc 照旧看「字幕」开关，这里不管它开没开；
-- 声音一个字节也不动。写好的另存一份再换上去：磁盘满了、格式认不出来，歌还是好的，只是没有这些。
+- 声音一个字节也不动。写好的另存一份再换上去：磁盘满了、格式认不出来，歌还是好的，只是没有这些；
+- 分成一段一段的 M4A（每段一个 moof，里面写着声音在文件的哪里）：前面写进歌词，后面的都往后挪，mutagen 只改第一段里的位置，
+  放几秒以后全是杂音。改成每一段都改（install）。yt-dlp 往歌里嵌封面用的也是它，一样会坏，所以一开始就换上。
 """
 import io
 import re
@@ -25,6 +27,24 @@ def of(info):
     return {k: s for k, v in out.items() if isinstance(v, str) and (s := re.sub(r'[\x00-\x09\x0b-\x1f]', '', v))}
 
 
+def install():
+    from mutagen.mp4 import MP4Tags
+    table, track = MP4Tags._MP4Tags__update_offset_table, MP4Tags._MP4Tags__update_tfhd
+
+    def update(self, fileobj, atoms, delta, offset):
+        if not delta:
+            return
+        for atom in atoms.atoms:
+            if atom.name == b'moov':
+                for name, fmt in ((b'stco', '>%dI'), (b'co64', '>%dQ')):
+                    for a in atom.findall(name, True):
+                        table(self, fileobj, fmt, a, delta, offset)
+            elif atom.name == b'moof':
+                for a in atom.findall(b'tfhd', True):
+                    track(self, fileobj, a, delta, offset)
+    MP4Tags._MP4Tags__update_offsets = update
+
+
 def write(path, tags):
     """写进 .m4a / .mp3。写不了就抛错，原来的文件不动"""
     with open(path, 'rb') as f:
@@ -39,6 +59,8 @@ def _put(song, tags):
     song.seek(0)
     if head[4:8] == b'ftyp':
         from mutagen.mp4 import MP4
+        from . import extractors
+        extractors.install_once('moof', install)        # 重开软件接着做的，这时候还没用过 yt-dlp
         file = MP4(song)
         if file.tags is None:
             file.add_tags()
