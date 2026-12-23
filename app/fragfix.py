@@ -425,10 +425,17 @@ def install(target):
             # 除了决定跳过的，哪一片下不下来都算失败、停下来（不悄悄跳过）
             is_fatal = (lambda idx: (stream, idx + 1) not in state.missing)
         pack = kw.pop('pack_func', None) or (lambda content, idx: content)
+        good = os.path.getsize(ctx['tmpfilename'])          # 半成品文件写成了多少
 
         def pack_func(content, idx):
-            ctx['vd_merged'] = idx          # 马上要合并这一片：断点文件里记的就是它
-            return pack(content, idx)
+            nonlocal good
+            data = pack(content, idx)
+            # 在这里就写进去：yt-dlp 不管写没写成（磁盘满了），都当成这一片合并好了，记进断点文件、把它删掉，重试以后就缺一段
+            ctx['dest_stream'].write(data)
+            ctx['dest_stream'].flush()
+            good += len(data)
+            ctx['vd_merged'] = idx          # 断点文件里记的就是它
+            return b''
         _now.joining = True
         try:
             return whole(self, ctx, fragments, info_dict, is_fatal=is_fatal, pack_func=pack_func, **kw)
@@ -436,7 +443,11 @@ def install(target):
             # 出错时 yt-dlp 有时不关半成品文件（.part）：句柄留在本进程里，下一次下完改名时自己占着自己的文件（WinError 32）。
             # 到这里线程池已经结束了，没有别的线程在写它
             try:
-                ctx['dest_stream'].close()
+                try:
+                    ctx['dest_stream'].close()
+                finally:
+                    if os.path.getsize(ctx['tmpfilename']) > good:
+                        os.truncate(ctx['tmpfilename'], good)       # 只写进去一半的去掉，清出空间以后从这一片接着下
                 if ctx.get('vd_merged') and os.path.isfile(ctx['tmpfilename']) and not os.path.isfile(self.ytdl_filename(ctx['filename'])):
                     self._write_ytdl_file(ctx)      # 下完了、改名失败（文件被占着）：断点文件已经删了，补上，再来一次直接改名
             except Exception as fallback:  # noqa: BLE001

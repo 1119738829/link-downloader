@@ -444,7 +444,6 @@ MainWindow	按钮	以后两个都留
 MainWindow	按钮	以后只要原视频
 MainWindow	按钮	以后把字幕放进视频文件里
 MainWindow	按钮	任务 vN
-MainWindow	按钮	取消 [灰]
 MainWindow	按钮	就要弹幕版
 MainWindow	按钮	暂停 [灰]
 MainWindow	按钮	知道了，不再提示
@@ -467,6 +466,7 @@ MainWindow	文字	正在录制 N:N
 MainWindow	文字	没有这个.mpN
 TaskView	按钮	打开文件 ¦ 从列表移除 ¦ 打开所在文件夹 ¦ 以后只要原视频 ¦ 以后两个都留 ¦ 就要弹幕版
 TaskView	按钮	打开文件 ¦ 从列表移除 ¦ 打开所在文件夹 ¦ 以后把字幕放进视频文件里 ¦ 知道了，不再提示
+TaskView	按钮	暂停 [灰] ¦ 取消 ¦ 打开所在文件夹
 TaskView	按钮	继续 ¦ 取消 ¦ 打开所在文件夹
 TaskView	按钮	重试 ¦ 从列表移除 ¦ 打开所在文件夹
 TaskView	文字	N% · 服务器没响应，正在重试（N/N）

@@ -167,6 +167,115 @@ class FragFixTest(unittest.TestCase):
     def expect(self, missing=()):
         return b''.join(p for i, p in enumerate(self.parts, 1) if i not in missing)
 
+    def test_disk_full_while_joining(self):
+        """拼到一半磁盘满了：清出空间点重试，从写不进去的那一片接着，不能少一段、多半段"""
+        from yt_dlp.downloader.fragment import FragmentFD
+        prepare = FragmentFD._prepare_frag_download
+        for wrote in (0, 700):          # 一点没写进去、写进去一半
+            left = [6]
+
+            class Full:
+                def __init__(self, stream):
+                    self.stream = stream
+
+                def write(self, data):
+                    if data and left:
+                        left[0] -= 1
+                        if not left[0]:
+                            left.clear()
+                            self.stream.write(data[:wrote])
+                            raise OSError(28, 'No space left on device')
+                    return self.stream.write(data)
+
+                def __getattr__(self, name):
+                    return getattr(self.stream, name)
+
+            def full(fd, ctx):
+                prepare(fd, ctx)
+                ctx['dest_stream'] = Full(ctx['dest_stream'])
+            with self.subTest(wrote=wrote), mock.patch.object(FragmentFD, '_prepare_frag_download', full):
+                self.dir, self.hits = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP), {}
+                task = self.task()
+                self.run_task(task)
+                self.assertEqual((task.status, task.error), (core.FAILED, core.DISK_FULL))
+                self.run_task(task)
+                self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+                self.assertTrue(self.content() == self.expect())
+                self.assertEqual({i: n for i, n in self.hits.items() if n > 1}, {})      # 下好的都没有重下
+
+    def test_stopped_just_before_the_rename(self):
+        """有一片刚好收满、还没改名就停了：接着下时服务器回 416，不能当成这一片下不下来、跳过去"""
+        from yt_dlp.downloader.common import FileDownloader
+        from yt_dlp.utils import DownloadCancelled
+        rename, ranges = FileDownloader.try_rename, []
+
+        def stop(fd, old, new):
+            if new.endswith('-Frag5') and not ranges:
+                ranges.append('stopped')
+                raise DownloadCancelled()
+            return rename(fd, old, new)
+
+        def send(h, i, data):
+            asked = h.headers.get('Range')
+            if i == 5 and len(ranges) and ranges[0] == 'stopped':
+                ranges.append(asked)
+            if not asked:
+                return False
+            a = int(asked[6:-1])
+            h.send_response(206 if a < len(data) else 416)
+            h.send_header('Content-Range', f'bytes {a}-{len(data) - 1}/{len(data)}' if a < len(data) else f'bytes */{len(data)}')
+            h.send_header('Content-Length', str(max(0, len(data) - a)))
+            h.end_headers()
+            h.wfile.write(data[a:])
+            return True
+        self.send = send
+        task = self.task()
+        with mock.patch.object(FileDownloader, 'try_rename', stop):
+            self.run_task(task)
+            self.assertEqual(task.status, core.PAUSED)
+            self.run_task(task)
+        self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+        self.assertEqual(ranges, ['stopped', f'bytes={len(self.parts[4])}-', None])
+        self.assertTrue(self.content() == self.expect())
+
+    def test_server_gives_only_part_of_the_rest(self):
+        """断了以后从中间要，服务器只肯先给一截（206，写着 a-b/总大小）：接着要，不能当成下完了"""
+        data, ranges = os.urandom(400 * 1024), []
+
+        def send(h, asked):
+            ranges.append(asked)
+            a = int(asked[6:-1]) if asked else 0
+            b = min(a + 90 * 1024, len(data)) - 1 if asked else len(data) - 1
+            h.send_response(206 if asked else 200)
+            if asked:
+                h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            h.wfile.write(data[a:b + 1] if asked else data[:100 * 1024])       # 头一次给到一半就断
+            return True
+        # 分片视频里的一片
+        self.send = lambda h, i, _data: i == 7 and send(h, h.headers.get('Range'))
+        task = self.task()
+        self.run_task(task)
+        self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+        want, self.parts[6] = self.parts[6], data
+        self.assertTrue(self.content() == self.expect())
+        self.assertGreater(len(ranges), 3)
+        # 一条连接下的直链
+        self.parts[6], self.dir = want, tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
+        ranges.clear()
+        srv = _Server(lambda h, n: send(h, h.headers.get('Range')))
+        self.addCleanup(srv.close)
+        task = self.task()
+        task.video.info['formats'][0].update(url=f'http://127.0.0.1:{srv.port}/a.mp4', protocol='http')
+        settings = core_settings()
+        settings.connections = 1
+        with mock.patch(f'{__name__}.core_settings', lambda: settings):
+            self.run_task(task)
+        self.assertEqual(task.status, core.DONE, task.error)
+        self.assertTrue(self.content() == data)
+        self.assertGreater(len(ranges), 3)
+
     def test_manifest_timeout_then_partial_read(self):
         from app.core import session
         release = threading.Event()

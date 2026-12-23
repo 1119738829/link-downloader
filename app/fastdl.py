@@ -460,6 +460,16 @@ def continuation(request, response, send):
     return again, size
 
 
+def expect_rest(request, response):
+    """从中间要到末尾，服务器只肯先给一截（206 里写着 a-b/总大小，b 没到头）：yt-dlp 只核对 Content-Length，会当成下完了。
+    把长度改成到末尾还差多少，它收完这一截就知道没完，自己从断的地方接着要"""
+    asked = re.fullmatch(r'bytes=(\d+)-', request.headers.get('Range') or '')
+    span = _CONTENT_RANGE.fullmatch(_header(response, 'Content-Range').strip())
+    if (asked and span and _status(response) == 206 and span[1] == asked[1] and span[3] != '*'
+            and int(span[2]) + 1 < int(span[3]) and _header(response, 'Content-Length')):
+        response.headers.replace_header('Content-Length', str(int(span[3]) - int(span[1])))
+
+
 def connect(urlopen, url, headers, is_cancelled):
     """urlopen(url, headers)，但是能马上取消：连着网却没有回应时（Wi-Fi 上不了网、VPN 卡住）要等满 20 秒，
     好几个候选地址一个个试就是一两分钟，这期间点「取消」「暂停」也得有反应"""

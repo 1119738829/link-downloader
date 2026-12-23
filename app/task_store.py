@@ -288,9 +288,10 @@ def load():
             option.streams = [tuple(stream) for stream in option.streams]
             video.options = [option]
             t = core.DownloadTask(video, option, it['out_dir'], save_cover=get(it, 'save_cover', False))
-            for k in ('save_subs', 'save_danmaku', 'overwrite', 'precise', 'cloud', 'cloud_account',
-                      'progress', 'downloaded', 'total'):
+            for k in ('save_subs', 'save_danmaku', 'overwrite', 'precise', 'cloud', 'cloud_account', 'progress'):
                 setattr(t, k, get(it, k, getattr(t, k)))
+            for k in ('downloaded', 'total'):       # 2.9.2 存的总大小会带小数
+                setattr(t, k, int(get(it, k, 0.0)))
             # 选区或选择的图片坏了，不能改成下载、上传全部。
             if it.get('section') is not None:
                 if not isinstance(it['section'], list):

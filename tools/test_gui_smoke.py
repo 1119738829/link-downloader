@@ -1661,6 +1661,25 @@ class CardTest(kit.Smoke):
             view.b2.click()
             cancel.assert_called_once_with(task)
 
+    def test_cancel_while_processing(self):
+        """合并、转换到一半能点「取消」，点了说一声正在停。已经下完、只是在配字幕的不给点：会把下好的视频一起删掉"""
+        WIN._go('tasks')
+        for stage, recovery, live, enabled in (
+                ('等待合并', {}, False, True), ('合并音视频', {}, False, True), ('转换音频', {}, False, True), ('写入封面', {}, False, True),
+                ('转成 GIF', {'step': 'gif'}, False, True), ('弹幕版60帧 12%', {'step': 'burn'}, False, True),
+                ('下载字幕/弹幕', {'step': 'extras'}, False, False), ('把字幕放进视频', {'step': 'embed'}, False, False),
+                ('转换格式', {}, True, False)):
+            with self.subTest(stage=stage):
+                task = kit.download(core.MERGING, live=live, stage=stage, recovery=recovery)
+                kit.spin(least=4)
+                view = WIN.task_views[task.id]
+                view.refresh(force=True)
+                self.assertEqual(view.b2.isEnabled(), enabled)
+                if enabled:
+                    view.b2.click()
+                    view.refresh()
+                    self.assertEqual((task._stop, view.status.text(), view.b2.isEnabled()), ('cancel', '正在停下来…', False))
+
     def test_merge_shows_progress_and_time_left(self):
         """合并、转换时：知道干到哪了就写百分比和大约还要多久，进度条照着走；不知道时还是「…」和来回走的进度条"""
         task = kit.download(core.MERGING, stage='合并音视频')

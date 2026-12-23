@@ -1425,7 +1425,7 @@ class DownloadManager:
             if task.status == core.MERGING:      # 下载前的封面转换等结束后回到「下载中」
                 self._transition(task, core.RUNNING, stage='')
             done = d.get('downloaded_bytes') or 0
-            total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
+            total = int(d.get('total_bytes') or d.get('total_bytes_estimate') or 0)     # 分片的总大小是估的，带小数
             if done > task._stream_progress.get(fid, (0, 0))[0]:
                 task._last_data, task.retry = time.monotonic(), ''
             task._stream_progress[fid] = (done, total)

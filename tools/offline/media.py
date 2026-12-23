@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 from testkit import PROGRAMS, needs, needs_program, net_drive, unplugged, BRIDGE
 from app import core, fastdl
 from app.config import exe_name
@@ -1024,6 +1025,30 @@ class SameNameTest(unittest.TestCase):
             history.add(task)
             self.assertEqual(history.lookup(task.video.info)[0]['filepath'], task.filepath)
             self.assertEqual(output_paths(task.outputs, ''), [(task.filepath, task.outputs[0]['stamp'])])
+
+    def test_conversion_breaks_halfway(self):
+        """转 MP3 转到一半出错（被别的软件结束、盘满了）：重试只再转一次，不用重下，文件夹里只剩成品"""
+        from yt_dlp.postprocessor import ffmpeg
+        task, popen, broken = self.task(1), ffmpeg.Popen, []
+        task.option.kind, task.option.convert = 'audio', 'mp3'
+
+        class Killed(popen):
+            def communicate(self, *args, **kw):         # 写了几秒，还没写完就没了
+                if not broken and str(self.args[-1]).endswith('.mp3'):
+                    broken.append(self.args[-1])
+                    self.kill()
+                    self.wait()
+                    with open(self.args[-1].removeprefix('file:'), 'wb') as f:
+                        f.write(b'half')
+                return super().communicate(*args, **kw)
+        with mock.patch.object(ffmpeg, 'Popen', Killed):
+            self.manager._download(task)
+        self.assertEqual((task.status, len(broken)), (core.FAILED, 1), task.error)
+        sent = self.srv.count
+        self.manager._download(task)
+        self.assertEqual((task.status, self.srv.count - sent), (core.DONE, 0), task.error)
+        self.assertEqual(os.listdir(self.dest), [os.path.basename(task.filepath)])
+        self.assertGreater(os.path.getsize(task.filepath), 1000)
 
     def test_sequential(self):
         for template in ('title_id', 'title_quality'):

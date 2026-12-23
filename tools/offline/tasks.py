@@ -195,6 +195,29 @@ class TaskStoreTest(unittest.TestCase):
                 back, = task_store.load()
             self.assertEqual(back._frag.note(60), '' if old else '服务器上缺了 2 小段视频（约 4 秒），已跳过')
 
+    def test_estimated_size_survives_a_restart(self):
+        """分片的视频总大小是边下边估的，带小数：关掉软件再打开，大小还在，也不会说任务列表坏了。2.9.2 存下的小数也认"""
+        opt = core.QualityOption('1080p', '1080p', 'v', 'video', streams=[('v', 0)])
+        info = {'id': 'v1', 'title': '测试', 'webpage_url': 'http://x/v', 'formats': [{'format_id': 'v', 'url': 'http://x/v'}]}
+        t = core.DownloadTask(core.ParsedVideo(url='http://x/v', info=info, title='测试', platform='网页', duration=60, uploader='',
+                                               options=[opt]), opt, _TMP)
+        manager = core.DownloadManager(core_settings, lambda _t: None, lambda *a: None)
+        t.status = core.RUNNING
+        manager._on_progress(t, {'status': 'downloading', 'downloaded_bytes': 1000, 'total_bytes_estimate': 3419378.4,
+                                 'info_dict': {'format_id': 'v'}})
+        t.status = core.PAUSED
+        items = json.loads(json.dumps(task_store._snapshot([t])))
+        self.assertEqual((items[0]['downloaded'], items[0]['total']), (1000, 3419378))
+        for total in (3419378, 3419378.4):
+            path = os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')
+            items[0]['total'] = total
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(items, f)
+            with mock.patch.object(task_store, 'PATH', path):
+                back, = task_store.load()
+            self.assertEqual((back.downloaded, back.total, type(back.total)), (1000, 3419378, int))
+            self.assertEqual(os.listdir(os.path.dirname(path)), ['tasks.json'])
+
     def test_place_cannot_be_opened(self):
         """打开软件时保存位置在、可是打不开（没联网的 NAS、没解锁的 BitLocker 盘）：任务和它的登记都还在，盘好了能接着下。
         原来整个任务没了，存盘的文件跟着也被盖掉"""

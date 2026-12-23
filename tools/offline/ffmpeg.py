@@ -312,6 +312,30 @@ class PostProgressTest(unittest.TestCase):
                 pp.real_run_ffmpeg([(src, ['-f', 'mpegts'])], [(os.path.join(_TMP, 'post_out.mp4'), [])])
                 self.assertEqual(calls[-1][0], [(src, ['-f', 'mpegts'])])
 
+    def test_half_done_file_is_removed(self):
+        """做到一半出错、被取消的文件没有用：删掉这一次写出来的；本来就在的不碰"""
+        from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegPostProcessorError
+        folder = tempfile.mkdtemp(dir=_TMP)
+        src, new, old = (os.path.join(folder, x) for x in ('in.m4a', 'out.mp3', 'old.mp3'))
+        for path in (src, old):
+            with open(path, 'wb') as f:
+                f.write(b'x')
+
+        def half(pp, _inputs, outputs, **_kw):
+            for path, _ in outputs:
+                with open(path, 'wb') as f:
+                    f.write(b'half')
+            raise FFmpegPostProcessorError('boom')
+        with mock.patch.object(FFmpegPostProcessor, 'real_run_ffmpeg', half), mock.patch.object(FFmpegPostProcessor, '_vd_ffprog', False, create=True):
+            ffprog._install()
+            for stop, error in ((False, FFmpegPostProcessorError), (True, core.yt().DownloadCancelled)):
+                with core.new_ydl({'quiet': True, 'vd_post_progress': lambda d: None, 'vd_post_stop': lambda stop=stop: stop}) as ydl:
+                    pp = FFmpegPostProcessor(ydl)
+                    pp.basename = 'ffmpeg'
+                    with self.assertRaises(error):
+                        pp.real_run_ffmpeg([(src, [])], [(new, []), (old, [])])
+                self.assertEqual(sorted(os.listdir(folder)), ['in.m4a', 'old.mp3'])
+
     def test_task_shows_progress(self):
         s = core_settings()
         updates = []

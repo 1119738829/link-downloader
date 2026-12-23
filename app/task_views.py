@@ -209,7 +209,7 @@ class TaskView(Card):
             stage = '正在停下来…' if task._stop else task.retry or task.stage
             status = f'{task.progress * 100:.0f}%' + (f' · {stage}' if stage else '')
         elif s == core.MERGING and task.stage:
-            status = task.stage + (ffprog.post_text(post, task.post_eta) or '…')
+            status = '正在停下来…' if task._stop else task.stage + (ffprog.post_text(post, task.post_eta) or '…')
         if s == core.FAILED and task.error:
             status = f'失败：{logsafe.redact(task.error)}'
             if task.recovery and task.filepath:
@@ -250,7 +250,9 @@ class TaskView(Card):
         if changed('b2', (finished, rec)):
             self.b2.set_icon('trash' if finished else 'x',
                              '从列表移除' if finished else '不要了（已经录到的会删掉）' if rec else '取消')
-        b2_on = s != core.MERGING or task.stage.startswith('弹幕版') or task.stage == '提取音轨'
+        # 合并、转换到一半也能取消。已经下完、只是在配字幕的不给点：这时取消会把下好的视频一起删掉
+        b2_on = s != core.MERGING or not (task._stop or task.live) and (
+            not task.recovery or task.stage.startswith(('弹幕版', '转成 GIF')))
         if changed('b2_on', b2_on):
             self.b2.setEnabled(b2_on)
 

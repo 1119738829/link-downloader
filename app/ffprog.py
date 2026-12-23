@@ -152,6 +152,7 @@ def _install():
             except OSError:
                 pass
         tail = any(str(p).lower().endswith(_FASTSTART) for p, _ in output_path_opts if p)
+        fresh = [p for p, _ in output_path_opts if p and not os.path.lexists(p)]
         done = threading.Event()
         _now.procs = procs = []
 
@@ -175,6 +176,11 @@ def _install():
         try:
             return run(self, patched, output_path_opts, **kw)
         except (FFmpegPostProcessorError, IndexError) as e:
+            for p in fresh:             # 做到一半的放不了，也没有人认得它：留着的话，临时文件夹清不掉，重试还要从头下
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
             if stopped():
                 raise DownloadCancelled() from None         # 是我们结束的它
             if not isinstance(e, FFmpegPostProcessorError):

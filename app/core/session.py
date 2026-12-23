@@ -2,6 +2,7 @@
 import collections
 import io
 import logging
+import re
 import time
 import urllib.parse
 from .. import fastdl, fragfix, core
@@ -143,6 +144,10 @@ def _patch_urlopen(ydl):
         try:
             return send(req)
         except RequestError as e:
+            if getattr(e, 'status', 0) == 416 and re.fullmatch(r'bytes=\d+-', req.headers.get('Range') or ''):
+                # 上次正好收满、没来得及改名就停了。yt-dlp 接着会不带 Range 再问一次有多大，对得上就算下好了；可它两次用的是
+                # 同一份请求头，不把这一行去掉，第二次还是 416，这一片就再也下不下来
+                del req.headers['Range']
             if known or 'legacy-server-connect' not in str(e):
                 raise
         if stop_request and stop_request():
@@ -173,9 +178,10 @@ def _patch_urlopen(ydl):
                 on_stall()
             return stopped()
         response = fastdl.cancellable(lambda: urlopen(req), waiting, lambda r: r.close())
-        if not state or not isinstance(req, Request):
+        if not isinstance(req, Request):
             return fastdl.InterruptibleResponse(response, stopped)
-        again, size = fastdl.continuation(req, response, urlopen)
-        return fastdl.InterruptibleResponse(response, stopped, again, state.pace, size, on_stall)
+        again, size = fastdl.continuation(req, response, urlopen) if state else (None, 0)
+        fastdl.expect_rest(req, response)
+        return fastdl.InterruptibleResponse(response, stopped, again, state and state.pace, size, on_stall)
     interruptible.raw = urlopen     # 多连接下载自己管停下和换连接，不用再包一层
     ydl.urlopen = interruptible if stop or stop_http else urlopen
