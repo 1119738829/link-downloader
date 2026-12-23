@@ -104,6 +104,7 @@ class NamelessCookieTest(unittest.TestCase):
             self.assertEqual(b.site_cookies_save('example.com', json.dumps({'example.com': {'a': '1', 'Abc-123': None}})), '{}')
         self.assertEqual([(c.name, c.value) for c in secure_store.load_cookies(path)], [('a', '1'), ('Abc-123', None)])
 
+    @needs('PySide6')
     def test_sniffed_pages_and_videos(self):
         """「从网页里找视频」：读网页源码、下载找到的视频，两处都要带上没有名字的那一条，发出去前面不能多一个等号"""
         import requests
