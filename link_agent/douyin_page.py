@@ -35,7 +35,7 @@ def resolve(reader, url):
         with reader.network.open(original, headers={'User-Agent': DESKTOP_UA}, site_session=reader.session,
                                  first_location=True) as (response, final):
             u = reader.network.valid(final)
-            if response.status not in REDIRECTS or u.hostname not in PAGES:
+            if response.status not in REDIRECTS or u.scheme != 'https' or u.hostname not in PAGES:
                 raise Problem('site', EMPTY)
     match = WORK.fullmatch(u.path)
     if match:

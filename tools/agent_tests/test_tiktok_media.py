@@ -10,7 +10,7 @@ from link_agent.local_login import parse_rows
 from link_agent.network import Network
 from link_agent.runtime import Problem, Runtime
 from link_agent.site_reader import Reader
-from link_agent.sites import checked_formats
+from link_agent.sites import checked_formats, to_item
 from link_agent.tiktok_media import NAME, Playback
 from .test_site_session import Transport
 
@@ -91,6 +91,15 @@ class TikTokMedia(TestCase):
             self.assertNotIn('Cookie', h)
         with self.assertRaises(Problem):
             worker.valid(FILE + VISITOR)
+
+    def test_ticket_goes_only_to_the_work_it_was_issued_for(self):
+        ticket = self.page(HEADER)
+        other = 'https://www.tiktok.com/@other/video/999'
+        for number, ref in (('123456', PAGE), ('999', other), ('6', other)):
+            self.inspector.read = mock.Mock(return_value=[dict(url=FILE, vcodec='h264', acodec='aac', width=720, height=1280)])
+            to_item(self.inspector, dict(id=number, title='x', formats=[dict(width=720, height=1280, url=FILE)]), 'TikTok', other + '?x=1', ticket)
+            call = self.inspector.read.call_args
+            self.assertEqual((call.args[:2], 'playback' in call.kwargs), ((FILE, ref), ref == PAGE))
 
     def test_verify_once_per_identical_rendition_and_retry_only_an_alternative(self):
         self.assertEqual(parse_timeout(PAGE), 75)

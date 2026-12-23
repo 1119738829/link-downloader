@@ -230,6 +230,8 @@ class Choices(Harness):
             self.assertEqual(reply['status'], 'not_submitted')
             self.assertEqual(reply['reason'], 'form_closed')
             self.assertIn('直接回复', reply['message'])
+            self.assertEqual(reply['choices'], [r.name for r in questions.rows(offer['items'][1])])        # 手机上的表单可能看不到选项
+            self.assertIn('视频，没有声音', reply['choices'][0])
             self.assertEqual((await self.call(client, 'recent_downloads'))['jobs'], [])
 
     async def test_form_refused_before_anyone_could_see_it(self):

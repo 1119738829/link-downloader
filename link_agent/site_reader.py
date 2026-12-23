@@ -86,7 +86,7 @@ class Reader(YoutubeDL):
                     raise HTTPError(Response(io.BytesIO(), req.url, {}, 403, 'Forbidden'))
                 raise self.last_issue
             cap = 256 * 1024 if r.status >= 400 else MAX_PAGE
-            data = b'' if req.method == 'HEAD' else self.network.read(r, cap, prefix=bool(span))
+            data = b'' if req.method == 'HEAD' else self.network.read(r, cap, prefix=bool(span) or r.status >= 400)
             headers = {name: value for name, value in r.getheaders()
                        if name.lower() in ('content-type', 'content-length', 'content-range',
                                            'last-modified', 'accept-ranges', 'etag')}
@@ -135,6 +135,8 @@ class Reader(YoutubeDL):
                     raise Problem('unavailable', 'TikTok 提示此作品当前不可用，无法核实视频和图片。') from None
             if re.search(r'\bdrm\b|protected|加密', str(exc), re.I):
                 raise Problem('protected', '站点提供的媒体受保护，已停止处理。') from None
+            if re.search('may be deleted or geo-restricted', str(exc)):           # B站：删了的和看不了的是同一句话
+                raise Problem('unavailable', '视频可能已经删除，也可能这个地区看不了。在浏览器里打开这个链接，看看还在不在。') from None
             if re.search(r'not available in your (?:country|region)|geo.restrict|地区限制|所在地区', str(exc), re.I):
                 raise Problem('unavailable', '网站提示当前地区不可用，已停止。') from None
             if re.search(r'HTTP Error (?:404|410)\b|video unavailable|has been removed|作品已删除',

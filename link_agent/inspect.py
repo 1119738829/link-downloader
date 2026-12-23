@@ -359,7 +359,7 @@ class Inspector:
         return values
 
     def inspect(self, text):
-        from .sites import site_name
+        from .sites import desktop_url, site_name
 
         if not isinstance(text, str) or len(text) > 16000:
             raise Problem('input', '分享内容过长，请只发送需要解析的链接。')
@@ -372,6 +372,7 @@ class Inspector:
             raise Problem('input', '请提供 1 到 5 个公开媒体链接或包含链接的分享文案。')
         for url in urls:
             self.net.valid(url)
+        urls = [desktop_url(url) for url in urls]
         items = []
         failures = []
         paused = set()
@@ -386,7 +387,7 @@ class Inspector:
                 items.extend(dict(item, link_index=number, position=i) for i, item in enumerate(batch, 1))
             except Problem as exc:
                 if site and (exc.code == 'browser_check' or
-                             exc.code == 'access' and ('HTTP 429' in str(exc) or '验证' in str(exc))):
+                             exc.code == 'access' and re.search('HTTP 4(?:12|29)|验证', str(exc))):
                     paused.add(site)
                 last = exc
                 failures.append(dict(link_index=number, code=exc.code, message=str(exc)))

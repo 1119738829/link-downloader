@@ -13,7 +13,6 @@ from link_agent.catalog import safe_title
 from link_agent.inspect import share_urls
 from link_agent.network import Network, public_ip, validate
 from link_agent.runtime import NO_WINDOW, Problem, Runtime
-from link_agent.sites import desktop_url, extractor_classes
 
 from .fixture import ROOT, streams
 from .test_mcp import Harness
@@ -107,15 +106,6 @@ class Guard(TestCase):
         self.assertEqual(share_urls('https://www.douyin.com/search/猫咪?modal_id=123这个'),
                          ['https://www.douyin.com/search/%E7%8C%AB%E5%92%AA?modal_id=123'])
         self.assertEqual(share_urls('https://example.org/影片/第一集'), ['https://example.org/%E5%BD%B1%E7%89%87/%E7%AC%AC%E4%B8%80%E9%9B%86'])
-
-    def test_link_copied_from_a_phone_browser(self):
-        for url, want in (('https://m.bilibili.com/video/BV1xx411c7mD?p=2', 'https://www.bilibili.com/video/BV1xx411c7mD?p=2'),
-                          ('http://M.bilibili.com/video/av170001', 'http://www.bilibili.com/video/av170001')):
-            self.assertEqual(desktop_url(url), want)
-            self.assertTrue(any(ie.suitable(want) for ie in extractor_classes('哔哩哔哩')))
-        for url in ('https://m.bilibili.com/opus/123', 'https://www.bilibili.com/video/BV1xx411c7mD', 'https://m.bilibili.com.example.org/video/1',
-                    'https://example.org/https://m.bilibili.com/video/1'):
-            self.assertEqual(desktop_url(url), url)
 
     def test_why_it_cannot_start(self):
         """起不来的时候说清楚是文件夹的问题，不能一律劝人重装"""

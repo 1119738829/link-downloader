@@ -86,8 +86,11 @@ class Responses(Harness):
         self.compressed('/compressed', gzip.compress(VIDEO.encode()))
         self.compressed('/deflate', zlib.compress(VIDEO.encode()), 'deflate')
         self.compressed('/compressed.m3u8', gzip.compress(self.site.media['/stream.m3u8']))
+        # 有的存储服务在这里写的不是压缩方式，内容并没有压缩
+        self.compressed('/labelled.mp4', self.site.media['/low.mp4'], 'aws-chunked')
+        self.compressed('/labelled', gzip.compress(VIDEO.encode()), 'aws-chunked, x-gzip')
         async with self.client() as client:
-            for route in ('/compressed', '/deflate', '/compressed.m3u8'):
+            for route in ('/compressed', '/deflate', '/compressed.m3u8', '/labelled.mp4', '/labelled'):
                 with self.subTest(route=route):
                     doc = await self.inspect(client, route)
                     self.assertTrue(self.choice(doc, height=720))
@@ -97,11 +100,12 @@ class Responses(Harness):
         self.compressed('/corrupt', gzip.compress(VIDEO.encode())[:-4])
         self.compressed('/huge', gzip.compress(b'x' * (3 * 1024 * 1024 + 10)))
         self.compressed('/data.mp4', gzip.compress(self.site.media['/silent.mp4']))
+        self.compressed('/twice', gzip.compress(gzip.compress(VIDEO.encode())), 'gzip, gzip')
         self.site.wrong_range.add('/low.mp4')
         self.addCleanup(self.site.wrong_range.discard, '/low.mp4')
         async with self.client() as client:
             for route, code in [('/corrupt', 'encoding'), ('/huge', 'too_large'),
-                                ('/data.mp4', 'encoding'), ('/low.mp4', 'range')]:
+                                ('/data.mp4', 'encoding'), ('/twice', 'encoding'), ('/low.mp4', 'range')]:
                 with self.subTest(route=route):
                     result = await self.call(client, 'inspect_media', text=self.site.origin + route)
                     self.assertEqual(result.get('code'), code, result)

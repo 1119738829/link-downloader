@@ -32,7 +32,8 @@ NETWORK = ('连不上这个网站或媒体服务器，请检查网络后重试�
            '这里用的代理和软件「设置 → 网络与登录」里填的一样，没填就跟随系统代理。')
 NO_MEDIA = '没有找到可验证的音视频或图片。动态网页可能需要登录或在网页中操作。'
 TOO_LARGE = '页面或媒体清单过大，请提供更具体的链接。'
-BAD_ENCODING = '服务器返回的压缩内容不完整或不受支持。'
+BAD_ENCODING = '网站发回来的内容，AI 助手读不出来。请在软件里解析这条链接。'
+PACKED = ('gzip', 'deflate', 'br', 'zstd', 'compress')
 
 
 def check_response_range(response, span):
@@ -372,12 +373,13 @@ class Network:
                     if not location or (method == 'POST' and response.status in (307, 308)):
                         raise Problem('redirect', '重定向无效或不受支持。')
                     url = urljoin(url, location)
-                    if u.scheme == 'https' and urlsplit(url).scheme != 'https':
-                        raise Problem('blocked_url', UNSAFE)
                     if first_location:
                         # 调用方只从官方短链首跳取得作品编号，不继承跳转参数、登录或响应体。
-                        yield response, self.valid(url).geturl()
+                        # 这个地址没有打开过，也没查里面有没有登录资料：要用它，由调用方自己查。
+                        yield response, validate(url, self.sample_origin).geturl()
                         return
+                    if u.scheme == 'https' and urlsplit(url).scheme != 'https':
+                        raise Problem('blocked_url', UNSAFE)
                     if method == 'POST':
                         method, data = 'GET', None
                         sent.pop('Content-Type', None)
@@ -391,9 +393,14 @@ class Network:
                 if not raw_status:
                     if response.status not in (200, 206):
                         raise Problem('http', f'媒体服务器返回 HTTP {int(response.status)}，请尝试重新解析。')
+                if first_location:
+                    yield response, u.geturl()
+                    return
                 check_response_range(response, span)
-                encoding = response.getheader('Content-Encoding', 'identity').strip().lower()
-                if encoding not in ('', 'identity') and method != 'HEAD':
+                # 有的存储服务在这里写 aws-chunked、utf-8 之类，内容并没有压缩
+                labels = [x.removeprefix('x-') for x in re.findall(r'[\w-]+', response.getheader('Content-Encoding', '').lower())]
+                encoding = ','.join(x for x in labels if x in PACKED)
+                if encoding and method != 'HEAD':
                     mime = response.headers.get_content_type().lower()
                     if not metadata_limit or encoding not in ('gzip', 'deflate') or not (
                             mime.startswith('text/') or mime.endswith(('json', 'xml', 'mpegurl', 'javascript'))):

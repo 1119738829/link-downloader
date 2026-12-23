@@ -12,6 +12,7 @@ from yt_dlp.utils import ExtractorError
 
 from link_agent import sites
 from link_agent.inspect import Inspector
+from link_agent.network import NO_MEDIA
 from link_agent.runtime import Problem, Runtime
 from link_agent.site_reader import Reader
 from link_agent.sites import bili_quality, to_item
@@ -50,23 +51,32 @@ class Transport:
 class Parts(TestCase):
     """B站一个网址里有好几 P，只列得出一 P：要说一声，不然用户以为全下完了"""
 
-    def warnings(self, count, url, **login):
+    def warnings(self, count, url, found=True, **login):
         pages = [dict(cid=1000 + i, page=i, part=f'第 {i} 讲', duration=9) for i in range(1, count + 1)]
         state = dict(videoData=dict(bvid='BV1xx411c7mD', aid=1, cid=1001, title='全套课程', pages=pages, owner=dict(name='x', mid=1), stat={}, duration=9))
         play = dict(code=0, data=dict(timelength=9000, accept_quality=[80], support_formats=[], dash=dict(
             video=[dict(id=80, base_url='https://a.bilivideo.com/v.m4s', codecs='avc1.640032', width=1920, height=1080, bandwidth=9, frame_rate='30')])))
+        if not found:
+            play = dict(code=-400, message='请求错误')
 
         def answer(_reader, req):
             asked = req if isinstance(req, str) else req.url
             key = dict(wbi_img=dict(img_url=f'https://i0.hdslb.com/{"a1" * 16}.png', sub_url=f'https://i0.hdslb.com/{"b2" * 16}.png'))
             body = json.dumps(dict(code=0, data=pages) if 'pagelist' in asked else play if 'playurl' in asked else dict(code=0, data=key))
             if '/video/' in asked:
-                body = f'<title>x</title><script>window.__INITIAL_STATE__={json.dumps(state)};(function(){{}})</script><script>window.__playinfo__={json.dumps(play)}</script>'
+                body = f'<title>x</title><script>window.__INITIAL_STATE__={json.dumps(state)};(function(){{}})</script>' + f'<script>window.__playinfo__={json.dumps(play)}</script>' * found
             return Response(io.BytesIO(body.encode()), asked, {'content-type': 'text/html'}, 200, 'OK')
         inspector = Inspector(Runtime(Path.cwd(), Path.cwd(), ()))
-        with mock.patch.object(Reader, 'urlopen', answer), mock.patch.object(sites, 'to_item', lambda _i, info, *_: info):
+        with mock.patch.object(Reader, 'urlopen', answer), mock.patch.object(sites, 'to_item', (lambda _i, info, *_: info) if found else to_item):
             item, = sites.extract(inspector, url, **login)
         return item['id'], inspector.warnings
+
+    def test_a_part_that_is_not_there(self):
+        """原来在半路出错，只会说「解析未完成」。手机分享出来的都带着 p=1，那不是用户写的"""
+        for part, said in ((9, '第 9 P'), (1, NO_MEDIA)):
+            with self.subTest(part), self.assertRaises(Problem) as error:
+                self.warnings(1, f'https://www.bilibili.com/video/BV1xx411c7mD/?p={part}', found=False)
+            self.assertIn(said, str(error.exception))
 
     def test_other_parts_are_mentioned(self):
         page = 'https://www.bilibili.com/video/BV1xx411c7mD'
@@ -155,6 +165,7 @@ class Session(TestCase):
     def test_site_limits_are_distinct_and_never_echo_the_response(self):
         with Reader(self.insp, '哔哩哔哩') as reader, mock.patch.object(reader, 'add_info_extractor'):
             for raw, code, hint in [('not available in your region', 'unavailable', '地区'),
+                                    ('This video may be deleted or geo-restricted. You might want to try a VPN', 'unavailable', '删除'),
                                     ('HTTP Error 410', 'unavailable', '不可用'),
                                     ('members-only content', 'access', '会员'),
                                     ('please sign in', 'access', '登录'),
@@ -176,6 +187,12 @@ class Session(TestCase):
         self.assertEqual(caught.exception.code, 'access')
         self.assertIn('412', str(caught.exception))
         self.assertNotIn('secret', str(caught.exception))
+
+    def test_long_not_found_page(self):
+        """找不到的那一页再长，也是「找不到」，不是「页面过大」"""
+        self.wire.queue(404, data=b'x' * (256 * 1024 + 1))
+        with Reader(self.insp, '哔哩哔哩') as reader, self.assertRaises(HTTPError):
+            reader.urlopen('https://www.bilibili.com/video/BV1234567890')
 
     def test_optional_media_denial_is_not_retried_or_confused_with_a_page(self):
         self.wire.queue(403)

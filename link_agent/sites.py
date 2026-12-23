@@ -6,13 +6,16 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, MAX_TRACKS, media_item
-from .inspect import LIMITED, MAX_PAGE, cover_ref
+from .inspect import LIMITED, cover_ref
 from .network import LOGIN, NO_MEDIA, origin_referer
 from .runtime import Problem
 from .segments import LIVE, PROTECTED
 
 NO_LOGIN = '软件里保存的登录用不了，这次按没登录解析。可以在软件「设置 → 网络与登录」里重新登录这个网站。'
 PARTS = ('这个视频分成好几 P，这里只列了第 {} P。要别的，在网址后面加 ?p=2（已经有 ? 的加 &p=2）再解析。全都要，请在软件里下。')
+NO_PART = '没有找到这个视频的第 {} P。请核对网址里 p= 后面的数字。'
+SERIES = '番剧、影视和课程请在软件里下，AI 助手只支持单个的视频和图文。'
+DEAD = '这条分享链接打不开，可能已经失效，也可能没复制完整。请在原来的 App 里重新复制一次。'
 SITES = {
     '汽水音乐': ('qishui.douyin.com', 'music.douyin.com'),       # 抖音的子域名，要先认它
     '抖音': ('douyin.com', 'iesdouyin.com'),
@@ -227,7 +230,10 @@ def to_item(inspector, info, site, url, playback=None):
         raise Problem('gallery', '图集超过本地助手一次支持的数量。')
     # 不把短链接、分享参数或账号页地址带进媒体计划。
     ref = MEDIA_ORIGINS.get(site) or origin_referer(url)
-    if site == 'TikTok' and login_route(site, urlsplit(url), 'GET'):
+    record = playback and playback.record
+    if record and record['page'].rstrip('/').endswith(f'/{info.get("id")}'):
+        ref = record['page']            # 播放标记是哪一页发的，就报哪一页。网址里没有作者名字的，提取器去要的是另一个地址
+    elif site == 'TikTok' and login_route(site, urlsplit(url), 'GET'):
         ref = urlsplit(url)._replace(query='', fragment='').geturl()
     images = inspector.gallery([img['url'] for img in gallery_items(info)], ref)
     formats = checked_formats(inspector, info, ref, playback)
@@ -237,6 +243,8 @@ def to_item(inspector, info, site, url, playback=None):
         if site == 'YouTube':
             from .site_reader import NO_FORMATS
             raise Problem('site', NO_FORMATS)
+        if site == '哔哩哔哩' and int(part := part_of(url) or 1) > 1:
+            raise Problem('empty', NO_PART.format(part))
         raise Problem('empty', NO_MEDIA)
     thumb = info.get('thumbnail') or next((f.get('url') for f in reversed(info.get('thumbnails') or [])
                                           if f.get('url')), None)
@@ -255,9 +263,61 @@ def to_item(inspector, info, site, url, playback=None):
     return item
 
 
+# 官方的短链、分享链接：提取器只认得跳转以后的地址
+SHARED = re.compile(r'''(?xi)https?://(?:
+    (?:b23\.tv|bili2233\.cn|v\.kuaishou(?:app)?\.com|(?:www\.)?xhslink\.(?:com|cn))/|(?:www\.)?kuaishou\.com/f/|
+    (?:\w+\.)?reddit\.com/(?:(?:r|u|user)/[^/?\#]+/s|video)/|(?:(?:v|www)\.)?redd\.it/\w+/?(?:[?\#]|$)|
+    (?:www\.)?instagram\.com/share/|lite\.tiktok\.com/t/|m\.tiktok\.com/v/)''')
+
+
+def part_of(url):
+    """网址里写的第几 P，写了两个的后面那个算数。照提示直接在后面加 &p=2、前面没有 ? 的也认"""
+    return ([''] + re.findall(r'[?&]p=(?:%20|\+)*([0-9]{1,5})(?:%20|\+)*(?=[&#]|$)', url))[-1]
+
+
 def desktop_url(url):
-    """手机浏览器里复制的 B站视频地址是 m. 开头的，提取器只认 www. 的，编号和参数都一样"""
-    return re.sub(r'(?i)^(https?://)m(?=\.bilibili\.com/video/)', r'\1www', url)
+    """手机上分享、复制来的地址，换成提取器认得的写法，还是同一个作品。
+    后面跟着的分享记录里有分享的人的账号编号：不去掉的话，登录以后解析自己分享的会被当成登录资料拦下来"""
+    if video := re.match(r'(?i)https?://(?:www\.|m\.)?bilibili\.com/video/([ab]v\w+)', url):
+        # 末尾的斜杠不能少：B站会再跳转一次把它补上，跳过去就不带登录了
+        return f'https://www.bilibili.com/video/{video[1]}/' + (f'?p={part}' if (part := part_of(url)) else '')
+    if post := re.match(r'(?i)https?://(?:(?:www\.|m\.)?bilibili\.com/(?:opus|dynamic)|t\.bilibili\.com)/(\d+)', url):
+        return f'https://www.bilibili.com/opus/{post[1]}'
+    if post := re.match(r'(?i)https?://(?:www\.|m\.)?bilibili\.com/read/(?:cv|mobile/|mobile\?id=)(\d+)', url):
+        return f'https://www.bilibili.com/read/cv{post[1]}'
+    if work := re.match(r'(?i)https?://(?:(?:www\.)?kuaishou\.com/short-video|'
+                        r'[\w.-]+\.(?:chenzhongtech|gifshow|kuaishou)\.com/fw/(?:photo|long-video))/(\w+)', url):
+        return f'https://www.kuaishou.com/short-video/{work[1]}'
+    if note := re.match(r'(?i)(https?://(?:www\.)?(?:xiaohongshu|rednote)\.com/(?:explore|discovery/item)/[\da-f]{24})/?\?([^#]*)', url):
+        return note[1] + '?' + '&'.join(x for x in note[2].split('&') if x.startswith(('xsec_token=', 'xsec_source=')))
+    url = re.sub(r'(?i)^http(?=://(?:b23\.tv|bili2233\.cn|(?:www\.)?xhslink\.(?:com|cn))/)', 'https', url)
+    url = re.sub(r'(?i)^(https?://)(?=tiktok\.com/)', r'\1www.', url)
+    url = re.sub(r'(?i)^(https?://www\.tiktok\.com/@)(?=/(?:video|photo)/)', r'\1_', url)       # 老式手机链接跳过来的没有名字，yt-dlp 也是这样补的
+    if site_name(url) == 'YouTube' and 'list=' in url:
+        from yt_dlp.extractor.youtube import YoutubeIE
+        alone = re.sub(r'(?<=[?&])list=[^&#]*&?', '', url)      # 从播放列表里分享的单个视频。整个列表的地址去掉就没有视频了，不动
+        if YoutubeIE.suitable(alone):
+            return alone
+    return url
+
+
+def landing(inspector, url):
+    """分享链接跳到哪个作品，没有跳就是原来的地址。只看地址，不去要后面那一页：
+    B站的网页说了不要压缩也照样发压缩的，去要就报错，每条短链都解析不了（2026-12-23 碰到）"""
+    try:
+        with inspector.net.open(url, first_location=True) as (_, final):
+            final = desktop_url(re.sub('^http:', 'https:', final))
+    except Problem as exc:
+        if re.search('HTTP 4(?:04|10)', str(exc)):
+            raise Problem('site', DEAD) from None
+        raise
+    # 失效的：B站原地不动，快手、小红书跳到首页。别的网站原地不动，可能是要登录、要验证
+    if final == url and site_name(url) == '哔哩哔哩' or urlsplit(final).path in ('', '/'):
+        raise Problem('site', DEAD)
+    inspector.net.check_private(final, secrets_only=True)
+    if (part := part_of(url)) and re.match(r'https://www\.bilibili\.com/video/', final):
+        final = final.partition('?')[0] + f'?p={part}'          # 照提示在短链后面加了 ?p=2 的，B站跳转时不带过去
+    return final
 
 
 def extract(inspector, url, depth=0, *, allow_login=False):
@@ -270,13 +330,18 @@ def extract(inspector, url, depth=0, *, allow_login=False):
     from .site_reader import NO_INFO, Reader
     from .site_session import direct_site, login_route
 
-    if site == '哔哩哔哩' and urlsplit(url).hostname in ('b23.tv', 'bili2233.cn'):
-        # 只看它跳到哪，不去要后面那一页。B站的网页说了不要压缩也照样发压缩的，去要就报错，每条短链都解析不了（2026-12-23 碰到）
-        with inspector.net.open(url, metadata_limit=MAX_PAGE, first_location=True) as (_, final):
-            pass
-        if site_name(final) != site or final == url:
-            raise Problem('site', NO_INFO)
-        return extract(inspector, final, depth+1, allow_login=allow_login and urlsplit(url).scheme == 'https')
+    if depth < 2 and SHARED.match(url):         # 连着跳好几条短链的，后面的交给提取器自己去跟
+        final = landing(inspector, url)
+        if site_name(final) != site:
+            # 去了不认识的网站：提取器自己认这种短链的，交给它，不然就停
+            if not any(ie.suitable(url) for ie in extractor_classes(site)):
+                raise Problem('site', NO_INFO)
+        elif final != url:
+            items = extract(inspector, final, depth+1, allow_login=allow_login and urlsplit(url).scheme == 'https')
+            if items is not None:       # 跳过去的地址不认得：照原来的地址往下走
+                return items
+    if site == '哔哩哔哩' and re.search(r'/(?:bangumi|cheese)/', urlsplit(url).path):
+        raise Problem('unsupported', SERIES)
     cls = next((ie for ie in extractor_classes(site) if ie.suitable(url)), None)
     if not cls:
         return None
@@ -311,8 +376,8 @@ def extract(inspector, url, depth=0, *, allow_login=False):
                 continue
             try:
                 if entry.get('_type') in ('url', 'url_transparent'):
-                    target = entry.get('url')
-                    dest = inspector.net.valid(target)
+                    inspector.net.valid(entry.get('url'))
+                    target = desktop_url(entry['url'])
                     if site_name(target) != site or url == target:
                         raise Problem('site', NO_INFO)
                     # TikTok 的短链提取器只用 HEAD 定位作品。只把本人发来的官方短链
@@ -321,7 +386,7 @@ def extract(inspector, url, depth=0, *, allow_login=False):
                     canonical = (allow_login and site == 'TikTok' and original.scheme == 'https'
                                  and (original.hostname in ('vm.tiktok.com', 'vt.tiktok.com')
                                       or original.hostname == 'www.tiktok.com' and original.path.startswith('/t/'))
-                                 and login_route(site, dest, 'GET'))
+                                 and login_route(site, urlsplit(target), 'GET'))
                     items.extend(extract(inspector, target, depth+1, allow_login=canonical) or [])
                 else:
                     if reader.session.local:

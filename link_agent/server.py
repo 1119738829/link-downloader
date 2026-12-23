@@ -24,7 +24,7 @@ from .worker import handoff
 
 NOT_SUBMITTED = {'status': 'not_submitted', 'message': '没有提交下载。请等用户明确选择，不要自动重试。'}
 CLOSED = ('用户没有提交选择框，没有创建下载任务。请停止，不要自动重试。'
-          '告诉用户：还想下载的话，直接回复要哪一个就行。')
+          '告诉用户：还想下载的话，直接回复要哪一个就行，再把 choices 里的名字列出来。')
 # Codex 开着「完全访问」时不弹选择表单，马上替用户回「拒绝」。人看清、关掉一个框不会这么快，比这更快的就当没弹过
 BLINK = 1
 NO_FORM = '客户端不提供表单，用户还没有选。'
@@ -133,7 +133,8 @@ def make_server(store):
         took = time.monotonic() - asked.pop((inspection_id, item_id), 0)
         refused = answer.action != 'accept'
         if refused and took > BLINK:
-            return result(dict(NOT_SUBMITTED, reason='form_closed', message=CLOSED))
+            # 用安卓手机遥控 Codex 时，表单上只有「拒绝」和「取消」，看不到能选什么
+            return result(dict(NOT_SUBMITTED, reason='form_closed', message=CLOSED, choices=[row.name for row in questions.rows(item)]))
         if refused or answer.data is None:
             doc = questions.prepare([item], caller(ctx))
             return result(dict(status='awaiting_choice', message=(HIDDEN if refused else NO_FORM) + questions.TYPED + questions.SUBMIT,
