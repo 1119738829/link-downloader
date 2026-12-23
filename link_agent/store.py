@@ -216,14 +216,18 @@ class Store:
     def execution_lock(self):
         return execution_lock(self.lock)
 
-    def recover_locked(self, resume=False):
+    def recover_locked(self, resume=False, by_app=None):
         """resume：软件一直开着，看到干活的进程没了，过来接手。排队的照样排着。AI 工具关掉时连带停下的那个重新下，
-        排在最前。软件自己启动的进程崩了，正在下的那个不再试，免得反复崩。"""
+        排在最前。软件自己启动的进程崩了，正在下的那个不再试，免得反复崩。
+        by_app：恢复完就由自己来下，是不是软件派来的。和清掉旧的一起记上，中间不能有空当：
+        别的 AI 工具正好这时看，会以为没人在下，把刚排上的记成「未能启动」（worker.handoff）。"""
         from .output import recover_publish, recover_staging
         now = time.time()
         with self.db(True) as db:
             last = db.execute('SELECT by_app FROM runner').fetchone()
             db.execute('DELETE FROM runner')
+            if by_app is not None:
+                db.execute('INSERT INTO runner(id,by_app) VALUES(1,?)', (by_app,))
             db.execute("UPDATE jobs SET status='canceled',plan=NULL,updated=?,phase='已取消' WHERE status='canceling'",
                        (now,))
             if resume and last and not last['by_app']:

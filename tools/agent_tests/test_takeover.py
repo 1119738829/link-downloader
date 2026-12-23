@@ -1,5 +1,6 @@
 """下载进程中途没了：软件开着就接着下，软件没开就等下次打开时把记录改对。只操作本测试启动的进程。"""
 import asyncio
+import contextlib
 import threading
 import time
 import types
@@ -128,6 +129,25 @@ class Takeover(Harness):
                     time.sleep(.3)
                 waiting.join(5)
         self.assertEqual(seen, [(True, False), (True, True), (False, False), (False, False)])
+
+    def test_someone_is_always_on_record_while_taking_over(self):
+        """接手时，清掉旧的「谁在下」和记上自己是一次写进去的。分两次的话，另一个 AI 工具正好在中间排了一个，会记成「未能启动」"""
+        self.runtime.home.mkdir(parents=True)
+        for by_app in (True, False):
+            store, seen = Store(self.runtime), []
+            with store.db(True) as db:
+                db.execute('DELETE FROM runner')
+                db.execute('INSERT INTO runner(id,by_app) VALUES(1,0)')
+
+            @contextlib.contextmanager
+            def watched(write=False, real=store.db):
+                with real(write) as db:
+                    yield db
+                with real() as db:
+                    seen.append([row['by_app'] for row in db.execute('SELECT by_app FROM runner')])
+            with mock.patch.object(store, 'db', watched), mock.patch.object(worker.proc_job, 'install'):
+                worker.drain(store, by_app, resume=by_app)
+            self.assertEqual((seen[0], seen[1], seen[-1]), ([by_app], [by_app], []))
 
     async def test_crashed_download_does_not_take_the_queue_along(self):
         """软件自己启动的下载进程崩了：正在下的记为中断，不反复试；后面排队的接着下"""

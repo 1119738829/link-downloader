@@ -316,10 +316,8 @@ def run_queue(runtime, by_app=False, resume=False):
 
 
 def drain(store, by_app, resume=False):
-    store.recover_locked(resume)
     proc_job.install()
-    with store.db(True) as db:
-        db.execute('INSERT INTO runner(id,by_app) VALUES(1,?)', (by_app,))
+    store.recover_locked(resume, by_app)
     idle = time.monotonic()
     try:
         while True:
