@@ -125,7 +125,7 @@ def _get(s, path, params, sign=False, tries=3, *, posts=False):
 
 # ---------------------------------------------------------------- 认链接
 
-_SPACE = re.compile(r'space\.bilibili\.com/(\d+)', re.I)
+_SPACE = re.compile(r'(?:space\.bilibili\.com|m\.bilibili\.com/space)/(\d+)', re.I)
 _ML = re.compile(r'bilibili\.com/(?:medialist/(?:detail|play)/|list/)ml(\d+)', re.I)
 _LISTS = re.compile(r'space\.bilibili\.com/(\d+)/lists/(\d+)', re.I)
 _CHANNEL = re.compile(r'space\.bilibili\.com/(\d+)/channel/(collectiondetail|seriesdetail)\?(?:[^#]*&)?sid=(\d+)', re.I)

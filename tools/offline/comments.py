@@ -115,10 +115,10 @@ class CsvTest(unittest.TestCase):
 class BangumiCommentTest(unittest.TestCase):
     """番剧的某一集：B站这个接口的数据放在 result 里，不像别的放在 data 里。预告、花絮在 section 里"""
     SEASON = {'code': 0, 'message': 'success', 'result': {
-        'episodes': [{'id': 101, 'aid': 11}, {'id': 102, 'aid': 12}],
-        'section': [{'title': '预告', 'episodes': [{'id': 201, 'aid': 21}]}, {'title': '没有内容', 'episodes': None}]}}
+        'episodes': [{'id': 101, 'aid': 11, 'share_copy': '《片名》第1话 开头 '}, {'id': 102, 'aid': 12}],
+        'section': [{'title': '预告', 'episodes': [{'id': 201, 'aid': 21, 'share_copy': None}]}, {'title': '没有内容', 'episodes': None}]}}
 
-    def resolve(self, url):
+    def resolve(self, url, key='aid'):
         def get(url, params=None, **_k):
             asked.append((url.rsplit('/', 1)[-1], params))
             if url.endswith('/season'):
@@ -130,7 +130,7 @@ class BangumiCommentTest(unittest.TestCase):
         f = comments.Fetcher(comments.Options(), settings=core_settings())
         f.s = SimpleNamespace(get=get, cookies=[])
         try:
-            return f.resolve(url)['aid'], asked
+            return f.resolve(url)[key], asked
         except comments.CommentError as e:
             return str(e), asked
 
@@ -141,6 +141,12 @@ class BangumiCommentTest(unittest.TestCase):
                 got, asked = self.resolve(url)
                 self.assertEqual((got, asked[-1]), (aid, ('view', {'aid': aid})))
         self.assertEqual(self.resolve('https://www.bilibili.com/bangumi/play/ep999')[0], '没找到这一集')
+
+    def test_named_after_the_show(self):
+        """文件名用番剧的名字加第几话：投稿自己的标题常常只有「第 1 话」。没有给的照旧"""
+        for ep, title in ((101, '《片名》第1话 开头'), (102, '第 1 话'), (201, '第 1 话')):
+            self.assertEqual(self.resolve(f'https://www.bilibili.com/bangumi/play/ep{ep}', 'title')[0], title)
+        self.assertEqual(self.resolve('https://www.bilibili.com/video/av11', 'title')[0], '第 1 话')           # 普通视频
 
     def test_course_is_not_an_episode(self):
         """课程也写成 ep 加数字，编号是另一套。当成番剧去问，会抓到别的视频的评论"""

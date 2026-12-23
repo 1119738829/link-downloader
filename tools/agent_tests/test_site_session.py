@@ -3,6 +3,7 @@ import http.client
 import io
 import json
 import socket
+import threading
 from pathlib import Path
 from unittest import TestCase, mock
 
@@ -10,6 +11,7 @@ from yt_dlp.networking import Request, Response
 from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.utils import ExtractorError
 
+from app import bilibili
 from link_agent import sites
 from link_agent.inspect import Inspector
 from link_agent.network import NO_MEDIA
@@ -180,13 +182,32 @@ class Session(TestCase):
                 self.assertIn(hint, str(caught.exception))
                 self.assertNotIn('sample-secret', str(caught.exception))
 
+    @mock.patch.object(bilibili, '_settled', {})
+    @mock.patch.object(bilibili, '_own_name', threading.Event())
     def test_rejection_status_is_not_a_generic_parser_error(self):
-        self.wire.queue(412, data=b'ignore this secret response')
+        """B站 说太频繁：报自己的名字再问一次，还不给就停，照实说"""
+        for _ in range(2):
+            self.wire.queue(412, data=b'ignore this secret response')
         with Reader(self.insp, '哔哩哔哩') as reader, self.assertRaises(Problem) as caught:
             reader.urlopen('https://www.bilibili.com/video/BV1234567890')
         self.assertEqual(caught.exception.code, 'access')
         self.assertIn('412', str(caught.exception))
         self.assertNotIn('secret', str(caught.exception))
+        self.assertEqual([sent['User-Agent'] == bilibili.OWN_NAME for sent in self.wire.sent], [False, True])
+
+    @mock.patch.object(bilibili, '_settled', {})
+    @mock.patch.object(bilibili, '_own_name', threading.Event())
+    def test_bilibili_from_abroad(self):
+        """开着代理、线路在国外时，B站 不给自称浏览器的看：报自己的名字就给，以后一开始就报。别的网站不受影响"""
+        self.wire.queue(412)
+        for _ in range(3):
+            self.wire.queue()
+        with Reader(self.insp, '哔哩哔哩') as reader:
+            for url in ('https://www.bilibili.com/video/BV1234567890', 'https://api.bilibili.com/x/web-interface/view'):
+                self.assertEqual(reader.urlopen(url).status, 200)
+        with Reader(self.insp, '小红书') as reader:
+            reader.urlopen('https://www.xiaohongshu.com/explore/1')
+        self.assertEqual([sent['User-Agent'] == bilibili.OWN_NAME for sent in self.wire.sent], [False, True, True, False])
 
     def test_long_not_found_page(self):
         """找不到的那一页再长，也是「找不到」，不是「页面过大」"""

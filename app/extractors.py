@@ -11,6 +11,7 @@ import re
 import struct
 import threading
 import time
+import urllib.parse
 import zlib
 
 from yt_dlp.extractor.common import InfoExtractor
@@ -18,6 +19,7 @@ from yt_dlp.networking import HEADRequest, Request
 from yt_dlp.networking.exceptions import TransportError
 from yt_dlp.utils import (
     ExtractorError,
+    UnsupportedError,
     determine_ext,
     float_or_none,
     int_or_none,
@@ -302,6 +304,47 @@ def douyin_lives(html):
     return out
 
 
+def _stuck_at(error):
+    """跳转到一半连不上：停在哪个网址，看不出来的是空的"""
+    at = ''
+    while error:
+        tb = error.__traceback__
+        while tb:                       # 连接都没建立起来的，报错里不写网址：看最里面那一次问的是哪里
+            at = getattr(tb.tb_frame.f_locals.get('request'), 'url', None) or at
+            tb = tb.tb_next
+        for x in (getattr(error, 'response', None), getattr(error, 'request', None)):
+            at = getattr(x, 'url', None) or at
+        error = getattr(error, 'cause', None) or error.__cause__
+    return at
+
+
+def _moved(url, to):
+    """短链转走了没有。只是换成 https、末尾添个斜杠的不算"""
+    return bool(to) and to.partition('://')[2].rstrip('/') != url.partition('://')[2].rstrip('/')
+
+
+def _open_share(ie, url, timeout=20, halfway=(), **kw):
+    """打开分享短链 → (转到的网址, 那一页打开了没有)。落空的说打不开，转到个人主页的说复制错了：都不是「网站改版了」。
+    halfway：转到的网址里认得出这几种编号的话，那一页打不开也不算错"""
+    from .explain import DEAD_SHARE, dead_share, wrong_page
+    code, reached = 200, True
+    try:
+        urlh = ie._request_webpage(Request(url, extensions={'timeout': timeout}), None, '打开短链接', **kw)
+        to, code = urlh.url, getattr(urlh, 'status', 200)
+    except ExtractorError as e:
+        to, reached = _stuck_at(e), False
+        if not _moved(url, to) or not (dead_share(url, to) or wrong_page(to) or any(re.search(x, to) for x in halfway)):
+            raise
+    at = traverse_obj(parse_qs(to), ('redirectPath', 0)) or to          # 小红书转到登录页时，本来要去的网址跟在后面
+    if dead_share(url, at):
+        if code == 200 and not _moved(url, to) and b'404' not in urlh.read(2000):      # 原地不动，说的又不是「没有」：一时出错
+            raise ExtractorError('这条分享链接这次没有转到作品：过几分钟再点「重试」', expected=True)
+        raise ExtractorError(DEAD_SHARE if code in (200, 404, 410) else f'HTTP Error {code}', expected=True)
+    if page := wrong_page(at):
+        raise ExtractorError(f'{page.head}：{page.body}', expected=True)
+    return to, reached
+
+
 class DouyinShareIE(InfoExtractor):
     IE_NAME = 'douyin:share'
     IE_DESC = '抖音（分享页解析，免 cookies）'
@@ -341,7 +384,8 @@ class DouyinShareIE(InfoExtractor):
                 return self.url_result(DouyinUserIE.canonical(at), DouyinUserIE)
             if DouyinMixIE.suitable(at):      # 分享的是合集 / 短剧：列出里面的视频
                 return self.url_result(at, DouyinMixIE)
-            raise ExtractorError('这个抖音链接不是作品，请粘贴作品、合集或作者主页的链接', expected=True)
+            from .explain import DEAD_SHARE, dead_share
+            raise ExtractorError(DEAD_SHARE if dead_share(url, at) else '这个抖音链接不是作品，请粘贴作品、合集或作者主页的链接', expected=True)
 
         item = self._fetch_item(aweme_id, page)
         title = self._title(item, aweme_id)
@@ -717,21 +761,24 @@ class KuaishouShareIE(InfoExtractor):
     _VALID_URL = r'''(?x)https?://(?:
         (?:v\.kuaishou\.com|v\.kuaishouapp\.com)/[\w-]+|
         (?:www\.)?kuaishou\.com/(?:f/[\w-]+|short-video/\w+)|
-        (?:v\.m\.chenzhongtech\.com|m\.gifshow\.com|c\.kuaishou\.com|v\.m\.kuaishou\.com)/fw/photo/\w+
+        [\w.-]+\.(?:chenzhongtech|gifshow|kuaishou)\.com/fw/(?:photo|long-video)/\w+
     )'''
     _HEADERS = {'User-Agent': DESKTOP_UA, 'Referer': 'https://www.kuaishou.com/'}
+    _ID_RE = (r'/short-video/(\w+)', r'/(?:photo|long-video)/(\w+)', r'[?&]photoId=(\w+)')
 
     def _real_extract(self, url):
-        page_url = url
-        if '/short-video/' not in url:
-            urlh = self._request_webpage(url, None, '解析短链接', headers=self._HEADERS)
-            page_url = urlh.url
-        photo_id = self._search_regex(
-            (r'/short-video/(\w+)', r'/photo/(\w+)', r'[?&]photoId=(\w+)'), page_url, 'photo id')
+        page_url, reached = url, True
+        if not (photo_id := self._search_regex(self._ID_RE, url, 'photo id', default=None)):
+            page_url, reached = self._patiently(lambda: _open_share(self, url, timeout=8, halfway=self._ID_RE, headers=self._HEADERS))
+            photo_id = self._search_regex(self._ID_RE, page_url, 'photo id', default=None)
+        if not photo_id:
+            raise ExtractorError('这个快手链接不是作品，请粘贴视频或图集的链接', expected=True)
         if '/short-video/' not in page_url:
             page_url = f'https://www.kuaishou.com/short-video/{photo_id}'
 
-        webpage = self._download_webpage(page_url, photo_id, '下载视频页', headers=self._HEADERS, fatal=False) or ''
+        # 网络出口在国外时（开着代理），电脑网页多半不回话：别等太久，去手机分享页拿
+        webpage = reached and self._download_webpage(Request(page_url, extensions={'timeout': 8}), photo_id, '下载视频页',
+                                                     headers=self._HEADERS, fatal=False) or ''
         state = self._search_json(
             r'window\.__APOLLO_STATE__\s*=', webpage, 'apollo state', photo_id, default={})
         client = state.get('defaultClient') or {}
@@ -790,9 +837,19 @@ class KuaishouShareIE(InfoExtractor):
 
     _MOBILE_HEADERS = {'User-Agent': ANDROID_UA, 'Referer': 'https://m.gifshow.com/'}
 
+    @staticmethod
+    def _patiently(ask):
+        """网络出口在国外时，快手的网页十次只有三四次连得上，连上了几秒就回来：等短一点，多试几次"""
+        for left in (2, 1, 0):
+            try:
+                return ask()
+            except ExtractorError as e:
+                if not left or not re.search(r'timed out|aborted|EOF', str(e)):        # 代理没开、网站明说不让看的，再问也一样
+                    raise
+
     def _from_mobile(self, photo_id):
-        webpage = self._download_webpage(f'https://m.gifshow.com/fw/photo/{photo_id}', photo_id,
-                                         '下载手机分享页', headers=self._MOBILE_HEADERS)
+        page = Request(f'https://m.gifshow.com/fw/photo/{photo_id}', extensions={'timeout': 8})
+        webpage = self._patiently(lambda: self._download_webpage(page, photo_id, '下载手机分享页', headers=self._MOBILE_HEADERS))
         state = self._search_json(r'window\.INIT_STATE\s*=', webpage, 'init state', photo_id, default={})
         photo = next((v['photo'] for v in state.values() if isinstance(v, dict)
                       and isinstance(v.get('photo'), dict) and v['photo'].get('photoId')), None)
@@ -958,24 +1015,28 @@ class XiaoHongShuNoteIE(InfoExtractor):
         (?:www\.)?(?:xiaohongshu|rednote)\.com/(?:explore|discovery/item|user/profile/[\da-f]+)/(?P<id>[\da-f]{24})
     )'''
     _HEADERS = {'User-Agent': DESKTOP_UA, 'Referer': 'https://www.xiaohongshu.com/'}
+    _GONE = '小红书没有返回笔记内容：链接要带分享时的 xsec_token（从 App / 网页的「分享」复制完整链接），或者笔记已删除'
 
     def _real_extract(self, url):
+        from .explain import login_page
         note_id = self._match_valid_url(url).group('id')
         if not note_id:
-            urlh = self._request_webpage(url, None, '解析短链接', headers=self._HEADERS)
-            url = urlh.url
+            url, _ = _open_share(self, url, headers=self._HEADERS)
             note_id = self._search_regex(r'/(?:explore|discovery/item|user/profile/[\da-f]+)/([\da-f]{24})',
-                                         url, 'note id')
-        webpage = self._download_webpage(url, note_id, '下载笔记页', headers=self._HEADERS)
+                                         urllib.parse.unquote(url), 'note id', default=None)      # 转到登录页的，笔记的地址编了码跟在后面
+            if not note_id:
+                raise ExtractorError(self._GONE, expected=True)
+        webpage, urlh = self._download_webpage_handle(url, note_id, '下载笔记页', headers=self._HEADERS)
         state = self._search_json(r'window\.__INITIAL_STATE__\s*=', webpage, 'initial state', note_id,
                                   transform_source=js_to_json, default={})
         note = traverse_obj(state, ('note', 'noteDetailMap', note_id, 'note', {dict})) or \
             traverse_obj(state, ('note', 'noteDetailMap', ..., 'note', {dict}), get_all=False) or {}
         if not note:
-            if '/login' in url or 'login' in (self._og_search_title(webpage, default='') or '').lower():
+            if why := traverse_obj(parse_qs(urlh.url), ('error_msg', 0)):          # 「IP存在风险，请切换可靠网络环境后重试」：登录了也没用，照它的原话说
+                raise ExtractorError(f'小红书不让访问：{why}', expected=True)
+            if login_page(urlh.url) or 'login' in (self._og_search_title(webpage, default='') or '').lower():
                 self.raise_login_required('小红书要求登录后才能看这篇笔记')
-            raise ExtractorError('小红书没有返回笔记内容：链接要带分享时的 xsec_token（从 App / 网页的「分享」复制完整链接），'
-                                 '或者笔记已删除', expected=True)
+            raise ExtractorError(self._GONE, expected=True)
         user = note.get('user') or {}
         # 话题在网页里写成「#旅行[话题]#」，App 里只看得见「#旅行」
         text = re.sub(r'\[话题\]#(\S)?', lambda m: f' {m[1]}' if m[1] else '', note.get('desc') or '')
@@ -1041,6 +1102,31 @@ class XiaoHongShuNoteIE(InfoExtractor):
 
 # 报错里有这几个字：要先登录一次元宝（卡片上给按钮，见 core.YUANBAO_PAGE、explain.py、login_check.SITES）
 YUANBAO_PAGE = '腾讯元宝网页'
+
+
+class BilibiliShareIE(InfoExtractor):
+    """内核不认的 B站 网址，换成它认得的写法：App 分享的短链（b23.tv）、手机网页（m. 开头）、番剧网页前面多一段语言的
+    （bilibili.com/zh-Hans/bangumi/…：网络出口在国外时，B站按语言转过去，短链和手机网页最后也落到那里）。"""
+    IE_NAME = 'bilibili:share'
+    IE_DESC = 'B站'
+    _VALID_URL = r'''(?x)https?://(?:
+        (?:www\.)?(?:b23\.tv|bili2233\.cn)/[^/?\#]|
+        (?:m\.bilibili\.com/(?:[a-z]{2}(?:-[A-Za-z]+)?/)?|(?:www\.)?bilibili\.com/(?:s|[a-z]{2}(?:-[A-Za-z]+)?)/)
+            (?P<page>(?:video|bangumi|cheese|audio|festival|list|medialist)/[^\#]+)
+    )'''
+
+    def _real_extract(self, url):
+        m = self._match_valid_url(url)
+        if not m['page']:
+            url, _ = _open_share(self, url, expected_status=lambda code: True)      # 作品那一页回什么都行，下一步还要打开
+            m = re.match(self._VALID_URL, url)
+        if m and m['page']:
+            url = f'https://www.bilibili.com/{m["page"]}'
+            seen = vars(self._downloader).setdefault('_vd_bili_seen', set())
+            if url in seen:             # 换过了，B站 又转回这种写法：再换也一样，来回转个没完
+                raise UnsupportedError(url)
+            seen.add(url)
+        return self.url_result(url)
 
 
 class BilibiliOpusIE(InfoExtractor):
@@ -1232,6 +1318,9 @@ class QishuiTrackIE(InfoExtractor):
             self._PAGE + track_id if track_id else url, track_id, '打开分享页', headers=self._HEADERS)
         track_id = track_id or self._track_id(urlh.url)
         if not track_id:
+            from .explain import DEAD_SHARE, dead_share
+            if dead_share(url, urlh.url):
+                raise ExtractorError(DEAD_SHARE if _moved(url, urlh.url) or '404' in webpage else '汽水音乐这次没有给出歌曲，过一会儿再试', expected=True)
             raise ExtractorError('汽水音乐现在只能解析单曲：在 App 里打开想下载的那首歌，点「分享」→「复制链接」', expected=True)
         data = self._search_json(r'\b_ROUTER_DATA\s*=', webpage, 'router data', track_id, default={})
         song = traverse_obj(data, ('loaderData', 'track_page', 'audioWithLyricsOption', {dict})) or {}
@@ -1288,7 +1377,7 @@ class QishuiTrackIE(InfoExtractor):
         return out
 
 
-CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinUserIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, BilibiliOpusIE, WeixinChannelsIE, QishuiTrackIE)
+CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinUserIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, BilibiliShareIE, BilibiliOpusIE, WeixinChannelsIE, QishuiTrackIE)
 
 
 # 本程序会替换的内核接口。每组一起安装一次；FFmpeg、X、分片合并各有两个互相依赖的入口。

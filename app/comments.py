@@ -175,7 +175,6 @@ class Fetcher:
     def __init__(self, opts, proxy='', progress=None, cancel=None, settings=None, yt_key='', spare=''):
         """settings：软件设置（YouTube 用 yt-dlp 抓时要用同一套网络、Cookie 设置）；yt_key：YouTube Data API v3 密钥（可选）；
         spare：抓完了、保存位置却打不开或存不下时，改存到这里"""
-        import requests
         self.opts = opts
         self.spare = spare
         self.settings = settings
@@ -183,12 +182,8 @@ class Fetcher:
         self.proxy = (proxy or '').strip()
         self.progress = progress or (lambda d: None)
         self.cancel = cancel or threading.Event()
-        s = requests.Session()
-        s.headers.update(bilibili._HEADERS)
-        fastdl.use_proxy(s, self.proxy)
-        for c in bilibili.load_cookies():
-            s.cookies.set_cookie(c)
-        self.s = s
+        self.s = bilibili._session_with_cookies()
+        fastdl.use_proxy(self.s, self.proxy)
         self.logged_in = bilibili.is_logged_in()
         self._mixin = None
         self._state = {'count': 0, 'count_goal': 0, 'main': 0, 'main_target': 0, 'main_total': 0, 'sub': 0, 'sub_target': 0, 'media': 0, 'media_total': 0,
@@ -282,7 +277,7 @@ class Fetcher:
         ep = re.search(r'bangumi/play/ep(\d+)', url)
         bv = re.search(r'\b(BV[0-9A-Za-z]{10})', url)
         av = re.search(r'\bav(\d+)', url, re.I)
-        params = None
+        params = name = None
         if bv:
             params = {'bvid': bv.group(1)}
         elif av:
@@ -293,12 +288,12 @@ class Fetcher:
             e = next((x for x in eps if str(x.get('id') or x.get('ep_id')) == ep.group(1)), None)
             if not e or not e.get('aid'):
                 raise CommentError('没找到这一集')
-            params = {'aid': e['aid']}
+            params, name = {'aid': e['aid']}, e.get('share_copy')       # 「《番剧名》第1话 小标题」；投稿的标题常常是另一回事
         if not params:
             raise CommentError('这个链接抓不了评论（支持 B站、YouTube 和抖音的作品）')
         v = self._get('/x/web-interface/view', params)
         owner = v.get('owner') or {}
-        return {'aid': v['aid'], 'bvid': v.get('bvid', ''), 'title': v.get('title') or '', 'owner': owner.get('name') or '',
+        return {'aid': v['aid'], 'bvid': v.get('bvid', ''), 'title': (name or '').strip() or v.get('title') or '', 'owner': owner.get('name') or '',
                 'owner_mid': owner.get('mid'), 'cover': v.get('pic') or '', 'pubdate': v.get('pubdate') or 0,
                 'reply_total': (v.get('stat') or {}).get('reply') or 0,
                 'url': f'https://www.bilibili.com/video/{v.get("bvid")}' if v.get('bvid') else url}

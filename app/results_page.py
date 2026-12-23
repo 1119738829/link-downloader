@@ -592,7 +592,7 @@ class ResultsPage:
         why = replace(why, head=logsafe.redact(why.head), body=logsafe.redact(why.body))
         raw = logsafe.redact(raw)
         row.state, row.why, row.error, row.error_raw = 'error', why, why.text, raw
-        row.outdated = core.looks_outdated(raw) and not why.dead
+        row.outdated = explain.outdated(why, raw)
         self._render_result(row)
         self._update_res_label()
         self._append_log('error', f'解析失败 {row.url}\n    {raw}')

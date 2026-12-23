@@ -127,6 +127,52 @@ class ExplainTest(unittest.TestCase):
         self.assertEqual(self.why('https://abc.com/v/1', 'Unsupported URL: https://abc.com/v/1').act, e.SNIFF)       # 别的网站照旧去网页里找
         self.assertTrue(self.why('https://www.instagram.com/instagram/', '[instagram:user] instagram: Unable to extract data; please report this issue on').dead)
 
+    def test_dead_share_link(self):
+        """分享短链失效了，网站转到自己的首页：直说打不开。以前说「暂不支持」，再去首页上把随便一个推荐的当成结果"""
+        from app import explain as e
+        for url, raw in (('https://vm.tiktok.com/ZM1/', 'Unsupported URL: https://www.tiktok.com/?_r=1'), ('https://www.tiktok.com/t/ZM1/', 'Unsupported URL: https://www.tiktok.com/'),
+                         ('https://www.reddit.com/r/videos/s/abc', 'Unsupported URL: https://www.reddit.com/r/videos/'), ('https://b23.tv/abc', '[bilibili:share] ' + e.DEAD_SHARE),
+                         *((u, 'Unsupported URL: https://www.tiktok.com/') for u in ('https://vt.tiktok.com/ZS1/', 'https://lite.tiktok.com/t/ZM1/', 'https://m.tiktok.com/v/1.html')),
+                         *((f'https://www.reddit.com/{p}', 'Unsupported URL: https://www.reddit.com/') for p in ('u/a/s/abc', 'user/a/s/abc', 'video/abc', 'r/a/s/abc')),
+                         ('https://reddit.com/r/a/s/abc', 'Unsupported URL: https://www.reddit.com/r/a/'), ('https://www.reddit.com/u/a/s/abc', 'Unsupported URL: https://www.reddit.com/user/a/')):
+            w = self.why(url, raw)
+            self.assertEqual((w.head, w.act, w.dead), ('这条分享链接打不开', '', True), url)
+            self.assertIn('重新复制', w.body)
+        # 原地不动的，可能是要登录、要验证；不是分享短链的，首页上也可能真有视频
+        for url, to in (('https://www.instagram.com/share/reel/abc', 'https://www.instagram.com/share/reel/abc/'), ('https://www.reddit.com/r/a/s/abc', 'https://www.reddit.com/r/a/s/abc'),
+                        ('https://www.reddit.com/r/ab/s/abc', 'https://www.reddit.com/r/a/'), ('https://abc.com/v/1', 'https://abc.com/')):
+            self.assertEqual(self.why(url, f'Unsupported URL: {to}').act, e.SNIFF, url)
+        for page in ('login', 'suspended'):
+            w = self.why('https://www.instagram.com/share/reel/abc', f'Unsupported URL: https://www.instagram.com/accounts/{page}/?next=x')
+            self.assertEqual((w.act, w.site), (e.LOGIN, 'instagram.com'), page)
+        # 转到个人主页的，和直接粘贴主页一样：不给「重试」「从网页里找视频」
+        home = e.wrong_page('https://www.kuaishou.com/profile/3x')
+        self.assertEqual(self.why('https://v.kuaishou.com/abc', f'[kuaishou:share] {home.head}：{home.body}'), home)
+
+    def test_bilibili_refuses(self):
+        """B站 限制访问：多半是代理节点用的人太多，关掉代理就好。别的网站不这么说"""
+        raw = '[BiliBili] 1xx: Unable to download webpage: HTTP Error 412: Precondition Failed'
+        for url, phone, word in (('https://b23.tv/abc', False, '开着代理的话，先关掉再试'), ('https://www.bilibili.com/video/BV1', True, '开着 VPN 的话，先关掉再试')):
+            self.assertIn(word, self.why(url, raw, phone=phone).body)
+        self.assertNotIn('关掉', self.why('https://abc.com/v/1', raw).body)
+
+    def test_bilibili_gives_nothing(self):
+        """番剧、课程下架了，B站 明说「没有」，内核没有认出来，报的错像是网站改版了：说清楚，也不叫人去更新内核。
+        整季的只看得出网页里没有数据，真改版了也是这句话：有新内核还是让人试试"""
+        from app import explain as e
+        oops = 'An extractor error has occurred. (caused by KeyError({})); please report this issue on'
+        for url, raw, old in (('https://b23.tv/ep101', '101: ' + oops.format("'result'"), False), ('https://www.bilibili.com/cheese/play/ep101', '101: ' + oops.format("'data'"), False),
+                              ('https://www.bilibili.com/bangumi/play/ss5', '[BiliBiliBangumiSeason] 5: Unable to extract info; please report this issue on', True),
+                              ('https://www.bilibili.com/bangumi/media/md7', '[BiliBiliBangumiMedia] 7: Unable to extract initial_state; please report this issue on', True)):
+            w = self.why(url, raw)
+            self.assertEqual((w.head, w.act, w.dead, e.outdated(w, raw)), (e.NOT_GIVEN, '', False, old), url)
+            self.assertIn('重试', w.body)
+        for url, raw in (('https://abc.com/v/1', '1: ' + oops.format("'result'")), ('https://www.bilibili.com/video/BV1xx411c7mD', '1: ' + oops.format("'videoData'"))):         # 别的网站、网页真的变了：照旧
+            w = self.why(url, raw)
+            self.assertNotEqual(w.head, e.NOT_GIVEN)
+            self.assertTrue(e.outdated(w, raw))
+        self.assertFalse(e.outdated(e.Why('x', dead=True), raw))
+
     def test_wrong_page_is_not_parsed(self):
         """X 的个人主页里有时带着视频，通用解析器会随便抓一个出来，看着像解析成功：首页、个人主页不去解析，马上说复制错了。
         有专门解析器的（微博主页、YouTube 首页、B站 空间）照旧"""
@@ -428,6 +474,15 @@ class BotCheckTest(unittest.TestCase):
                     mock.patch.dict(b._infos, {'k': (info, [])}):
                 new = b._refresh_info('k', opt, types.SimpleNamespace(is_cancelled=lambda c=cancelled: c))
             self.assertEqual((bool(new), len(left)), (not cancelled, int(cancelled)))
+        # 偶发的断连也自动再试一次：同样说一声，卡片移除了就不试
+        for keep, want in ((True, ('网络连接失败', 0)), (False, ('已停止', 1))):
+            run, left = self.results('[x] 1: timed out', '[x] 1: timed out')
+            said = []
+            note = types.SimpleNamespace(show=lambda text, keep=keep: said.append(text) or keep)
+            with mock.patch.object(b, '_core', core), mock.patch.object(b, '_plain_error', core.friendly_error), mock.patch.object(b, '_print'), \
+                    mock.patch.object(core, '_extract', run):
+                r = json.loads(b.parse('https://v.douyin.com/Abc/', True, note))
+            self.assertEqual((r['error'], len(left), said), (*want, ['网络不稳，正在重试']))
 
     @needs('yt_dlp')
     def test_comments(self):

@@ -5,7 +5,7 @@ import logging
 import re
 import time
 import urllib.parse
-from .. import fastdl, fragfix, core
+from .. import bilibili, fastdl, fragfix, core
 
 
 def ydl_opener(ydl):
@@ -109,6 +109,26 @@ def _read_manifest(req, urlopen, stop, retry):
                 raise fastdl.Cancelled() from None
 
 
+def _bili_name(send):
+    """问 B站 的时候报什么名字，见 bilibili.ask_again"""
+    from yt_dlp.networking.exceptions import HTTPError
+
+    def ask(req):
+        if not bilibili.is_bilibili(urllib.parse.urlsplit(getattr(req, 'url', '')).hostname):
+            return send(req)
+        bilibili.use_own_name(req.url, req.headers)
+        while True:                             # 最多两次：换过名字的不会再叫它问
+            try:
+                r = send(req)
+                bilibili.ask_again(r.url, r.status, req.headers)
+                return r
+            except HTTPError as e:
+                if not bilibili.ask_again(e.response.url, e.status, req.headers):
+                    raise
+                e.response.close()
+    return ask
+
+
 def _patch_urlopen(ydl):
     """1. 有的服务器（斗鱼直播、一些小网站的 CDN）只会老式加密：浏览器连得上，yt-dlp 默认不肯，报「Try using --legacy-server-connect」。
     碰到了就换兼容的方式再连一次，并记住它。只对这一个服务器这样，证书照样检查。
@@ -119,6 +139,7 @@ def _patch_urlopen(ydl):
     send = ydl.urlopen
     if not callable(send):
         raise TypeError('urlopen 不可用')
+    send = _bili_name(send)
     asked = collections.Counter()
     downloading = ydl.params.get('vd_frag') is not None
     stop = ydl.params.get('vd_cancel')

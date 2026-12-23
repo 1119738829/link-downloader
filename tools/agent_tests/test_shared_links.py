@@ -121,6 +121,30 @@ class SharedLinks(TestCase):
             inspector.link('https://b23.tv/Abc')
         self.assertEqual((str(error.exception), len(wire.asked)), (NO_INFO, 1))
 
+    def test_kuaishou_from_abroad(self):
+        """开着代理、线路在国外时，快手的电脑网页连不上：接着去手机分享页。哪边都连不上的还说连不上"""
+        photo = {'caption': '标题', 'photoId': '3xabc', 'mainMvUrls': [{'url': 'https://a.kwaicdn.com/v.mp4'}]}
+        page = 'window.INIT_STATE = ' + json.dumps({'a': {'photo': photo}}) + ';'
+        for phone in (True, False):
+            inspector, wire = self.start()
+            asked = []
+
+            def connection(u, phone=phone, wire=wire, asked=asked):
+                asked.append(u.hostname)
+                if u.hostname == 'www.kuaishou.com' or not phone:
+                    raise OSError('timed out')
+                wire.queue(data=page.encode())
+                return wire
+            inspector.net.connection = connection
+            with self.subTest(phone=phone), Reader(inspector, '快手') as reader:
+                if phone:
+                    self.assertEqual(reader.read(KS, extractor_classes('快手')[0])['title'], '标题')
+                    self.assertEqual(asked, ['www.kuaishou.com', 'm.gifshow.com'])
+                else:
+                    with self.assertRaises(Problem) as error:
+                        reader.read(KS, extractor_classes('快手')[0])
+                    self.assertEqual((error.exception.code, asked), ('network', ['www.kuaishou.com'] + ['m.gifshow.com'] * 3))
+
     def test_page_we_do_not_know(self):
         """跳到的不是作品页，或者没有跳：提取器自己认得这种分享链接的，照原来的交给它，由它去找、去说为什么不行"""
         for target in ('https://www.kuaishou.com/profile/3xabc', 'https://share.example.org/fw/photo/3xabc', ''):

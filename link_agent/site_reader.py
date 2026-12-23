@@ -5,8 +5,10 @@ from urllib.parse import urlsplit
 
 from yt_dlp import YoutubeDL
 from yt_dlp.networking import Request, Response
-from yt_dlp.networking.exceptions import HTTPError
+from yt_dlp.networking.exceptions import HTTPError, TransportError
 from yt_dlp.utils import DownloadError, ExtractorError
+
+from app import bilibili
 
 from .desktop import NO_DENO, js_runtimes
 from .network import ACCESS_DENIED, LOGIN
@@ -35,7 +37,7 @@ class Reader(YoutubeDL):
         if site == 'YouTube' and not js:
             inspector.warnings.append(NO_DENO)
         self.network = inspector.net
-        self.last_issue = None
+        self.last_issue = self.offline = None
         self.rejected = set()
         super().__init__({
             'quiet': True, 'logger': Quiet(), 'no_warnings': True, 'noprogress': True,
@@ -51,6 +53,15 @@ class Reader(YoutubeDL):
             self.session.playback = PagePlayback(self.network, self.params['http_headers']['User-Agent'])
 
     def urlopen(self, req):
+        try:
+            return self.fetch(req)
+        except Problem as exc:
+            if exc.code != 'network' or self.session.site != '快手':
+                raise
+            self.offline = exc                  # 开着代理时快手的电脑网页常常连不上：让解析器接着去手机分享页
+            raise TransportError('timed out') from None
+
+    def fetch(self, req):
         if isinstance(req, str):
             req = Request(req)
         if not isinstance(req, Request):
@@ -73,9 +84,13 @@ class Reader(YoutubeDL):
         # 合并内置默认头和提取器自己的请求头，网络层再逐跳按白名单选择。
         headers = self.params['http_headers'].copy()
         headers.update(req.headers)
+        bilibili.use_own_name(req.url, headers)
         with self.network.open(req.url, referer=req.headers.get('Referer', ''), span=span,
                                method=req.method, data=req.data, headers=headers, site_session=self.session,
                                raw_status=True, metadata_limit=MAX_PAGE) as (r, final):
+            if bilibili.ask_again(final, r.status, headers):            # B站 当成假浏览器拦下来的：报自己的名字再问一次
+                req.headers['User-Agent'] = headers['User-Agent']
+                return self.fetch(req)
             if r.status in ACCESS_DENIED:
                 self.last_issue = Problem('access', ACCESS_DENIED[r.status])
                 if (r.status == 403 and self.session.site == '抖音' and span and req.method == 'GET'
@@ -120,6 +135,8 @@ class Reader(YoutubeDL):
         except Problem:
             raise
         except (ExtractorError, DownloadError) as exc:
+            if self.offline and isinstance(getattr(exc, 'cause', None), TransportError):
+                raise self.offline from None
             if self.last_issue:
                 raise self.last_issue
             if re.search(r'captcha|not a bot|unusual traffic|人机验证|安全验证|验证码', str(exc), re.I):

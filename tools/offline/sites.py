@@ -210,7 +210,8 @@ class DouyinEmptyPageTest(unittest.TestCase):
         good = self.DATA % '{"item_list":[{"aweme_id":"123","desc":"标题","images":[{"uri":"a","url_list":["https://p.com/a.jpeg"]}]}]}'
         to = {'a': ('https://www.iesdouyin.com/share/note/123/?region=CN', good), 'b': ('https://www.iesdouyin.com/share/video/123/', self.EMPTY),
               'c': ('https://www.iesdouyin.com/share/user/MS4wLj', '<html></html>'),
-              'd': ('https://www.iesdouyin.com/share/mix/detail/77/', '<html></html>')}
+              'd': ('https://www.iesdouyin.com/share/mix/detail/77/', '<html></html>'),
+              'e': ('https://www.douyin.com/', '<html></html>'), 'f': ('https://www.douyin.com/article/7', '<html></html>')}
 
         def opened(_ie, url, *a, **k):
             asked.append(url)
@@ -229,6 +230,9 @@ class DouyinEmptyPageTest(unittest.TestCase):
             self.assertEqual(len(asked), 3)
             self.assertEqual(ie._real_extract('https://v.douyin.com/c')['ie_key'], 'DouyinUser')
             self.assertEqual(ie._real_extract('https://v.douyin.com/d')['ie_key'], 'DouyinMix')
+            for code, word in (('e', '分享链接打不开'), ('f', '不是作品')):         # 失效的转到首页
+                with self.assertRaisesRegex(Exception, word):
+                    ie._real_extract('https://v.douyin.com/' + code)
 
     def test_selected_work(self):
         from app import explain
@@ -582,8 +586,10 @@ class CaptionTest(unittest.TestCase):
     """作品的文案：标题合成一行，简介照作者写的样子留着换行（「复制文案」用的就是它）"""
 
     def info(self, ie, url, page):
+        ie = getattr(core.yt().extractors, ie)
         with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, \
-                mock.patch.object(getattr(core.yt().extractors, ie), '_download_webpage', lambda _ie, link, *_a, **_k: page(link)):
+                mock.patch.object(ie, '_download_webpage', lambda _ie, link, *_a, **_k: page(getattr(link, 'url', link))), \
+                mock.patch.object(ie, '_download_webpage_handle', lambda _ie, link, *_a, **_k: (page(link), types.SimpleNamespace(url=link))):
             return ydl.extract_info(url, download=False)
 
     def test_kuaishou(self):
@@ -780,7 +786,7 @@ class QishuiTest(unittest.TestCase):
     def test_errors(self):
         gone = dict(status_code=1000091, hasCopyright=False, url='', trackName='-', artistName='-')
         for kw, word in ((gone, '听不了'), ({'encrypt': True}, '加了密'), ({'kid': 'abc'}, '加了密'), ({'html': '<html></html>'}, '过一会儿再试'),
-                         ({'final': 'https://music.douyin.com/qishui/share/playlist?playlist_id=1'}, '单曲'),
+                         ({'final': 'https://music.douyin.com/qishui/share/playlist?playlist_id=1'}, '单曲'), ({'final': self.SHORT, 'html': '{"message":"404 not found"}'}, '打不开'), ({'final': self.SHORT, 'html': '{}'}, '过一会儿再试'), ({'final': 'https://music.douyin.com/', 'html': ''}, '打不开'),
                          ({'track_id': '7000000000000000999'}, '过一会儿再试')):
             with self.assertRaises(Exception) as cm:
                 self.run_ie(**kw)
@@ -930,6 +936,290 @@ class XiaoHongShuLinkTest(unittest.TestCase):
             self.assertTrue(IE.suitable(url), url)
         for url in ('https://xhslink.com/', 'https://xhslink.cn.evil.com/o/a', 'https://xhslink.net/o/a', 'https://www.xiaohongshu.com/explore'):
             self.assertFalse(IE.suitable(url), url)
+
+
+@needs('yt_dlp')
+class ShareLinkTest(unittest.TestCase):
+    """手机上复制的链接：App 里「分享 → 复制链接」给的短链，还有手机网页的网址"""
+    W, BV = 'https://www.bilibili.com/', 'BV1xx411c7mD'
+    NOTE = '65f0a1b2c3d4e5f607182930'
+
+    @staticmethod
+    def timed_out(url):
+        ex, error = core.yt().extractors, OSError('Read timed out')
+        error.request = types.SimpleNamespace(url=url)
+        return ex.ExtractorError('Unable to download webpage: Read timed out', cause=ex.TransportError(cause=error))
+
+    def run_ie(self, name, url, to='', status=200, stuck='', page=None, body=b'{"code":-404}'):
+        """短链 url 转到 to，那里回 body。stuck：转到那里就一直不回话；page(网址)：再打开别的网页回什么。self.waits：每次肯等几秒"""
+        ex, waits = core.yt().extractors, []
+        self.waits = waits
+
+        def opened(_ie, link, *_a, expected_status=None, **_k):
+            waits.append(link.extensions['timeout'])
+            if status >= 400 and not (expected_status and expected_status(status)):
+                raise ex.ExtractorError(f'HTTP Error {status}')
+            if stuck:
+                raise self.timed_out(stuck)
+            return types.SimpleNamespace(url=to, status=status, read=lambda _size: body)
+
+        def read(_ie, link, *_a, fatal=True, **_k):
+            waits.append(getattr(link, 'extensions', {}).get('timeout'))
+            return page(getattr(link, 'url', link))
+        ie = getattr(ex, name + 'IE')
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, mock.patch.object(ie, '_request_webpage', opened), \
+                mock.patch.object(ie, '_download_webpage', read), \
+                mock.patch.object(ie, '_download_webpage_handle', lambda _ie, link, *_a, **_k: (page(link), types.SimpleNamespace(url=link))):
+            return ydl.get_info_extractor(ie.ie_key())._real_extract(url)
+
+    def test_bilibili(self):
+        """手机网页、番剧网页前面多一段语言的：内核不认，换成它认的。短链先看转到哪里"""
+        ie, W, BV = core.yt().extractors.BilibiliShareIE, self.W, self.BV
+        for url, to, want in ((f'https://m.bilibili.com/video/{BV}?p=2&share_source=copy', '', f'video/{BV}?p=2&share_source=copy'),
+                              ('https://m.bilibili.com/bangumi/play/ep101#top', '', 'bangumi/play/ep101'), (W + 'zh-Hans/bangumi/play/ep101', '', 'bangumi/play/ep101'),
+                              ('https://bilibili.com/en/bangumi/play/ss5?a=1', '', 'bangumi/play/ss5?a=1'), ('https://m.bilibili.com/zh-Hant/bangumi/media/md7', '', 'bangumi/media/md7'),
+                              (f'{W}s/video/{BV}', '', f'video/{BV}'), ('https://b23.tv/AbCdEf', f'{W}video/{BV}?p=3', f'video/{BV}?p=3'),
+                              ('https://www.b23.tv/ep101', W + 'en/bangumi/play/ep101', 'bangumi/play/ep101'), ('http://bili2233.cn/AbC', f'https://m.bilibili.com/video/{BV}', f'video/{BV}'),
+                              ('https://b23.tv/AbC', W + 'opus/998', 'opus/998'),
+                              *((f'https://m.bilibili.com/{p}', '', p) for p in ('cheese/play/ep1', 'audio/au1', f'festival/2026?bvid={BV}', f'list/ml1?bvid={BV}', f'medialist/play/ml1/{BV}'))):
+            with self.subTest(url):
+                self.assertTrue(ie.suitable(url))
+                self.assertEqual(self.run_ie('BilibiliShare', url, to)['url'], W + want)
+                self.assertFalse(ie.suitable(W + want))              # 再认一次就没完没了了
+        self.assertEqual(self.run_ie('BilibiliShare', 'https://b23.tv/AbC', 'https://live.bilibili.com/6')['url'], 'https://live.bilibili.com/6')
+        for url in (f'{W}video/{BV}', f'https://bilibili.com/video/{BV}', 'https://m.bilibili.com/opus/1', 'https://m.bilibili.com/dynamic/1', W, 'https://m.bilibili.com/',
+                    'https://b23.tv/', 'https://b23.tv.evil.com/a', 'https://space.bilibili.com/1', 'https://live.bilibili.com/h5/6'):
+            self.assertFalse(ie.suitable(url), url)
+        from app import bili_lists
+        self.assertEqual(bili_lists.match('https://m.bilibili.com/space/123?from=search'), {'type': 'space', 'mid': '123'})
+
+    def test_bilibili_sent_back(self):
+        """换成内核认的写法，B站 又转回带语言的那一种：换过一次就停，不来回转个没完"""
+        import io
+        from yt_dlp.networking import Response
+        asked, W = [], self.W
+
+        def answer(self, req):
+            url = getattr(req, 'url', req)
+            asked.append(url)
+            return Response(io.BytesIO(b'<html><title>x</title></html>'), url if '/zh-Hans/' in url else url.replace(W, W + 'zh-Hans/'), {'Content-Type': 'text/html'})
+        with mock.patch.object(core.yt().YoutubeDL, 'urlopen', answer):
+            for url in (f'{W}video/{self.BV}', f'https://m.bilibili.com/video/{self.BV}', 'https://m.bilibili.com/festival/abc'):
+                asked.clear()
+                with self.subTest(url), core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, self.assertRaisesRegex(Exception, 'Unsupported URL'):
+                    ydl.extract_info(url, download=False)
+                self.assertLess(len(asked), 10, url)
+
+    def test_dead(self):
+        """短链失效了、没复制完整：网站转到首页，或者原地说没有，不报错。以前说成「网站改版了」「网络连接失败」"""
+        from app import explain
+        home, login = 'https://www.xiaohongshu.com/explore', 'https://www.xiaohongshu.com/login?redirectPath=https%3A%2F%2Fwww.xiaohongshu.com%2F'
+        for name, url, kw in (('BilibiliShare', 'https://b23.tv/AbC', {'to': 'https://b23.tv/AbC'}), ('BilibiliShare', 'https://b23.tv/AbC', {'to': 'https://b23.tv/AbC', 'status': 404}),
+                              ('BilibiliShare', 'https://bili2233.cn/AbC', {'to': 'https://bili2233.cn/AbC'}), ('BilibiliShare', 'https://www.b23.tv/AbC', {'to': 'https://www.b23.tv/AbC'}),
+                              ('KuaishouShare', 'https://v.kuaishouapp.com/s/AbC', {'to': 'https://www.kuaishou.com/new-reco'}), ('KuaishouShare', 'https://www.kuaishou.com/f/AbC', {'to': 'https://www.kuaishou.com/new-reco'}),
+                              ('XiaoHongShuNote', 'http://xhslink.cn/o/AbC', {'to': home}), ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'to': login + 'explore'}),
+                              ('BilibiliShare', 'https://bili2233.cn/AbC', {'to': self.W}), ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'to': home}),
+                              ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'stuck': home}), ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'to': 'https://www.kuaishou.com/new-reco'}),
+                              ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'stuck': 'https://kuaishou.com/'})):
+            with self.subTest(url, **kw), self.assertRaisesRegex(Exception, explain.DEAD_SHARE):
+                self.run_ie(name, url, **kw)
+        for name, url, kw, word in (('BilibiliShare', 'https://b23.tv/AbC', {'to': 'https://b23.tv/AbC', 'status': 502}, 'HTTP Error 502'),
+                                    ('BilibiliShare', 'http://b23.tv/AbC', {'stuck': 'https://b23.tv/AbC/'}, 'Read timed out'),            # 只换成 https、多一个斜杠，不算转走了
+                                    ('BilibiliShare', 'http://b23.tv/AbC', {'to': 'https://b23.tv/AbC/', 'body': b'{"code":-500}'}, '这次没有转到作品'),
+                                    ('BilibiliShare', 'https://b23.tv/AbC', {'to': 'https://b23.tv/AbC', 'body': b'{"code":-500}'}, '这次没有转到作品'),            # 不是「没有」，是一时出错
+                                    ('KuaishouShare', 'http://v.kuaishou.com/AbC', {'stuck': 'https://v.kuaishou.com/AbC/'}, 'Read timed out'),        # 短链自己就连不上：是网络的问题
+                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'stuck': 'http://v.kuaishouapp.com/DefGhi'}, 'Read timed out'),            # 停在中间那一跳，也是
+                                    ('BilibiliShare', 'https://b23.tv/AbC', {'stuck': self.W + 'video/' + self.BV}, 'Read timed out'),
+                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'to': 'https://www.kuaishou.com/profile/3x'}, '快手的个人主页.*打开想下载的那个视频'),
+                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'stuck': 'https://www.kuaishou.com/profile/3x'}, '快手的个人主页'),          # 主页打不开也知道是主页
+                                    ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'to': login + 'user%2Fprofile%2F' + self.NOTE}, '小红书的个人主页'),
+                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'to': 'https://www.kuaishou.com/samecity/1'}, '不是作品'),
+                                    ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'to': f'https://www.xiaohongshu.com/user/profile/{self.NOTE}?a=1'}, '小红书的个人主页'),
+                                    ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'to': 'https://www.xiaohongshu.com/404?x=1'}, '笔记已删除')):
+            with self.subTest(url, **kw), self.assertRaisesRegex(Exception, word):
+                self.run_ie(name, url, **kw)
+
+    def test_xiaohongshu_login(self):
+        """转到登录页、验证页的，笔记的地址编了码跟在后面：说要登录，不说「网站改版了」「笔记已删除」"""
+        for page in ('login', 'website-login/captcha'):
+            to = f'https://www.xiaohongshu.com/{page}?redirectPath=https%3A%2F%2Fwww.xiaohongshu.com%2Fdiscovery%2Fitem%2F{self.NOTE}'
+            with self.assertRaises(Exception) as got:
+                self.run_ie('XiaoHongShuNote', 'http://xhslink.com/a/AbC', to, page=lambda url: '')
+            self.assertTrue(core.needs_login(str(got.exception)), got.exception)
+        with self.assertRaisesRegex(Exception, '小红书不让访问：IP存在风险，请切换'):            # 登录了也没用的，不叫人去登录
+            self.run_ie('XiaoHongShuNote', 'http://xhslink.com/a/AbC', to.replace('/captcha?', '/error?error_msg=IP%E5%AD%98%E5%9C%A8%E9%A3%8E%E9%99%A9%EF%BC%8C%E8%AF%B7%E5%88%87%E6%8D%A2&'), page=lambda url: '')
+
+    def test_kuaishou_from_abroad(self):
+        """网络出口在国外：短链转到的电脑网页一直不回话，手机分享页也常常连不上，多试几次"""
+        photo = {'caption': '标题', 'photoId': '3xtest', 'mainMvUrls': [{'url': 'https://x/v.mp4'}]}
+
+        def page(url):
+            asked.append(url)
+            if url != phone:
+                return False                    # 电脑网页打不开
+            if asked.count(phone) < good:
+                raise self.timed_out(url)
+            return 'window.INIT_STATE = ' + json.dumps({'a': {'photo': photo}}) + ';'
+        pc, phone = 'https://www.kuaishou.com/short-video/3xtest', 'https://m.gifshow.com/fw/photo/3xtest'
+        for good in (1, 3):
+            asked = []
+            self.assertEqual(self.run_ie('KuaishouShare', 'https://v.kuaishou.com/AbC', stuck=pc + '?a=1', page=page)['title'], '标题')
+            self.assertEqual((asked, self.waits), ([phone] * good, [8] * (good + 1)))
+        good, asked = 4, []
+        with self.assertRaisesRegex(Exception, 'timed out'):
+            self.run_ie('KuaishouShare', pc, page=page)
+        self.assertEqual((asked, self.waits), ([pc] + [phone] * 3, [8] * 4))
+        with self.assertRaisesRegex(Exception, 'timed out'):            # 短链自己那一跳也多试（电脑网页版分享的 kuaishou.com/f/…）
+            self.run_ie('KuaishouShare', 'https://www.kuaishou.com/f/AbC', stuck='https://www.kuaishou.com/f/AbC')
+        self.assertEqual(self.waits, [8] * 3)
+        for url in ('https://v.m.chenzhongtech.com/fw/photo/3xtest?a=1', 'https://m.kuaishou.com/fw/long-video/3xtest', phone):         # 网址里有编号：不用先打开它
+            good, asked = 2, []
+            self.assertTrue(core.yt().extractors.KuaishouShareIE.suitable(url))
+            self.assertEqual(self.run_ie('KuaishouShare', url, stuck=url, page=page)['title'], '标题')
+            self.assertEqual(asked, [pc, phone, phone])
+
+        def refused(url):
+            asked.append(url)
+            raise core.yt().extractors.ExtractorError(why, cause=OSError(why))
+        for why in ('HTTP Error 403: Forbidden', 'Failed to establish a new connection: [WinError 10061]'):         # 网站不让看、代理没开：不连着再问
+            asked = []
+            with self.assertRaises(Exception) as got:
+                self.run_ie('KuaishouShare', 'https://v.kuaishou.com/AbC', stuck=pc, page=refused)
+            self.assertIn(why, str(got.exception))
+            self.assertEqual(asked, [phone])
+
+    def test_where_it_got_stuck(self):
+        """真的走一遍：短链转到的那一页不回话、不让看、连都连不上，都说得出停在哪里"""
+        import socket
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            closed = f'http://127.0.0.1:{s.getsockname()[1]}/video/3'            # 等会儿没有人听
+
+        def serve(h, _n):
+            to = {'/short': '/video/1', '/short2': '/video/2', '/short3': closed}.get(h.path)
+            if h.path == '/video/1':
+                time.sleep(1.5)
+                return
+            h.send_response(302 if to else 403)
+            if to:
+                h.send_header('Location', to)
+            h.send_header('Content-Length', '0')
+            h.end_headers()
+        ex, srv, video = core.yt().extractors, _Server(serve), (r'/video/',)
+        self.addCleanup(srv.close)
+        at = f'http://127.0.0.1:{srv.port}'
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl:
+            ie = ydl.get_info_extractor('KuaishouShare')
+            for path, to in (('/short', at + '/video/1'), ('/short2', at + '/video/2'), ('/short3', closed)):
+                self.assertEqual(ex._open_share(ie, at + path, timeout=0.4, halfway=video), (to, False))
+            for path, halfway in (('/short', ()), ('/short', (r'/photo/',)), ('/video/1', video)):
+                with self.assertRaisesRegex(Exception, 'timed out'):
+                    ex._open_share(ie, at + path, timeout=0.4, halfway=halfway)
+
+
+@needs('yt_dlp')
+class BiliOwnNameTest(unittest.TestCase):
+    """开着代理、出口在国外时，B站 把「自称浏览器」的一律拦下（412），报自己的名字就给看。解析走内核，评论、合集、列表走自己的会话，两边都要认"""
+
+    def setUp(self):
+        from app import bilibili
+        self.asked, self.refuse = [], lambda path, own: not own
+
+        def serve(h, _n):
+            own = h.headers.get('User-Agent') == bilibili.OWN_NAME
+            path = h.path.split('?')[0]
+            self.asked.append((path, '自己' if own else '浏览器'))
+            code = 302 if path == '/short' else 412 if self.refuse(path, own) else 200
+            h.send_response(code)
+            if code == 302:
+                h.send_header('Location', '/video/1')
+            h.send_header('Content-Length', '0')
+            h.end_headers()
+        srv = _Server(serve)
+        self.at = f'http://127.0.0.1:{srv.port}'
+        self.addCleanup(srv.close)
+        for name, value in (('is_bilibili', lambda host: host == '127.0.0.1'), ('_own_name', threading.Event()), ('_settled', {}), ('load_cookies', lambda: [])):
+            patch = mock.patch.object(bilibili, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.bilibili = bilibili
+
+    def kernel(self, path):
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl:
+            try:
+                return ydl.urlopen(self.at + path).status
+            except Exception as e:  # noqa: BLE001
+                return e.status
+
+    def session(self, path):
+        return self.bilibili._session_with_cookies().get(self.at + path, timeout=10).status_code
+
+    def each(self):
+        for ask in (self.kernel, self.session):
+            self.asked.clear()
+            self.bilibili._own_name.clear()
+            self.bilibili._settled.clear()
+            with self.subTest(ask.__name__):
+                yield ask
+
+    def test_fake_browser_is_refused(self):
+        for ask in self.each():
+            self.assertEqual((ask('/video/1'), self.asked), (200, [('/video/1', '浏览器'), ('/video/1', '自己')]))
+            self.assertEqual((ask('/video/2'), self.asked[2:]), (200, [('/video/2', '自己')]))          # 记住了，不用再被拦一次
+
+    def test_short_link(self):
+        for ask in self.each():
+            self.assertEqual(ask('/short'), 200)
+            self.assertEqual(self.asked[-1], ('/video/1', '自己'))
+
+    def test_one_session(self):
+        """同一个会话接着问别的接口，也直接报自己的名字"""
+        s = self.bilibili._session_with_cookies()
+        self.assertEqual([s.get(self.at + p, timeout=10).status_code for p in ('/x/view', '/y/main')], [200, 200])
+        self.assertEqual(self.asked, [('/x/view', '浏览器'), ('/x/view', '自己'), ('/y/main', '自己')])
+
+    def test_really_too_often(self):
+        """刚才还给、问多了才拦的：不换名字接着要，照样停下来"""
+        for ask in self.each():
+            self.refuse = lambda path, own: False
+            self.assertEqual(ask('/video/1'), 200)
+            self.refuse = lambda path, own: not own
+            self.assertEqual(ask('/video/2'), 412)
+            self.assertEqual(self.asked, [('/video/1', '浏览器'), ('/video/2', '浏览器')])
+            self.assertEqual(ask('/short'), 412)                    # 短链转到的那一页也算
+            self.assertEqual(self.asked[2:], [('/short', '浏览器'), ('/video/1', '浏览器')])
+
+    def test_refused_either_way(self):
+        self.refuse = lambda path, own: True
+        for ask in self.each():
+            self.assertEqual((ask('/video/1'), self.asked), (412, [('/video/1', '浏览器'), ('/video/1', '自己')]))
+            self.assertFalse(self.bilibili._own_name.is_set())
+            self.assertEqual((ask('/video/2'), self.asked[2:]), (412, [('/video/2', '浏览器')]))         # 报了名字也不给：十分钟里不再换着问
+            self.bilibili._own_name.set()
+            self.assertEqual((ask('/video/3'), self.asked[3:]), (412, [('/video/3', '自己')]))
+
+    def test_uploads_need_a_login(self):
+        """UP 主的投稿列表，没登录时报什么名字都不给：不多问"""
+        s = self.bilibili._session_with_cookies()
+        for login, names in (({}, ['浏览器']), ({'SESSDATA': 'x'}, ['浏览器', '自己'])):
+            self.asked.clear()
+            s.get(self.at + '/x/space/wbi/arc/search?mid=1', cookies=login, timeout=10)
+            self.assertEqual([name for _path, name in self.asked], names)
+
+    def test_other_sites(self):
+        self.bilibili.is_bilibili = lambda host: False
+        for ask in self.each():
+            self.assertEqual((ask('/video/1'), self.asked), (412, [('/video/1', '浏览器')]))
+            self.bilibili._own_name.set()               # B站 要报名字，不关别的网站的事（抖音评论的图片也用那个会话下载）
+            self.assertEqual((ask('/video/1'), self.asked[1:]), (412, [('/video/1', '浏览器')]))
+
+
+class BiliHostTest(unittest.TestCase):
+    def test_hosts(self):
+        from app import bilibili
+        for host, yes in (('www.bilibili.com', True), ('api.bilibili.com', True), ('b23.tv', True), ('bili2233.cn', True), ('upos-sz-mirrorcos.bilivideo.com', False),
+                          ('i0.hdslb.com', False), ('notbilibili.com', False), ('bilibili.com.evil.cn', False), ('', False), (None, False)):
+            self.assertEqual(bilibili.is_bilibili(host), yes, host)
 
 
 class TelegramRoutingTest(unittest.TestCase):

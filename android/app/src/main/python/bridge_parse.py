@@ -47,6 +47,8 @@ def parse(url, probe=True, note=None, playlet=''):
             if not core.worth_retry(*bridge._plain_error(e, url)):
                 raise
             print(f'解析时网络出错，再试一次：{str(e)[:160]}')         # 偶发的超时、断连：和电脑版一样自动再试一次
+            if again and not again('网络不稳，正在重试'):
+                return json.dumps({'error': '已停止'}, ensure_ascii=False)
             time.sleep(1.5)
             raw_info = core.extract(opts, url, log=bridge._print, again=again)
     except Exception as e:  # noqa: BLE001
@@ -85,9 +87,10 @@ def parse(url, probe=True, note=None, playlet=''):
 def _failed(why, raw, logger):
     """没解析成功。outdated：报错像是解析内核过期了（界面据此马上查一次新内核）；
     latest_error：查到已经是最新内核时换上的话（不再叫人去更新内核）；log：写进日志，出问题时好查"""
+    from app import explain
     core = bridge._core
     return {'error': why.head, 'body': why.body, 'act': why.act, 'site': why.site, 'dead': why.dead, 'help': why.help, 'raw': raw[:500],
-            'outdated': core.looks_outdated(raw) and not why.dead, 'log': '\n'.join(w[:300] for w in logger.warnings),
+            'outdated': explain.outdated(why, raw), 'log': '\n'.join(w[:300] for w in logger.warnings),
             'latest_error': core.OUTDATED_LATEST_TEXT if why.head == core.OUTDATED_TEXT else ''}
 
 
