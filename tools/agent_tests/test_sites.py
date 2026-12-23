@@ -1,4 +1,5 @@
 """自制页面经过项目站点提取器和真正的 stdio 工具。所有外部网络由测试入口截断。"""
+import gzip
 import json
 
 from mutagen.id3 import ID3
@@ -42,9 +43,17 @@ class Sites(Harness):
             dict(module_content=dict(paragraphs=[dict(pic=dict(pics=pics))]))])))
 
     async def test_bilibili_gallery_and_explicit_all(self):
+        # B站的网页说了不要压缩也照样发压缩的，短链后面就是这样一页
+        self.site.media['/bili-page'] = gzip.compress(b'<html></html>')
+        self.site.encodings['/bili-page'] = 'gzip'
+        self.addCleanup(self.site.media.pop, '/bili-page')
+        self.addCleanup(self.site.encodings.pop, '/bili-page')
         async with self.client() as client:
             doc = await self.call(client, 'inspect_media', text=BILI_SHORT)
             self.assertEqual(doc.get('status'), 'ready', doc)
+            # 短链只看它跳到哪，不去下后面那一整页
+            self.assertEqual((self.site.requests['/bili-short', False] + self.site.requests['/bili-short', True],
+                              self.site.requests['/bili-page', False] + self.site.requests['/bili-page', True]), (1, 0))
             item, = doc['items']
             self.assertEqual((item['platform'], item['image_count']), ('哔哩哔哩', 3))
             choice = self.choice(doc, 'gallery')

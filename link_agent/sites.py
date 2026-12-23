@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, MAX_TRACKS, media_item
-from .inspect import LIMITED, cover_ref
+from .inspect import LIMITED, MAX_PAGE, cover_ref
 from .network import LOGIN, NO_MEDIA, origin_referer
 from .runtime import Problem
 from .segments import LIVE, PROTECTED
@@ -255,20 +255,28 @@ def to_item(inspector, info, site, url, playback=None):
     return item
 
 
+def desktop_url(url):
+    """手机浏览器里复制的 B站视频地址是 m. 开头的，提取器只认 www. 的，编号和参数都一样"""
+    return re.sub(r'(?i)^(https?://)m(?=\.bilibili\.com/video/)', r'\1www', url)
+
+
 def extract(inspector, url, depth=0, *, allow_login=False):
     site = site_name(url)
     if not site:
         return None
+    url = desktop_url(url)
     if depth > 2:
         raise Problem('site', NO_MEDIA)
     from .site_reader import NO_INFO, Reader
     from .site_session import direct_site, login_route
 
     if site == '哔哩哔哩' and urlsplit(url).hostname in ('b23.tv', 'bili2233.cn'):
-        with inspector.net.open(url, span='bytes=0-2047') as (_, final):
-            if site_name(final) != site or final == url:
-                raise Problem('site', NO_INFO)
-            return extract(inspector, final, depth+1, allow_login=allow_login and urlsplit(url).scheme == 'https')
+        # 只看它跳到哪，不去要后面那一页。B站的网页说了不要压缩也照样发压缩的，去要就报错，每条短链都解析不了（2026-12-23 碰到）
+        with inspector.net.open(url, metadata_limit=MAX_PAGE, first_location=True) as (_, final):
+            pass
+        if site_name(final) != site or final == url:
+            raise Problem('site', NO_INFO)
+        return extract(inspector, final, depth+1, allow_login=allow_login and urlsplit(url).scheme == 'https')
     cls = next((ie for ie in extractor_classes(site) if ie.suitable(url)), None)
     if not cls:
         return None

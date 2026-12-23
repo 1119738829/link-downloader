@@ -263,7 +263,7 @@ def sample_site(folder):
         site.requests = collections.Counter()
         site.media = media
         site.pages = dict(PAGES)
-        site.redirects = {'/share': '/video', '/bad': 'http://127.0.0.1:1/internal'}
+        site.redirects = {'/share': '/video', '/bili-short': '/bili-page', '/bad': 'http://127.0.0.1:1/internal'}
         site.has_credentials = False
         site.encodings = {}
         site.wrong_range = set()
