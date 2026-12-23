@@ -1,6 +1,8 @@
 """自制页面经过项目站点提取器和真正的 stdio 工具。所有外部网络由测试入口截断。"""
 import json
 
+from mutagen.id3 import ID3
+from mutagen.mp4 import MP4
 
 from .fixture import app_login, streams
 from .test_local_login import TOKEN, YOUTUBE
@@ -20,7 +22,8 @@ class Sites(Harness):
         self.ks = dict(caption='快手测试', photoUrl=addr + '/high.mp4', coverUrl=addr + '/1.png',
                        width=4000, height=2000)
         self.song = dict(track_id='987654321', url=addr + '/sound.m4a', trackName='自制歌曲', artistName='测试', duration=100,
-                         previewStart=20, previewEnd=50, coverURL=addr + '/2.png')
+                         previewStart=20, previewEnd=50, coverURL=addr + '/2.png', lyrics=dict(sentences=[
+                             dict(startMs=21000, endMs=23000, text='第一句'), dict(startMs=29500, endMs=31000, text='a="1"; \\ 第二句')]))
         self.update()
 
     def update(self):
@@ -90,6 +93,14 @@ class Sites(Harness):
             job = await self.call(client, 'start_download', **self.choice(doc, 'mp3'))
             song, = await self.finished(client, job)
             self.assertEqual([s['codec_name'] for s in streams(song)['streams']], ['mp3'])
+            tags = ID3(song)                # 文件就叫「音频」，是哪首歌写在里面
+            self.assertEqual((tags.version[:2], tags['TIT2'].text, tags['TPE1'].text, tags.getall('USLT')[0].text),
+                             ((2, 3), ['自制歌曲（试听片段）'], ['测试'], '[00:01.00]第一句\n[00:09.50]a="1"; \\ 第二句\n'))
+            job = await self.call(client, 'start_download', **self.choice(doc, 'audio'))
+            song, = await self.finished(client, job)
+            tags = MP4(song).tags
+            self.assertEqual((song.suffix, tags['\xa9nam'], tags['\xa9ART']), ('.m4a', ['自制歌曲（试听片段）'], ['测试']))
+            self.assertIn('[00:09.50]a="1"; \\ 第二句', tags['\xa9lyr'][0])
             self.song.update(url='')
             self.update()
             doc = await self.call(client, 'inspect_media', text=SONG_SHORT)

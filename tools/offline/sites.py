@@ -2,6 +2,7 @@
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -9,9 +10,9 @@ import time
 import types
 import unittest
 from unittest import mock
-from testkit import needs, BRIDGE
+from testkit import needs, needs_program, BRIDGE, PROGRAMS
 from app import core
-from .support import core_settings
+from .support import _Server, core_settings
 from . import _TMP
 
 
@@ -700,6 +701,21 @@ class QishuiTest(unittest.TestCase):
                     with open(s['path'], encoding='utf-8') as f:
                         self.assertIn('[01:01.23]第一句', f.read())
 
+    def test_what_goes_into_the_file(self):
+        """写进歌曲文件的歌名、歌词。没有名字的歌写「汽水音乐_编号」；抖音视频的配乐也有歌名、歌手，那不是这个文件的"""
+        from app import song_tags
+        words = {'lyrics': '[00:00.00]作曲：甲\n[01:01.23]第一句\n[01:40.00]第二句\n'}
+        whole = {'title': '测试 的歌', 'artist': '甲、乙', 'album': '专辑'}
+        bare = dict(lyrics={}, trackInfo=None, artistName='-', trackName='')
+        for name, changes, want in (('整首', {}, whole | words),
+                                    ('试听', dict(previewStart=60, previewEnd=120), whole | {'title': '测试 的歌（试听片段）', 'lyrics': '[00:01.23]第一句\n[00:40.00]第二句\n'}),
+                                    ('什么都没写', bare, {'title': '汽水音乐_7000000000000000123'}),
+                                    ('夹着别的字符', dict(trackName='歌\0名\x1f'), whole | words | {'title': '歌名'})):
+            with self.subTest(name):
+                info, _ = self.run_ie(**changes)
+                self.assertEqual(song_tags.of(info), want)
+                self.assertEqual(song_tags.of(dict(info, extractor_key='DouyinShare')), {})
+
     def test_no_lyrics_or_names(self):
         info, _ = self.run_ie(lyrics={}, trackInfo=None, artistName='-', trackName='')
         self.assertEqual((info['title'], info.get('subtitles') or {}), ('汽水音乐_7000000000000000123', {}))
@@ -767,6 +783,114 @@ class QishuiTest(unittest.TestCase):
             msg, raw = core.friendly_error(cm.exception, self.SHORT)
             self.assertIn(word, msg, kw)
             self.assertFalse(core.needs_login(raw), raw)            # 网页上没有登录，别叫人去登录
+
+@needs('yt_dlp', 'mutagen')
+@needs_program('ffmpeg')
+class SongTagsTest(unittest.TestCase):
+    """歌名、歌手、专辑、歌词写在歌曲文件里面（app/song_tags.py）：电脑版、手机版各下一遍自制的歌，读出来核对。声音不能动"""
+    LINES = '[00:00.00]作曲：甲\n[01:01.23]第一句\n[01:40.00]第二句\n'
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=_TMP)
+        self.saved = os.path.join(self.dir, 'saved')
+        os.mkdir(self.saved)
+        for args in (('sine=duration=2', '-c:a', 'aac', '-movflags', '+faststart', 'a.m4a'), ('color=size=64x64', '-frames:v', '1', 'c.jpg')):
+            subprocess.run([PROGRAMS['ffmpeg'], '-v', 'error', '-f', 'lavfi', '-i', *args], cwd=self.dir, check=True)
+        self.asked = []
+
+        def serve(h, n):
+            self.asked.append(h.path)
+            with open(os.path.join(self.dir, h.path[1:]), 'rb') as f:
+                body = f.read()
+            h.send_response(200)
+            h.send_header('Content-Length', str(len(body)))
+            h.end_headers()
+            h.wfile.write(body)
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        self.info, _ = QishuiTest().run_ie()
+        self.info['formats'][0]['url'] = f'http://127.0.0.1:{srv.port}/a.m4a'
+        self.info['thumbnail'] = f'http://127.0.0.1:{srv.port}/c.jpg'
+        self.info['thumbnails'] = [{'url': self.info['thumbnail']}]
+
+    def sound(self, path):
+        """声音数据的校验值，不管文件里还写了什么"""
+        return subprocess.check_output([PROGRAMS['ffmpeg'], '-v', 'error', '-i', path, '-map', '0:a', '-c', 'copy', '-f', 'md5', '-'])
+
+    @staticmethod
+    def read(path):
+        if path.endswith('.mp3'):
+            from mutagen.id3 import ID3
+            tags = ID3(path)
+            return tags.version[:2], [tags[k].text[0] for k in ('TIT2', 'TPE1', 'TALB')], [x.text for x in tags.getall('USLT')], len(tags.getall('APIC'))
+        from mutagen.mp4 import MP4
+        tags = MP4(path).tags
+        return 'mp4', [tags[k][0] for k in ('\xa9nam', '\xa9ART', '\xa9alb')], tags['\xa9lyr'], len(tags.get('covr', []))
+
+    def download(self, convert='', cover=True):
+        settings, logs = core_settings(), []
+        settings.embed_cover = cover
+        man = core.DownloadManager(lambda: settings, lambda t: None, lambda level, msg, *a: logs.append(msg))
+        opt = next(o for o in core.build_options(self.info) if o.convert == convert)
+        task = core.DownloadTask(core.ParsedVideo(self.info['webpage_url'], self.info, self.info['title'], '汽水音乐', 1, '', [opt]), opt, self.saved)
+        task.save_subs = False              # 歌词不另存，也要写进文件
+        man._download(task)
+        self.assertEqual(task.status, core.DONE, (task.error, task.error_raw))
+        return task, logs
+
+    def test_desktop(self):
+        for convert, kind in (('', 'mp4'), ('mp3', (2, 3))):
+            for cover in (True, False):
+                with self.subTest(convert or 'm4a', cover=cover):
+                    task, _ = self.download(convert, cover)
+                    self.assertEqual(self.read(task.filepath), (kind, ['测试 的歌', '甲、乙', '专辑'], [self.LINES], int(cover)))
+                    self.assertEqual((task.note, os.listdir(self.saved)), ('', [os.path.basename(task.filepath)]))
+                    if not convert:
+                        self.assertEqual(self.sound(task.filepath), self.sound(os.path.join(self.dir, 'a.m4a')))
+                    os.remove(task.filepath)
+
+    def test_disk_full(self):
+        """写不进去：歌照样存下来，和下到的一模一样，不留半截文件；卡片上说一声"""
+        from app import song_tags
+        real, left = os.replace, []
+
+        def full(src, dst):
+            if not os.path.basename(src).startswith('tmp'):
+                return real(src, dst)
+            left.append(src)                # 写好的那一份，换上去之前
+            raise OSError(28, '磁盘满了')
+        with mock.patch.object(os, 'replace', full):
+            task, logs = self.download(cover=False)
+        self.assertEqual([os.path.exists(p) for p in left], [False])
+        with open(task.filepath, 'rb') as f, open(os.path.join(self.dir, 'a.m4a'), 'rb') as src:
+            self.assertEqual(f.read(), src.read())
+        self.assertEqual((task.note, os.listdir(self.saved)), (song_tags.FAILED, [os.path.basename(task.filepath)]))
+        self.assertTrue([x for x in logs if '磁盘满了' in x], logs)
+
+    def test_phone(self):
+        """手机版：存进手机时出了错，点「重试」接着用已经下好的这一份，不能当成被人动过的"""
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        cb = mock.Mock(is_cancelled=lambda: False)
+        with mock.patch.object(b, '_core', core):
+            r = b._video_result(self.info, 'unused', None, core._Logger(), probe=False)
+            self.addCleanup(b.release_result, r['key'])
+            out = os.path.join(self.dir, 'job')
+            os.mkdir(out)
+            with open(os.path.join(out, '.job-owner'), 'wb') as f:
+                f.write(b'our job')
+            for again in (False, True):
+                with self.subTest(again=again):
+                    self.asked.clear()
+                    got = json.loads(b.download(r['key'], r['options'][0]['choice'], out, cb, False))
+                    self.assertEqual((got.get('error'), got.get('note')), (None, ''), got)
+                    path, = got['files']
+                    self.assertEqual(self.read(path), ('mp4', ['测试 的歌', '甲、乙', '专辑'], [self.LINES], 0))
+                    self.assertEqual(self.sound(path), self.sound(os.path.join(self.dir, 'a.m4a')))
+                    self.assertEqual(bool(self.asked), not again)
+            with open(path, 'ab') as f:         # 真被动过的照样不认
+                f.write(b'x')
+            self.assertTrue(json.loads(b.download(r['key'], r['options'][0]['choice'], out, cb, False)).get('restart'))
 
 
 class XiaoHongShuLinkTest(unittest.TestCase):

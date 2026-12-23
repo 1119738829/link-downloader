@@ -27,6 +27,8 @@ from yt_dlp.utils import (
     url_or_none,
 )
 
+from .song_tags import PREVIEW
+
 MOBILE_UA = ('Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 '
              '(KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1')
 ANDROID_UA = ('Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
@@ -1262,7 +1264,7 @@ class QishuiTrackIE(InfoExtractor):
         head = ''.join(f'[{k}:{v}]\n' for k, v in (('ti', track), ('ar', artist), ('al', album)) if v)
         return {
             'id': track_id,
-            'title': (' - '.join(filter(None, (track, artist))) or f'汽水音乐_{track_id}') + ('（试听片段）' if preview else ''),
+            'title': (' - '.join(filter(None, (track, artist))) or f'汽水音乐_{track_id}') + PREVIEW * preview,
             'uploader': artist, 'track': track, 'artist': artist, 'album': album,
             'duration': length or None,
             'webpage_url': self._PAGE + track_id,

@@ -191,6 +191,10 @@ def render(runtime, paths, stage, option, progress, stopped):
     for args in inputs:
         cmd += args
     cmd += [*mapping, '-map_metadata', '-1', '-map_chapters', '-1', *codec]
+    for key, value in option.get('_tags', {}).items():
+        cmd += ['-metadata', f'{key}={value}']
+    if ext == 'mp3':
+        cmd += ['-id3v2_version', '3']          # 2.3 版老播放器、资源管理器都认
     if ext in ('m4a', 'mp4'):
         cmd += ['-movflags', '+faststart', '-strict', 'unofficial']
     try:

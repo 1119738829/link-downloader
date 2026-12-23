@@ -212,6 +212,7 @@ def checked_formats(inspector, info, ref, playback=None):
 
 
 def to_item(inspector, info, site, url, playback=None):
+    from app import song_tags
     from app.core.gallery import gallery_items
     from .site_session import MEDIA_ORIGINS, login_route
 
@@ -242,7 +243,13 @@ def to_item(inspector, info, site, url, playback=None):
     extra = {}
     if site == '哔哩哔哩' and all(f.get('format') for f in formats if f.get('vcodec') != 'none'):
         extra['extractor_key'] = 'BiliBili'
-    return media_item(info.get('title') or site, formats, cover, images, site, extra=extra)
+    item = media_item(info.get('title') or site, formats, cover, images, site, extra=extra)
+    if site == '汽水音乐':           # 存下来都叫「音频」，是哪首歌、谁唱的写在文件里面。歌词太长（两万字）命令行放不下，不写
+        tags = {k: v for k, v in song_tags.of(dict(info, extractor_key='QishuiTrack')).items() if len(v) < 20000}
+        for option in item['options']:
+            if option['kind'] in ('audio', 'mp3'):
+                option['_tags'] = tags
+    return item
 
 
 def extract(inspector, url, depth=0, *, allow_login=False):

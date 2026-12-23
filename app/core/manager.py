@@ -494,13 +494,22 @@ class DownloadManager:
                              attachments={p: k for p, k in task.attachments.items() if os.path.isfile(p)})
 
     def _complete_local(self, task, logger):
-        from .. import extractors
+        from .. import extractors, song_tags
         if task.recovery['step'] == 'fix':
             if task.video.info.get('extractor_key') == 'Twitter' and task.filepath.lower().endswith('.mp4'):
                 task.files.check(task.filepath)
                 if extractors.fix_mp4_ctts(task.filepath):
                     task.files.finished(task.filepath, changed=True)
                     self.log('info', f'[任务{task.id}] 已修正 X 视频文件里的一处格式错误（不改的话安卓手机的相册放不了）')
+            elif tags := song_tags.of(task.video.info):
+                task.files.check(task.filepath)
+                try:
+                    song_tags.write(task.filepath, tags)
+                except Exception as e:  # noqa: BLE001 - 怎么写不了都一样：歌已经下好了，不能因为这个算失败
+                    self.log('warning', f'[任务{task.id}] {song_tags.FAILED}：{e}')
+                    task.note = '；'.join(x for x in (task.note, song_tags.FAILED) if x)
+                else:
+                    task.files.finished(task.filepath, changed=True)
             self._checkpoint(task, 'gif')
         if task.recovery['step'] == 'gif':
             if task.option.convert == 'gif':

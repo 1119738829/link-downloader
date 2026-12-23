@@ -131,6 +131,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             for f in files:
                 if f.lower().endswith('.mp4'):
                     extractors.fix_mp4_ctts(f)          # X 的文件有一处格式错误，安卓系统整个文件都不认
+        untagged = _tag_song(files[0], info, cand)
         # 只存声音的不下字幕；歌曲的歌词要（core.LYRICS）
         want = want_subs and (cand.kind == 'video' or core.LYRICS in (info.get('subtitles') or {}))
         subs = bridge._download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want else []
@@ -138,10 +139,28 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
                            'fallback': opt.tag if cand is not opt else '',
-                           'note': '；'.join(filter(None, (frag.note(info.get('duration')), callback.extra_note))),
+                           'note': '；'.join(filter(None, (frag.note(info.get('duration')), untagged, callback.extra_note))),
                            'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a', 'cover': bool(bridge._cover_url(info)),
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
+
+
+def _tag_song(path, info, opt):
+    """歌名、歌词写进歌曲文件（app/song_tags.py）。返回要告诉用户的话
+    写过以后文件变了，「下完了」的凭据跟着重记：不然存进手机时出了错，点「重试」会当成文件被人动过，不肯接着用"""
+    from app import song_tags
+    from bridge_resume import remember_completed
+    if not (tags := song_tags.of(info)):
+        return ''
+    try:
+        song_tags.write(path, tags)
+        if os.path.lexists(path + '.vdready'):
+            os.remove(path + '.vdready')
+            fid = opt.streams[0][0]
+            remember_completed(path, info, next(f for f in info['formats'] if f.get('format_id') == fid), fid)
+    except Exception:  # noqa: BLE001 - 怎么写不了都一样：歌已经下好了，不能因为这个算失败
+        return song_tags.FAILED
+    return ''
 
 
 def _fixed_quality(info):
