@@ -137,7 +137,7 @@ def _helper_moved_on(root, runtime):
     helper, fresh = root / 'LinkDownloaderMCP.exe', runtime / 'mcp.new'
     if not helper.exists():
         return True
-    lines = (runtime / 'installed-files.sha256').read_text('utf-8-sig').splitlines()
+    lines = (runtime / 'installed-files.sha256').read_text(encoding='utf-8-sig').splitlines()
     want = next(line[:64] for line in lines if line[65:] == 'mcp.new')
     if fsutil.sha256(helper) == want:
         return True
