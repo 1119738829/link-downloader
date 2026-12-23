@@ -47,6 +47,39 @@ class StorageTest {
         }
     }
 
+    /** 同一个名字存 60 次。[hidden]：看不见的老文件，占着名字，查不出来 */
+    private fun save60(name: String, hidden: Set<String> = emptySet()): List<String> {
+        val files = hidden.toMutableSet()
+        val mine = mutableListOf<String>()
+        repeat(60) {
+            mine += Storage.numbered(name, { it in mine }) { want ->          // 系统的办法：重名加「 (1)」，加到 31 为止
+                val dot = want.lastIndexOf('.').takeIf { it > 0 } ?: want.length
+                ((0..31).map { if (it == 0) want else "${want.take(dot)} ($it)${want.drop(dot)}" }.firstOrNull { it !in files }
+                    ?: throw IllegalStateException("Failed to build unique file: /storage/x")).also { files += it }
+            }
+        }
+        return mine
+    }
+
+    /** 重名的超过 32 个，系统不给存了，自己接着编号：Instagram 上同一个作者的视频常常全叫一个名字 */
+    @Test
+    fun manySameNames() {
+        for ((name, last) in listOf("Video by 甲 [1080P].mp4" to "Video by 甲 [1080P] (59).mp4", "没有扩展名" to "没有扩展名 (59)")) {
+            val names = save60(name)
+            assertEquals(60, names.toSet().size)
+            assertEquals(listOf(name, last), listOf(names.first(), names.last()))
+        }
+        // 卸载重装过：老文件还占着名字
+        val old = (0..40).map { if (it == 0) "a.mp4" else "a ($it).mp4" }.toSet()
+        save60("a.mp4", old).let { assertEquals(60, (it - old).toSet().size) }
+        // 别的毛病照旧报，也不反复试
+        var asked = 0
+        val why = runCatching { Storage.numbered("a.mp4", { false }) { asked++; throw IllegalArgumentException("not allowed") } }.exceptionOrNull()
+        assertEquals(1 to "not allowed", asked to why?.message)
+        val full = runCatching { Storage.numbered("a.mp4", { false }) { asked++; error("Failed to create unique file") } }.exceptionOrNull()
+        assertEquals(12 to "Failed to create unique file", asked to full?.message)
+    }
+
     /** 标题再长，后面该接的全接上（怎么接见 DownloadRepo），再加系统写的时候临时放在前面的「.pending-10 位数字-」，也不超过 255 个字节 */
     @Test
     fun longestNames() {
@@ -58,7 +91,8 @@ class StorageTest {
         val clip = "$title [1080P高码率60帧] [片段 ${Clip.label(36000.0)}-${Clip.label(45296.0)}] [弹幕版] (1)"        // 片段没有字幕
         for (name in listOf("$whole.mp4", Storage.subtitleFile(whole, "zh-Hans-orig", "srt").first.replace(".srt", " (1).srt"),
             "$clip.mp4", "$clip (1).xml", "$title [封面] (1).jpg"))
-            assertTrue("$name 太长", ".pending-1799999999-$name".toByteArray().size <= 255)
+            for (n in listOf(name, name.replace("(1)", "(99)")))            // 重名超过 32 个的，号是自己编的，多一位
+                assertTrue("$n 太长", ".pending-1799999999-$n".toByteArray().size <= 255)
     }
 
     @Test

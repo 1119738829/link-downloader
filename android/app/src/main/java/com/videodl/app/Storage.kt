@@ -177,7 +177,24 @@ object Storage {
         }
     }
 
-    /** 在自选文件夹（下面的 subPath 子文件夹，没有就建）里新建文件并写入；同名时系统会自动加「 (1)」 */
+    /** 按 [name] 新建文件。重名的系统会自己加「 (1)」，但是只肯加到 31，第 33 个起报错，下好的存不进去：接着从 32 起编号。
+     *  [taken]：这个名字用过了。别的 App 的、卸载重装以前的看不见，碰上了再换下一个号 */
+    internal fun <T> numbered(name: String, taken: (String) -> Boolean, create: (String) -> T): T {
+        val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) it else ".$it" }
+        val more = generateSequence(32) { it + 1 }.map { "${name.removeSuffix(ext)} ($it)$ext" }.filterNot(taken).take(10)
+        var full: Exception? = null
+        for (one in sequenceOf(name) + more) {
+            try {
+                return create(one)
+            } catch (e: Exception) {
+                if (e.message?.contains("unique file") != true) throw e        // Failed to build（自选文件夹是 create）unique file
+                full = e
+            }
+        }
+        throw checkNotNull(full)
+    }
+
+    /** 在自选文件夹（下面的 subPath 子文件夹，没有就建）里新建文件并写入 */
     private fun writeToTree(ctx: Context, tree: Uri, subPath: String, displayName: String, mime: String,
                             write: (java.io.OutputStream) -> Unit): Written {
         val r = ctx.contentResolver
@@ -188,8 +205,10 @@ object Storage {
                     ?.let { DocumentsContract.getDocumentId(it) }
                 ?: error("没法在保存位置建文件夹「$part」")
         }
-        val uri = DocumentsContract.createDocument(r, DocumentsContract.buildDocumentUriUsingTree(tree, dirId), mime, displayName)
-            ?: error("没法在保存位置「${treeLabel(tree)}」新建文件")
+        val uri = numbered(displayName, { findChild(r, tree, dirId, it) != null }) {
+            DocumentsContract.createDocument(r, DocumentsContract.buildDocumentUriUsingTree(tree, dirId), mime, it)
+                ?: error("没法在保存位置「${treeLabel(tree)}」新建文件")
+        }
         try {
             return Written(uri, writeAndHash(checkNotNull(r.openOutputStream(uri, "w")), write))
         } catch (e: Exception) {
@@ -342,12 +361,18 @@ object Storage {
                      write: (java.io.OutputStream) -> Unit): Uri {
         val resolver = ctx.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(collection, values) ?: error("无法在「$relativePath」创建文件")
+        val uri = numbered(displayName, { name ->
+            resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf("$relativePath/", name), null)
+                ?.use { it.moveToFirst() } == true
+        }) { name ->
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            resolver.insert(collection, values) ?: error("无法在「$relativePath」创建文件")
+        }
         publishPending(
             write = { resolver.openOutputStream(uri)!!.use(write) },
             publish = {
