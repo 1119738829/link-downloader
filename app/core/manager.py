@@ -1298,8 +1298,8 @@ class DownloadManager:
             raise InterruptedError()
         temp = task.files.temp(task._expected_name)
         try:
-            # 不允许自动转码。过滤器同时拒绝实际为 MP3 等非 AAC 的音轨。
-            run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-n', '-xerror',
+            # 不允许自动转码。过滤器同时拒绝实际为 MP3 等非 AAC 的音轨。上次刚取完就停下的，文件还在（temp() 核对过是自己的），盖掉重取
+            run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-y', '-xerror',
                         '-abort_on', 'empty_output', '-i', source, '-map', '0:a:0', '-vn', '-c:a', 'copy',
                         '-bsf:a', 'aac_adtstoasc', temp], should_stop=lambda: bool(task._stop))
         except (RuntimeError, InterruptedError) as e:

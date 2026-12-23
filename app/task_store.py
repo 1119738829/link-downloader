@@ -198,13 +198,16 @@ def _drain():
 
 def save(tasks):
     """立即保存（退出软件时用）。返回保存了几个任务。"""
-    # 退出刚发出暂停时，分段下载还会换一次进度文件。等它交回最终清单，所有任务共用一个时限。刚点了取消的，等它自己清完
-    deadline = time.monotonic() + 1
-    for t in tasks:
-        if t._stop in ('pause', 'cancel'):
-            t._settled.wait(max(0, deadline - time.monotonic()))
-    job = _pending(tasks)
-    _persist(job)
+    # 退出刚发出暂停时，分段下载还会换一次进度文件。等它交回最终清单，所有任务共用一个时限。刚点了取消的，等它自己清完。
+    # 有连接没动静的要一秒多才停稳：先存一份（电脑关机时不一定等得到），停稳了再存一次。
+    # 只存前一份的话，进度文件和清单对不上，重新打开以后已经下好的几个 GB 全部从头下
+    began = time.monotonic()
+    for limit in (1, 5):
+        late = [t for t in tasks if t._stop in ('pause', 'cancel') and not t._settled.wait(max(0, began + limit - time.monotonic()))]
+        job = _pending(tasks)
+        _persist(job)
+        if not late:
+            break
     return len(job[1])
 
 

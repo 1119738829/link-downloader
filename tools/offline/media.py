@@ -906,7 +906,7 @@ class OriginalAudioTest(unittest.TestCase):
         self.addCleanup(srv.close)
         url = f'http://127.0.0.1:{srv.port}/file.mp4'
 
-        def run(cancel=False):
+        def run(cancel=False, paused=False):
             info = dict(id='s', title='样本', webpage_url=url, extractor='generic', extractor_key='Generic',
                         formats=[dict(format_id='v', url=url, ext='mp4', vcodec='avc1')])
             opt = next(o for o in core.build_options(info) if o.convert == 'm4a')
@@ -919,7 +919,7 @@ class OriginalAudioTest(unittest.TestCase):
             core.DownloadManager(core_settings, changed, lambda *_: None)._download(task)
             self.assertEqual(neighbor.read_bytes(), b'picture')
             self.assertEqual((other / 'source.mp4').read_bytes(), b'keep')
-            self.assertFalse([p for p in dest.iterdir() if p not in (other, neighbor) and p.suffix != '.m4a'])
+            self.assertEqual(paused, any(p not in (other, neighbor) and p.suffix != '.m4a' for p in dest.iterdir()))
             return task
         for sample in ('silent.mp4', 'bad.mp4', 'other.mp4'):
             task = run()
@@ -927,6 +927,25 @@ class OriginalAudioTest(unittest.TestCase):
             self.assertFalse(task.outputs)
         sample = 'good.mp4'
         self.assertEqual(run(True).status, core.CANCELED)
+        # 刚取完的那一刻退出软件：做好的留着，再来时盖掉重取。原来报一次「提取失败」
+        from app import ffmpeg_runner
+        real = ffmpeg_runner.run_ffmpeg
+
+        def quit_now(cmd, should_stop=None, **kw):
+            real(cmd, **kw)
+            quit_now.task._stop = 'pause'
+        extract = core.DownloadManager._extract_audio
+
+        def remember(manager, task, source):
+            quit_now.task = task
+            return extract(manager, task, source)
+        with mock.patch.object(core.DownloadManager, '_extract_audio', remember), mock.patch.object(ffmpeg_runner, 'run_ffmpeg', quit_now):
+            task = run(paused=True)
+        self.assertEqual((task.status, task._stop), (core.PAUSED, 'pause'))
+        task._stop = None
+        core.DownloadManager(core_settings, lambda t: None, lambda *_: None)._download(task)
+        self.assertEqual((task.status, [p.suffix for p in dest.iterdir() if p not in (other, neighbor)]), (core.DONE, ['.m4a']), task.error)
+        os.remove(task.filepath)
         with mock.patch.object(core.DownloadManager, '_publish_audio', side_effect=OSError('写入失败')):
             self.assertEqual(run().status, core.FAILED)
         self.assertFalse(list(dest.glob('*.m4a')))

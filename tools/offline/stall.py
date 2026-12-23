@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 from testkit import needs
-from app import core, fastdl
+from app import core, fastdl, task_store
 from .support import _Server, _urlopen, core_settings
 from . import _TMP
 
@@ -263,6 +263,67 @@ class StallCancelTest(unittest.TestCase):
             with self.subTest(says=says), mock.patch.object(core, '_retry_sleep', lambda n: 6), mock.patch.object(fastdl, 'STALL', 1):
                 self.start(busy, lambda url: {'id': 'v1', 'formats': [{'format_id': '0', 'url': url + 'a.mp4', 'protocol': 'http', 'ext': 'mp4'}]},
                            lambda t, s, says=says: t.retry == says)
+
+
+@needs('yt_dlp')
+class StallExitTest(unittest.TestCase):
+    def test_quit_while_one_connection_is_silent(self):
+        """直链下到一半，有一条连接没动静了，这时候退出软件：重新打开以后只下没下完的，不留下旧的临时文件夹。
+        这种要一秒多才停稳，原来只等 1 秒就存清单，下好的几个 GB 全部从头下"""
+        data, quiet, sent = os.urandom(24 * KB * KB), threading.Event(), [0]
+
+        def serve(h, _n):
+            a, b = map(int, h.headers['Range'][6:].split('-'))
+            h.send_response(206)
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('ETag', '"1"')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            silent = a >= len(data) * 3 // 4 and not quiet.is_set()     # 最后一条：给一点就没动静了
+            while a <= b:
+                if silent and sent[0] > len(data) // 2:
+                    quiet.wait(20)
+                    return
+                h.wfile.write(data[a:min(a + 64 * KB, b + 1)])
+                a += 64 * KB
+                sent[0] += 64 * KB
+                if not quiet.is_set():
+                    time.sleep(0.03)
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        self.addCleanup(quiet.set)
+        url, folder = f'http://127.0.0.1:{srv.port}/a.mp4', tempfile.mkdtemp(dir=_TMP)
+        info = {'id': 'v1', 'title': '样品', 'extractor': 'generic', 'extractor_key': 'Generic', 'webpage_url': url,
+                'formats': [{'format_id': '0', 'url': url, 'protocol': 'http', 'ext': 'mp4'}]}
+        opt = core.QualityOption('原画', '原画', '0', 'video', streams=[('0', 0)])
+        task = core.DownloadTask(core.ParsedVideo(url, info, '样品', '网页', 0, '', [opt]), opt, folder)
+        settings = core_settings()
+        settings.connections = 4
+        manager = core.DownloadManager(lambda: settings, lambda t: None, lambda *_: None)
+
+        def until(ready):
+            end = time.monotonic() + 15
+            while not ready() and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertLess(time.monotonic(), end, (task.status, task.downloaded, task.error))
+        with mock.patch.object(task_store, 'PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')):
+            manager.add(task)
+            until(lambda: sent[0] > len(data) * 5 // 8)
+            manager.pause_for_exit()
+            self.assertEqual(task_store.save(manager.tasks), 1)
+            task, = task_store.load()
+        had, sent[0] = task.downloaded, 0
+        self.assertGreater(had, len(data) // 2)
+        quiet.set()
+        manager.tasks.clear()
+        manager.restore(task)
+        with mock.patch.object(manager, '_reparse', lambda t, i, log: i):
+            manager.resume(task)
+            until(lambda: task.status in (core.DONE, core.FAILED))
+        self.assertEqual((task.status, [n for n in os.listdir(folder) if n.startswith('.vd-')]), (core.DONE, []), task.error)
+        with open(task.filepath, 'rb') as f:
+            self.assertTrue(f.read() == data)
+        self.assertLess(sent[0], len(data) // 2)
 
 
 if __name__ == '__main__':
