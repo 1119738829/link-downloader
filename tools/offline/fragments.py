@@ -671,6 +671,61 @@ class FragFixTest(unittest.TestCase):
         self.assertEqual(got, [core.PAUSED, core.PAUSED, core.DONE])
         self.assertEqual(self.content(), header + self.expect())
 
+    def test_resume_counts_from_the_start_of_the_playlist(self):
+        """接着下时，合并过的片不再下，可「这是第几片」「读到文件的哪里了」还得从头数：密钥没写 IV 的按第几片解密；
+        所有片放在一个文件里、没写从哪开始的，接着上一片。以前暂停一次，后面的内容全是错的，还显示「下载完成」"""
+        from yt_dlp.aes import aes_cbc_encrypt_bytes
+        key, header, stop, plain = bytes(range(16)), b'\0\0\0\x18ftypINIT' + os.urandom(84), 12, self.parts
+        asked, limit = [], [stop]
+
+        def playlist(kind):
+            if kind == 'key':
+                return '#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI="key.m3u8"\n' + ''.join(
+                    f'#EXTINF:2,\n{i}.ts?1\n' for i in range(1, self.SEGS + 1))
+            first = len(header) if kind == 'header' else 0
+            return f'#EXT-X-MAP:URI="1.ts?1",BYTERANGE="{first}@0"\n' * bool(first) + ''.join(
+                f'#EXTINF:2,\n#EXT-X-BYTERANGE:{len(p)}{"" if i else f"@{first}"}\n1.ts?1\n' for i, p in enumerate(plain))
+
+        def manifest(h, _n):
+            data = key if h.path.startswith('/key') else f'#EXTM3U\n#EXT-X-TARGETDURATION:2\n{playlist(kind)}#EXT-X-ENDLIST\n'.encode()
+            h.send_response(200)
+            h.send_header('Content-Length', str(len(data)))
+            h.end_headers()
+            h.wfile.write(data)
+            return True
+
+        def send(h, i, data):
+            if kind != 'key':
+                at, end = map(int, h.headers['Range'][6:].split('-'))
+                first = len(header) if kind == 'header' else 0
+                i, data = (at - first) // len(plain[0]) + 1, (header[:first] + b''.join(plain))[at:end + 1]
+            asked.append(i)
+            h.send_response(403 if i > limit[0] else 200 if kind == 'key' else 206)
+            h.send_header('Content-Length', str(0 if i > limit[0] else len(data)))
+            h.end_headers()
+            if i <= limit[0]:
+                h.wfile.write(data)
+            return True
+        self.manifest, self.send = manifest, send
+        for kind in ('key', 'range', 'header'):
+            self.parts = [aes_cbc_encrypt_bytes(p + bytes([16]) * 16, key, i.to_bytes(16, 'big')) for i, p in enumerate(plain, 7)
+                          ] if kind == 'key' else plain
+            for phone in (False, True):
+                with self.subTest(kind=kind, phone=phone):
+                    task = self.task(sniffed=True)          # 网页里找到的地址没法重新解析：下到第 12 片就停
+                    for limit[0] in (stop, self.SEGS):
+                        asked.clear()
+                        if phone:
+                            done = 'error' not in self.phone_download()[0]
+                        else:
+                            self.run_task(task)
+                            done = task.status == core.DONE
+                        self.assertEqual(done, limit[0] == self.SEGS)
+                    self.assertGreater(min(i for i in asked if i > 0), stop)            # 是接着下的，没有从头来
+                    self.assertTrue(self.content() == header * (kind == 'header') + b''.join(plain))
+                for name in os.listdir(self.dir):
+                    os.remove(os.path.join(self.dir, name))
+
     def test_changed_playlist_is_not_complete(self):
         """接着下的时候，m3u8 变成了网页 / 一片都没有 / 片比已经下好的少（地址过期）：不能把已经下好的那半截当成下完了"""
         serve, fake = self.serve, []

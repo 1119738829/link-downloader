@@ -23,6 +23,9 @@ yt-dlp 的两个毛病（都只在几个线程一起下分片时出现）：
 - 跳过了多少记在 missing 里，下完后在卡片上告诉用户（note）。暂停、关掉软件再接着下也要记得（dump / load）；
 - 头部单独放的 HLS（#EXT-X-MAP，fMP4）：yt-dlp 每次接着下都把头部重下、再合并一遍，断点也退回第 1 片；
   这时再断一次，前面的内容就整个重复一遍，还显示「下载完成」。已经合并过的片一律去掉（2026-12-12 复查发现）；
+- 接着下时，yt-dlp 读播放列表会跳过已经合并的片，连带「这是第几片」「读到文件的哪里了」也不往下数。密钥没写 IV 的 HLS
+  要按第几片来解密，每一片开头就错几个字节；所有片放在一个文件里、又没写从哪开始的（EXT-X-BYTERANGE），下来的是别处的内容，
+  画面坏了还显示「下载完成」。读播放列表时一片也不让它跳，合并过的在后面去掉（2026-12-22 复查发现）；
 - 断点文件（.ytdl）没了、半成品（.part）还在：yt-dlp 从第 1 片重新下、接在后面，也是整个重复一遍。最常见的是下完改名时
   文件被杀毒软件占着：它先删了断点文件才改名，改名失败再来一次就重复了。出错时把断点补写回去；真的没有断点就清空了从头写；
 - 连接没断、没超时，只是一秒给几 KB：yt-dlp 一直等着，8 条连接都这样进度条就停住不走，也没有任何提示。
@@ -307,7 +310,7 @@ def install(target):
     if target == 'part':
         one = FragmentFD._download_fragment
     elif target == 'append':
-        whole = FragmentFD.download_and_append_fragments
+        whole, start = FragmentFD.download_and_append_fragments, FragmentFD._prepare_and_start_frag_download
     elif target == 'retry':
         report_retry = fragment.HttpQuietDownloader.report_retry
     elif target == 'marker':
@@ -386,19 +389,26 @@ def install(target):
             text = f'{TOO_MANY}：{text}'
         raise DownloadError(text) from err
 
+    def _prepare_and_start_frag_download(self, ctx, info_dict):
+        start(self, ctx, info_dict)
+        if 'Hls' in type(self).__name__ and ctx.get('fragment_index'):
+            ctx['vd_merged'], ctx['fragment_index'] = ctx['fragment_index'], 0     # 读播放列表时一片也不跳，合并过的下面再去掉
+
     def download_and_append_fragments(self, ctx, fragments, info_dict, *, is_fatal=(lambda idx: False), **kw):
-        state, merged, head = state_of(self, info_dict), ctx.get('fragment_index') or 0, 0
+        state, merged = state_of(self, info_dict), ctx.get('vd_merged') or ctx.get('fragment_index') or 0
+        count = ctx.get('total_frags')
         if merged:
-            ctx['vd_merged'] = merged
+            ctx['vd_merged'] = ctx['fragment_index'] = merged
             if isinstance(fragments, list):
-                left = [f for f in fragments if (f.get('frag_index') or 0) > merged]
-                head, fragments = len(fragments) - len(left), left          # 头部（#EXT-X-MAP）不再来一遍
+                if count is not None and fragments:
+                    count = max(count, fragments[-1].get('frag_index') or 0)        # total_frags 里不算头部（#EXT-X-MAP）那一片
+                fragments = [f for f in fragments if (f.get('frag_index') or 0) > merged]
         elif not ctx.get('live') and os.path.isfile(ctx['tmpfilename']) and os.path.getsize(ctx['tmpfilename']):
             ctx['dest_stream'].truncate(0)          # 有内容，却不知道合并到第几片了：从头写，不能接在后面
         if state is not None:
             stream = str(ctx.get('filename') or '')
             state.seen(stream, ctx.get('total_frags'))
-            if ctx.get('total_frags') is not None and ctx['total_frags'] + head < merged:       # total_frags 里不算头部那一片
+            if count is not None and count < merged:
                 # 接着下时，新的 m3u8 里的片比已经下好的还少（地址过期后换成了一小段提示视频）：yt-dlp 会当成下完了，存下来半截视频
                 ctx['dest_stream'].close()
                 raise DownloadError(f'unable to download video data: {CHANGED}')
@@ -458,3 +468,4 @@ def install(target):
         FragmentFD._download_fragment = _download_fragment
     elif target == 'append':
         FragmentFD.download_and_append_fragments = download_and_append_fragments
+        FragmentFD._prepare_and_start_frag_download = _prepare_and_start_frag_download

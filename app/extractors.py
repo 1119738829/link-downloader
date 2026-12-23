@@ -1289,7 +1289,7 @@ class QishuiTrackIE(InfoExtractor):
 CUSTOM_EXTRACTORS = (DouyinShareIE, DouyinUserIE, DouyinMixIE, KuaishouShareIE, XiaoHongShuNoteIE, BilibiliOpusIE, WeixinChannelsIE, QishuiTrackIE)
 
 
-# 本程序会替换的内核接口。每组一起安装一次；FFmpeg 和 X 各有两个互相依赖的入口。
+# 本程序会替换的内核接口。每组一起安装一次；FFmpeg、X、分片合并各有两个互相依赖的入口。
 # 值是模块、类、函数名和参数（? 可选，: 只能按名字传）。升级时先核对，不能盲目套用旧签名。
 PATCHES = {
     'bilibili': [('extractor.bilibili', 'BilibiliBaseIE', 'extract_formats', 'self play_info')],
@@ -1304,7 +1304,8 @@ PATCHES = {
     'retry': [('downloader.fragment', 'HttpQuietDownloader', 'report_retry', 'self err count retries frag_index? fatal?')],
     'part': [('downloader.fragment', 'FragmentFD', '_download_fragment', 'self ctx frag_url info_dict headers? request_data?')],
     'append': [('downloader.fragment', 'FragmentFD', 'download_and_append_fragments',
-                'self ctx fragments info_dict :is_fatal? :pack_func? :finish_func? :tpe? :interrupt_trigger?')],
+                'self ctx fragments info_dict :is_fatal? :pack_func? :finish_func? :tpe? :interrupt_trigger?'),
+               ('downloader.fragment', 'FragmentFD', '_prepare_and_start_frag_download', 'self ctx info_dict')],
     'ffmpeg': [('downloader.external', 'FFmpegFD', '_call_downloader', 'self tmpfilename info_dict'),
                ('downloader.external', '', 'Popen', 'args *remaining :env? :text? :shell? **kwargs')],
     'urlopen': [('YoutubeDL', 'YoutubeDL', 'urlopen', 'self req')],
