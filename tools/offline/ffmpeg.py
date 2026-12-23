@@ -624,7 +624,7 @@ class DolbyVisionMergeTest(unittest.TestCase):
     def setUp(self):
         core.yt()
         self.dir = tempfile.mkdtemp(prefix='vd-dv-', dir=_TMP)
-        self.files = {}
+        self.files, self.asked = {}, []
         frag = ['-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4']
         for name, args in (('v.mp4', ['testsrc2=size=160x90:rate=10', '-t', '4', '-pix_fmt', 'yuv420p10le', '-c:v', 'libx265',
                                       '-x265-params', 'log-level=error:keyint=10', '-tag:v', 'hvc1']),
@@ -640,6 +640,7 @@ class DolbyVisionMergeTest(unittest.TestCase):
 
     def serve(self, h, _n):
         data = self.files[h.path.strip('/')]
+        self.asked.append(h.path)
         m = re.match(r'bytes=(\d+)-(\d*)', h.headers.get('Range') or '')
         a, z = (int(m[1]), min(int(m[2] or len(data)), len(data) - 1)) if m else (0, len(data) - 1)
         h.send_response(206 if m else 200)
@@ -719,36 +720,62 @@ class DolbyVisionMergeTest(unittest.TestCase):
         self.assertLess(time.monotonic() - at[0], 1.5)
         self.assertEqual(os.listdir(self.dir), [])
 
-    def test_exit_while_merging(self):
-        """合并、转 MP3 做到一半退出软件：马上停下。重新打开点「继续」只再做一遍，不用重下，也不留半截文件"""
-        from app import task_store
-        for convert, slow in (('', 'merger+ffmpeg_i1'), ('mp3', 'extractaudio+ffmpeg_i')):
-            with self.subTest(convert or '合并'):
-                at = []
+    def test_exit_while_processing(self):
+        """合并、转 MP3、写封面、取音轨、换封装，做到一半退出软件：马上停下。重新打开点「继续」只再做这一步，不用重下，也不留半截文件"""
+        from app import ffmpeg_runner, task_store
+        url, run = f'http://127.0.0.1:{self.srv.port}/', ffmpeg_runner.run_ffmpeg
+        tracks = ['-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=10', '-f', 'lavfi', '-i', 'sine', '-t', '4', '-pix_fmt', 'yuv420p',
+                  '-c:v', 'libx264', '-c:a', 'aac']
+        for name, args in (('p.mp4', tracks), ('s.ts', tracks), ('c.jpg', ['-f', 'lavfi', '-i', 'testsrc2=size=160x90', '-frames:v', '1'])):
+            subprocess.run([_FFMPEG, '-v', 'error', *args, os.path.join(self.dir, name)], check=True, stdin=subprocess.DEVNULL)
+            with open(os.path.join(self.dir, name), 'rb') as f:
+                self.files[name] = f.read()
+            os.remove(os.path.join(self.dir, name))
+        self.files['s.m3u8'] = b'#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns.ts\n#EXT-X-ENDLIST\n'
+        whole = dict(format_id='p', url=url + 'p.mp4', ext='mp4', vcodec='avc1', acodec='mp4a.40.2')
+        hls = whole | dict(url=url + 's.m3u8', protocol='m3u8_native')
+        # 哪一步、下的是什么、转成什么、有没有封面、让哪个输入照播放的速度读（4 秒的片子做 4 秒）、成品开头
+        for stage, fmt, convert, cover, slow, head in (
+                ('合并音视频', None, '', False, 'merger+ffmpeg_i1', b'ftyp'), ('转换音频', None, 'mp3', False, 'extractaudio+ffmpeg_i', b'ID3'),
+                ('写入封面', None, 'mp3', True, 'embedthumbnail+ffmpeg_i1', b'ID3'), ('提取音轨', whole, 'm4a', False, '', b'ftyp'),
+                ('修复封装', hls, '', False, 'fixupm3u8+ffmpeg_i', b'ftyp')):
+            for what in ('退出', '取消'):
+                with self.subTest(stage, what=what):
+                    at = []
 
-                def update(t):
-                    if t.status == core.MERGING and not at:
-                        at.append(time.monotonic() + 0.5)
-                        threading.Timer(0.5, mgr.pause_for_exit).start()
-                mgr, t = self.prepare(update)
-                mgr.tasks.append(t)
-                if convert:
-                    t.option.kind, t.option.format, t.option.streams, t.option.convert = 'audio', 'a', [('a', 0)], convert
-                build = mgr._build_opts
-                mgr._build_opts = lambda task, log: (o := build(task, log)) | {'postprocessor_args': {**o['postprocessor_args'], slow: ['-re']}}
-                mgr._download(t)
-                self.assertEqual((t.status, t.error), (core.PAUSED, ''))
-                self.assertLess(time.monotonic() - at[0], 1.5)
-                left = [name for _, _, names in os.walk(self.dir) for name in names]
-                self.assertEqual([n for n in left if '.temp.' in n or n.endswith('.mp3')], [], left)
-                with mock.patch.object(task_store, 'PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')):
-                    task_store.save([t])
-                    t, = task_store.load()              # 重新打开软件
-                mgr._build_opts, asked = build, self.srv.count
-                mgr._download(t)
-                self.assertEqual((t.status, t.error, self.srv.count - asked), (core.DONE, '', 0))
-                self.assertEqual(os.listdir(self.dir), [os.path.basename(t.filepath)])
-                os.remove(t.filepath)
+                    def update(t):
+                        if t.stage == stage and not at:
+                            at.append(time.monotonic() + 0.5)
+                            threading.Timer(0.5, mgr.pause_for_exit if what == '退出' else lambda: setattr(t, '_stop', 'cancel')).start()
+                    mgr, t = self.prepare(update)
+                    mgr.tasks.append(t)
+                    if fmt:
+                        t.video.info['formats'], t.option.format, t.option.streams = [fmt], 'p', [('p', 0)]
+                    if convert:
+                        t.option.kind, t.option.convert = 'audio', convert
+                        if not fmt:
+                            t.option.format, t.option.streams = 'a', [('a', 0)]
+                    if cover:
+                        t.video.info['thumbnail'] = url + 'c.jpg'
+                    build = mgr._build_opts
+                    mgr._build_opts = lambda task, log: (o := build(task, log)) | {'postprocessor_args': {**o['postprocessor_args'], slow: ['-re']}}
+                    with mock.patch.object(ffmpeg_runner, 'run_ffmpeg', lambda cmd, **k: run([cmd[0], '-re', *cmd[1:]], **k)):
+                        mgr._download(t)
+                    self.assertEqual((t.status, t.error), (core.PAUSED if what == '退出' else core.CANCELED, ''))
+                    self.assertLess(time.monotonic() - at[0], 1.5)
+                    if what == '取消':
+                        self.assertEqual(os.listdir(self.dir), [])
+                        continue
+                    with mock.patch.object(task_store, 'PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')):
+                        task_store.save([t])
+                        t, = task_store.load()              # 重新打开软件
+                    mgr._build_opts, self.asked = build, []
+                    mgr._download(t)
+                    self.assertEqual((t.status, t.error, {*self.asked} - {'/c.jpg'}), (core.DONE, '', set()))      # 封面那张小图可以再取一次
+                    self.assertEqual(os.listdir(self.dir), [os.path.basename(t.filepath)])
+                    with open(t.filepath, 'rb') as f:
+                        self.assertIn(head, f.read(8))
+                    os.remove(t.filepath)
 
     def test_section_keeps_dolby_vision(self):
         self.assertIn(b'dvvC', self.download((1, 3)))

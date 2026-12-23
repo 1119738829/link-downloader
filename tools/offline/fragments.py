@@ -240,7 +240,7 @@ class FragFixTest(unittest.TestCase):
 
     def test_server_gives_only_part_of_the_rest(self):
         """断了以后从中间要，服务器一次只肯给一截（206，写着 a-b/总大小）：接着要到底，不能当成下完了，也不能要十来次就放弃"""
-        data, ranges = os.urandom(400 * 1024), []
+        data, ranges, silent = os.urandom(400 * 1024), [], False
 
         def send(h, asked):
             ranges.append(asked)
@@ -249,20 +249,26 @@ class FragFixTest(unittest.TestCase):
             h.send_response(206 if asked else 200)
             if asked:
                 h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
-            h.send_header('Content-Length', str(b - a + 1))
+            if not (asked and silent):              # 分截给的，有的不写这一截多长
+                h.send_header('Content-Length', str(b - a + 1))
             h.end_headers()
             h.wfile.write(data[a:b + 1] if asked else data[:100 * 1024])       # 头一次给到一半就断
             return True
         # 分片视频里的一片
         self.send = lambda h, i, _data: i == 7 and send(h, h.headers.get('Range'))
-        task = self.task()
-        self.run_task(task)
-        self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
-        want, self.parts[6] = self.parts[6], data
-        self.assertTrue(self.content() == self.expect())
-        self.assertGreater(len(ranges), 12)
+        want = self.parts[6]
+        for silent in (False, True):
+            with self.subTest(silent=silent):
+                self.dir, self.parts[6] = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP), want
+                ranges.clear()
+                task = self.task()
+                self.run_task(task)
+                self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+                self.parts[6] = data
+                self.assertTrue(self.content() == self.expect())
+                self.assertGreater(len(ranges), 12)
         # 一条连接下的直链
-        self.parts[6], self.dir = want, tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
+        silent, self.dir = False, tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
         ranges.clear()
         srv = _Server(lambda h, n: send(h, h.headers.get('Range')))
         self.addCleanup(srv.close)

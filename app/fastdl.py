@@ -465,7 +465,7 @@ def in_pieces(request, response, send):
     asked = re.fullmatch(r'bytes=(\d+)-', request.headers.get('Range') or '')
     span = _CONTENT_RANGE.fullmatch(_header(response, 'Content-Range').strip())
     if (asked and span and _status(response) == 206 and span[1] == asked[1] and span[3] != '*'
-            and int(span[2]) + 1 < int(span[3]) and _header(response, 'Content-Length')):
+            and int(span[2]) + 1 < int(span[3])):
         return _Pieces(request, response, send, int(span[1]), int(span[3]))
 
 
@@ -476,7 +476,8 @@ class _Pieces:
     def __init__(self, request, response, send, at, end):
         self._request, self._now, self._send, self._at, self._end = request, response, send, at, end
         self._got = 0           # 这一截到手多少：一点都没给的不接着要，免得没完没了
-        response.headers.replace_header('Content-Length', str(end - at))
+        del response.headers['Content-Length']          # 有的服务器不写，没有也不报错
+        response.headers['Content-Length'] = str(end - at)
 
     def read(self, size=None):
         if size is None:

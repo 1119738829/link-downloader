@@ -1,4 +1,5 @@
 """电脑版下载队列、进度与收尾。"""
+import contextlib
 import copy
 import glob
 import itertools
@@ -410,6 +411,8 @@ class DownloadManager:
             # 正在合并、转换时点了取消、退出软件（合并时只有退出才会记 pause）：结束 ffmpeg，不等它做完。退出时不管它的话，
             # 留下的半截文件没人认得，重新打开以后要整个重下
             'vd_post_stop': lambda: task._stop in ('cancel', 'pause'),
+            # 分片拼好以后还要换成真的 MP4。上次停在这一步、这一步出了错的，再来时文件已经在了，yt-dlp 默认就不换了，存下来的还是 TS
+            'fixup': None if task.live else 'force',
             'vd_frag': task._frag,                           # 分片下不下来时怎么办，见 fragfix.py
         })
         if not (task.live or task.section):
@@ -1285,7 +1288,11 @@ class DownloadManager:
             run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-n', '-xerror',
                         '-abort_on', 'empty_output', '-i', source, '-map', '0:a:0', '-vn', '-c:a', 'copy',
                         '-bsf:a', 'aac_adtstoasc', temp], should_stop=lambda: bool(task._stop))
-        except RuntimeError as e:
+        except (RuntimeError, InterruptedError) as e:
+            with contextlib.suppress(OSError):
+                os.remove(temp)         # 取了一半的。留着的话，重新打开以后不许覆盖它，先报一次失败，再整个重下
+            if isinstance(e, InterruptedError):
+                raise
             if 'matches no streams' in str(e):
                 raise RuntimeError('这个视频没有音轨') from None
             raise RuntimeError('提取失败，请检查视频是否完整、音轨是否为 AAC 和可用空间') from None
@@ -1499,7 +1506,10 @@ class DownloadManager:
         pp = d.get('postprocessor') or ''
         if pp in self._PRE_DL_PPS:
             return
+        path = (d.get('info_dict') or {}).get('filepath')
         if d.get('status') == 'started':
+            if path and os.path.isfile(path):
+                task.filepath = path        # 上一步做好的（比如转出来的 MP3）：在这一步停下、出错，也要认得它
             task.post, task.post_eta, task._post = None, None, (ffprog.Eta(), None)
             self._transition(task, core.MERGING, stage=self._PP_NAMES.get(pp, '处理中'), speed=0, eta=None)
             if pp == 'Merger':
@@ -1508,7 +1518,6 @@ class DownloadManager:
         elif d.get('status') == 'finished':
             with self._lock:
                 task.post, task.post_eta, task._post = None, None, None       # 后面的弹幕版、放字幕有自己的进度
-            path = (d.get('info_dict') or {}).get('filepath')
             if path:
                 task.filepath = path
 
