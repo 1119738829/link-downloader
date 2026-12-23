@@ -1076,7 +1076,7 @@ class SettingsPanel(ui.Overlay):
         box.setSpacing(6)
         for kind, name in (('claude', 'Claude Code'), ('codex', 'Codex'), ('json', '通用配置')):
             box.addWidget(_btn(name, lambda k=kind: self._ai_copy(k)))
-        self._row(lay, '在别的文件夹里也能用', '点一下就复制好接入命令，到终端里粘贴，运行一次就行。'
+        self._row(lay, '在别的文件夹里也能用', '点一下就复制好接入命令，到终端里粘贴，运行一次就行。用的时候说一声「下载」，再贴链接。'
                   '别的 AI 工具用「通用配置」，贴进它的 MCP 设置里', box)
         self._section(lay, '下载')
         self._row(lay, '用软件里的网站登录', '关着时，AI 工具只能下不用登录就能看的内容。打开后，解析时会用你在「网络与登录」里登录过的网站。'

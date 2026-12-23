@@ -14,7 +14,7 @@
 
 也可以一开始就把要求说清楚，省掉选择这一步：「下载最高画质并另存封面」「只要 MP3」「只保存第 1、3 张」。只想看看有哪些清晰度，就说「先不下载」。
 
-**在别的文件夹里也想用**：在同一页点「Claude Code」或「Codex」，会复制一条命令，到终端里粘贴、运行一次就行。别的支持 MCP 的 AI 工具，点「通用配置」，贴进它的 MCP 设置里。不想用了，运行 `claude mcp remove link_downloader` 或 `codex mcp remove link_downloader`。
+**在别的文件夹里也想用**：在同一页点「Claude Code」或「Codex」，会复制一条命令，到终端里粘贴、运行一次就行。以后在哪个文件夹里都能用，说一声「下载」再贴链接；只贴链接，它不一定知道是要下载。别的支持 MCP 的 AI 工具，点「通用配置」，贴进它的 MCP 设置里。不想用了，运行 `claude mcp remove link_downloader` 或 `codex mcp remove link_downloader`。
 
 **不想用对话文件夹了**：点「移除」。只删软件放进去的配置和说明，你自己放的、改过的文件都留着。
 

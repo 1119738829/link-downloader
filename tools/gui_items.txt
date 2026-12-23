@@ -63,6 +63,7 @@ MainWindow	按钮	YouTube N
 MainWindow	按钮	下载
 MainWindow	按钮	从列表移除
 MainWindow	按钮	从列表移除（不删文件）
+MainWindow	按钮	任务 vN
 MainWindow	按钮	全部 N
 MainWindow	按钮	全部取消
 MainWindow	按钮	全部暂停
@@ -458,7 +459,6 @@ MainWindow	按钮	不要了（已经录到的会删掉）
 MainWindow	按钮	以后两个都留
 MainWindow	按钮	以后只要原视频
 MainWindow	按钮	以后把字幕放进视频文件里
-MainWindow	按钮	任务 vN
 MainWindow	按钮	就要弹幕版
 MainWindow	按钮	暂停 [灰]
 MainWindow	按钮	知道了，不再提示
@@ -1015,7 +1015,7 @@ SettingsPanel	文字	下载的文件
 SettingsPanel	文字	关着时，AI 工具只能下不用登录就能看的内容。打开后，解析时会用你在「网络与登录」里登录过的网站。登录信息只在本机用，不…
 SettingsPanel	文字	在别的文件夹里也能用
 SettingsPanel	文字	对话文件夹
-SettingsPanel	文字	点一下就复制好接入命令，到终端里粘贴，运行一次就行。别的 AI 工具用「通用配置」，贴进它的 MCP 设置里
+SettingsPanel	文字	点一下就复制好接入命令，到终端里粘贴，运行一次就行。用的时候说一声「下载」，再贴链接。别的 AI 工具用「通用配置」，贴…
 SettingsPanel	文字	用 Codex 或 Claude Code 打开这个文件夹，把链接发给它，选好清晰度就会下载到电脑上。第一次打开时，它会…
 SettingsPanel	文字	用软件里的网站登录
 SettingsPanel	文字	让 AI 工具帮你下载
