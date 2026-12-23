@@ -183,10 +183,13 @@ def render(runtime, paths, stage, option, progress, stopped):
         raise Problem('changed', CHANGED)
     name = {'video': '视频', 'audio': '原音轨', 'mp3': '音频'}[kind]
     dest = stage.ready / f'{name}.{ext}'
-    cmd = [str(runtime.binary('ffmpeg')), '-nostdin', '-hide_banner', '-v', 'error', '-xerror',
+    # 一片一片的视频，各片的包编号常常各数各的，声音也会叠几十毫秒，播放没问题。-xerror 会把这种提醒当成失败
+    inputs = [input_args(path) for path in paths]
+    loose = any('mpegts' in args for args in inputs) or any(s.get('parts') for s in option.get('_streams', []))
+    cmd = [str(runtime.binary('ffmpeg')), '-nostdin', '-hide_banner', '-v', 'error', *([] if loose else ['-xerror']),
            '-abort_on', 'empty_output', '-y', '-max_alloc', '268435456']
-    for path in paths:
-        cmd += input_args(path)
+    for args in inputs:
+        cmd += args
     cmd += [*mapping, '-map_metadata', '-1', '-map_chapters', '-1', *codec]
     if ext in ('m4a', 'mp4'):
         cmd += ['-movflags', '+faststart', '-strict', 'unofficial']

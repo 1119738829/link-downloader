@@ -113,7 +113,7 @@ def hls(runtime, net, text, base, ref, warnings, nested=False):
     if not text.strip().startswith('#EXTM3U'):
         raise Problem('manifest', UNSUPPORTED)
     parsed = parse_m3u8(text, base)
-    if parsed['protected'] or any(t in text for t in ('#EXT-X-KEY:', '#EXT-X-SESSION-KEY:')):
+    if parsed['protected'] or re.search(r'#EXT-X-(?:SESSION-)?KEY:(?!METHOD=NONE\b)', text):       # METHOD=NONE 就是没加密
         raise Problem('protected', PROTECTED)
     if parsed['master']:
         if nested:

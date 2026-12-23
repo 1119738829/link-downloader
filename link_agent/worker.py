@@ -23,6 +23,7 @@ EXECUTOR_BUSY = 75  # 仅表示本次没拿到执行锁，与入口参数错误�
 SLICE = 10 * 1024**2         # YouTube 一次要这么多，和 yt-dlp 一样
 AGAIN = (1, 2, 4, 8, 15)     # 断了以后隔几秒再要一次，又收到东西了就重新数
 CRAWL = 10, 80 * 1024        # 10 秒还收不到 80 KB，多半是这条连接卡住了，换一条
+GONE = 10050, 10051, 10052, 10065    # 系统说网络没了、到不了。Python 不把这几个算作 ConnectionError
 CUT = '媒体传输中断或大小不符，未保存不完整文件。'
 # 解析时还能看，下的时候不给了，多半是放久了。只说「不让访问」会让人以为这个作品不能下
 STALE = {401: '要求身份验证', 403: '被拒绝了'}
@@ -122,6 +123,11 @@ class Transfer:
                     if not begun:
                         digest, left = hashlib.sha256(), source.get('head_size', 0)
                     continue
+                if not count:       # 解析时看过开头的那片作准，后面各片的第一个字节要和它一样：混进网页、报错文字的不能拼进去
+                    if 'head_size' in source:
+                        self.lead = block[:1]
+                    elif block[:1] != self.lead:
+                        raise Problem('changed', CHANGED)
                 count += len(block)
                 self.received += len(block)
                 if count > limit or self.received > MAX_BYTES:
@@ -137,6 +143,15 @@ class Transfer:
                 break       # 不理会分段的网站，第一次就整个给了
         if left:
             raise Problem('incomplete', CUT)
+
+    @staticmethod
+    def take(response):
+        try:
+            return response.read1(128 * 1024)
+        except OSError as exc:
+            if exc.errno in GONE:       # 不接住会被当成磁盘出错
+                raise ConnectionError() from None
+            raise
 
     def blocks(self, source, span, playback, limit):
         """要这一段（空着就是整个文件），收到一块交一块。断了从断的地方接着要，掉一次线不能整个作废。
@@ -167,12 +182,12 @@ class Transfer:
                     total, etag = total or (end if whole else of), etag or response.getheader('ETag')
                     joins = not whole or response.getheader('Accept-Ranges', '').lower() == 'bytes'
                     mark, seen = time.monotonic(), got
-                    while block := response.read1(128 * 1024):
+                    while block := self.take(response):
                         got += len(block)
                         yield block
                         self.check()
                         if (now := time.monotonic()) > mark + CRAWL[0]:
-                            if got - seen < CRAWL[1] and swapped < 3 and (joins or got <= SLICE):
+                            if end and got - seen < CRAWL[1] and swapped < 3 and (joins or got <= SLICE):
                                 swapped += 1        # 换过三条还这样，就是线路本来就慢，随它
                                 break
                             mark, seen = now, got

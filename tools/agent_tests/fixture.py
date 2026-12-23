@@ -230,6 +230,13 @@ class Handler(BaseHTTPRequestHandler):
                 for i in range(200):
                     self.wfile.write(body[i:i+1])
                     time.sleep(.05)
+            elif drop == 'crawl':
+                half = len(body) // 2
+                self.wfile.write(body[:half])
+                for i in range(half, half + 16):
+                    self.wfile.write(body[i:i+1])
+                    time.sleep(.05)
+                self.wfile.write(body[half+16:])
             else:
                 self.wfile.write(body)
         except (BrokenPipeError, ConnectionError):
@@ -263,7 +270,7 @@ def sample_site(folder):
         site.short = set()          # 整个要的只给一半，再接着要就不回话
         site.whole_only = set()     # 不理会分段，每次都从头整个给
         site.chunked = set()        # 不说有多大
-        site.drops = {}             # {第几次请求: 'gone' 没回话就断、'half' 给一半就断、'drip' 一个字节一个字节地给、503 这样的状态}
+        site.drops = {}             # {第几次请求: 'gone' 没回话就断、'half' 给一半就断、'drip' 一个字节一个字节地给、'crawl' 中间慢一阵再给完、503 这样的状态}
         site.reject_full = {}
         site.delay = 0.09
         site.packet = 8192

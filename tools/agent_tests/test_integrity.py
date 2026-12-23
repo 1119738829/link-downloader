@@ -4,6 +4,7 @@ import concurrent.futures
 import hashlib
 import io
 import os
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -366,6 +367,29 @@ class Pieces(Harness):
                 self.site.packet, packet = 400000, self.site.packet
                 self.addCleanup(setattr, self.site, 'packet', packet)
                 self.assertEqual(self.fetch('/slow.mp4', sliced=False)[1], 1)
+
+    def test_slow_for_a_while_without_a_size(self):
+        """网站没说多大、中间又慢了一阵：不能把收到的一半当成全部"""
+        self.addCleanup(self.site.chunked.clear)
+        self.site.chunked.add('/high.mp4')
+        with patch.object(worker, 'CRAWL', (.3, 1000)):
+            for source in (dict(filesize=None), dict(filesize=None, etag=None, head_size=0)):
+                with self.subTest(source=source):
+                    self.assertEqual(self.shaky({1: 'crawl'}, sliced=False, **source), (0, 1))
+
+    def test_rare_codes_for_a_dead_network(self):
+        """系统报的断网错误码有几种 Python 不算 ConnectionError：一样接着下，不能说成磁盘出错"""
+        real, me = socket.socket.recv_into, threading.current_thread()
+        for code in worker.GONE if hasattr(worker, 'GONE') else (10050,):
+            with self.subTest(code=code):
+                script = iter((0, 0, 0, code))
+
+                def recv_into(sock, *args):
+                    if threading.current_thread() is me and (error := next(script, 0)):
+                        raise OSError(None, '', None, error)
+                    return real(sock, *args)
+                with patch.object(socket.socket, 'recv_into', recv_into):
+                    self.assertEqual(self.shaky({}, sliced=False), (1, 1))
 
     def test_server_that_ignores_pieces(self):
         with patch.object(worker, 'slices', lambda source: ['', 'bytes=131072-262143']):       # 第一次就整个给了

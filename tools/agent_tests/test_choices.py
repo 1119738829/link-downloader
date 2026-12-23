@@ -1,13 +1,17 @@
 """给 AI 工具自带提问框的现成选项，协议表单的多选、没有默认值和旧协议降级。"""
 import asyncio
 import itertools
+import time
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
+from mcp import Client
 from mcp_types import ElicitResult, Implementation
 
-from link_agent import forms, questions
+from link_agent import forms, questions, server
 from link_agent.server import BLINK
+from link_agent.store import Store
 
 from .fixture import streams
 from .test_mcp import Harness
@@ -261,6 +265,27 @@ class Choices(Harness):
                     self.assertEqual(outcome.get('code'), 'expired', outcome)
                     self.assertFalse((await self.call(client, 'recent_downloads'))['jobs'])
                     self.assertFalse((self.root/'files').exists())
+
+    async def test_form_left_open_for_a_while(self):
+        """选择框放了十几分钟再选：解析结果写的是 30 分钟有效，都要算数。过了 30 分钟，两种协议都用中文说过期"""
+        real, ahead = time.time, 0
+
+        async def answer(ctx, params):
+            nonlocal ahead
+            ahead = minutes * 60
+            label = next(v for v in params.requested_schema['properties']['choice']['enum'] if '1080P' in v)
+            return ElicitResult(action='accept', content={'choice': label})
+
+        for mode in ('legacy', '2026-07-28'):
+            for minutes, expected in ((11, None), (29, None), (31, 'expired')):
+                with self.subTest(mode=mode, minutes=minutes):
+                    ahead = 0
+                    async with self.client() as client:
+                        doc = await self.inspect(client)
+                    with patch('time.time', lambda: real() + ahead), patch.object(server, 'handoff', lambda store, key: store.status(key)):
+                        async with Client(server.make_server(Store(self.runtime)), mode=mode, elicitation_callback=answer) as client:
+                            reply = await self.call(client, 'choose_download', inspection_id=doc['inspection_id'], item_id=doc['items'][0]['item_id'])
+                    self.assertEqual(reply.get('code'), expected, reply)
 
     async def test_conversation_closes_with_unanswered_form(self):
         showing = asyncio.Event()
