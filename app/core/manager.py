@@ -543,6 +543,7 @@ class DownloadManager:
         task.recorded, task.ended, task.began = 0.0, False, core._now_name()       # 中途重新解析、重试时名字不变，不会留下两份封面
         try:
             task.files.open()
+            task.files.drop_cut()
         except OSError:
             if not task._stop:
                 raise
@@ -618,7 +619,7 @@ class DownloadManager:
                     try:
                         result = ydl.process_ie_result(job, download=True)
                     finally:
-                        task.files.collect()
+                        task.files.collect(last=True)
                 path = (result.get('requested_downloads') or [{}])[0].get('filepath') or result.get('filepath')
                 if extract:
                     task.filepath = ''

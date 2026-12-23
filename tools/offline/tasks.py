@@ -1,6 +1,7 @@
 """下载任务、文件归属、谷歌云盘和打包。"""
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -518,7 +519,9 @@ class GalleryCancelTest(unittest.TestCase):
                 self.assertEqual([str(p.relative_to(self.dest)) for p in self.dest.rglob('*')], ['抖音', os.path.join('抖音', '用户自己放的.txt')] if keep else [])
 
     def test_place_cannot_be_opened(self):
-        """保存位置打不开（盘没插、没解锁，NAS 没连上）：加得进列表，说清楚是哪里的事，好了以后点重试接着下"""
+        """保存位置打不开（盘没插、没解锁，NAS 没连上）：加得进列表，说清楚是哪里的事，好了以后点重试接着下。
+        视频下到一半断开的也写这句，那是要从头下的：不能写「会接着下」"""
+        self.assertNotIn('接着', core.NO_PLACE)
         disk = self.dest / 'disk'
         self.dest = disk / '下载'
         self.dest.mkdir(parents=True)
@@ -586,6 +589,91 @@ class GalleryCancelTest(unittest.TestCase):
         if os.name == 'nt':
             letter = next(x for x in 'QRSTUVWXYZ' if not os.path.exists(f'{x}:\\'))
             self.assertEqual((away(f'{letter}:\\'), away(f'{letter}:\\下载\\B站')), (True, True))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows 的网络盘')
+    def test_top_of_a_share(self):
+        """保存位置就是网络盘最上面那一层（\\\\nas\\共享名、映射的 Z:\\）：里面的文件算在里面，不然视频下完了也交不了、取消也清不掉。
+        名字只多几个字的另一个共享不算"""
+        from app.task_files import TaskFiles
+
+        def final(path):            # 真的共享返回的就是这样，末尾没有反斜杠
+            p = re.sub(r'^\\\\\?\\(UNC\\)?', lambda m: '\\\\' if m[1] else '', path)
+            p = re.sub(r'(?i)^z:', lambda _m: r'\\nas\video', p)
+            return '\\\\?\\UNC\\' + p.strip('\\') if p.startswith('\\\\') else '\\\\?\\' + p
+        with mock.patch.object(ntpath, '_getfinalpathname', final):
+            for root in (r'\\nas\video', '\\\\nas\\video\\', 'Z:\\', r'\\nas\video\下载', 'Z:\\下载', 'D:\\', 'D:\\下载'):
+                files = TaskFiles(root)
+                for name in ('a.mp4', r'.vd-0123456789abcdef\a.mp4'):
+                    with self.subTest(root=root, name=name):
+                        self.assertTrue(files._inside(os.path.join(root, name)))
+                for other in (r'\\nas\video2\a.mp4', r'\\nas\videos', r'\\nas2\video\a.mp4', r'E:\a.mp4', r'C:\下载\a.mp4'):
+                    with self.subTest(root=root, other=other):
+                        self.assertFalse(files._inside(other))
+            self.assertFalse(TaskFiles('D:\\下载')._inside(r'D:\下载2\a.mp4'))
+
+    def test_cut_off_halfway(self):
+        """下到一半盘被拔掉：盘回来以后点重试、取消，那份半成品都清得掉（重开过软件也一样），也不接着用。
+        同一个任务别的能接着下的、用户自己放进去的不动"""
+        from pathlib import Path
+        from app.task_files import TaskFiles
+        run = types.SimpleNamespace(live=False)
+        for n, (saved, what, mine) in enumerate((a, b, c) for a in ('没存过盘', '拔之前存过盘', '拔了以后重开软件') for b in ('重试', '取消') for c in (False, True)):
+            with self.subTest(saved=saved, what=what, mine=mine):
+                home = self.dest / f'disk{n}'
+                home.mkdir()
+                files = TaskFiles(str(home))
+                good = Path(files.temp(str(home / '另一个.mp4')) + '.part')         # 上次好好暂停的，登记对得上
+                good.write_bytes(b'good')
+                files.collect()
+                files.watch(None, run)
+                temp = files.temp(str(home / '片子.mp4'))
+                part, state = Path(temp + '.part'), Path(temp + '.part.vdstate')
+                part.write_bytes(b'half')
+                state.write_bytes(b'half')
+                if saved == '拔之前存过盘':
+                    files.collect()
+                state.unlink()                          # 每秒换一个新文件
+                state.write_bytes(b'new')
+                part.write_bytes(b'more than half')
+                if mine:
+                    Path(temp).with_name('我自己放的.txt').write_text('别删', 'utf-8')
+                with unplugged(home):
+                    files.collect(last=True)            # 下载器报错，交回来
+                    if saved == '拔了以后重开软件':
+                        data = json.loads(json.dumps(files.dump()))
+                        files = TaskFiles(str(home))
+                        files.restore(data)
+                    self.assertTrue(files.has_temp())
+                files.open()
+                left = ['我自己放的.txt'] * mine
+                if what == '取消':
+                    files.cleanup()
+                else:
+                    files.drop_cut()
+                    files.watch(None, run)
+                    self.assertNotEqual(files.temp(str(home / '片子.mp4')), temp)
+                    self.assertEqual(files.temp(str(home / '另一个.mp4')) + '.part', str(good))
+                    left.append(good.name)
+                self.assertEqual(sorted(p.name for p in home.rglob('*') if p.is_file()), sorted(left))
+
+    def test_paused_half_survives_a_lost_drive(self):
+        """好好暂停的，网络盘断了又点继续：正在等它回话时界面存盘也会来登记一次，不能当成半路断开的清掉"""
+        from app.task_files import TaskFiles
+        home = self.dest / 'disk'
+        home.mkdir()
+        files = TaskFiles(str(home))
+        temp = files.temp(str(home / '片子.mp4'))
+        with open(temp + '.part', 'wb') as f:
+            f.write(b'half')
+        files.collect()
+        with unplugged(home):
+            files.collect()
+        files.open()
+        files.drop_cut()
+        files.watch(None, types.SimpleNamespace(live=False))
+        self.assertEqual(files.temp(str(home / '片子.mp4')), temp)
+        with open(temp + '.part', 'rb') as f:
+            self.assertEqual(f.read(), b'half')
 
 
 @needs('yt_dlp')

@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 from .ui_kit import wrapped_label as _label
-from . import bilibili, comments, core
+from . import bilibili, comments, core, task_files
+from .config import DEFAULT_DOWNLOAD_DIR
 from .ui import Combo, spark_paths
 from .widgets import ElidedLabel
 
@@ -400,8 +401,10 @@ class CommentDialog(QDialog):
 
         def work():
             try:
-                r = comments.Fetcher(o, proxy, self.bridge.progress.emit, self.cancel, settings=st,
-                                     yt_key=st.yt_api_key).fetch(self.url)
+                if task_files.away(o.out_root):         # 在后台问：断了的网络盘要等很久才回话
+                    raise comments.CommentError(core.PLACE_AWAY + '：弄好以后再抓，或者换一个保存位置')
+                r = comments.Fetcher(o, proxy, self.bridge.progress.emit, self.cancel, settings=st, yt_key=st.yt_api_key,
+                                     spare=os.path.join(DEFAULT_DOWNLOAD_DIR, '评论')).fetch(self.url)
                 comments.remember(r, self.url)
                 self.bridge.done.emit(r)
             except comments.CommentError as e:
@@ -490,15 +493,11 @@ class CommentDialog(QDialog):
         info = self.done_info
         if not info:
             return
-        path = info['files'].get('html') or info['files'].get('xlsx') or info['files'].get('csv')
-        if path and os.path.exists(path):
-            os.startfile(path)
+        self.win.open_file(info['files'].get('html') or info['files'].get('xlsx') or info['files'].get('csv'))
         self.win.notice.hide()
 
     def _open_root(self):
-        root = os.path.join(self.win.settings.download_dir, '评论')
-        os.makedirs(root, exist_ok=True)
-        os.startfile(root)
+        self.win.open_dir(os.path.join(self.win.settings.download_dir, '评论'))
 
     def _left(self):
         if self.running:                       # 停止：已经抓到的照样保存
@@ -513,8 +512,8 @@ class CommentDialog(QDialog):
             self.hide()
             self.win.notify('评论在后台继续抓，抓完会提示你。想看进度、想停下，再点一次「评论」')
             return
-        if self.done_info and self.done_info.get('out_dir') and os.path.isdir(self.done_info['out_dir']):
-            os.startfile(self.done_info['out_dir'])
+        if self.done_info and self.done_info.get('out_dir'):
+            self.win.reveal(self.done_info['out_dir'], inside=True)
 
     def closeEvent(self, e):
         if self.running:                       # 抓取中关窗口 = 在后台继续

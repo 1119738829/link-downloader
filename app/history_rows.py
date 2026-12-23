@@ -9,7 +9,7 @@ from .theme import c
 from .ui import IconButton, PlatformTag
 from .widgets import ElidedLabel
 from .fmt import fmt_ago
-from .ui_kit import reveal_in_explorer, clear_widget
+from .ui_kit import clear_widget
 
 
 class HistoryRow(QWidget):
@@ -56,8 +56,8 @@ class HistoryRow(QWidget):
         oh.setContentsMargins(0, 0, 0, 0)
         oh.setSpacing(2)
         for icon, tip, slot, ok in (
-                ('play_circle', '打开', lambda: os.startfile(h['filepath']), exists),
-                ('folder', '打开所在文件夹', lambda: reveal_in_explorer(h['filepath']), exists),
+                ('play_circle', '打开', lambda: win._open_recent(h), exists),
+                ('folder', '打开所在文件夹', lambda: win.reveal(h['filepath']), exists),
                 ('refresh', '重新解析', lambda: win._reparse_url(h['url']), True),
                 ('trash', '删除这条记录（不删文件）', lambda: win._delete_history(h['id']), True),
                 ('more', '详细信息、重命名、移至分区…', None, True)):
@@ -84,7 +84,7 @@ class HistoryRow(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         if self.exists:
-            os.startfile(self.h['filepath'])
+            self.win._open_recent(self.h)
 
     def paintEvent(self, e):
         if self.underMouse():

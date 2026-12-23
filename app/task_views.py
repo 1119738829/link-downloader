@@ -8,7 +8,7 @@ from .theme import c
 from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine
 from .widgets import CoverView, ElidedLabel, ShrinkLabel, cover_url
 from .fmt import fmt_duration, fmt_speed
-from .ui_kit import reveal_in_explorer, label, restyle
+from .ui_kit import label, restyle
 from .result_card import will_burn
 
 
@@ -29,8 +29,7 @@ class TaskView(Card):
         self.b3 = IconButton('folder', '打开所在文件夹', size=30, icon_size=17)
         self.b1.clicked.connect(lambda: win._task_primary(self.task))
         self.b2.clicked.connect(lambda: win._task_secondary(self.task))
-        self.b3.clicked.connect(lambda: reveal_in_explorer(self.task.filepath or self.task._expected_name
-                                                           or self.task.out_dir))
+        self.b3.clicked.connect(lambda: win.reveal(self.task.filepath or self.task._expected_name or self.task.out_dir))
         self.bar = ProgressLine(height=5 if compact else 6)
         self.status = label('', 'metaStrong')
         self.detail = ElidedLabel('', 'meta')
@@ -215,7 +214,7 @@ class TaskView(Card):
             status = f'失败：{logsafe.redact(task.error)}'
             if task.recovery and task.filepath:
                 status += '（右键打开所在文件夹查看原文件，重试只继续处理）'
-            elif task.downloaded and task.files.has_temp():
+            elif task.downloaded and task.files.has_temp() and task.error != core.NO_PLACE:
                 # 有人点开里面的半成品，以为下到的视频没有声音
                 status += '（「.vd-」开头的文件夹里是半成品，可能没有声音；重试会接着用）'
         if changed('status', status):

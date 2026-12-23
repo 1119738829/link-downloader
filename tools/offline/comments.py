@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from app import comments
-from testkit import BRIDGE, PROGRAMS, needs, needs_program
+from testkit import BRIDGE, PROGRAMS, needs, needs_program, unplugged
 from . import _TMP
 from .support import _Server, core_settings
 
@@ -134,6 +134,69 @@ class CommentRepliesTest(unittest.TestCase):
         self.assertEqual((r.n_main, r.n_sub, r.stopped), (1, 20, '已停止'))
 
 
+class CommentPlaceTest(unittest.TestCase):
+    """抓完要存的时候，盘被拔了、满了：抓了半天的不能丢，文字先存到电脑上，说清楚存在哪"""
+    def setUp(self):
+        home = tempfile.mkdtemp(dir=_TMP)
+        self.disk, self.spare = os.path.join(home, 'disk'), os.path.join(home, 'spare')
+        os.mkdir(self.disk)
+        self.o = comments.Options(formats=('csv', 'html'), images=True, avatars=False, out_root=os.path.join(self.disk, '评论'))
+        rows = [comments.Fetcher._norm(_reply(i), 0) for i in range(3)]
+        rows[0]['pics'] = [{'url': 'https://a/1.jpg', 'w': 1, 'h': 1, 'kb': 1}]
+        self.result = comments.Result({'title': '标题', 'owner': '作者', 'url': 'https://a/'}, rows, self.o)
+
+    def finish(self, media=None, **k):
+        f = comments.Fetcher(self.o, settings=core_settings(), **k)
+        f._media = media or (lambda *_a: None)
+        return f._finish(self.result)
+
+    def check(self, r):
+        self.assertEqual(os.path.dirname(r.out_dir), self.spare)
+        with open(r.files['csv'], encoding='utf-8-sig', newline='') as f:
+            self.assertEqual(len(list(csv.reader(f))), 4)
+        self.assertTrue(os.path.isfile(r.files['html']))
+        self.assertIn(self.spare, ''.join(r.notes))
+        self.assertEqual((r.n_pics, r.media), (0, {}))
+
+    def test_unplugged_at_the_end(self):
+        with unplugged(self.disk):
+            self.check(self.finish(spare=self.spare))
+
+    def test_full_while_saving_pictures(self):
+        def media(result, _dir):
+            result.comments[0]['pics'][0]['local'] = 'images/1.jpg'
+            result.media['https://a/1.jpg'] = 'images/1.jpg'
+            raise OSError(28, 'No space left on device')
+        self.check(self.finish(media, spare=self.spare))
+
+    def test_other_errors(self):
+        """没有备用的地方（手机版）、不是存文件的事：照原样报"""
+        import requests
+
+        def media(*_a):
+            raise requests.ConnectionError()
+        with self.assertRaises(requests.ConnectionError):
+            self.finish(media, spare=self.spare)
+        with unplugged(self.disk), self.assertRaises(OSError):
+            self.finish()
+        self.assertFalse(os.path.exists(self.spare))
+
+
+class ProxyTest(unittest.TestCase):
+    def test_own_proxy_wins(self):
+        """软件里填了代理：Windows 开着系统代理也走填的那个；没填的照旧跟着系统走"""
+        from app import bili_lists, gdrive
+        ours, system = 'http://127.0.0.1:9', 'http://127.0.0.1:8'
+        o = comments.Options()
+        with mock.patch('requests.sessions.get_environ_proxies', lambda *_a, **_k: {'http': system, 'https': system}):
+            for proxy, want in ((ours, ours), (f' {ours} ', ours), ('', system), (None, system)):
+                drive = gdrive.Drive.__new__(gdrive.Drive)
+                drive.get_proxy = lambda proxy=proxy: proxy
+                for name, s in (('评论', comments.Fetcher(o, proxy).s), ('收藏夹', bili_lists._session(proxy)), ('云盘', drive.session())):
+                    with self.subTest(name, proxy=proxy):
+                        self.assertEqual(s.merge_environment_settings('https://example.com/', {}, None, None, None)['proxies']['https'], want)
+
+
 class CommentStuckTest(unittest.TestCase):
     """网络卡住、请求没有回音时点停止、退出软件：马上去存已经抓到的。请求自己超时要 10 到 20 秒，退出最多只等 8 秒"""
     BILI, SHORT, YT = 'https://www.bilibili.com/video/BV1xx411c7mD', 'https://b23.tv/abc1234', 'https://www.youtube.com/watch?v=aaaaaaaaaaa'
@@ -189,6 +252,17 @@ class CommentStuckTest(unittest.TestCase):
                 asked = []
                 self.assertEqual(self.fetch(url, **kw), want)
                 self.assertEqual(asked[-1], stuck)
+
+    def test_douyin_first_step(self):
+        """抖音头一步（打开短链接、作品页）没有回音：一样马上停，说的是还没抓到，不说网络有问题"""
+        from app import douyin_comments, webpage
+
+        def work(_url, _st):
+            self.hang()
+            raise comments.CommentError('网络连接失败：请检查网络或代理设置')
+        for url in ('https://www.douyin.com/video/812', 'https://v.douyin.com/abc1234/'):
+            with self.subTest(url=url), mock.patch.object(douyin_comments, '_work', work), mock.patch.object(webpage, 'available', lambda: True):
+                self.assertEqual(self.fetch(url), self.NONE)
 
     @needs('yt_dlp')
     def test_yt_dlp(self):

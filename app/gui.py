@@ -831,7 +831,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
     def _open_file(self, task):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
-        path = task.burned_path if task.burned_path and os.path.exists(task.burned_path) else task.filepath
+        self.open_file(task.burned_path if task.burned_path and os.path.exists(task.burned_path) else task.filepath)
+
+    def open_file(self, path):
         if path and os.path.exists(path):
             os.startfile(path)
         else:
@@ -946,7 +948,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.pan.interrupt(a.req)
         self.notify(f'已取消 {n - stuck} 个任务' + (
             f'。其中 {whole} 个已经下完、只是没处理好，原文件还在下载文件夹里「.vd-」开头的文件夹' if whole else '') + (
-            f'。还有 {stuck} 个先留着：保存位置打不开，下到一半的部分现在删不掉。盘插好、连上以后再取消' if stuck else ''))
+            f'。还有 {stuck} 个先留着：保存位置打不开，下到一半的部分现在删不掉。盘插好、连上以后再取消；盘不要了，就点任务右边的叉，再点一次移除' if stuck else ''))
 
     def _clear_finished(self):
         for t in list(self.manager.tasks):
@@ -1092,7 +1094,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             if task.burned_path and os.path.exists(task.burned_path) and task.filepath and task.filepath != task.burned_path:
                 m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
-                    lambda: reveal_in_explorer(task.filepath or task._expected_name or task.out_dir))
+                    lambda: self.reveal(task.filepath or task._expected_name or task.out_dir))
         if task.status == core.FAILED and task.files.has_temp():
             m.addAction(ic('trash'), '清理临时文件并移除', lambda: self._discard_failed(task))
         if task.status in (core.FAILED, core.CANCELED, core.PAUSED):
@@ -1124,9 +1126,20 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         return True
 
     def _open_dir(self):
-        d = self.settings.download_dir
-        os.makedirs(d, exist_ok=True)
-        os.startfile(d)
+        self.open_dir(self.settings.download_dir)
+
+    def open_dir(self, folder):
+        """打开保存位置，还没有的先建好"""
+        try:
+            os.makedirs(folder, exist_ok=True)
+            os.startfile(folder)
+        except OSError:
+            self.notify(core.PLACE_AWAY, 'error')
+
+    def reveal(self, path, inside=False):
+        """在资源管理器里显示。inside：是文件夹就直接打开它，不是在上一层里选中它"""
+        if not reveal_in_explorer(path, inside):
+            self.notify(core.PLACE_AWAY, 'error')
 
     def _open_settings(self, page=None):
         if self.settings_panel is None:

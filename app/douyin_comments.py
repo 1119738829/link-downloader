@@ -236,7 +236,7 @@ def fetch(f, url):
 def _fetch(f, url):
     from .extractors import _douyin_pace
     f._report(stage='start')
-    meta, cookies = _work(url, f.settings)
+    meta, cookies = f._ask(lambda u: _work(u, f.settings), url)       # 网络卡住时点了停止：不等它
     if meta['reply_total'] == 0:                # 没有评论的作品，网页不会去要评论，等也等不来
         raise comments.CommentError('这个作品还没有评论', fatal=True)
     meta['reply_total'] = meta['reply_total'] or 0

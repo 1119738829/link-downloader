@@ -87,9 +87,9 @@ if HAVE_QT:
 
     from app import (
         app_update, bili_lists, bilibili, browser, collection, comments, core, core_update, explain, gui, library_ui,
-        page_sniff, pan, pan_ui, runtime_update, sniffer, titlebar, ui,
+        page_sniff, pan, runtime_update, sniffer, titlebar, ui,
     )
-    WORKER = core.DownloadManager._worker       # 搭台以后不真的下载；要真的走一遍的测试用它换回来
+    WORKER, REVEAL = core.DownloadManager._worker, gui.reveal_in_explorer        # 搭台以后换成了假的；要真的走一遍的测试用它换回来
 
 
 # ------------------------------------------------------------ 收毛病
@@ -290,7 +290,6 @@ def guard():
         # 各页和控件也会直接导入这个函数，逐处替换，真正的进程启动仍由上面拦截。
         *((mod, 'reveal_in_explorer', opened('reveal')) for mod in app_modules().values()
           if vars(mod).get('reveal_in_explorer') is gui.reveal_in_explorer),
-        (pan_ui, 'reveal', opened('reveal')),
         (gui, 'greeting', lambda name='', now=None: f'问候语，{name}' if name else '问候语'),        # 真的是随机挑一句
         (QFileDialog, 'getOpenFileName', lambda *_a, **_k: (FILES[0] if FILES else '', '')),
         (QFileDialog, 'getOpenFileNames', lambda *_a, **_k: (list(FILES), '')),

@@ -334,7 +334,7 @@ class DetailsDialog(ui.Dialog):
     def __init__(self, win, rec, meta):
         self.full = rec.get('title') or rec.get('url') or ''
         super().__init__(win.central, self.full, width=640)
-        from .ui_kit import clear_widget, reveal_in_explorer, scroll_area
+        from .ui_kit import clear_widget, scroll_area
         self.win, self.rec, self.meta = win, rec, meta
         self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.title.ensurePolished()
@@ -360,7 +360,7 @@ class DetailsDialog(ui.Dialog):
         if os.path.exists(path):
             b = self.add_button('打开所在文件夹')
             b.clicked.disconnect()
-            b.clicked.connect(lambda: reveal_in_explorer(path))
+            b.clicked.connect(lambda: win.reveal(path))
         self.add_button('关闭', None, 'primary')
         self.fill({})
         if path:

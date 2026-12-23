@@ -172,10 +172,12 @@ class Fetcher:
     """fetch(url) → Result。progress(dict) 在工作线程里调用；cancel 是 threading.Event（停止后返回已抓到的）。"""
     to_jpg = None           # 图片怎么转成 JPG、缩小（抓抖音评论时才有）
 
-    def __init__(self, opts, proxy='', progress=None, cancel=None, settings=None, yt_key=''):
-        """settings：软件设置（YouTube 用 yt-dlp 抓时要用同一套网络、Cookie 设置）；yt_key：YouTube Data API v3 密钥（可选）"""
+    def __init__(self, opts, proxy='', progress=None, cancel=None, settings=None, yt_key='', spare=''):
+        """settings：软件设置（YouTube 用 yt-dlp 抓时要用同一套网络、Cookie 设置）；yt_key：YouTube Data API v3 密钥（可选）；
+        spare：抓完了、保存位置却打不开或存不下时，改存到这里"""
         import requests
         self.opts = opts
+        self.spare = spare
         self.settings = settings
         self.yt_key = (yt_key or '').strip()
         self.proxy = (proxy or '').strip()
@@ -183,9 +185,7 @@ class Fetcher:
         self.cancel = cancel or threading.Event()
         s = requests.Session()
         s.headers.update(bilibili._HEADERS)
-        proxy = (proxy or '').strip()
-        if proxy:
-            s.proxies = {'http': proxy, 'https': proxy}
+        fastdl.use_proxy(s, self.proxy)
         for c in bilibili.load_cookies():
             s.cookies.set_cookie(c)
         self.s = s
@@ -741,8 +741,7 @@ class Fetcher:
         import requests
         s = requests.Session()
         s.headers['User-Agent'] = bilibili._UA
-        if self.proxy:
-            s.proxies = {'http': self.proxy, 'https': self.proxy}
+        fastdl.use_proxy(s, self.proxy)
 
         def call(ep, **params):
             params['key'] = self.yt_key
@@ -872,11 +871,12 @@ class Fetcher:
     def fetch(self, url):
         """抓取 + 导出。中途停止或被限流时，已经抓到的照样导出（Result.stopped 写明原因）。"""
         who = platform_of(url)
-        if who == 'douyin':
-            from . import douyin_comments
-            return self._finish(douyin_comments.fetch(self, url))
         try:
-            result = self._fetch_youtube(url) if who == 'youtube' else self._fetch_bili(url)
+            if who == 'douyin':
+                from . import douyin_comments
+                result = douyin_comments.fetch(self, url)
+            else:
+                result = self._fetch_youtube(url) if who == 'youtube' else self._fetch_bili(url)
         except (Canceled, CommentError):
             if self.cancel.is_set():        # 一条都没抓到就停了：别说成「短链接打不开」「还没有评论」
                 raise CommentError('已停止，还没抓到评论') from None
@@ -911,15 +911,27 @@ class Fetcher:
 
     def _finish(self, result):
         """下载图片、头像（停止了就不下），导出文件"""
-        out_dir = make_out_dir(self.opts.out_root, result.meta)
-        result.out_dir = out_dir
+        import requests
         was_canceled = self.cancel.is_set()
         if was_canceled:                   # 停止后也要导出：图片就不下了
             self.cancel = threading.Event()
-        else:
-            self._media(result, out_dir)
-        self._report(stage='export')
-        export(result, out_dir)
+        try:
+            result.out_dir = make_out_dir(self.opts.out_root, result.meta)
+            if not was_canceled:
+                self._media(result, result.out_dir)
+            self._report(stage='export')
+            export(result, result.out_dir)
+        except OSError as e:
+            if not self.spare or isinstance(e, requests.RequestException):
+                raise
+            # 盘半路拔了、满了：抓了半天的别丢，文字先存到电脑上
+            result.files, result.media = {}, {}
+            for c in result.all():
+                for p in c['pics']:
+                    p['local'] = ''
+            result.out_dir = make_out_dir(self.spare, result.meta)
+            result.notes.append(f'保存位置打不开或者存不下，先存到了 {self.spare}，没有图片')
+            export(result, result.out_dir)
         return result
 
 

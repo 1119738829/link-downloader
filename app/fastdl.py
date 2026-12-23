@@ -87,6 +87,13 @@ def got_page(resp):
     return maybe_page(resp) and is_page(resp.read(512))
 
 
+def use_proxy(session, proxy):
+    """软件里填了代理的，requests 就走它。不关 trust_env 的话，Windows 开着的系统代理会盖过它"""
+    proxy = (proxy or '').strip()
+    if proxy:
+        session.proxies, session.trust_env = {'http': proxy, 'https': proxy}, False
+
+
 def cancellable(work, is_cancelled, drop=None):
     """做一件可能要等很久的事（连服务器、重新解析），返回它的结果。点了取消马上抛 Cancelled，不等它做完；
     drop(结果)：取消以后它才做完的，把结果收拾掉"""

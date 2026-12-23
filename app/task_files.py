@@ -112,13 +112,15 @@ class TaskFiles:
         self._active = set()
         self._made = set()          # 为了存文件新建的文件夹：取消以后空着的话收回
         self._lent = set()          # 归了别的任务的文件
+        self._cut = {}              # 下到一半盘不见了、来不及登记的：{「.vd-」文件夹: 里面哪几个名字是自己的}
         self._kept = None           # 移动硬盘没插、网络盘没连上时打开的软件：登记的先原样留着
 
     def _inside(self, path):
-        try:
-            return os.path.commonpath([self.root, os.path.realpath(path)]) == self.root
+        try:        # 网络盘最上面那一层（\\nas\共享名）末尾没有反斜杠，D:\ 这样的有：都加上再比。commonpath 碰到前一种会报错
+            root, real = (os.path.normcase(p).rstrip(os.sep) + os.sep for p in (self.root, os.path.realpath(path)))
         except (ValueError, OSError):
             return False
+        return real.startswith(root)
 
     def _back(self):
         """盘插回来了：真实位置再算一次（网络盘连上前后不是一个写法），把留着的登记核对一遍再用"""
@@ -346,8 +348,8 @@ class TaskFiles:
     def has_temp(self):
         """「.vd-」临时文件夹里还留着东西。图文的图直接存在用户的文件夹里，不是临时文件"""
         with self._lock:
-            had = self._kept or {'dirs': self._dirs, 'files': self._files}
-            return any(os.path.dirname(path) in had['dirs'] for path in had['files'])
+            had = self._kept or {'dirs': self._dirs, 'files': self._files, 'cut': self._cut}
+            return bool(had.get('cut')) or any(os.path.dirname(path) in had['dirs'] for path in had['files'])
 
     def remember(self, path):
         with self._lock:
@@ -355,13 +357,15 @@ class TaskFiles:
             if stamp and self._inside(path) and path not in self._lent:
                 self._files[path] = stamp
 
-    def collect(self):
-        """只在下载器交还文件时调用。取消、重开软件都不能重新认领。"""
+    def collect(self, last=False):
+        """只在下载器交还文件时调用。取消、重开软件都不能重新认领。
+        last：下载器停下来了。盘这时候不见了就登记不了，先记下名字，等它回来再清。界面存盘时来问的不算：
+        好好暂停的，可能只是正在等网络盘回话"""
         with self._lock:
             for path in self._live:
                 self.remember(path)
             for folder, (original, identity) in self._dirs.items():
-                if folder not in self._active or not identity or signature(folder, True) != identity:
+                if folder not in self._active or not identity:
                     continue
                 base, ext = os.path.splitext(os.path.basename(original))
                 exact = {base + '.temp' + ext}
@@ -369,17 +373,43 @@ class TaskFiles:
                     if os.path.dirname(path) == folder:
                         name = os.path.basename(path)
                         exact.update(name + x for x in ('', '.part', '.part.vdstate', '.part.vdstate.tmp', '.ytdl', '.ytdl.tmp'))
-                with contextlib.suppress(OSError):
-                    for name in os.listdir(folder):
-                        # 网站换了文件时改名留下的旧半截（fastdl.park_partial）也是这个任务的：续传不用它，下完、取消时一起清
-                        if name in exact or re.sub(r'-Frag\d+(?:\.part)?$|\.old-[0-9a-f]{32}$', '', name) in exact:
-                            path = os.path.join(folder, name)
-                            if path not in self._sealed:
-                                self.remember(path)
+                now = signature(folder, True)
+                if now == identity:
+                    self._cut.pop(folder, None)
+                    self._claim(folder, exact)
+                elif last and now is None and not os.path.isdir(self.root):
+                    self._cut[folder] = sorted(exact)
+
+    def _claim(self, folder, exact):
+        with contextlib.suppress(OSError):
+            for name in os.listdir(folder):
+                # 网站换了文件时改名留下的旧半截（fastdl.park_partial）也是这个任务的：续传不用它，下完、取消时一起清
+                if name in exact or re.sub(r'-Frag\d+(?:\.part)?$|\.old-[0-9a-f]{32}$', '', name) in exact:
+                    path = os.path.join(folder, name)
+                    if path not in self._sealed:
+                        self.remember(path)
+
+    def _claim_cut(self):
+        """盘回来了：来不及登记的认回来，只为了清掉。断开前最后那几下写没写进盘说不准，不能接着用。返回是哪几个成品的"""
+        back = set()
+        if self._cut and os.path.isdir(self.root):
+            for folder, names in self._cut.items():
+                if folder in self._dirs and signature(folder, True) == self._dirs[folder][1]:       # 还是当初自己建的那个
+                    self._claim(folder, names)
+                    back.add(self._dirs[folder][0])
+            self._cut.clear()
+        return back
+
+    def drop_cut(self):
+        """重新下之前：半路断开留下的那一份清掉。别的（能接着下的、下好的）不动"""
+        with self._lock:
+            for target in self._claim_cut():
+                self.cleanup(target)
 
     def cleanup(self, old=None):
         with self._lock:
             self._back()
+            self._claim_cut()
             removed = 0
             for path, stamp in list(self._files.items()):
                 folder = os.path.dirname(path)
@@ -415,7 +445,7 @@ class TaskFiles:
     def dump(self):
         with self._lock:
             return self._kept or {'dirs': self._dirs.copy(), 'files': self._files.copy(), 'subdirs': self._subdirs.copy(),
-                                  'made': sorted(self._made)}
+                                  'made': sorted(self._made), 'cut': self._cut.copy()}
 
     def restore(self, data):
         if not isinstance(data, dict):
@@ -444,3 +474,6 @@ class TaskFiles:
                         self._subdirs[path] = value
                 elif len(value) == 4 and signature(path) == value:
                     self._files[path] = value
+        cut = data.get('cut')
+        self._cut.update((p, names) for p, names in (cut if isinstance(cut, dict) else {}).items()
+                         if p in self._dirs and isinstance(names, list))

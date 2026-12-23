@@ -78,6 +78,7 @@ DISK_FULL = _errors.DISK_FULL
 FILE_TOO_BIG = _errors.FILE_TOO_BIG
 DISK_ERROR = _errors.DISK_ERROR
 NO_PLACE = _errors.NO_PLACE
+PLACE_AWAY = _errors.PLACE_AWAY
 _ERROR_HINTS = _errors._ERROR_HINTS
 NETWORK_FAIL = _errors.NETWORK_FAIL
 NEED_PROXY = _errors.NEED_PROXY
@@ -252,7 +253,7 @@ __all__ = (
     'collection', 'core_update', 'danmaku', 'explain', 'fastdl', 'fragfix', 'login_check', 'runtime_update',
     'secure_store', 'DATA', 'ROOT', 'ffmpeg_dir', 'startup_log', 'yt', 'preload', 'extract_urls', 'unwrap_links',
     'no_link_reason', 'PLATFORM_NAMES', 'platform_name', 'FORMAT_GONE', 'FILE_LOCKED', 'NO_WRITE_ACCESS',
-    'YT_BLOCK', 'DISK_FULL', 'FILE_TOO_BIG', 'DISK_ERROR', 'NO_PLACE', 'NETWORK_FAIL', 'NEED_PROXY', 'X_SENSITIVE', 'HINTS',
+    'YT_BLOCK', 'DISK_FULL', 'FILE_TOO_BIG', 'DISK_ERROR', 'NO_PLACE', 'PLACE_AWAY', 'NETWORK_FAIL', 'NEED_PROXY', 'X_SENSITIVE', 'HINTS',
     'YUANBAO_PAGE', 'needs_login', 'site_cookies_fresh', 'site_logged_in', 'login_saved', 'friendly_error',
     'worth_retry', 'retry_reason', 'OUTDATED_TEXT', 'OUTDATED_LATEST_TEXT', 'parse_message', 'JS_RUNTIME_TEXT',
     'ensure_js_runtime', 'looks_outdated', 'base_options', 'BROWSER_COOKIE_TTL', 'browser_mode_cookies',

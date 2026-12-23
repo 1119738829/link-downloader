@@ -7,7 +7,6 @@
 import base64
 import logging
 import os
-import subprocess
 from types import SimpleNamespace
 
 import shiboken6
@@ -75,22 +74,6 @@ def file_icon(name, is_dir=False):
         return 'folder'
     ext = os.path.splitext(name)[1].lower().lstrip('.')
     return _EXT_ICONS.get(ext, 'file_text')
-
-
-def reveal(path):
-    """在资源管理器里显示文件（文件夹就直接打开）。"""
-    if not path:
-        return
-    if os.path.isfile(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
-    elif os.path.isdir(path):
-        os.startfile(path)
-    else:
-        parent = os.path.dirname(path)
-        while parent and not os.path.isdir(parent) and os.path.dirname(parent) != parent:
-            parent = os.path.dirname(parent)
-        if parent and os.path.isdir(parent):
-            os.startfile(parent)
 
 
 def pixmap_from_data_uri(uri):
@@ -918,7 +901,7 @@ class PanCard(Card):
         self.folder_btn.setToolTip(ui.plain_tip(f'保存到：{d}\n（会按分享里的文件夹结构保存）'))
 
     def _folder_menu(self):
-        ui.folder_menu(self.win, self.folder_btn, self.save_dir, lambda: reveal(self.save_dir),
+        ui.folder_menu(self.win, self.folder_btn, self.save_dir, lambda: self.win.open_dir(self.save_dir),
                        self._choose_dir, self._set_dir)
 
     def _choose_dir(self):
@@ -1068,7 +1051,7 @@ class PanBatchView(Card):
         self.b3 = IconButton('folder', '打开所在文件夹', size=30, icon_size=17)
         self.b1.clicked.connect(self._primary)
         self.b2.clicked.connect(self._secondary)
-        self.b3.clicked.connect(lambda: reveal(self.batch.location(win.pan)))
+        self.b3.clicked.connect(lambda: win.reveal(self.batch.location(win.pan), inside=True))
         self.bar = ProgressLine(height=5 if compact else 6)
         self.status = _label('', 'metaStrong')
         self.detail = ElidedLabel('', 'meta')
@@ -1390,7 +1373,7 @@ class _FileRow(QWidget):
         if t.get('status') == FAILED:
             self.win.pan.call('resume', {'id': t['id']})
         elif t.get('status') == COMPLETED and t.get('filePath'):
-            reveal(t['filePath'])
+            self.win.reveal(t['filePath'], inside=True)
 
     def bind(self, t):
         # 进度事件会原地改字典，要比对值的快照。
@@ -2010,7 +1993,7 @@ class PanMixin:
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         st = b.stats(self.pan)
         loc = b.location(self.pan)
-        a = m.addAction(ic('folder'), '打开所在文件夹', lambda: reveal(loc))
+        a = m.addAction(ic('folder'), '打开所在文件夹', lambda: self.reveal(loc, inside=True))
         a.setEnabled(bool(loc))
         m.addSeparator()
         if st['active']:

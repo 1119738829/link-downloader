@@ -28,7 +28,7 @@ from .tg import (  # noqa: F401  （is_tg_url 等给 gui.py 用）
     KIND_ICONS, KIND_NAMES, KINDS, MY_TELEGRAM, NAME, PRIVATE_KINDS, PROVIDER, SAVED_URL, SCAN_BATCH, fmt_count, fmt_dur,
     has_tg_link, is_tg_url, item_meta, link_key, peer_label, safe_dir_name, system_proxy,
 )
-from .pan_ui import _button, _clear, _label, _repeat_download, pixmap_from_data_uri, reveal
+from .pan_ui import _button, _clear, _label, _repeat_download, pixmap_from_data_uri
 from .theme import c
 from .ui import Card, Chip, IconButton, PlatformTag, SelectButton, Spark
 from .widgets import ElidedLabel
@@ -288,7 +288,7 @@ class TgList(QTreeWidget):
             m.addAction(ic('copy'), '复制说明文字', lambda: QGuiApplication.clipboard().setText(it['caption']))
         path = self.card.file_path(it)
         if os.path.exists(path):
-            m.addAction(ic('folder'), '打开所在文件夹', lambda: reveal(path))
+            m.addAction(ic('folder'), '打开所在文件夹', lambda: self.card.win.reveal(path))
         m.exec(self.viewport().mapToGlobal(pos))
 
 
@@ -805,8 +805,7 @@ class TgCard(Card):
                        self._choose_dir, self._set_dir)
 
     def _open_dir(self):
-        os.makedirs(self.save_dir, exist_ok=True)
-        reveal(self.save_dir)
+        self.win.open_dir(self.save_dir)
 
     def _choose_dir(self):
         d = QFileDialog.getExistingDirectory(self.win, '选择保存位置', self.save_dir)

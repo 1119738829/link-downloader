@@ -1571,6 +1571,53 @@ class CardTest(kit.Smoke):
                 self.assertEqual((WIN.manager.tasks, len(os.listdir(disk))), (kept[:3], 3))
                 kit.step(WIN._cancel_all, click('全部取消'))
                 self.assertEqual((WIN.manager.tasks, os.listdir(disk)), ([], []))
+                given = [make('z' + st, st, disk) for st in (core.PAUSED, core.QUEUED, core.FAILED)]      # 盘送人了，不会再回来：照提示点，清得掉
+                with unplugged(disk):
+                    kit.step(WIN._cancel_all, click('连失败的 1 个一起清掉'))
+                    self.assertIn('盘不要了，就点任务右边的叉，再点一次移除', notify.call_args.args[0])
+                    self.assertEqual(WIN.manager.tasks, given)
+                    for t in given:
+                        for _ in range(1 + (t.status == core.PAUSED)):
+                            WIN.task_views[t.id].b2.click()
+                            kit.spin()
+                    self.assertEqual(WIN.manager.tasks, [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows 的盘符')
+    def test_buttons_without_the_drive(self):
+        """盘没插、网络盘没连上：「打开文件夹」「打开所在文件夹」说一声，不能点了没反应；抓评论当场说，别抓了半天才说存不下"""
+        home = next(x for x in 'QRSTUVWXYZ' if not os.path.exists(f'{x}:\\')) + ':\\下载'
+        with mock.patch.object(kit, 'SAVE', home):
+            task = kit.download(core.FAILED)
+        WIN._go('tasks')
+        kit.spin()
+        pan_card, tg_card = kit.pan_card(), kit.tg_card()
+        pan_card.save_dir = tg_card.save_dir = home
+
+        def comment(d):
+            says('评论', d._open_root)
+            d._start()
+            kit.spin(lambda: not d.running, why='当场说')
+            self.assertIn('保存位置打不开', d.status.text())
+            fetch.assert_not_called()
+
+        def says(name, click):
+            with self.subTest(name):
+                notify.reset_mock()
+                click()
+                notify.assert_called_once_with(core.PLACE_AWAY, 'error')
+        with (mock.patch.object(gui, 'reveal_in_explorer', kit.REVEAL), mock.patch.object(WIN, 'notify') as notify,
+              mock.patch.object(WIN.settings, 'download_dir', home), mock.patch.object(comment_ui.comments.Fetcher, 'fetch') as fetch):
+            says('主界面', WIN._open_dir)
+            says('任务', WIN.task_views[task.id].b3.click)
+            says('网盘', lambda: WIN.open_dir(pan_card.save_dir))
+            says('Telegram', tg_card._open_dir)
+            says('网盘下好的', lambda: WIN.reveal(home, inside=True))
+            kit.step(lambda: WIN.open_comments(kit.VIDEO['webpage_url'], '标题'), (comment_ui.CommentDialog, comment))
+        # 盘在，只是文件、文件夹被删了：打开上面还在的那一层
+        kit.OPENED.clear()
+        kit.REVEAL(os.path.join(kit.SAVE, '删掉的', '片子.mp4'))
+        kit.REVEAL(kit.SAVE, inside=True)
+        self.assertEqual(kit.OPENED, [('startfile', kit.SAVE)] * 2)
 
     def test_direct_copy(self):
         from app.core import direct_media
