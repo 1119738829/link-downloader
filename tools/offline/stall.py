@@ -79,8 +79,12 @@ class StallTest(unittest.TestCase):
     def test_slow_network_is_left_alone(self):
         """网络本来就这么慢：另开一条也不会快，只会更挤"""
         self.pace.add(50 * KB, 1, 16)
-        self.assertEqual(self.read(_Body(self.DATA, slow=100 * KB), lambda at: _Body(self.DATA, at)), self.DATA)
+        old, sizes = _Body(self.DATA, slow=100 * KB), []
+        read = old.read
+        old.read = lambda size: sizes.append(size) or read(size)
+        self.assertEqual(self.read(old, lambda at: _Body(self.DATA, at)), self.DATA)
         self.assertEqual(self.asked, [])
+        self.assertEqual(sizes[0], KB)          # 头一块就要 16 KB 的话，一秒几 KB 的网几秒都收不齐，会当成没有动静
 
     def test_new_connection_is_no_better(self):
         """新开的也一样慢、也不给数据、连不上：照旧用旧的下完，内容不能乱"""

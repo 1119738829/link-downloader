@@ -218,7 +218,7 @@ class _Reader:
 
     @staticmethod
     def _run(response, asks, out, left, connect, ended):
-        step = 16 * KB
+        step = KB               # 从小的收起：很慢的网，头一块就要 16 KB 的话几秒都收不齐，会当成没有动静
         try:
             if connect:
                 response, skip = connect()
