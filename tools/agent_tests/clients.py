@@ -67,8 +67,8 @@ class Codex:
         if multi and action == 'gallery':
             result = dict(action='accept', content={'choice': [choices[1], choices[3]]})
         elif action != 'cancel':
-            key = {'1080p': '1080p', 'mp3': 'MP3', 'gallery': '图片'}[action]
-            content = {'choice': next(c for c in choices if key in c and (key != '1080p' or '另存封面' in c))}
+            key = {'1080p': '1080P 视频 + 封面图片', 'mp3': 'MP3', 'gallery': '图片'}[action]
+            content = {'choice': next(c for c in choices if key in c)}
             if action == 'gallery':
                 content['numbers'] = '1,3'
             result = dict(action='accept', content=content)
@@ -163,10 +163,11 @@ async def check_codex(exe, env, root, project, site, runtime):
         where = dict(inspection_id=doc['inspection_id'], item_id=doc['items'][0]['item_id'])
         reply = await client.call('choose_download', **where)       # 不弹框，马上替用户回「拒绝」；弹了的话上面 product_form 会报错
         assert reply['status'] == 'awaiting_choice' and '没有给用户看到' in reply['message'], reply['status']
-        option = next(o for o in reply['item']['options'] if o['kind'] == 'video')
-        _, (video,) = await client.finish(await client.call('start_download', option_id=option['option_id'], confirmed=True, **where))
-        assert streams(video)['streams'][0]['height'] == option['height']
-        print('Codex 开着「完全访问」：选择框弹不出来，改成在对话里列选项，选好能下')
+        (pick,) = next(picks for text, picks in reply['answers'].items() if text.startswith('720P 视频'))
+        assert '1. 1080P 视频' in reply['reply'] and reply['answers'] == doc['answers']
+        _, (video,) = await client.finish(await client.call('start_download', inspection_id=doc['inspection_id'], confirmed=True, **pick))
+        assert streams(video)['streams'][0]['height'] == 720
+        print('Codex 开着「完全访问」：选择表单弹不出来，改成把选项写在回答里，选好能下')
     for opened in (True, False):
         before = site.requests['/slow.mp4', False]
         with open_app(runtime) if opened else contextlib.nullcontext():

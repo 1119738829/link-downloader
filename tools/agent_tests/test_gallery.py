@@ -30,7 +30,7 @@ class Gallery(Harness):
 
         async def choose(ctx, params):
             field = params.requested_schema['properties']['choice']
-            self.assertEqual(field['items']['enum'], ['0 · 暂不下载', '第 1 张', '第 3 张'])
+            self.assertEqual(field['items']['enum'], ['暂不下载', '第 1 张', '第 3 张'])
             return ElicitResult(action='accept', content={'choice': ['第 3 张']})
 
         async with self.client(elicitation_callback=choose) as client:

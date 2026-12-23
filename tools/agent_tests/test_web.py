@@ -86,6 +86,7 @@ class Web(Harness):
             self.assertTrue(result['warnings'])
             self.assertEqual([o['height'] for o in result['items'][0]['options'] if o['kind'] == 'video'], [720])
             doc = await self.inspect(client, '/instruction')
+            self.assertIn('start_download', doc.pop('next_step'))           # 这一句是助手自己写的，别处都不能有
             self.assertNotIn('start_download', json.dumps(doc))
             access = await self.call(client, 'inspect_media', text=self.site.origin + '/auth')
             self.assertEqual(access.get('code'), 'access')

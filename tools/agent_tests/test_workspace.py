@@ -205,8 +205,7 @@ class Workspace(unittest.TestCase):
         self.assertIn('link-downloader', (a / 'agents/openai.yaml').read_text('utf-8'))
         for name in ['AGENTS.md', 'CLAUDE.md']:
             rules = (self.project/name).read_text('utf-8')
-            for term in ('链接', 'inspect_media', 'choose_download', 'menu_number', 'with_cover_number',
-                         'not_submitted', 'get_status'):
+            for term in ('链接', 'inspect_media', 'next_step', 'ask', 'answers', 'choose_download', 'reply', 'not_submitted', 'get_status'):
                 self.assertIn(term, rules)
             self.assertNotIn('sample.invalid', rules)
 
