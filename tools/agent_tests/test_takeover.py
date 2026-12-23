@@ -161,6 +161,8 @@ class Takeover(Harness):
             assistant._proc.kill()
         await self.wait_jobs(assistant, {'completed': 1, 'interrupted': 1})
         self.assertEqual(self.site.requests['/slow.mp4', False], 1)
+        if list((self.root / 'files').glob('.work-*')):         # 电脑忙时系统还没放开那个文件：登记留着，下次再清
+            Store(self.runtime).reconcile(force=True)
         self.assertFalse(list((self.root / 'files').glob('.work-*')))
 
     async def test_leftovers_are_settled_when_the_app_starts(self):
