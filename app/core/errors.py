@@ -38,7 +38,7 @@ YUANBAO_PAGE = '腾讯元宝网页'
 
 
 def _ffmpeg():
-    """正在用的 ffmpeg 在软件文件夹里的哪儿。更新以后旧版那一份还留着，把旧的加进信任不管用"""
+    """正在用的 ffmpeg 在软件文件夹里的哪儿。每一版放在自己的文件夹里，更新以后位置会变，把旧的加进信任不管用"""
     d = ffmpeg_dir()
     return os.path.join(os.path.relpath(d, ROOT), 'ffmpeg.exe') if d else 'ffmpeg.exe'
 

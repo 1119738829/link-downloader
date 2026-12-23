@@ -135,14 +135,18 @@ def _one(item, room):
 def _many(items, room):
     links = [i.get('link_index', 1) for i in items]
     best = [rows(i)[0] for i in items]
-    out = [(f'全部 {len(items)} 个', '都存最高画质', [r.pick for r in best])]
+    out, clips = [(f'全部 {len(items)} 个', '都存最高画质', [r.pick for r in best])], []
     for number, (item, r) in enumerate(zip(items, best), 1):
         where = f'第 {number} 个'
         if len(set(links)) > 1:         # 前面有链接没解析出来时，也要对得上用户发的顺序
             where = f'第 {item["link_index"]} 个链接' + (f'的第 {item["position"]} 个' if links.count(item['link_index']) > 1 else '')
+        if 'notice' in item:
+            clips.append(where)
         name = item['title'] if len(item['title']) <= 24 else item['title'][:24] + '…'
         out.append((f'{where}《{name}》', '，'.join(x for x in ('只有一段试听' * ('notice' in item), r.name, r.detail) if x), [r.pick]))
     title = f'找到 {len(items)} 个作品，要下载哪些？想要别的清晰度，或者只要声音，直接写，比如「第 2 个只要声音」。'
+    if clips:           # 选项会列不全，点「全部」之前也要看得到
+        title += f'{"、".join(clips)}是会员歌，只有一段试听。'
     if len(out) > room:
         title += f'下面没列全，一共 {len(items)} 个，后面的写序号。'
     return title, out[:room]

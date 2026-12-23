@@ -640,6 +640,26 @@ class InstallHere(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'x')
+        manifest = self.root / '_internal-2.9.5' / 'installed-files.sha256'
+        manifest.parent.mkdir(exist_ok=True)
+        manifest.write_text(f'{"0" * 64} a.dll\n{hashlib.sha256(b"x").hexdigest()} mcp.new\n', 'utf-8-sig')
+
+    def test_helper_left_on_the_old_version(self):
+        """更新时助手没换上（被杀毒软件拦了、断了电）：它还靠旧版的文件。能补着换就换，换不了旧的一样都不删"""
+        old, helper, fresh = self.root / '_internal-2.9.3/a.dll', self.root / 'LinkDownloaderMCP.exe', self.root / '_internal-2.9.5/mcp.new'
+        with mock.patch('app.APP_VERSION', '2.9.5'), mock.patch.object(sys, '_MEIPASS', str(self.root / '_internal-2.9.5'), create=True):
+            for staged, dropped in ((None, 0), (b'broken', 0), (b'x', 1)):
+                with self.subTest(staged=staged):
+                    self.old_files('_internal-2.9.3/a.dll', 'LinkDownloader.previous-2.9.5.exe')
+                    helper.write_bytes(b'old helper')
+                    if staged:
+                        fresh.write_bytes(staged)
+                    self.assertEqual(self.installer.drop_old(), dropped)
+                    self.assertEqual((old.exists(), helper.read_bytes()), (not dropped, b'x' if dropped else b'old helper'))
+            self.old_files('_internal-2.9.3/a.dll')
+            (self.root / '_internal-2.9.5/installed-files.sha256').unlink()
+            self.assertEqual(self.installer.drop_old(), 0)
+            self.assertTrue(old.exists())
 
     def test_drops_older_versions_only(self):
         """新版开起来以后收走旧版。更新的那一份可能正在装，别的软件的、用户自己的都不能碰"""
@@ -648,9 +668,11 @@ class InstallHere(unittest.TestCase):
         keep = ['LinkDownloader.exe', 'LinkDownloaderMCP.exe', '_internal-2.9.5/python313.dll', '_internal-2.9.10/new.dll', '_internal-2.9.10.old/new.dll',
                 'LinkDownloader.previous-2.9.10.exe', '_internal-mine/a.dll', '_internal-2.9.3-mine/a.dll', 'unins001.exe', 'unins001.dat', 'ffmpeg/我的.txt']
         self.old_files(*ours, *keep[1:8])
-        (self.root / keep[-1]).write_bytes(b'x')
+        (self.root / 'ffmpeg/我的.txt').write_bytes(b'x')
         os.chmod(self.root / ours[0], 0o444)
         os.chmod(self.root / ours[2], 0o444)
+        os.chmod(self.root / ours[-1], 0o444)
+        keep.append('_internal-2.9.5/installed-files.sha256')
         with mock.patch('app.APP_VERSION', '2.9.5'), mock.patch.object(sys, '_MEIPASS', str(self.root / '_internal-2.9.5'), create=True):
             self.assertEqual(self.installer.drop_old(), 3)
             self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()), sorted(keep))

@@ -124,10 +124,26 @@ def _drop_292(root):
         _idle(tools)
         for pattern in ('ffmpeg.exe', 'ffprobe.exe', 'av*-*.dll', 'sw*-*.dll', 'LICENSE.txt'):
             for path in tools.glob(pattern):
+                path.chmod(stat.S_IWRITE)
                 path.unlink()
         with contextlib.suppress(OSError):
             tools.rmdir()                   # 里面还有别的东西就留着
     _drop(old, root / '_internal-0.old')
+    return True
+
+
+def _helper_moved_on(root, runtime):
+    """AI 助手用的也是这一版的文件了吗。安装时没换上的（installer.iss 的 ActivateMcp），它还靠旧版的运行库，先补着换；换不了就不能删旧的"""
+    helper, fresh = root / 'LinkDownloaderMCP.exe', runtime / 'mcp.new'
+    if not helper.exists():
+        return True
+    lines = (runtime / 'installed-files.sha256').read_text('utf-8-sig').splitlines()
+    want = next(line[:64] for line in lines if line[65:] == 'mcp.new')
+    if fsutil.sha256(helper) == want:
+        return True
+    if _link(helper) or not fresh.is_file() or fsutil.sha256(fresh) != want:
+        return False
+    os.replace(fresh, helper)
     return True
 
 
@@ -138,11 +154,11 @@ def drop_old():
     if root is None:
         return 0
     from . import APP_VERSION
-    now, count = _number(APP_VERSION), 0
+    now, count, runtime = _number(APP_VERSION), 0, root / f'_internal-{APP_VERSION}'
     try:
-        if not os.path.samefile(root / f'_internal-{APP_VERSION}', sys._MEIPASS):
+        if not os.path.samefile(runtime, sys._MEIPASS) or not _helper_moved_on(root, runtime):
             return 0
-    except OSError:
+    except (OSError, ValueError, StopIteration):
         return 0
     for path in root.glob('LinkDownloader.previous-*.exe'):
         found = _ENTRY.fullmatch(path.name)

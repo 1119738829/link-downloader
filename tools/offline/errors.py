@@ -54,7 +54,7 @@ class FriendlyErrorTest(unittest.TestCase):
             hint, kept = core.friendly_error(Exception('ERROR: ' + raw))
             self.assertIn(want, hint)
             self.assertEqual(kept, raw)
-        # 新版的 ffmpeg 在「_internal-版本」里，旧版那一份更新以后还在，要说清是哪一个
+        # 新版的 ffmpeg 在「_internal-版本」里，更新以后位置会变，要说清是哪一个
         from app.core import errors
         with mock.patch.object(errors, 'ffmpeg_dir', lambda: os.path.join(errors.ROOT, '_internal-9.9', 'ffmpeg')):
             self.assertEqual(errors._ffmpeg(), os.path.join('_internal-9.9', 'ffmpeg', 'ffmpeg.exe'))

@@ -121,6 +121,15 @@ class Questions(TestCase):
             title = doc['ask'].get('question') or next(iter(doc['ask']['questions'][0].values()))
             self.assertIn('一共 12 个', title)
 
+    def test_preview_only_song_is_named_up_front(self):
+        """会员歌只有一段试听：排在后面、选项里列不到的，问题里也要点名，不能点了「全部」才知道"""
+        song = dict(work(*SOUND, MP3), notice='只有一段试听：1:00（整首 3:20）')
+        for client in (questions.CLAUDE, questions.CODEX, 'other'):
+            asked = questions.prepare([work(*SOUND, MP3)] * 9 + [song], client)['ask']
+            self.assertIn('第 10 个是会员歌，只有一段试听', str(asked))
+            self.assertIn(song['notice'], str(questions.prepare([song], client)['ask']))
+            self.assertNotIn('试听', str(questions.prepare([work(*SOUND, MP3)] * 9, client)))
+
     def test_same_looking_choices_stay_apart(self):
         item = work(video('720p', '7.7 MB', 720), video('720p', '9.9 MB', 720), video('720p', '9.9 MB', 720))
         names = [name for name, _, _ in self.rows(item)]
