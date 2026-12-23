@@ -309,6 +309,7 @@ class PhoneFinishTest(unittest.TestCase):
             result = json.loads(self.stalled(lambda: self.b.download('test', 0, self.tmp, self.cb), cancel=False))
         self.assertEqual(result['files'], [video])
         self.assertEqual(result['subs'], [])
+        self.assertIs(result['cover'], True)
         self.assertIn('字幕', result['note'])
         with open(video, 'rb') as f:
             self.assertEqual(f.read(), b'video')
@@ -821,7 +822,7 @@ class PhoneOfflineTest(unittest.TestCase):
     def complete(self, r, kind='direct', audio=False):
         """选的那个清晰度，一个字节不少"""
         self.assertNotIn('error', r)
-        self.assertEqual((r['tag'], r['fallback'], r['note']), ('1080p', '', ''))
+        self.assertEqual((r['tag'], r['fallback'], r['note'], r['cover']), ('1080p', '', '', False))
         want = [self.net.data['hi'] if kind == 'direct' else self.net.init + b''.join(self.net.parts['hi'])] + (
             [b''.join(self.net.parts['a'])] if audio else [])
         for path, data in zip(r['files'], want, strict=True):
@@ -1132,6 +1133,7 @@ class PhoneOfflineTest(unittest.TestCase):
         cb = types.SimpleNamespace(on_progress=lambda *a: None, on_retry=lambda *a: None, is_cancelled=lambda: False)
         r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
         self.assertEqual((r.get('error'), len(calls)), (None, 1))
+        self.assertIs(r['cover'], False)            # 本来就没有封面：手机不会说「部分附件未保存」
 
     def test_cancel_clip_while_server_is_silent(self):
         """只下一段：服务器收了请求不回话，点取消马上停，不等它超时。直链、分片都一样"""

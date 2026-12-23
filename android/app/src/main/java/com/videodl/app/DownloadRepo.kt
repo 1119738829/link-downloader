@@ -624,7 +624,8 @@ object DownloadRepo {
                     val file = Storage.saveMedia(app, output, name, task.mime, tree, stop)
                     val uri = file.uri
                     val subs = r.optJSONArray("subs")
-                    val expected = (subs?.length() ?: 0) + (if (danmakuXml != null) 1 else 0) + (if (task.saveCover) 1 else 0)
+                    val wantCover = task.saveCover && r.optBoolean("cover", true)       // 本来就没有封面的，不算「附件没存下来」
+                    val expected = (subs?.length() ?: 0) + (if (danmakuXml != null) 1 else 0) + (if (wantCover) 1 else 0)
                     withContext(Dispatchers.Main) {
                         task.savedUri = uri
                         task.beginFinishing(expected > 0)
@@ -663,7 +664,7 @@ object DownloadRepo {
                             if (ext == "lrc") lyrics = true else subCount++
                         }
                     }
-                    val cover = if (task.saveCover && beforeCover(stop) && withContext(Dispatchers.Main) {
+                    val cover = if (wantCover && beforeCover(stop) && withContext(Dispatchers.Main) {
                         // 下载封面需要网络，即使最终写的是本机相册。
                         allowWrite(true)
                     }) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work, cb, allowWrite) else null

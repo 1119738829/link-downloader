@@ -66,7 +66,7 @@ def clip_prepare(key, index, start, end, out_dir, callback):
             f.get('ext') if f.get('ext') in ('webm', 'mp3') else 'm4a' if opt.kind == 'audio' else 'mp4'
         return json.dumps({'title': info.get('title') or info.get('id'), 'index': index, 'choice': _choice(opt), 'ext': ext,
                            'tag': f'{opt.tag}] [片段 {clip.label((start, end))}', 'note': frag.note(end - start),
-                           'streams': streams}, ensure_ascii=False)
+                           'streams': streams, 'cover': bool(bridge._cover_url(info))}, ensure_ascii=False)
 
 
 class _NoClip(Exception):

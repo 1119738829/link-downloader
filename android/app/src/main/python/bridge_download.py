@@ -139,7 +139,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
                            'fallback': opt.tag if cand is not opt else '',
                            'note': '；'.join(filter(None, (frag.note(info.get('duration')), callback.extra_note))),
-                           'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a',
+                           'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a', 'cover': bool(bridge._cover_url(info)),
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
 
