@@ -67,7 +67,7 @@ def _header(resp, name):
 
 
 # 公共 Wi-Fi 没登录时，http:// 的地址不管要什么都给登录网页：存成视频放不了，还会把下了一半的文件盖掉
-PAGE_TEXT = '收到的是一个网页，不是要下载的文件：公共 Wi-Fi 要先在浏览器里登录；不是的话，重新解析后再试'
+PAGE_TEXT = '收到的是一个网页或者一句提示，不是要下载的文件：公共 Wi-Fi 要先在浏览器里登录；不是的话，重新解析后再试'
 _PAGE_RE = re.compile(rb'(?:\xef\xbb\xbf)?\s*<(?:!doctype\s+html|html|head|body|script|meta)\b', re.I)
 
 
@@ -76,15 +76,24 @@ def is_page(head):
     return bool(_PAGE_RE.match(head))
 
 
+def is_reply(head):
+    """该是画面、声音的，给的却是网页，或者一句出错的话：服务器忙、地址过期时，有的照样回 200，内容是一句 JSON。
+    画面、声音里总有读不成文字的字节；不到 1 KB、全是文字的就是一句话（只有一个字节的看不出来）。字幕、普通文件不能这样看"""
+    try:
+        return is_page(head) or 1 < len(head) < 1024 and not re.search('[\x00-\x08\x0b\x0c\x0e-\x1f]', head.decode())
+    except UnicodeDecodeError:
+        return False
+
+
 def maybe_page(resp):
     """从类型看可能是网页：写着网页，或者没写。写着网页、内容不是的也有（有的网站用程序输出视频，忘了改类型），所以还要看内容"""
     kind = _header(resp, 'Content-Type').lower()
     return not kind or 'html' in kind
 
 
-def got_page(resp):
-    """服务器给的是不是网页"""
-    return maybe_page(resp) and is_page(resp.read(512))
+def got_page(resp, media=False):
+    """服务器给的是不是网页。media：该给画面、声音的，只给一句出错的话也算"""
+    return (media or maybe_page(resp)) and (is_reply if media else is_page)(resp.read(1024))
 
 
 def use_proxy(session, proxy):
@@ -718,7 +727,7 @@ class FastDownloader:
     def __init__(self, urls, headers, path, urlopen, on_progress=None, is_cancelled=None,
                  connections=4, chunk_size=4 * MB, slow_bps=150 * KB, slow_window=8.0, total_hint=0,
                  state_path=None, min_split=1 * MB, max_request=0, adopt_partial=False, spread=0, on_stall=None, resource=None, expected_digest=None,
-                 bind_part=False, restored=False, expected_size=None, on_verify=None):
+                 bind_part=False, restored=False, expected_size=None, on_verify=None, media=False):
         self.urls = list(dict.fromkeys(u for u in urls if u))
         self.headers = {k: v for k, v in (headers or {}).items() if k.lower() not in ('range', 'cookie')}
         if not any(k.lower() == 'accept-encoding' for k in self.headers):
@@ -742,6 +751,7 @@ class FastDownloader:
         self.bind_part, self.restored = bind_part, restored
         self.part_id = None
         self.on_verify = on_verify
+        self.media = media              # 下的是画面、声音：给一句出错的话也不收
         self.expected_size = expected_size  # 只传已由同档实际响应核实的精确大小
         self.etag = ''
         self.adopt_partial = adopt_partial
@@ -819,7 +829,7 @@ class FastDownloader:
                 if self.expected_size and (int(m[1]) if m else int(_header(resp, 'Content-Length') or 0)) != self.expected_size:
                     self._error = ChangedStream('返回的文件大小与所选画质不符')
                     continue
-                if code == 206 and m and maybe_page(resp) and self._is_page(final):
+                if code == 206 and m and (maybe_page(resp) or self.media and int(m[1]) < 1024) and self._is_page(final):
                     self._error = DownloadFailed(PAGE_TEXT)
                     continue
                 if code == 206 and m:
@@ -828,12 +838,11 @@ class FastDownloader:
                     self.urls[:0] = [final] if final == url else [final, url]
                     self.etag = _strong_tag(resp)
                     return {'ranges': True, 'total': int(m.group(1)), 'url': final}
-                if maybe_page(resp):
-                    # 收到响应头后，识别登录网页用的前 512 字节也可能一直不来。
-                    resp = InterruptibleResponse(resp, self.is_cancelled)
-                    if is_page(resp.read(512)):
-                        self._error = DownloadFailed(PAGE_TEXT)
-                        continue
+                # 收到响应头后，识别登录网页用的开头几个字节也可能一直不来。
+                resp = InterruptibleResponse(resp, self.is_cancelled)
+                if got_page(resp, self.media):
+                    self._error = DownloadFailed(PAGE_TEXT)
+                    continue
                 return {'ranges': False, 'total': int(_header(resp, 'Content-Length') or 0), 'url': final}
             except Cancelled:
                 raise
@@ -848,9 +857,9 @@ class FastDownloader:
     def _is_page(self, url):
         """登录网页放在支持分段的服务器上（nginx 的静态网页）：只要一个字节看不出来，再要开头一小段。
         不查的话会以为文件变成了一千多字节，把下了一半的清空"""
-        resp = connect(self.urlopen, url, dict(self.headers, Range='bytes=0-511'), self.is_cancelled)
+        resp = connect(self.urlopen, url, dict(self.headers, Range='bytes=0-1023'), self.is_cancelled)
         with InterruptibleResponse(resp, self.is_cancelled) as reader:
-            return is_page(reader.read(512))
+            return (is_reply if self.media else is_page)(reader.read(1024))
 
     # ---------------------------------------------------------- 进度
     def _report(self, force=False):
@@ -905,7 +914,7 @@ class FastDownloader:
             resp = InterruptibleResponse(connect(self.urlopen, self.urls[0], h, self.is_cancelled), self.is_cancelled)
             try:
                 if _status(resp) != 206:
-                    if got_page(resp):
+                    if got_page(resp, self.media):
                         raise DownloadFailed(PAGE_TEXT)
                     return False
                 _check_range(resp, offset, self.total)
@@ -1023,8 +1032,8 @@ class FastDownloader:
                         raise ChangedStream('返回的文件大小与所选画质不符')
                     if exact:
                         self.total = exact
-                    block = resp.read(512)          # 要得少，会一次给齐：不能只看到半个 <html 就当成文件
-                    if is_page(block):
+                    block = resp.read(1024)         # 要得少，会一次给齐：不能只看到半个 <html 就当成文件
+                    if (is_reply if self.media else is_page)(block):
                         raise DownloadFailed(PAGE_TEXT)
                     if self.bind_part and os.path.lexists(self.path):
                         raise ChangedPart()
@@ -1331,8 +1340,8 @@ class FastDownloader:
             raise
         try:
             if _status(resp) != 206:
-                if got_page(resp):
-                    raise DownloadFailed(PAGE_TEXT)     # 下到一半换到了要登录的 Wi-Fi：不是服务器不支持分段，已经下好的不能丢
+                if got_page(resp, self.media):
+                    raise DownloadFailed(PAGE_TEXT)     # 下到一半换到了要登录的 Wi-Fi、服务器忙：不是不支持分段，已经下好的不能丢
                 raise RangeUnsupported(f'服务器没有按分段返回（HTTP {_status(resp)}）')
             if self.expected_size:
                 span = _CONTENT_RANGE.fullmatch(_header(resp, 'Content-Range').strip())

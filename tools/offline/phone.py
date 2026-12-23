@@ -646,10 +646,11 @@ class VideoRestoreTest(unittest.TestCase):
 class _FakeNet:
     """假的网站和网络：两个清晰度（hi / lo）和单独的声音（a），直链、HLS、DASH 三种给法。能在下到一半时出各种毛病：
     mode：'' 正常 / 'drop' 一连上就断（断网）/ 503、429 服务器忙 / 不管要什么都给登录网页（公共 Wi-Fi）：'page'、
-    'bare' 没写类型的、'static' 跳转到支持分段的静态网页
+    'bare' 没写类型的、'static' 跳转到支持分段的静态网页 / 'say' 服务器忙，回 200 加一句话
     ip：手机现在的出口 IP。地址里带着解析时的 IP，对不上就 403（YouTube 这样）"""
     SIZE, SEGS, SEG = 12_000_000, 60, 20_000
     PAGE = ('<!DOCTYPE html><html><body>请先登录 Wi-Fi' + ' ' * 1500 + '</body></html>').encode()
+    SAY = b'{"code":50013,"msg":"busy"}'
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -729,6 +730,9 @@ class _FakeNet:
             return self.drop(h)
         if mode == 'static':
             return self.reply(h, 302, extra=[('Location', f'http://127.0.0.1:{self.srv.port}/login.html')])
+        if mode == 'say':
+            self.reply(h, 200, self.SAY, 'application/json')
+            return h.wfile.write(self.SAY)
         if mode in ('page', 'bare') or not mode and (name in self.soft or q in self.soft or self.page_if_range and rng):
             return self.page(h, '' if mode == 'bare' else 'text/html; charset=utf-8')
         if mode or int(ip) != self.ip and not (self.free_list and name == 'i.m3u8') or name in self.gone:
@@ -897,14 +901,14 @@ class PhoneOfflineTest(unittest.TestCase):
                 self.b._clear_dir(self.dir)
 
     def test_wifi_login_page(self):
-        """连上了要登录的公共 Wi-Fi：不能把登录网页存成视频，也不能盖掉下了一半的"""
-        for at, mode in itertools.product((0, 6_000_000), ('page', 'bare', 'static')):
+        """连上了要登录的公共 Wi-Fi，或者服务器忙、只回一句话：不能把它存成视频，也不能盖掉下了一半的"""
+        for at, mode in itertools.product((0, 6_000_000), ('page', 'bare', 'static', 'say')):
             with self.subTest(at=at, mode=mode):
                 if at:
                     self.drop_at(sum(self.net.sent.values()) + at, mode)
                 else:
                     self.net.mode = mode
-                self.back_after, self.said, before = 2, 0, self.net.sent['hi']
+                self.back_after, self.said, before = 7, 0, self.net.sent['hi']     # 等得再久，也不能以为是这个清晰度的毛病、换低一档
                 self.complete(self.run_phone())
                 self.assertLess(self.net.sent['hi'] - before, 18_000_000)
                 self.b._clear_dir(self.dir)
@@ -912,10 +916,13 @@ class PhoneOfflineTest(unittest.TestCase):
     def test_quality_is_always_a_page(self):
         """这个清晰度的地址给的总是网页（不是 Wi-Fi 的事，别的清晰度好好的）：换低一档，不能把网页存下来"""
         self.net.soft = {'hi'}
-        r = self.run_phone()
-        self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
-        with open(r['files'][0], 'rb') as f:
-            self.assertTrue(f.read() == self.net.data['lo'])
+        for kind in ('direct', 'hls'):
+            with self.subTest(kind=kind):
+                r = self.run_phone(kind)
+                self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
+                with open(r['files'][0], 'rb') as f:
+                    self.assertTrue(f.read() == (self.net.data['lo'] if kind == 'direct' else b''.join(self.net.parts['lo'])))
+                self.b._clear_dir(self.dir)
 
     def reparse(self, kind='direct', fails=(), have=('hi', 'lo', 'a')):
         """重新解析：前几次抛 fails 里的异常，之后给新地址（have：新的里还有哪几个格式）"""
@@ -1038,12 +1045,13 @@ class PhoneOfflineTest(unittest.TestCase):
         return '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' + ''.join(f'#EXTINF:4,\ns{i}\n' for i in range(self.net.SEGS)) + '#EXT-X-ENDLIST\n'
 
     def test_segments_behind_login_page(self):
-        """下到第 20 片时连上了要登录的 Wi-Fi，之后每个请求（m3u8 也是）都回登录网页：不能混进视频里，也不能当成下完了"""
+        """下到第 20 片时连上了要登录的 Wi-Fi，之后每个请求（m3u8 也是）都回登录网页；或者服务器忙，都只回一句话：
+        不能混进视频里、跳过去，也不能当成下完了"""
         def before(_q, name):
             if name == 's20' and not self.said:
-                self.net.mode = 'page'
-        for kind in ('hls', 'dash'):
-            with self.subTest(kind=kind):
+                self.net.mode = mode
+        for kind, mode in itertools.product(('hls', 'dash'), ('page', 'say')):
+            with self.subTest(kind=kind, mode=mode):
                 self.net.before, self.back_after, self.said = before, 2, 0
                 self.complete(self.run_phone(kind), kind)
                 self.b._clear_dir(self.dir)

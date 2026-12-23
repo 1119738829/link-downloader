@@ -256,9 +256,10 @@ def joining():
 
 
 def unpad(data):
-    """去掉解密以后末尾补的几个字节，补得不对的不动。yt-dlp 只看最后一个字节：是几就删几个，是 0 就整片都没了"""
+    """去掉解密以后末尾补的几个字节。和播放器一样只看最后一个字节，是几就去掉几个：前面几个写的是 0、是乱码的都有，
+    留着的话，分段的 MP4 从这一片往后全放不了。不是 1～16 的不动（yt-dlp 碰到 0 会把整片删光）；TS 正好是整包的就是没补，也不动"""
     n = data[-1] if data else 0
-    return data[:-n] if 0 < n <= 16 and data.endswith(bytes([n]) * n) else data
+    return data[:-n] if 0 < n <= 16 and not (data[:1] == b'G' and not len(data) % 188) else data
 
 
 def is_media(data):
@@ -309,13 +310,13 @@ def strip_id3(path):
 
 
 def probe(ydl, url, headers):
-    """再要一次原来能拿到的分片。网站忙或返回网页时也不跳片，但不能算作断网。"""
+    """再要一次原来能拿到的分片（还没下成过哪一片的，问的是 m3u8）。网站忙、返回网页或一句话时也不跳片，但不能算作断网。"""
     from yt_dlp.networking import Request
     from yt_dlp.networking.exceptions import HTTPError, ProxyError, SSLError, TransportError
     try:
         with ydl.urlopen(Request(url, headers=dict(headers or {}), extensions={'timeout': ASK_TIMEOUT})) as r:
-            got = r.read(512)
-            return 'ok' if got and not fastdl.is_page(got) else 'down'
+            got = r.read(1024)
+            return 'ok' if got and (b'#EXTM3U' in got or not fastdl.is_reply(got)) else 'down'
     except HTTPError as exc:
         return 'refused' if exc.status < 500 and exc.status != 429 else 'down'
     except (SSLError, ProxyError) as exc:
@@ -368,10 +369,10 @@ def install(target):
         s = (getattr(fd, 'params', None) or {}).get('vd_frag')
         return s if isinstance(s, FragState) and not (info_dict or {}).get('is_live') else None    # 直播缺片很正常，照旧
 
-    def is_page(name):
+    def is_page(name, info_dict):
         try:
             with open(name, 'rb') as f:
-                return fastdl.is_page(f.read(512))
+                return (fastdl.is_reply if info_dict.get('format_id') else fastdl.is_page)(f.read(1024))        # 没有 format_id 的是字幕
         except OSError:
             return False
 
@@ -421,7 +422,7 @@ def install(target):
                 if ok:
                     state.done(key)
                 return ok
-            if not is_page(name):
+            if not is_page(name, info_dict):
                 state.done(key, frag_url, headers or info_dict.get('http_headers'))
                 return ok
             # 给的是网页：连上了要登录的公共 Wi-Fi（每一片都成了登录网页），或者缺的片给的是「找不到」的网页、不是 404。混进去视频就坏了

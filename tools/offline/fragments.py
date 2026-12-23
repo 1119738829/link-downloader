@@ -1,4 +1,5 @@
 """分片下载、重试和断点恢复。"""
+import io
 import json
 import os
 import sys
@@ -607,6 +608,7 @@ class FragFixTest(unittest.TestCase):
         一样要能下。以前有的报错，有的多删掉一截画面，有的整片都当成空的"""
         plain, wrong = self.parts, b'\x05' * 15 + b'\xc8'
         for name, tail, change, extra in (('没补', b'', bytes, b''), ('补 0', bytes(16), bytes, bytes(16)), ('写错了', wrong, bytes, wrong),
+                                          ('最后一个写了几，前面的是 0', bytes(15) + bytes([16]), bytes, b''), ('前面的是乱码', b'\x9a\x03\x71' * 5 + bytes([16]), bytes, b''),
                                           ('多三个', bytes([16]) * 16, lambda d: d + b'abc', b''),
                                           ('少五个', bytes([16]) * 16, lambda d: d[:-5], b'')):
             self.parts = plain
@@ -660,6 +662,29 @@ class FragFixTest(unittest.TestCase):
                     self.assertTrue(self.content() == want)
                 for name in os.listdir(self.dir):
                     os.remove(os.path.join(self.dir, name))
+
+    def test_unpad(self):
+        packets = (b'G' + bytes(186) + b'\x05') * 4          # TS 正好是整包的，没有补；最后一个字节碰巧像是补了 5 个
+        for data, want in ((packets, packets), (packets[:-188] + bytes(3) + b'\x04', packets[:-188]), (b'\x10' * 16, b''), (b'moof\0', b'moof\0'), (b'', b'')):
+            self.assertEqual(core.fragfix.unpad(data), want)
+
+    def test_error_text_instead_of_a_segment(self):
+        """没加密的分片，有一片第一次回的是 200 加一句出错的话：再要一次，不能混进视频里。以前悄悄少一段（分段的 MP4 是后面全没了），还显示「下载完成」"""
+        for body in (b'{"code":50013,"msg":"busy"}', '服务器忙，请稍后再试'.encode(), b'<?xml version="1.0"?>\n<Error><Code>SlowDown</Code></Error>', b'<html>busy</html>'):
+            def send(h, i, data):
+                if i != 9 or self.hits[9] > 1:
+                    return False
+                h.send_response(200)
+                h.send_header('Content-Length', str(len(body)))
+                h.end_headers()
+                h.wfile.write(body)
+                return True
+            self.send = send
+            for side, done, _ in self.both():
+                with self.subTest(body, side=side):
+                    self.assertTrue(done)
+                    self.assertTrue(self.content() == self.expect())
+                    self.assertEqual((self.hits[9], self.note), (2, ''))
 
     def test_missing_segments_are_skipped_and_reported(self):
         self.bad = {12: 404, 29: 404}
@@ -775,6 +800,14 @@ class FragFixTest(unittest.TestCase):
         again.load(None)
         st.done(('v', 30))                                      # 后来又下成了
         self.assertEqual((st.missing, st.dump()), ({}, None))
+
+    def test_what_the_probe_gets(self):
+        """拿以前下成过的一片、或者 m3u8 去问网络通不通：给的是网页、一句「服务器忙」，不算通；很短的 m3u8 也全是文字，不能当成一句话"""
+        for body, want in ((b'\0\0\0\x18moof', 'ok'), (b'#EXTM3U\n#EXTINF:2,\n1.ts\n', 'ok'), (b'\xef\xbb\xbf#EXTM3U\r\n1.ts', 'ok'),
+                           (b'{"code":50013,"msg":"busy"}', 'down'), (b'<html>login</html>', 'down'), (b'', 'down')):
+            with self.subTest(body):
+                ydl = mock.Mock(urlopen=lambda _req, body=body: io.BytesIO(body))
+                self.assertEqual(fragfix.probe(ydl, 'http://x/1', None), want)
 
     def test_lost_network_is_not_missing(self):
         """DASH：断网时正在下的那一片不能跳过（它后面的几片已经在磁盘上，接着下时不联网也算「下成了」）。

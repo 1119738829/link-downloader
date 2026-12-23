@@ -194,7 +194,7 @@ def _try_later(e, half=True):
 
 
 def _answers(info, opt, callback, refused=True):
-    """网络是不是通的：问一下这个格式的地址，服务器有回应就算；公共 Wi-Fi 的登录网页、服务器出错（5xx）不算。
+    """网络是不是通的：问一下这个格式的地址，服务器有回应就算；公共 Wi-Fi 的登录网页、服务器出错（5xx，或者只回一句话）不算。
     refused：明确拒绝的（403 之类）算不算有回应"""
     from app import fastdl
     from yt_dlp.networking.exceptions import HTTPError
@@ -209,7 +209,7 @@ def _answers(info, opt, callback, refused=True):
             r = fastdl.connect(core.ydl_opener(ydl), url, _headers(info, f), callback.is_cancelled)
             # 疑似网页登录时还要读正文，这一步也可能一直没响应。
             with fastdl.InterruptibleResponse(r, callback.is_cancelled) as reader:
-                return not fastdl.got_page(reader)
+                return not fastdl.got_page(reader, _is_direct(f))       # 不是直链的，问到的是列表，本来就是文字
     except HTTPError as e:
         return refused and e.status < 500 and e.status != 429
     except Exception:  # noqa: BLE001 - 连不上；点了取消的，回到上面马上就停
@@ -581,7 +581,7 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True):
         if not path or not os.path.exists(path):
             raise RuntimeError('下载结束但没有找到文件')
         with open(path, 'rb') as fh:
-            page = fastdl.is_page(fh.read(512))
+            page = fastdl.is_reply(fh.read(1024))
         if page:
             os.remove(path)         # yt-dlp 的单连接不看内容，登录网页也当成视频存下来
             raise fastdl.DownloadFailed(fastdl.PAGE_TEXT)
@@ -711,7 +711,7 @@ def _fast_download(info, f, fid, out_dir, callback, on_prog, known, say):
                               on_verify=lambda: say('正在核对已下载部分，可能额外使用流量'),
                               expected_size=f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else None,
                               connections=bridge._connections, max_request=chunk, state_path=part + '.vdstate', adopt_partial=not (bound or restored),
-                              on_stall=lambda: say('网络没有反应，正在重新连接'),
+                              on_stall=lambda: say('网络没有反应，正在重新连接'), media=True,
                               total_hint=f.get('filesize') or f.get('filesize_approx') or 0)
         transfer.run()
     if bound:

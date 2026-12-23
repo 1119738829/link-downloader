@@ -85,7 +85,7 @@ def fd_class():
             ok = super().real_download(filename, info_dict)
             try:
                 with open(filename, 'rb') as f:
-                    page = fastdl.is_page(f.read(512))
+                    page = (fastdl.is_reply if info_dict.get('format_id') else fastdl.is_page)(f.read(1024))        # 没有 format_id 的是字幕
             except OSError:
                 return ok
             if page:
@@ -163,7 +163,8 @@ def fd_class():
                     expected_size=info_dict.get('filesize') if douyin else None,
                     resource=(info_dict.get('extractor_key'), info_dict.get('vd_source_id', info_dict.get('id')),
                               info_dict.get('format_id')),
-                    state_path=state, max_request=chunk, adopt_partial=True, spread=1, on_stall=self.params.get('vd_on_stall'))
+                    state_path=state, max_request=chunk, adopt_partial=True, spread=1, on_stall=self.params.get('vd_on_stall'),
+                    media=bool(info_dict.get('format_id')))
                 try:
                     dl.run()
                     break
