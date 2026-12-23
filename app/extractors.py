@@ -1414,6 +1414,7 @@ def _patch_bilibili():
         return
 
     def extract_formats(self, play_info):
+        play_info = play_info or {}           # 没有这一 P，或者看不了的，网站什么都不给
         formats = orig(self, play_info)
         backups = {}
         streams = list(traverse_obj(play_info, ('dash', (None, 'dolby'), ('video', 'audio'), ..., {dict})) or [])

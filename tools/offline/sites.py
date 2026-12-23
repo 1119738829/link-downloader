@@ -24,6 +24,8 @@ class ExtractUrlsTest(unittest.TestCase):
             'https://a.com/x).': 'https://a.com/x',
             'https://a.com/movie_(cut)).': 'https://a.com/movie_(cut)',
             '链接：https://www.bilibili.com/video/BV1xx411c7mD?p=2!': 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+            '看[https://b23.tv/abc](https://b23.tv/abc)。': 'https://b23.tv/abc',           # 从 AI 的对话里复制的
+            '[2024] https://a.com/x[1](2)': 'https://a.com/x[1',
         }
         for text, want in cases.items():
             self.assertEqual(core.extract_urls(text), [want], text)

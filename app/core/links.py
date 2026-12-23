@@ -4,7 +4,7 @@ import re
 import urllib.parse
 
 
-_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.I)
+_URL_RE = re.compile(r"https?://(?:(?!\]\()[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%])+", re.I)       # 从聊天里复制的 [网址](网址) 在中间断开
 # 链接，或者单独复制的 B站 BV 号（「BV1xx411c7mD」，不带网址）：BV 号补成视频链接。
 # 现在的 BV 号都是 BV1 开头、一共 12 位；前后不能紧挨着字母数字（免得把长串里的一截认成 BV 号），区分大小写
 _LINK_RE = re.compile(_URL_RE.pattern + r'|(?<![A-Za-z0-9])(?-i:(BV1[0-9A-Za-z]{9}))(?![A-Za-z0-9])', re.I)
