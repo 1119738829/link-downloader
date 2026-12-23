@@ -18,6 +18,78 @@ from .support import _Server, _small_buffer, slow_suite
 from . import _TMP
 
 
+@needs('yt_dlp', 'Cryptodome')
+class PhoneDecryptTest(unittest.TestCase):
+    """手机版没带 Cryptodome：加密的分片要交给系统自带的解密。yt-dlp 退回去用的纯 Python 在红米上一秒 60 KB，
+    3 MB 的视频 0.7 秒收完、解了 50 秒，进度条停在 92%，暂停和取消也没反应（2026-12-22 发现，2.9.2 就有）"""
+    KEY, IV = bytes(range(16)), bytes(range(50, 66))
+
+    def test_same_as_desktop(self):
+        sys.path.insert(0, BRIDGE)
+        import bridge_download
+        from Cryptodome.Cipher import AES
+        asked = []
+
+        class Cipher:           # 替身：手机上是 javax.crypto.Cipher
+            def init(self, mode, key, iv):
+                self.real = AES.new(key, AES.MODE_CBC, iv)
+                asked.append(mode)
+
+            def update(self, data):
+                asked.append(len(data))
+                return bytearray(self.real.decrypt(data))
+        names = {'javax.crypto.Cipher': types.SimpleNamespace(getInstance=lambda name: Cipher() if name == 'AES/CBC/NoPadding' else None),
+                 'javax.crypto.spec.SecretKeySpec': lambda key, kind: key if kind == 'AES' else None,
+                 'javax.crypto.spec.IvParameterSpec': lambda iv: iv}
+
+        def desktop(data, key, iv):
+            return AES.new(key, AES.MODE_CBC, iv).decrypt(data)
+        self.enterContext(mock.patch.dict(sys.modules, java=types.SimpleNamespace(jclass=names.__getitem__)))
+        for size in (0, 16, 1 << 20, (5 << 19) + 48):
+            data = os.urandom(size)
+            asked.clear()
+            self.assertTrue(bridge_download._aes_cbc(bytearray(data), self.KEY, self.IV) == desktop(data, self.KEY, self.IV), size)
+            self.assertEqual(asked, [2, *(min(1 << 20, size - at) for at in range(0, size, 1 << 20))])      # 一次最多交 1 MB
+        for bad in ((b'x' * 17, self.KEY, self.IV), (b'x' * 16, b'<html>', self.IV), (b'x' * 16, self.KEY, b'short')):
+            said = []
+            for f in (bridge_download._aes_cbc, desktop):
+                with self.assertRaises(ValueError) as e:
+                    f(*bad)
+                said.append(str(e.exception))
+            self.assertEqual(*said)         # 报的错和电脑版一样，后面换成大白话也就一样
+
+    def test_used_when_the_library_is_missing(self):
+        """照手机上启动的顺序走一遍，再真的解一片；电脑上有 Cryptodome 的不换"""
+        import subprocess
+        from testkit import ROOT
+        code = """
+import os, struct, sys
+sys.path.insert(0, sys.argv[1])
+if sys.argv[2] == 'phone':
+    sys.modules['Cryptodome'] = sys.modules['Crypto'] = None
+import android_bridge as bridge
+bridge.init(os.environ['APPDATA'], os.environ['APPDATA'])
+bridge.preload()
+from yt_dlp import YoutubeDL, aes
+from yt_dlp.dependencies import Cryptodome
+from yt_dlp.downloader import fragment
+ours = bridge._part_download._aes_cbc
+print(bool(Cryptodome.AES), aes.aes_cbc_decrypt_bytes is ours, fragment.aes_cbc_decrypt_bytes is ours)
+got = []
+if fragment.aes_cbc_decrypt_bytes is ours:
+    fragment.FragmentFD.decrypter.__globals__['aes_cbc_decrypt_bytes'] = lambda *a: got.append(a) or b'video' + bytes([11]) * 11
+    with YoutubeDL({'quiet': True}, auto_init=False) as ydl:
+        one = fragment.FragmentFD(ydl, {}).decrypter({})
+        print(one({'decrypt_info': {'METHOD': 'AES-128', 'KEY': b'k' * 16}, 'media_sequence': 7}, b'x' * 16))
+    print(got == [(b'x' * 16, b'k' * 16, struct.pack('>8xq', 7))])
+"""
+        for where, want in (('phone', "False True True|b'video'|True"), ('desktop', 'True False False')):
+            with tempfile.TemporaryDirectory(dir=_TMP) as data:
+                p = subprocess.run([sys.executable, '-B', '-c', code, BRIDGE, where], cwd=ROOT, timeout=60,
+                                   env=dict(os.environ, APPDATA=data), capture_output=True, text=True)
+            self.assertEqual((p.returncode, '|'.join(p.stdout.split('\n')).strip('|')), (0, want), p.stderr[-900:])
+
+
 @needs('yt_dlp')
 class PhoneCoreInfoTest(unittest.TestCase):
     """第一次导入必须在独立进程。使用本机依赖的副本或自制坏包，测试目录与登录资料隔离。"""

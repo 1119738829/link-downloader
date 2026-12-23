@@ -29,7 +29,9 @@ yt-dlp 的两个毛病（都只在几个线程一起下分片时出现）：
 - 断点文件（.ytdl）没了、半成品（.part）还在：yt-dlp 从第 1 片重新下、接在后面，也是整个重复一遍。最常见的是下完改名时
   文件被杀毒软件占着：它先删了断点文件才改名，改名失败再来一次就重复了。出错时把断点补写回去；真的没有断点就清空了从头写；
 - 连接没断、没超时，只是一秒给几 KB：yt-dlp 一直等着，8 条连接都这样进度条就停住不走，也没有任何提示。
-  和这个任务平常的速度比，慢得离谱的另开一条接着要（fastdl.InterruptibleResponse，平常多快记在 pace 里）。
+  和这个任务平常的速度比，慢得离谱的另开一条接着要（fastdl.InterruptibleResponse，平常多快记在 pace 里）；
+- 手机版没带解密用的 Cryptodome，加密的 HLS（AES-128，很多小网站都是）yt-dlp 就用纯 Python 一个字节一个字节地算，一秒几十 KB：
+  收完了还要解很久，进度条停住不动，暂停、取消也要等它解完这一片。换成系统自带的（aes_cbc，2026-12-22 在红米上发现）。
 """
 import logging
 import math
@@ -52,6 +54,7 @@ _STALL_RE = re.compile(r'Read timed out|read operation timed out|Operation timed
 _THIS_ONE = ('Giving up after', 'Did not get any data blocks')       # 这一片自己下不下来时 yt-dlp 报的错：重试完了 / 是空的
 TOO_MANY = '服务器上缺了太多段视频，下不完整：地址可能过期了，重新解析（或回到网页重新找一次）后再试'
 CHANGED = '服务器给的分片和上次的对不上：地址可能过期了，重新解析（或回到网页重新找一次）后再试'
+aes_cbc = None              # 手机版换成系统自带的解密：(data, key, iv) → 明文。第一次用 yt-dlp 之前填（android_bridge.init）
 
 
 class FragState:
@@ -306,6 +309,12 @@ def install(target):
     from yt_dlp.downloader.fragment import FragmentFD
     from yt_dlp.networking.exceptions import HTTPError
     from yt_dlp.utils import DownloadError
+    if target == 'aes':
+        from yt_dlp import aes
+        from yt_dlp.dependencies import Cryptodome
+        if aes_cbc and not Cryptodome.AES:
+            fragment.aes_cbc_decrypt_bytes = aes.aes_cbc_decrypt_bytes = aes_cbc
+        return
     # 每次仅安装一个入口，不能因为另一个被新版内核改名而一起失效。
     if target == 'part':
         one = FragmentFD._download_fragment

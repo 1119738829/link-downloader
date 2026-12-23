@@ -382,6 +382,23 @@ def _as_jpeg(path):
     return path
 
 
+def _aes_cbc(data, key, iv):
+    """解密分片视频（HLS 的 AES-128），给 app/fragfix.py 用。yt-dlp 自带的是纯 Python：红米上一秒 60 KB，3 MB 要 50 秒。
+    用系统自带的；不对的密钥、不完整的分片报的错和电脑版（Cryptodome）一样"""
+    if len(data) % 16:
+        raise ValueError('Data must be padded to 16 byte boundary in CBC mode')
+    if len(key) not in (16, 24, 32):
+        raise ValueError(f'Incorrect AES key length ({len(key)} bytes)')
+    if len(iv) != 16:
+        raise ValueError('Incorrect IV length (it must be 16 bytes long)')
+    from java import jclass
+    cipher = jclass('javax.crypto.Cipher').getInstance('AES/CBC/NoPadding')
+    cipher.init(2, jclass('javax.crypto.spec.SecretKeySpec')(bytes(key), 'AES'),         # 2：解密
+                jclass('javax.crypto.spec.IvParameterSpec')(bytes(iv)))
+    step = 1 << 20              # 一次交 1 MB：整片一起交的话，几百 MB 的分片在 Java 那边又要占两份内存
+    return b''.join(bytes(cipher.update(bytes(data[i:i + step]))) for i in range(0, len(data), step))
+
+
 def _join_motion(jobs, files, numbers=None):
     """实况图的照片和视频合成动态照片（motion_photo.py）。实在合不成的还是两个文件，都留着"""
     from app import motion_photo

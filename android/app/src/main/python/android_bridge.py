@@ -75,6 +75,7 @@ def init(files_dir, cache_dir, crypto=None):
     from app import core
     from app.history import History
     _core = core
+    core.fragfix.aes_cbc = _part_download._aes_cbc          # 要在第一次用 yt-dlp 之前
     # 导入的登录信息（如 YouTube cookies）放在 App 私有目录，解析核心自动读取（和电脑版的 cookies 文件夹同一机制）
     core.COOKIE_DIR = os.path.join(files_dir, 'cookies')
     os.makedirs(core.COOKIE_DIR, exist_ok=True)

@@ -1306,6 +1306,7 @@ PATCHES = {
     'append': [('downloader.fragment', 'FragmentFD', 'download_and_append_fragments',
                 'self ctx fragments info_dict :is_fatal? :pack_func? :finish_func? :tpe? :interrupt_trigger?'),
                ('downloader.fragment', 'FragmentFD', '_prepare_and_start_frag_download', 'self ctx info_dict')],
+    'aes': [('aes', '', 'aes_cbc_decrypt_bytes', 'data key iv'), ('downloader.fragment', '', 'aes_cbc_decrypt_bytes', 'data key iv')],
     'ffmpeg': [('downloader.external', 'FFmpegFD', '_call_downloader', 'self tmpfilename info_dict'),
                ('downloader.external', '', 'Popen', 'args *remaining :env? :text? :shell? **kwargs')],
     'urlopen': [('YoutubeDL', 'YoutubeDL', 'urlopen', 'self req')],
@@ -1354,7 +1355,7 @@ def register(ydl):
     for key in ('tiktok_web', 'tiktok_app'):
         install_once(key, lambda k=key: _patch_tiktok(PATCHES[k][0][2]))
     install_once('direct', fastfd.install)
-    for key in ('manifest', 'marker', 'retry', 'part', 'append'):
+    for key in ('manifest', 'marker', 'retry', 'part', 'append', 'aes'):
         install_once(key, lambda k=key: fragfix.install(k))
     for ie in (*CUSTOM_EXTRACTORS, _tiktok_photo_ie):
         try:
