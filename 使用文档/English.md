@@ -4,9 +4,7 @@
 
 Link Downloader is a free, open-source app for Windows and Android. Paste a share link to see the available video qualities, images or files, then choose what to save. You can also import a QR code from a screenshot or open a torrent file.
 
-The interface is in Chinese. This guide pairs the labels you see with their English meanings and covers the [2.9.5 release](../发布说明/2.9.5.md). Development branches may contain changes that have yet to ship.
-
-If you have the current development build, see [features in testing](#features-in-testing) for the changes since 2.9.5.
+The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.7](#whats-new-in-297) or read the [full release notes in Chinese](../发布说明/2.9.7.md).
 
 Use the app only for content you own or have explicit permission to download. Read the [terms and disclaimer](../README.md#使用条款与免责声明) before using it. DRM-protected content and material your account cannot access are unsupported.
 
@@ -43,9 +41,7 @@ If you changed the destination, check **设置 → 下载** (Settings → Downlo
 - **QR images.** On Windows paste a screenshot with **Ctrl+V** or drag the image into the app. On Android select **+ → 扫二维码 / 识别图片** (Scan or choose an image). Enter any code printed next to the QR image if prompted. Keep account sign-in QR codes private.
 - **Torrents and Telegram.** Paste a magnet link or use **+** to open a `.torrent` file. Telegram requires an in-app sign-in, including for public channels. Private messages and groups require access through your own account.
 
-## Features in testing
-
-The following features are available on the development branch. They are absent from the 2.9.5 installers.
+## What's new in 2.9.7
 
 - **UC Drive (UC网盘)** supports sign-in with a QR code from UC Browser or through the UC website. Once signed in, you can download directly. If a share QR code contains only a link, enter the extraction code from the original message.
 - **Xunlei Cloud Drive (迅雷云盘)** opens its own sign-in window. When the share cannot provide a download address, the app may need space to save a copy in `PanDL临时转存（可删除）`. Pausing keeps it for resumption. After completion or removal of the task, the app moves only its verified copy to the recycle bin. If it cannot verify ownership, it leaves the file in place and asks you to check it. It never empties the recycle bin.
