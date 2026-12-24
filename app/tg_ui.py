@@ -2,7 +2,7 @@
 
 和网盘共用后台的下载引擎（pan-engine，Telegram 部分在 pan/internal/provider/telegram）：
 - 粘贴频道链接（t.me/用户名）、消息链接（t.me/用户名/123、私有频道的 t.me/c/…/123）或邀请链接（t.me/+…），
-  解析页出现一张频道卡片：按「视频 / 音频 / 语音 / 视频消息 / 文件」分类，先扫描最新的 100 个，
+  解析页出现一张频道卡片：按「视频 / 图片 / 动图 / 音频 / 语音 / 视频消息 / 文件」分类，先扫描最新的 100 个，
   不够再点「继续扫描」或「全部扫描」；勾选后点「下载」。和机器人的私聊（t.me/xxx_bot）、自己的收藏夹也是一样的卡片。
 - 要先用自己的 Telegram 账号登录（扫码，或手机号 + 验证码，开了两步验证的还要密码）：
   Telegram 没有网页 cookies 可以用，公开频道的网页预览也看不到大文件和「限制保存」的频道。
@@ -301,6 +301,7 @@ class TgCard(Card):
     def __init__(self, win, link):
         super().__init__(radius=16)
         self.win, self.engine, self.link = win, win.pan, link
+        self.direct = bool(link.get('token'))
         self.provider = PROVIDER
         self.state, self.error = 'opening', ''
         self.res = None
@@ -341,20 +342,34 @@ class TgCard(Card):
 
     @property
     def title(self):
-        return (self.res or {}).get('title') or self.link.get('url', '')
+        return (self.res or {}).get('title') or ('私聊' if self.direct else self.share_url())
 
     def share_url(self):
-        return self.link.get('url', '')
+        return '' if self.direct else self.link.get('url', '')
 
     def message_url(self, it):
         res = self.res or {}
-        if res.get('kind') in PRIVATE_KINDS:
+        if self.direct or res.get('kind') in PRIVATE_KINDS:
             return ''
         if res.get('username'):
             return f'https://t.me/{res["username"]}/{it["msgId"]}'
         if res.get('peerId'):
             return f'https://t.me/c/{res["peerId"]}/{it["msgId"]}'
         return ''
+
+    def _private_expired(self, err):
+        code = error_code(err)
+        if code in ('login_required', 'login_expired', 'api_required'):
+            self.win._tg_auth_lost()
+            if self.direct:
+                self.win.notify('请重新登录后在「私聊」里选择对话', 'error')
+            return self.direct
+        if self.direct and code == 'session_expired':
+            if self.win.tg_cards.get(self.key) is self:
+                self.remove()
+                self.win.notify('请在「私聊」里重新选择这个对话', 'error')
+            return True
+        return False
 
     # ---- 打开
     def open(self):
@@ -363,20 +378,22 @@ class TgCard(Card):
         self.items, self.by_id, self.scans, self.checked = {}, {}, {}, set()
         self.render()
         self.win.tg_apply_proxy()
-        self.req = self.engine.call('tgOpen', {'url': self.link.get('url', '')}, self._on_open)
+        self.req = self.engine.call('tgOpen', {'url': self.share_url(), 'token': self.link.get('token', '')}, self._on_open)
 
     def _on_open(self, res, err):
         self.req = None
-        if not shiboken6.isValid(self):
+        if not shiboken6.isValid(self) or (self.direct and self.win.tg_cards.get(self.key) is not self):
             if res and res.get('sessionId'):
                 self.engine.call('tgClose', {'sessionId': res['sessionId']})
             return
         if err:
+            if self._private_expired(err):
+                return
             need_login = error_code(err) in ('login_required', 'login_expired', 'api_required')
             self.state, self.error = ('login' if need_login else 'error'), err
         else:
             self.state, self.res, self.session = 'list', res, res.get('sessionId', '')
-            self.save_dir = self.win.tg_save_dir(res.get('title') or '')
+            self.save_dir = self.win.tg_save_dir('私聊' if self.direct else res.get('title') or '')
             counts = res.get('counts') or {}
             post = res.get('postItems') or []
             if post:
@@ -389,7 +406,8 @@ class TgCard(Card):
                 self.kind = 'post'
             else:
                 self.kind = next((k for k in KINDS if counts.get(k)), 'video')
-            self.win.tg_record_parse(self)
+            if not self.direct:
+                self.win.tg_record_parse(self)
         self.render()
         self.win._update_res_label()
         if self.state == 'list' and self.kind != 'post' and (self.res.get('counts') or {}).get(self.kind):
@@ -415,9 +433,11 @@ class TgCard(Card):
         def done(res, err):
             self.scan_req = None
             self.scanning = ''
-            if not shiboken6.isValid(self):
+            if not shiboken6.isValid(self) or (self.direct and self.win.tg_cards.get(self.key) is not self):
                 return
             if err:
+                if self._private_expired(err):
+                    return
                 if error_code(err) == 'session_expired':
                     self.win.notify('打开太久了，已重新打开', 'error')
                     self.open()
@@ -442,6 +462,9 @@ class TgCard(Card):
                 self._update_empty()
             self._update_scan_row()
             self._update_summary()
+            # 上一类还在读取时点了「图片」等新分类，前一页返回后继续读取当前选中的分类。
+            if self.kind != kind and self.kind not in self.scans:
+                self.scan(self.kind, SCAN_BATCH)
 
         self.scan_req = self.engine.call('tgScan', {'sessionId': self.session, 'kind': kind, 'limit': max(0, limit)},
                                          done)
@@ -543,7 +566,7 @@ class TgCard(Card):
         if self.state == 'list':
             self._render_list(v, col)
         else:
-            url = self.link.get('url', '')
+            url = '私聊' if self.direct else self.share_url()
             title = ElidedLabel(url, 'cardTitleDim')
             col.addWidget(title)
             line = QHBoxLayout()
@@ -586,7 +609,7 @@ class TgCard(Card):
             self.tile.icon = 'bookmark'
         self.tile.set_avatar(res.get('avatar') or '')
         t = ElidedLabel(self.title, 'cardTitle')
-        t.set_full_text(self.title, self.title + ('' if res.get('kind') == 'saved' else f'\n{res.get("url", "")}'))
+        t.set_full_text(self.title, self.title + ('' if self.direct or res.get('kind') == 'saved' else f'\n{res.get("url", "")}'))
         col.addWidget(t)
         line = QHBoxLayout()
         line.setSpacing(6)
@@ -602,12 +625,14 @@ class TgCard(Card):
         cbits = [f'{KIND_NAMES[k]} {counts[k]}' for k in KINDS if counts.get(k)]
         about = res.get('about') or ''
         sub = ElidedLabel(' · '.join(cbits) + (f'　{about}' if about else '') if cbits else
-                          (about or '这里没有视频、音频或文件'), 'meta')
+                          (about or '这里没有可下载的附件'), 'meta')
         sub.set_full_text(sub._full, (' · '.join(cbits) + ('\n\n' + about if about else '')) or about)
         col.addWidget(sub)
         if res.get('postError'):
             col.addWidget(_label(f'链接里的那条消息：{res["postError"]}', 'metaError', wrap=True))
         col.addStretch(1)
+        if self.direct:
+            v.addWidget(_label('私聊附件默认存到本机的 Telegram/私聊，不自动上传到谷歌云盘。', 'meta', wrap=True))
         if res.get('note'):             # 机器人还没把文件发来、收藏夹是空的：告诉用户先去 Telegram 里做什么
             note = QHBoxLayout()
             note.setSpacing(12)
@@ -616,8 +641,7 @@ class TgCard(Card):
             v.addLayout(note)
 
         # 分类
-        tabs = QHBoxLayout()
-        tabs.setSpacing(6)
+        tabs = ui.TagFlow()
         self.tab_btns = {}
         kinds = (['post'] if self.items.get('post') else []) + [k for k in KINDS if counts.get(k)]
         for k in kinds:
@@ -627,7 +651,6 @@ class TgCard(Card):
             b.clicked.connect(lambda _=False, kk=k: self._switch(kk))
             tabs.addWidget(b)
             self.tab_btns[k] = b
-        tabs.addStretch(1)
         if kinds:
             v.addLayout(tabs)
 
@@ -824,7 +847,7 @@ class TgCard(Card):
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         res = self.res or {}
         url = res.get('url') or self.link.get('url', '')
-        if url != SAVED_URL:            # 收藏夹没有链接
+        if not self.direct and url and url != SAVED_URL:
             m.addAction(ic('copy'), '复制链接', lambda: QGuiApplication.clipboard().setText(url))
             m.addAction(ic('external'), '在 Telegram 里打开', lambda: QDesktopServices.openUrl(QUrl(url)))
         if self.state == 'list':
@@ -852,14 +875,16 @@ class TgCard(Card):
         self.adding = True
         self.dl_btn.setEnabled(False)
         self.add_label.setText('正在添加…')
-        if len(picked) == 1:
+        if self.direct:
+            title = picked[0]['name'] if len(picked) == 1 else f'Telegram 私聊 · {len(picked)} 个文件'
+        elif len(picked) == 1:
             title = picked[0].get('title') or picked[0].get('name')
         else:
             title = f'{self.title} · {len(picked)} 个文件'
         save_dir = self.save_dir
-        owner = self.win.cloud_account() if self.win.cloud_wanted() else ''
+        owner = self.win.cloud_account() if not self.direct and self.win.cloud_wanted() else ''
         ids = [it['id'] for it in picked]
-        link = {'id': str((self.res or {}).get('peerId') or ''), 'url': self.share_url()}
+        link = {'id': '' if self.direct else str((self.res or {}).get('peerId') or ''), 'url': self.share_url()}
         adding = self.win.pan_add_begin()
 
         def done(r, err):
@@ -871,6 +896,8 @@ class TgCard(Card):
                     self._update_summary()
                 return
             if err:
+                if self._private_expired(err):
+                    return
                 if error_code(err) == 'session_expired' and shiboken6.isValid(self):
                     self.win.notify('打开太久了，已重新打开，请重新勾选后再点下载', 'error')
                     self.open()
@@ -902,8 +929,9 @@ class TgCard(Card):
                         self.list.refresh_marks(ids)
             else:
                 self.win.notify('没有加入任何文件' + (f'：{errors[0]}' if errors else ''), 'error')
-            for e in errors[:20]:
-                log.warning('Telegram 文件加入失败：%s', e)
+            if not self.direct:
+                for e in errors[:20]:
+                    log.warning('Telegram 文件加入失败：%s', e)
             if shiboken6.isValid(self):
                 self._update_summary()
 
@@ -980,7 +1008,7 @@ class TgLoginDialog(ui.Modal):
         self._fit_stack(self.stack.currentIndex())     # 后加的几页也设好（当前页没变时不会再触发 currentChanged）
         self.status = _label('', 'meta', wrap=True)
         v.addWidget(self.status)
-        note = _label('登录信息加密保存在本机（只有当前 Windows 用户能解开），只用来读取你打开的频道和下载里面的文件，'
+        note = _label('登录信息加密保存在本机（只有当前 Windows 用户能解开），只用来列出对话、读取你选择的对话和下载附件，'
                       '不会发消息、不会改动你的账号。在 Telegram 的「设备」里可以看到并随时退出这次登录。', 'hint', wrap=True)
         v.addWidget(note)
         btns = QHBoxLayout()
@@ -1349,20 +1377,34 @@ class TgLoginDialog(ui.Modal):
 # ---------------------------------------------------------------- 我的 Telegram 对话
 
 class TgPickerDialog(ui.Modal):
-    """列出收藏夹、这个账号加入的频道和群组（私有的也在里面）、用过的机器人，选几个打开。exec() 返回真时 self.urls 是选中的链接。"""
+    """默认只列频道、群组、机器人和收藏夹。私聊要切换后才加载，选中的临时标识单独传给引擎。"""
 
     def __init__(self, parent, engine):
         super().__init__(parent)
+        self.win = parent
         self.engine = engine
         self.urls = []
+        self.tokens = []
+        self.direct = False
+        self.request = None
+        self.generation = 0
         self.dialogs = []
         self.setWindowTitle('我的 Telegram 对话')
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)
         v.setSpacing(10)
         v.addWidget(_label('我的 Telegram 对话', 'sectionTitle'))
-        v.addWidget(_label('频道、群组、用过的机器人和收藏夹（Saved Messages）都在这里，勾选后点「打开」。\n'
-                           '和朋友的私聊不在这里：想下载里面的文件，先在 Telegram 里转发到收藏夹。', 'rowDesc', wrap=True))
+        tabs = QHBoxLayout()
+        self.public_tab = Chip('频道与群组', checkable=True)
+        self.private_tab = Chip('私聊', checkable=True)
+        self.public_tab.clicked.connect(lambda: self._switch(False))
+        self.private_tab.clicked.connect(lambda: self._switch(True))
+        tabs.addWidget(self.public_tab)
+        tabs.addWidget(self.private_tab)
+        tabs.addStretch(1)
+        v.addLayout(tabs)
+        self.note = _label('', 'rowDesc', wrap=True)
+        v.addWidget(self.note)
         self.search = QLineEdit()
         self.search.setPlaceholderText('搜索名称或 @用户名')
         self.search.setClearButtonEnabled(True)
@@ -1384,7 +1426,7 @@ class TgPickerDialog(ui.Modal):
         hd.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tree.itemChanged.connect(lambda *_: self._update())
         self.tree.itemDoubleClicked.connect(self._double)
-        self.tree.setMinimumHeight(420)
+        self.tree.setMinimumHeight(320)
         v.addWidget(self.tree, 1)
         self.status = _label('正在读取…', 'meta')
         v.addWidget(self.status)
@@ -1395,16 +1437,56 @@ class TgPickerDialog(ui.Modal):
         self.ok_btn.setEnabled(False)
         btns.addWidget(self.ok_btn)
         v.addLayout(btns)
-        self.resize(620, 640)
-        self.engine.call('tgDialogs', None, self._loaded)
+        self.resize(620, 670)
+        self._switch(False)
+
+    def _switch(self, direct):
+        self.public_tab.setChecked(not direct)
+        self.private_tab.setChecked(direct)
+        if self.generation and direct == self.direct:
+            return
+        self.direct = direct
+        self.generation += 1
+        generation = self.generation
+        if self.request:
+            self.engine.cancel(self.request)
+        self.urls, self.tokens, self.dialogs = [], [], []
+        self.tree.clear()
+        self.search.clear()
+        self._update()
+        self.note.setText('选择已有的一对一对话。私聊不记解析历史，附件只存本机。不支持秘密聊天或受保护的内容。'
+                          if direct else '这里还包括用过的机器人和收藏夹（Saved Messages）。切换到「私聊」才会列出个人对话。')
+        self.status.setText('正在读取…')
+
+        def receive(res, err):
+            if self.generation == generation and shiboken6.isValid(self):
+                self.request = None
+                self._loaded(res, err)
+
+        self.request = self.engine.call('tgDialogs', {'kind': 'private' if direct else ''}, receive)
+
+    def done(self, result):
+        self.generation += 1
+        if self.request:
+            self.engine.cancel(self.request)
+            self.request = None
+        self.dialogs = []
+        if not result:
+            self.urls, self.tokens = [], []
+        super().done(result)
 
     def _loaded(self, res, err):
         if not shiboken6.isValid(self):
             return
         if err:
+            if error_code(err) in ('login_required', 'login_expired', 'api_required'):
+                self.win._tg_auth_lost()
+                self.win.notify('Telegram 登录已失效，请重新登录', 'error')
+                return
             self.status.setText(f'读取失败：{err}')
             return
-        self.dialogs = res or []
+        field = 'token' if self.direct else 'url'
+        self.dialogs = [d for d in res or [] if (d.get('kind') == 'private') == self.direct and d.get(field)]
         self.tree.blockSignals(True)
         for d in self.dialogs:
             meta = [peer_label(d.get('kind'), d.get('username'))]
@@ -1413,7 +1495,7 @@ class TgPickerDialog(ui.Modal):
             if d.get('username'):
                 meta.append('@' + d['username'])
             row = QTreeWidgetItem([d.get('title') or '', ' · '.join(meta)])
-            row.setData(0, Qt.UserRole, d.get('url'))
+            row.setData(0, Qt.UserRole, d[field])
             row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
             row.setCheckState(0, Qt.Unchecked)
             pm = pixmap_from_data_uri(d['avatar']) if d.get('avatar') else QPixmap()
@@ -1422,7 +1504,8 @@ class TgPickerDialog(ui.Modal):
             row.setForeground(1, c('text3'))
             self.tree.addTopLevelItem(row)
         self.tree.blockSignals(False)
-        self.status.setText(f'共 {len(self.dialogs)} 个')
+        self.status.setText('没有可打开的私聊' if self.direct and not self.dialogs else f'共 {len(self.dialogs)} 个')
+        self._filter(self.search.text())
         self.search.setFocus()
 
     def _filter(self, text):
@@ -1432,8 +1515,7 @@ class TgPickerDialog(ui.Modal):
             row.setHidden(bool(text) and text not in (row.text(0) + ' ' + row.text(1)).lower())
 
     def _double(self, row, col):
-        self.urls = [row.data(0, Qt.UserRole)]
-        super().accept()
+        self._choose([row.data(0, Qt.UserRole)])
 
     def _update(self):
         n = len(self._checked())
@@ -1445,8 +1527,14 @@ class TgPickerDialog(ui.Modal):
                 if self.tree.topLevelItem(i).checkState(0) == Qt.Checked]
 
     def accept(self):
-        self.urls = self._checked()
-        if self.urls:
+        self._choose(self._checked())
+
+    def _choose(self, values):
+        if values:
+            if self.direct:
+                self.tokens = values
+            else:
+                self.urls = values
             super().accept()
 
 
@@ -1458,12 +1546,15 @@ class TgMixin:
     def _tg_init(self):
         self.tg_cards = {}           # 链接的键 → TgCard
         self.tg_status = {}
+        self._tg_picker = None
         self.pan.tg_scan_progress.connect(self._tg_on_scan_progress)
+        self.pan.tg_auth_lost.connect(self._tg_auth_lost)
         self.pan.ready.connect(lambda _d: self._tg_on_ready())
         self.pan.before_net = self.tg_apply_proxy
         self.pan.tasks_changed.connect(lambda *_: self._tg_refresh_marks())
 
     def _tg_on_ready(self):
+        self._tg_clear_private()
         self.tg_apply_proxy(force=True)
         self.tg_refresh_status()
 
@@ -1477,6 +1568,8 @@ class TgMixin:
     def tg_refresh_status(self, after=None):
         def done(res, err):
             if res:
+                if not res.get('loggedIn') or (self.tg_status.get('user') or {}).get('id') != (res.get('user') or {}).get('id'):
+                    self._tg_clear_private()
                 self.tg_status = res
             if self.settings_panel is not None and hasattr(self.settings_panel, 'refresh_tg_account'):
                 self.settings_panel.refresh_tg_account()
@@ -1536,6 +1629,10 @@ class TgMixin:
     def tg_remove_card(self, card):
         card.close_share()
         self.tg_cards.pop(card.key, None)
+        if getattr(self, '_pan_last_hit', None) is card:
+            self._pan_last_hit = None
+        if card.direct:
+            card.link.pop('token', None)
         for bid, line in list(self.pan_lines.items()):
             if shiboken6.isValid(line) and line.parent() is card:
                 self.pan_lines.pop(bid, None)
@@ -1553,6 +1650,20 @@ class TgMixin:
                 self.tg_remove_card(card)
         self.tg_cards.clear()
 
+    def _tg_auth_lost(self):
+        """后台下载或其他频道也能先发现登录失效，不等用户再打开私聊。"""
+        self._tg_clear_private()
+        self.tg_status = dict(self.tg_status, loggedIn=False, user=None)
+        if self.settings_panel is not None and hasattr(self.settings_panel, 'refresh_tg_account'):
+            self.settings_panel.refresh_tg_account()
+
+    def _tg_clear_private(self):
+        if self._tg_picker is not None and shiboken6.isValid(self._tg_picker):
+            self._tg_picker.reject()
+        for card in list(self.tg_cards.values()):
+            if shiboken6.isValid(card) and card.direct:
+                self.tg_remove_card(card)
+
     def _tg_on_scan_progress(self, d):
         for card in self.tg_cards.values():
             if shiboken6.isValid(card):
@@ -1567,6 +1678,8 @@ class TgMixin:
                 card.on_tasks_done()
 
     def tg_record_parse(self, card):
+        if card.direct:
+            return
         res = card.res or {}
         counts = res.get('counts') or {}
         info = ' · '.join(f'{KIND_NAMES[k]} {counts[k]}' for k in KINDS if counts.get(k))
@@ -1587,6 +1700,7 @@ class TgMixin:
             if dlg.exec():
                 who = (dlg.user or {}).get('name') or ''
                 self.notify('已登录 Telegram' + (f'：{who}' if who else ''), 'ok')
+                self._tg_clear_private()
                 self.tg_refresh_status()
                 for card in self.tg_cards.values():
                     if shiboken6.isValid(card) and card.state == 'login' and card is not getattr(after, '__self__', None):
@@ -1611,6 +1725,7 @@ class TgMixin:
             else:
                 self.notify('已退出 Telegram 登录', 'ok')
             self.tg_refresh_status()
+        self._tg_clear_private()
         self.pan.call('tgLogout', None, done)
 
     def tg_pick_channel(self):
@@ -1623,9 +1738,15 @@ class TgMixin:
             if not status.get('loggedIn'):
                 self.tg_login(self.tg_pick_channel)
                 return
-            dlg = TgPickerDialog(self, self.pan)
-            if dlg.exec() and dlg.urls:
-                links = [{'url': u, **self._tg_link_fields(u)} for u in dlg.urls]
+            self._tg_picker = dlg = TgPickerDialog(self, self.pan)
+            try:
+                accepted = dlg.exec()
+            finally:
+                self._tg_picker = None
+            if accepted and (dlg.tokens or dlg.urls):
+                links = ([{'token': token} for token in dlg.tokens] if dlg.direct else
+                         [{'url': u, **self._tg_link_fields(u)} for u in dlg.urls])
+                dlg.tokens = []
                 if self.fresh:
                     self._clear_results()
                     self.fresh = False

@@ -81,6 +81,19 @@ def history_list(search='', section=-1, limit=500):
 
 # ---------------------------------------------------------------- 分区（和电脑版共用 app/history.py）
 
+def history_targets(mode, kind, section, search):
+    sec = None if int(section) < 0 else int(section)
+    return json.dumps(bridge._history.targets(mode, kind, sec, search), ensure_ascii=False)
+
+
+def history_delete_selected(mode, kind, section, search, ids_json):
+    sec = None if int(section) < 0 else int(section)
+    ids = json.loads(ids_json)
+    if not isinstance(ids, list) or any(type(i) is not int for i in ids):
+        raise ValueError('记录编号无效')
+    return json.dumps(bridge._history.delete_selected(mode, kind, sec, search, ids))
+
+
 def history_sections():
     """全部分区（视频分区 + 网盘分区），每个带 kind。"""
     return json.dumps(bridge._history.sections(), ensure_ascii=False)

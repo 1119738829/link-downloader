@@ -28,8 +28,6 @@ Export = 浏览器扩展 Get cookies.txt LOCALLY 的按钮
 媒体播放器 = Windows 自带的播放器
 打开 / 添加字幕 = MX Player、VLC 的菜单
 Source code = GitHub 发布页自动带的源代码
-Media is too big = Telegram 网页版的提示
-禁止保存 = Telegram 频道的设置
 
 分享 = 各个 App、网站的分享按钮
 系统代理 = 代理软件里的开关

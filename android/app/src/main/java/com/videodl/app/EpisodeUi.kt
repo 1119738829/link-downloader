@@ -37,7 +37,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
     val picked = remember(sheet) { mutableStateMapOf<String, Pair<String, Episode>>() }
     var search by remember { mutableStateOf("") }
     var autoDl by remember { mutableStateOf(true) }
-    var res by remember { mutableIntStateOf(0) }
+    var res by remember(sheet) { mutableIntStateOf(vm.defaultRes) }
     var sourceMenu by remember { mutableStateOf(false) }
     val known = remember(sheet) { vm.items.map { it.url }.toSet() }
     val episodes = sheet.episodes
@@ -173,8 +173,8 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     Text("解析完自动下载", fontSize = 15.sp, color = P.text, modifier = Modifier.weight(1f))
                     Switch(checked = autoDl, onCheckedChange = { autoDl = it })
                 }
-                if (autoDl) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(0 to "最高", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (v, name) ->
+                if (autoDl) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VIDEO_RESOLUTIONS.forEach { (v, name) ->
                         Text(name, fontSize = 13.sp, color = if (res == v) P.accent else P.text2,
                             modifier = Modifier.clip(CircleShape)
                                 .background(if (res == v) P.tintAccent else Color.Transparent)

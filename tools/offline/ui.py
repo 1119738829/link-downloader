@@ -395,8 +395,9 @@ class SettingsPanelTest(unittest.TestCase):
                 card = types.SimpleNamespace(provider=provider, stage_row=host, stage_btn=QPushButton(host),
                                              stage_icon=QLabel(host), stage_label=QLabel(host), dl_btn=QPushButton(host),
                                              _stage_blocked=False, adding=False, tree=Mock(), result={},
-                                             win=types.SimpleNamespace(settings_panel=None))
+                                             win=types.SimpleNamespace(settings_panel=None, _update_res_label=Mock()))
                 PanCard._show_stage(card, dict(text='登录已失效', warn=True, login=True))
+                self.assertEqual(card.win._update_res_label.called, provider in ('baidu', 'quark'))
                 self.assertFalse(card.stage_btn.isHidden())
                 self.assertEqual(card.dl_btn.isEnabled(), provider == 'pikpak')
                 PanCard._show_stage(card, dict(text='已重新检查', warn=False, login=False))
@@ -879,6 +880,12 @@ class PlainTitleTest(unittest.TestCase):
 
 
 class LogSafeTest(unittest.TestCase):
+    def test_drive_share_fields(self):
+        from app.core.redaction import redact
+        for key in ('pass', 'pass_code', 'pass_code_token', 'fid_token', 'pwd_id', '__pus', '__puus'):
+            self.assertNotIn('sampleSecret', redact(f'{{"{key}":"sampleSecret"}}'))
+            self.assertNotIn('sampleSecret', redact(f'https://example.invalid/?{key}=sampleSecret&size=5'))
+
     def test_quoted_fields(self):
         from app import logsafe
         for secret in ['"Access_Token" : "Xsample one"', "'sessionid' = 'Xsample two'",
@@ -1217,9 +1224,10 @@ class PanSubmissionTest(unittest.TestCase):
         from unittest.mock import Mock
         from PySide6.QtCore import QObject
         from app import pan_ui, tg_ui
-        for cls in (pan_ui.PanCard, tg_ui.TgCard):
-            with self.subTest(card=cls.__name__):
+        for cls, direct in ((pan_ui.PanCard, False), (tg_ui.TgCard, False), (tg_ui.TgCard, True)):
+            with self.subTest(card=cls.__name__, private=direct):
                 card = QObject()
+                card.direct = direct
                 self.addCleanup(shiboken6.delete, card)
                 card.download = types.MethodType(cls.download, card)
                 card.win, card.engine = self.window(), Mock()

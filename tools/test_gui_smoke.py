@@ -365,10 +365,29 @@ def open_pan_login():
             kit.spin(least=6)
         d.start()
         kit.spin(least=6)
+        if d.provider == 'uc':
+            # 换成网页登录时，迟到的扫码确认不能再关闭新窗口或替换账号。
+            ENGINE.hold, ENGINE.qr = 'pollQR', 'confirmed'
+            d._poll()
+            kit.spin(lambda: ENGINE.held)
+            late = ENGINE.held.pop()
+            ENGINE.hold = ''
+            with mock.patch('app.uc_login.login', return_value=''):
+                d._uc_login()
+            assert late['id'] in ENGINE.stopped
+            WIN.pan._message.emit(late)
+            kit.spin(lambda: d.qr_id)
+            assert kit.shown(d) and not d.account
+            with mock.patch('app.uc_login.login', return_value='sample'):
+                d._uc_login()
+            kit.spin(lambda: not kit.shown(d), why='UC 官网登录验证成功')
+            return
         d._open()
         d._copy()
         kit.step(d._token, (folder_dialog.TextDialog, token))
     for provider in pan.LOGIN_PROVIDERS:
+        if provider == 'xunlei':
+            continue
         kit.step(lambda: WIN.pan_login(provider), (pan_ui.QRLoginDialog, play))
         kit.clean(provider)
     # 因为没登录没下成的：登录好了自动接着下
@@ -384,6 +403,24 @@ def open_pan_login():
     WIN.pan._message.emit(ENGINE.held.pop())
     kit.spin()
     assert not (shiboken6.isValid(old[0]) and old[0].timer.isActive()), '关掉以后又查了起来'
+
+
+@opens('pan_ui.XunleiLoginDialog')
+def open_xunlei_login():
+    def finish(d):
+        kit.look(d, 'xunlei-login')
+        kit.spin(lambda: not kit.shown(d), why='在独立官网窗口登录后自动关闭')
+
+    def cancel(d):
+        kit.spin(lambda: not d.timer.isActive(), why='取消登录后不再验证')
+        assert not d.account
+
+    with mock.patch('app.xunlei.login', return_value=''):
+        kit.step(lambda: WIN.pan_login('xunlei'), (pan_ui.XunleiLoginDialog, cancel))
+    assert not [m for m, _ in ENGINE.calls if m == 'loginToken']
+    with mock.patch('app.xunlei.login', return_value='a' * 32):
+        kit.step(lambda: WIN.pan_login('xunlei'), (pan_ui.XunleiLoginDialog, finish))
+    assert ('loginToken', {'provider': 'xunlei', 'token': 'a' * 32}) in ENGINE.calls
 
 
 @opens('pan_ui.CaptchaDialog')
@@ -657,7 +694,7 @@ class PageTest(kit.Smoke):
                 QTest.mouseClick(r, Qt.LeftButton)
             self.assertEqual(old.call_count, 2)
         WIN.hist_pick.click()
-        self.assertFalse(WIN.hist_send.isEnabled())
+        self.assertEqual(WIN.hist_send.text(), '全部解析')
         for r in reversed(rows):
             QTest.mouseClick(r, Qt.LeftButton)
         self.assertTrue(WIN.hist_send.isEnabled())
@@ -678,7 +715,99 @@ class PageTest(kit.Smoke):
         self.assertFalse(WIN.hist_picking)
         WIN._show_downloads_here()
         kit.settle()
-        self.assertTrue(WIN.hist_pick.isHidden())
+        self.assertFalse(WIN.hist_pick.isHidden())
+
+    def test_history_sections_selection(self):
+        old = kit.seed(more=160)
+        WIN._go('history')
+        WIN._show_downloads_here()
+        kit.settle()
+        WIN.hist_pick.click()
+        WIN.hist_all.click()
+        kit.settle()
+        self.assertEqual(len(WIN.hist_selected), 162)
+        WIN._more_history()
+        kit.settle()
+        self.assertTrue(all(row.pick.isChecked() for row in WIN.hist_rows))
+        WIN.hist_rows[0].pick.click()
+        self.assertEqual(len(WIN.hist_selected), 161)
+        WIN._filter_history(old.section['id'])
+        kit.settle()
+        self.assertFalse(WIN.hist_picking)
+        self.assertTrue(WIN.hist_clear_btn.isHidden())
+        WIN._set_library_view('grid')
+        kit.settle()
+        WIN.hist_pick.click()
+        card, = WIN.hist_rows
+        QTest.mouseClick(card, Qt.LeftButton)
+        self.assertEqual(WIN.hist_selected, {old.here['id']})
+        with mock.patch.object(WIN, '_submit_text') as send:
+            WIN.hist_send.click()
+            self.assertEqual(send.call_args.args[0], old.here['url'])
+            send.call_args.args[1]((0, 0))
+        WIN._set_library_view('list')
+        kit.settle()
+        WIN.hist_pick.click()
+        QTest.mouseClick(WIN.hist_rows[0], Qt.LeftButton)
+        kit.step(WIN.hist_delete.click, ui.Dialog)
+        self.assertEqual(WIN.history.count(), 162)
+        kit.step(WIN.hist_delete.click, (ui.Dialog, kit.agree))
+        kit.settle()
+        self.assertEqual(WIN.history.count(), 161)
+        self.assertTrue(os.path.isfile(old.here['filepath']))
+        WIN._filter_history(old.parses['pan']['section_id'])
+        kit.settle()
+        WIN.hist_pick.click()
+        kit.step(WIN.hist_delete.click, (ui.Dialog, kit.agree))
+        kit.settle()
+        self.assertEqual(WIN.history.parse_count(), 1)
+        self.assertEqual(WIN.history.parse_count('video'), 1)
+
+    def test_history_selection_disappears(self):
+        kit.seed()
+        WIN._go('history')
+        WIN._show_downloads_here()
+        kit.settle()
+        WIN.hist_pick.click()
+        WIN.hist_rows[0].pick.click()
+        self.assertEqual(len(WIN.hist_selected), 1)
+        WIN.history.delete_selected(*WIN.hist_scope, WIN.hist_selected)
+        WIN._refresh_history()
+        kit.settle()
+        self.assertTrue(WIN.hist_rows)
+        self.assertFalse(WIN.hist_picking)
+        self.assertTrue(WIN.hist_actions.isHidden())
+
+    def test_history_clear_preserves_new_rows(self):
+        """顶部清空按钮与多选一样，只删除确认时看到的范围。"""
+        old = kit.seed()
+        h = WIN.history
+        legacy = h.add_record('legacy', '旧记录', '网盘', '', 'old', '', 'other', 2, kind='pan')
+        WIN._go('history')
+        WIN._show_downloads_here()
+        kit.settle()
+
+        def save_download(d):
+            h.add_record('fresh', '刚完成', 'B站', '', 'new', '720p', 'keep', 1)
+            kit.agree(d)
+
+        kit.step(WIN._clear_history, (ui.Dialog, save_download))
+        kit.settle()
+        self.assertEqual([r['url'] for r in h.recent(kind='video')], ['new'])
+        self.assertIsNotNone(h.record(legacy))
+        self.assertTrue(os.path.isfile(old.here['filepath']))
+
+        WIN._filter_kind('pan')
+        kit.settle()
+
+        def save_share(d):
+            h.add_parse('pan', 'new', '新解析', '测试', '', 'new')
+            kit.agree(d)
+
+        kit.step(WIN._clear_history, (ui.Dialog, save_share))
+        kit.settle()
+        self.assertEqual([r['url'] for r in h.parses(kind='pan')], ['new'])
+        self.assertEqual(h.parse_count('video'), 1)
 
     def test_history_mixed_append(self):
         kit.seed()
@@ -771,6 +900,7 @@ class PageTest(kit.Smoke):
                 kit.step(WIN._clear_history, ui.Dialog)
                 self.assertTrue(left(mode))
                 kit.step(WIN._clear_history, (ui.Dialog, kit.agree))
+                kit.settle()
                 self.assertFalse(left(mode))
 
     def test_settings_pages(self):
@@ -1798,6 +1928,20 @@ class CardTest(kit.Smoke):
         self.assertGreaterEqual(len([n for n in os.listdir(kit.SAVE) if '[封面]' in n]), 2)
 
     def test_pan_cards(self):
+        with self.subTest('需要登录的分享与转存提醒'):
+            kit.reset()
+            card = kit.pan_card()
+            for note in ('请先登录', ''):
+                card.result['downloadNote'] = note
+                WIN._do_update_res_label()
+                self.assertEqual(WIN.download_all_btn.isEnabled(), not note)
+            with mock.patch.object(WIN.notice, 'show_notice') as show:
+                ENGINE.event('cleanupWarning', {'provider': 'xunlei', 'retained': 1, 'pending': 2})
+                kit.spin(lambda: show.called, why='收到转存清理提醒')
+                message = show.call_args.args[0]
+                for text in ('迅雷云盘', '1 项', '保留', '2 项', '重试'):
+                    self.assertIn(text, message)
+            kit.reset()
         with self.subTest('要提取码'):
             card = kit.pan_card(locked=True)
             self.assertEqual(card.state, 'password')
@@ -1911,6 +2055,80 @@ class CardTest(kit.Smoke):
                 return kit.tg_card()
             with self.subTest(why):
                 self.check(f'tg-{why}', make)
+
+    def test_telegram_private_picker_and_download(self):
+        def choose(d):
+            kit.spin(lambda: d.tree.topLevelItemCount() == 5, why='默认只显示频道、群、机器人和收藏夹')
+            self.assertFalse(d.direct)
+            self.assertFalse(any(x.get('token') for x in d.dialogs))
+            self.assertFalse(any(m == 'tgDialogs' and p.get('kind') for m, p in ENGINE.calls))
+            d.tree.topLevelItem(1).setCheckState(0, Qt.Checked)
+            d.search.setText('对话')
+            ENGINE.hold = 'tgDialogs'
+            d.private_tab.click()
+            self.assertFalse(d.ok_btn.isEnabled())
+            self.assertEqual('', d.search.text())
+            kit.spin(lambda: ENGINE.held, why='切换私聊后才读取，请求暂不返回')
+            ENGINE.hold = ''
+            d.public_tab.click()
+            kit.spin(lambda: d.tree.topLevelItemCount() == 5, why='已切回频道列表')
+            WIN.pan._message.emit(ENGINE.held.pop())
+            kit.spin()
+            self.assertFalse(any(x.get('token') for x in d.dialogs))
+            d.private_tab.click()
+            kit.spin(lambda: d.tree.topLevelItemCount() == 2, why='单独读取私聊')
+            self.assertTrue(all(x['kind'] == 'private' for x in d.dialogs))
+            self.assertFalse(d._checked())
+            d.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+            kit.look(d, 'tg-private-picker')
+            d.accept()
+
+        with mock.patch.object(WIN, 'tg_record_parse') as record:
+            kit.step(WIN.tg_pick_channel, (tg_ui.TgPickerDialog, choose))
+            card, = WIN.tg_cards.values()
+            kit.spin(lambda: card.items.get('photo'), why='自动扫描有内容的第一类')
+            record.assert_not_called()
+        self.assertIn(('tgOpen', {'url': '', 'token': 'choiceA'}), ENGINE.calls)
+        self.assertEqual(card.share_url(), '')
+        self.assertEqual(card.message_url(card.items['photo'][0]), '')
+        self.assertEqual(os.path.basename(card.save_dir), '私聊')
+        kit.look(WIN, 'tg-private-photos')
+        ENGINE.hold = 'tgScan'
+        card._switch('audio')
+        kit.spin(lambda: ENGINE.held, why='上一分类正在加载')
+        card._switch('gif')
+        ENGINE.hold = ''
+        WIN.pan._message.emit(ENGINE.held.pop())
+        kit.spin(lambda: card.items.get('gif'), why='上一个请求完成后自动加载最后选中的动图')
+        card._switch('photo')
+        card.only(card.items['photo'][0]['id'])
+        with (mock.patch.object(WIN, 'cloud_wanted', return_value=True),
+              mock.patch.object(WIN, 'cloud_account', return_value='fake'),
+              mock.patch.object(WIN, 'cloud_flag_batch') as flag):
+            card.download()
+            kit.spin(lambda: WIN.pan_batches, why='私聊附件加入下载')
+            flag.assert_not_called()
+        b, = WIN.pan_batches.values()
+        self.assertEqual((b.title, b.url, b.share_id), ('Telegram [1].jpg', '', ''))
+        ENGINE.status = {'loggedIn': True, 'user': {'id': 42}}
+        WIN.tg_refresh_status()
+        kit.spin(lambda: not WIN.tg_cards, why='换账号清除私聊卡片和标识')
+        self.assertNotIn('token', card.link)
+
+    def test_telegram_auth_lost_closes_private_cards(self):
+        public = kit.tg_card()
+        for background in (True, False):
+            WIN._tg_submit_links([{'token': 'choiceA'}])
+            card = next(c for c in WIN.tg_cards.values() if c.direct)
+            kit.spin(lambda: card.items.get('photo'), why='私聊已打开')
+            if background:
+                ENGINE.event('tgAuthLost', {})
+            else:
+                public._on_open(None, pan.EngineMessage('会话失效', 'login_expired'))
+            kit.spin(lambda: len(WIN.tg_cards) == 1, why='后台或公共频道报失效也清除私聊')
+            self.assertIs(next(iter(WIN.tg_cards.values())), public)
+            self.assertNotIn('token', card.link)
+            self.assertFalse(WIN.tg_status.get('loggedIn'))
 
     def test_engine_codes_override_words(self):
         kit.reset()

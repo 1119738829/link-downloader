@@ -125,8 +125,12 @@ tasks.named("preBuild") { dependsOn(buildPanEngine) }
 // 只带本端的文本。按实际打包的运行时依赖核对，测试工具不进清单。
 val noticeDir = rootProject.file("../notices")
 val copyNotices = tasks.register<Sync>("copyNotices") {
-    from(noticeDir) { include("common.txt", "android.txt") }
-    into(layout.buildDirectory.dir("noticeAssets/notices"))
+    from(noticeDir) {
+        include("common.txt", "android.txt")
+        into("notices")
+    }
+    from(rootProject.file("../app/xunlei_web.js"))
+    into(layout.buildDirectory.dir("noticeAssets"))
     inputs.file(noticeDir.resolve("manifest.json"))
     doFirst {
         val manifest = JsonSlurper().parse(noticeDir.resolve("manifest.json")) as Map<*, *>

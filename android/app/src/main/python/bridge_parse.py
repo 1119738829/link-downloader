@@ -243,7 +243,8 @@ def _video_result(info, url, s, logger, probe=True):
     subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
     hist = []
     try:
-        hist = [{'quality': h['quality'], 'uri': h['filepath'], 'ts': h['ts']} for h in bridge._history.lookup(info)]
+        hist = [{'id': h['id'], 'quality': h['quality'], 'uri': h['filepath'], 'ts': h['ts']}
+                for h in bridge._history.lookup(info)]
     except Exception:  # noqa: BLE001
         pass
     try:

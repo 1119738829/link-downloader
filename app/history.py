@@ -22,7 +22,7 @@ from .config import DATA
 from .task_files import signature
 
 DB_PATH = os.path.join(DATA, 'history.db')
-SCHEMA = 10
+SCHEMA = 11
 VIDEO, PAN = 'video', 'pan'
 
 # 内置分区：(平台键, 名称, 图标, 类别)；记录里的平台名 → 平台键
@@ -34,11 +34,12 @@ BUILTIN_SECTIONS = [('bilibili', 'B站', 'brand_bilibili', VIDEO), ('x', 'X', 'b
                     ('pan123', '123云盘', 'brand_123pan', PAN), ('mega', 'Mega', 'brand_mega', PAN),
                     ('telegram', 'Telegram', 'brand_telegram', PAN),       # 5：Telegram 频道（2.6.0）
                     ('torrent', 'BT 种子', 'magnet', PAN),                    # 6：磁力链接 / BT 种子（2.7.0）
-                    ('pikpak', 'PikPak', 'brand_pikpak', PAN)]               # 7：PikPak 分享（2.8.0）
+                    ('pikpak', 'PikPak', 'brand_pikpak', PAN),               # 7：PikPak 分享（2.8.0）
+                    ('uc', 'UC网盘', 'drive_uc', PAN), ('xunlei', '迅雷云盘', 'drive_xunlei', PAN)]
 PLATFORM_KEYS = {'B站': 'bilibili', 'B站番剧': 'bilibili', 'X': 'x', 'YouTube': 'youtube', '抖音': 'douyin', '快手': 'kuaishou',
                  '视频号': 'channels',
                  '百度网盘': 'baidu', '夸克网盘': 'quark', '123云盘': 'pan123', 'Mega': 'mega', 'Telegram': 'telegram',
-                 'BT 种子': 'torrent', 'PikPak': 'pikpak'}
+                 'UC网盘': 'uc', '迅雷云盘': 'xunlei', 'BT 种子': 'torrent', 'PikPak': 'pikpak'}
 
 _COLS = ('id', 'title', 'platform', 'uploader', 'url', 'quality', 'filepath', 'size', 'ts', 'section_id', 'orig_title',
          'kind', 'count')
@@ -85,7 +86,7 @@ class History:
     def _migrate(self):
         ver = self.conn.execute('PRAGMA user_version').fetchone()[0]
         if ver >= SCHEMA:
-            # 回退到旧版后再升级，旧程序仍可能在版本 10 的库里写入 Generic 键。
+            # 回退到旧版后再升级，旧程序仍可能在当前版本的库里写入 Generic 键。
             if ver == SCHEMA:
                 self._upgrade_web_keys()
             return
@@ -273,44 +274,77 @@ class History:
         return row[0] if row else None
 
     def lookup(self, info):
-        """这个视频下载过的记录（最新在前）：[{quality, filepath, ts, exists}]"""
+        """这个视频下载过的记录（最新在前）：[{id, quality, filepath, ts, exists}]"""
         key = video_key(info)
         with self._lock:
             rows = self.conn.execute(
-                'SELECT quality, filepath, ts, count FROM downloads WHERE vkey=? ORDER BY ts DESC', (key,)).fetchall()
+                'SELECT id, quality, filepath, ts, count FROM downloads WHERE vkey=? ORDER BY ts DESC', (key,)).fetchall()
 
         def ours(path, count):  # 2.9.2 里标题一样的图文，后一篇没下，记的却是前一篇的位置：不能说下载过，点开也是别人的图
             if count > 1 and os.path.isfile(path):          # 只选了一张：记的是文件夹里的那张
                 path = os.path.dirname(path)
             owners = self.places(path, only=True)
             return all(owner == key for _path, owner, _sure in owners) or owners[0][1] == key and owners[0][2] > 0
-        return [{'quality': q, 'filepath': p, 'ts': ts, 'exists': bool(p) and os.path.exists(p) and (not count or ours(p, count))}
-                for q, p, ts, count in rows]
+        return [{'id': rid, 'quality': q, 'filepath': p, 'ts': ts,
+                 'exists': bool(p) and os.path.exists(p) and (not count or ours(p, count))}
+                for rid, q, p, ts, count in rows]
+
+    @staticmethod
+    def _scope(mode, kind, section, search):
+        """列表、跨页全选、删除前复核共用筛选条件。表名只允许应用内的两种。"""
+        if mode not in ('downloads', 'parses') or kind not in (None, '', VIDEO, PAN):
+            raise ValueError('未知历史记录类别')
+        where, args = [], []
+        if kind:
+            where.append("COALESCE(kind, 'video')=?" if mode == 'downloads' else 'kind=?')
+            args.append(kind)
+        if search:
+            cols = ['title', 'custom_title', 'uploader', 'platform']
+            if mode == 'parses':
+                cols.append('url')
+            where.append('(' + ' OR '.join(f"{col} LIKE ? ESCAPE '\\'" for col in cols) + ')')
+            args += [like_arg(search)] * len(cols)
+        if section == 0:
+            where.append('section_id IS NULL')
+        elif section:
+            where.append('section_id=?')
+            args.append(int(section))
+        return (' WHERE ' + ' AND '.join(where) if where else ''), args
+
+    def targets(self, mode, kind, section, search):
+        """全选包含尚未翻到的记录，只取编号和链接。"""
+        clause, args = self._scope(mode, VIDEO if mode == 'downloads' else kind, section, search)
+        with self._lock:
+            return self.conn.execute(f"SELECT id, COALESCE(url,'') FROM {mode}" + clause +
+                                     ' ORDER BY ts DESC, id DESC', args).fetchall()
+
+    def delete_selected(self, mode, kind, section, search, row_ids):
+        """只删除确认时选中且仍在当前范围的记录，保留文件和其他清晰度的归属信息。"""
+        clause, args = self._scope(mode, VIDEO if mode == 'downloads' else kind, section, search)
+        ids = list(dict.fromkeys(int(i) for i in row_ids))
+        removed = []
+        with self._lock, self.conn:
+            for offset in range(0, len(ids), 500):
+                block = ids[offset:offset + 500]
+                match = clause + (' AND ' if clause else ' WHERE ') + 'id IN (' + ','.join('?' * len(block)) + ')'
+                cols = 'id, vkey' if mode == 'downloads' else 'id'
+                rows = self.conn.execute(f'SELECT {cols} FROM {mode}' + match, [*args, *block]).fetchall()
+                self.conn.execute(f'DELETE FROM {mode}' + match, [*args, *block])
+                removed.extend(r[0] for r in rows)
+                if mode == 'downloads' and rows:
+                    marks = ','.join('?' * len(rows))
+                    self.conn.execute(f'DELETE FROM places WHERE vkey IN ({marks}) AND NOT EXISTS '
+                                      '(SELECT 1 FROM downloads WHERE vkey=places.vkey)', [r[1] for r in rows])
+        return removed
 
     def recent(self, search='', limit=500, section=None, kind=None):
         """最近的下载记录。title 是显示用的名字（改过名就是新名字），orig_title 是原标题。
         section：None = 全部，0 = 没有分区的，其它 = 某个分区；kind：None = 两类都要，'video' / 'pan' = 只要一类。"""
         sql = ('SELECT id, COALESCE(NULLIF(custom_title, \'\'), title), platform, uploader, url, quality, filepath, size, ts, '
                "section_id, title, COALESCE(kind, 'video'), COALESCE(count, 0) FROM downloads")
-        where, args = [], []
-        if kind:
-            where.append("COALESCE(kind, 'video')=?")
-            args.append(kind)
-        if search:
-            where.append("(title LIKE ? ESCAPE '\\' OR custom_title LIKE ? ESCAPE '\\' OR uploader LIKE ? ESCAPE '\\' "
-                         "OR platform LIKE ? ESCAPE '\\')")
-            args += [like_arg(search)] * 4
-        if section == 0:
-            where.append('section_id IS NULL')
-        elif section:
-            where.append('section_id=?')
-            args.append(int(section))
-        if where:
-            sql += ' WHERE ' + ' AND '.join(where)
-        sql += ' ORDER BY ts DESC LIMIT ?'
-        args.append(limit)
+        clause, args = self._scope('downloads', kind, section, search)
         with self._lock:
-            rows = self.conn.execute(sql, args).fetchall()
+            rows = self.conn.execute(sql + clause + ' ORDER BY ts DESC, id DESC LIMIT ?', [*args, limit]).fetchall()
         return [dict(zip(_COLS, r)) for r in rows]
 
     def record(self, row_id):
@@ -351,10 +385,7 @@ class History:
             self.conn.commit()
 
     def delete(self, row_id):
-        with self._lock:
-            self.conn.execute('DELETE FROM places WHERE vkey=(SELECT vkey FROM downloads WHERE id=?)', (row_id,))
-            self.conn.execute('DELETE FROM downloads WHERE id=?', (row_id,))
-            self.conn.commit()
+        self.delete_selected('downloads', VIDEO, None, '', [row_id])
 
     def clear(self):
         with self._lock:
@@ -447,25 +478,9 @@ class History:
         """解析记录（最近的在前）。title 是显示用的名字，orig_title 是原标题。section：None = 不限，0 = 不在分区里的。"""
         sql = ("SELECT id, kind, pkey, COALESCE(NULLIF(custom_title, ''), title), title, platform, uploader, url, info, "
                'count, size, ts, section_id FROM parses')
-        where, args = [], []
-        if search:
-            where.append("(title LIKE ? ESCAPE '\\' OR custom_title LIKE ? ESCAPE '\\' OR uploader LIKE ? ESCAPE '\\' "
-                         "OR platform LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')")
-            args += [like_arg(search)] * 5
-        if kind:
-            where.append('kind=?')
-            args.append(kind)
-        if section == 0:
-            where.append('section_id IS NULL')
-        elif section:
-            where.append('section_id=?')
-            args.append(int(section))
-        if where:
-            sql += ' WHERE ' + ' AND '.join(where)
-        sql += ' ORDER BY ts DESC LIMIT ?'
-        args.append(limit)
+        clause, args = self._scope('parses', kind, section, search)
         with self._lock:
-            rows = self.conn.execute(sql, args).fetchall()
+            rows = self.conn.execute(sql + clause + ' ORDER BY ts DESC, id DESC LIMIT ?', [*args, limit]).fetchall()
         return [dict(zip(_PARSE_COLS, r)) for r in rows]
 
     def parse_count(self, kind=None, section=None):

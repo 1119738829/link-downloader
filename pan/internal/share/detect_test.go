@@ -6,6 +6,36 @@ import (
 	"testing"
 )
 
+func TestCloudShareInputs(t *testing.T) {
+	for _, tc := range []struct{ text, provider, id, code string }{
+		{"https://drive.uc.cn/s/0abcd12345eff?entry=webother&public=1", "uc", "0abcd12345eff", ""},
+		{"drive.uc.cn/s/abc0123456789密码：zY8m", "uc", "abc0123456789", "zY8m"},
+		{"提取码：qPz9 https://drive.uc.cn/s/abc0123456789", "uc", "abc0123456789", "qPz9"},
+		{"https://pan.xunlei.com/s/VP_A-bC123?pwd=abcd", "xunlei", "VP_A-bC123", "abcd"},
+		{"pan.xunlei.com/s/VP_A-bC123 提取码 b45Z", "xunlei", "VP_A-bC123", "b45Z"},
+	} {
+		got := Detect(tc.text)
+		if len(got.Shares) != 1 || len(got.Direct)+len(got.Unknown) != 0 {
+			t.Errorf("%s: %+v", tc.text, got)
+			continue
+		}
+		l := got.Shares[0]
+		if l.ID != tc.id || l.Provider != tc.provider || l.Pwd != tc.code || l.ProviderName == tc.provider {
+			t.Errorf("%s: %+v", tc.text, l)
+		}
+	}
+	mixed := Detect("https://drive.uc.cn/s/abc0123456789?public=1\nhttps://drive.uc.cn/s/abc0123456789?entry=webother\nhttps://pan.xunlei.com/s/VP_A-bC123?pwd=Xd12")
+	if len(mixed.Shares) != 2 || mixed.Shares[0].Pwd != "" || mixed.Shares[1].Pwd != "Xd12" {
+		t.Errorf("不同入口与提取码混淆：%+v", mixed)
+	}
+	for _, bad := range []string{"https://pan.xunlei.com/", "https://drive.uc.cn.evil.test/s/abc0123456789",
+		"https://drive.uc.cn/s/", "https://pan.xunlei.com/s/help", "https://notdrive.uc.cn/s/abc0123456789"} {
+		if len(Detect(bad).Shares) != 0 {
+			t.Errorf("不应该识别为网盘分享 %q", bad)
+		}
+	}
+}
+
 func TestDetectShareTexts(t *testing.T) {
 	cases := []struct {
 		name     string

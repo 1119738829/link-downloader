@@ -214,8 +214,10 @@ class AndroidLayoutTest(unittest.TestCase):
     def test_turning_the_phone(self):
         """看得见网页的界面，转屏时不能重来：网页会从头加载，看到哪、填到一半的都没了"""
         manifest = read(ROOT, 'android', 'app', 'src', 'main', 'AndroidManifest.xml')
-        screens = [name for s in sources(KOTLIN, '.kt').values() if re.search(r'\bWebView\(', s) for name in re.findall(r'class (\w+) : ComponentActivity\(', s)]
-        self.assertEqual(sorted(screens), ['BiliLoginActivity', 'CommentViewerActivity', 'SiteLoginActivity'])
+        screens = [name for s in sources(KOTLIN, '.kt').values() if re.search(r'\bWebView\(|\bXunleiWeb\.', s)
+                   for name in re.findall(r'class (\w+) : ComponentActivity\(', s)]
+        self.assertEqual(sorted(screens), ['BiliLoginActivity', 'CommentViewerActivity', 'SiteLoginActivity',
+                                           'UcLoginActivity', 'XunleiLoginActivity'])
         for name in screens:
             with self.subTest(name):
                 self.assertIn('android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"', one(rf'<activity\s+android:name="\.{name}"([^>]*)>', manifest, name))
@@ -439,7 +441,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual('session_expired', spec['failure']['code'])
 
     def test_engine_side(self):
-        want = {'openShare': {'link', 'pwd'}, 'tgOpen': {'url'}, 'shutdown': set(), 'cancel': {'request'}, 'removeMany': {'ids', 'deleteFile'}}
+        want = {'openShare': {'link', 'pwd'}, 'tgDialogs': {'kind'}, 'tgOpen': {'url', 'token'}, 'shutdown': set(), 'cancel': {'request'}, 'removeMany': {'ids', 'deleteFile'}}
         self.assertEqual(want, {k: self.methods.get(k) for k in want})
         inline = set(re.findall(r'"(\w+)":\s*\{inline: true,', read(ENGINE)))
         self.assertTrue({'cancel', 'pause', 'resume', 'listTasks'} <= inline <= set(self.methods))

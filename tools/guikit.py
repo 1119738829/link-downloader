@@ -278,6 +278,7 @@ def fake_download(*_a, **_k):
 
 def guard():
     """要换掉的：[(对象, 属性, 换成什么)]"""
+    from app import uc_login, xunlei
     net = deny('想连网', lambda *a, **k: a[-1] if a else k)
     out = [
         # 网络：本机地址也拦（系统代理就在本机，连它等于上网了）。curl 不走 Python 的 socket，start() 里让它装作没装
@@ -307,6 +308,7 @@ def guard():
         (page_sniff, 'sniff_static', lambda _url, **_k: ('网页标题', SNIFFED.get('static', []))),
         (page_sniff, 'sniff_dynamic', fake_sniff), (comments.Fetcher, 'fetch', fake_comments),
         # 浏览器、B站登录
+        (xunlei, 'login', lambda _stop: ''), (uc_login, 'login', lambda _parent: ''),
         (browser, 'available', lambda: True), (browser, 'find_browser', lambda *_a: ('C:/x/msedge.exe', 'Edge')),
         (browser, 'installed', lambda: [('Edge', 'C:/x/msedge.exe'), ('Chrome', 'C:/x/chrome.exe')]),
         (browser, 'open_plain', lambda *_a, **_k: None), (browser, 'plain_open', lambda: True),
@@ -560,7 +562,12 @@ class FakeEngine:
     def do_tgDetect(self, text):
         return [{'url': f'https://t.me/{m}', 'username': m} for m in re.findall(r't\.me/(\w+)', text)]
 
-    def do_tgOpen(self, url):
+    def do_tgOpen(self, url, token=''):
+        if token:
+            if url or token not in ('choiceA', 'choiceB'):
+                raise EngineError('请重新选择私聊')
+            return {'sessionId': 'tg-private', 'title': '测试联系人', 'url': '', 'kind': 'private', 'username': 'test_chat',
+                    'counts': {'photo': 3, 'gif': 3, 'audio': 3, 'voice': 3, 'round': 3, 'file': 3}, 'peerId': 0}
         return {'sessionId': 'tg1', 'title': '频道名字', 'url': url, 'kind': 'channel', 'username': 'some_channel', 'members': 12000,
                 'about': '频道介绍', 'avatar': data_uri(40, 40), 'counts': {'video': 40, 'audio': 3, 'file': 5}, 'postItems': [],
                 'postError': '', 'note': '', 'peerId': 1}
@@ -572,6 +579,9 @@ class FakeEngine:
         n = 8 if kind == 'video' else 3
         items = [{'id': f'{kind}{i}', 'name': f'{kind}_{i}.mp4', 'title': f'说明 {i}', 'caption': f'说明 {i}', 'size': i << 20, 'kind': kind,
                   'msgId': i, 'thumb': data_uri(32, 18) if i < 3 else ''} for i in range(1, n + 1)]
+        if kind == 'photo':
+            for item in items:
+                item.update(name=f'Telegram [{item["msgId"]}].jpg', mime='image/jpeg', width=1280, height=960)
         return {'items': items, 'loaded': n, 'total': 40 if kind == 'video' else n, 'done': kind != 'video'}
 
     def do_tgDownload(self, sessionId, ids, saveDir, repeatBatch=''):
@@ -603,7 +613,10 @@ class FakeEngine:
     def do_tgLogout(self):
         pass
 
-    def do_tgDialogs(self):
+    def do_tgDialogs(self, kind=''):
+        if kind == 'private':
+            return [{'kind': 'private', 'title': '测试联系人', 'token': 'choiceA', 'username': 'test_chat'},
+                    {'kind': 'private', 'title': '无用户名', 'token': 'choiceB'}]
         return [{'kind': k, 'title': f'对话 {i}', 'url': f'https://t.me/chan{i}', 'username': f'chan{i}', 'members': 100,
                  'avatar': data_uri(40, 40) if i else ''} for i, k in enumerate(('saved', 'channel', 'group', 'bot', 'channel'))]
 

@@ -349,8 +349,8 @@ object DownloadRepo {
         if (task.status != TaskStatus.DONE) PyBridge.release(task.parseKey)
     }
 
-    fun historyRemoved(id: Long? = null) {
-        tasks.filter { it.status == TaskStatus.DONE && (id == null || it.historyId == id) }.forEach { remove(it) }
+    fun historyRemoved(ids: Set<Long>) {
+        tasks.filter { it.status == TaskStatus.DONE && it.historyId in ids }.forEach { remove(it) }
     }
 
     /**

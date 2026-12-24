@@ -790,7 +790,7 @@ class SettingsPanel(ui.Overlay):
         if self.pan_busy:       # 登录窗口开着：现在重画会把正在响应点击的按钮删掉。窗口关了会重新刷新
             return
         desc, box = row
-        web, name = prov in pan.BROWSER_LOGIN, pan.PROVIDERS.get(prov, prov)
+        web, name = prov in pan.BROWSER_LOGIN or prov in ('uc', 'xunlei'), pan.PROVIDERS.get(prov, prov)
         if a.get('loggedIn'):
             gone = bool(a.get('expired'))
             who = a.get('nickname') or ''
@@ -809,7 +809,8 @@ class SettingsPanel(ui.Overlay):
             want = [(again, 'primary' if gone else '', self._pan_login), ('退出登录', 'danger', self._pan_logout)]
         else:
             desc.set_tip(a.get('note') or '')
-            desc.set_status('未登录。登录信息加密保存在本机（只有当前 Windows 用户能解开）')
+            desc.set_status('未登录。使用独立的迅雷官网窗口，登录状态保存在本机。' if prov == 'xunlei' else
+                            '未登录。登录信息加密保存在本机（只有当前 Windows 用户能解开）')
             want = [('登录' if web else '扫码登录', 'primary', self._pan_login)]
         desc.show()
         have = [box.itemAt(i).widget() for i in range(box.count())]
@@ -838,7 +839,7 @@ class SettingsPanel(ui.Overlay):
                 return
             self.pan_accounts[prov] = res
             if (bool(was.get('expired')) != bool(res.get('expired'))
-                    and (was.get('expired') or prov in ('baidu', 'quark', 'pikpak'))):
+                    and (was.get('expired') or prov in ('baidu', 'quark', 'pikpak', 'uc', 'xunlei'))):
                 self.win.pan_recheck_cards(prov)
             self._show_pan_account(res)
         for prov, a in list(self.pan_accounts.items()):
@@ -858,12 +859,12 @@ class SettingsPanel(ui.Overlay):
             u = st.get('user') or {}
             bits = [u.get('name') or '已登录', '@' + u['username'] if u.get('username') else '', u.get('phone') or '',
                     'Premium 会员' if u.get('premium') else '']
-            desc.set_tip('用来读取频道、群组（包括你加入的私有频道）、机器人和收藏夹，下载里面的视频、音频和文件')
+            desc.set_tip('下载频道、群组、机器人、收藏夹里的图片、视频和其他附件。个人对话请从「我的对话 → 私聊」里选择')
             desc.set_status('已登录：' + ' · '.join(b for b in bits if b))
             box.addWidget(_btn('我的对话…', self.win.tg_pick_channel))
             box.addWidget(_btn('退出登录', self.win.tg_logout, 'danger'))
         else:
-            desc.set_tip('解析 Telegram 频道、群组里的视频和音频要先登录（公开频道也要）。可以扫码，也可以用手机号 + 验证码')
+            desc.set_tip('下载 Telegram 频道、群组、私聊等对话的附件要先登录（公开频道也要）。可以扫码，也可以用手机号 + 验证码')
             desc.set_status('未登录。登录信息加密保存在本机（只有当前 Windows 用户能解开）' +
                             ('' if st.get('hasApi', True) else '；这个版本需要先填 API 凭据（登录窗口里有说明）'))
             box.addWidget(_btn('登录', lambda: self.win.tg_login(), 'primary'))
@@ -884,7 +885,11 @@ class SettingsPanel(ui.Overlay):
                           (f'想把给本软件的授权也收回，到 {name} 网页版的「账号与安全 → 已连接的应用」里移除。' if web else ''),
                           ok='退出登录', danger=True):
             return
-        self.win.pan.call('logout', {'provider': provider}, lambda r, e: self.refresh_pan_accounts())
+        def done(_res, error):
+            if error:
+                self.win.notify(f'退出登录失败：{error}', 'error')
+            self.refresh_pan_accounts()
+        self.win.pan.call('logout', {'provider': provider}, done)
 
     def _refresh_cookie_hint(self):
         from . import core
@@ -1271,7 +1276,7 @@ class SettingsPanel(ui.Overlay):
         lay.addLayout(top)
         lay.addSpacing(20)
         text = _label('粘贴分享链接就能下载：视频支持 抖音、快手、视频号、B站、YouTube、X、TikTok 等上千个网站；'
-                      '网盘支持 百度网盘、夸克网盘、123云盘、Mega、PikPak 的分享。\n\n'
+                      '网盘支持 百度网盘、夸克网盘、123云盘、UC网盘、迅雷云盘、Mega、PikPak 的分享。\n\n'
                       '这个软件的代码几乎全部由 Claude 编写。图标「星芒落点」和界面风格都是向 Claude 应用致敬的原创设计，'
                       '不是 Anthropic 的官方作品，本项目与 Anthropic 没有任何官方关系。', 'rowDesc', wrap=True)
         text.setStyleSheet(f'font-size: {theme.fs(13)}px;')

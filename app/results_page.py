@@ -82,6 +82,7 @@ class ResultsPage:
         all_btn = button('全部下载', self._download_all, 'primary', '按每张卡片的选择全部下载（视频按选好的清晰度，网盘按勾选的文件）', 'download')
         all_btn.setProperty('compact', True)      # 标题栏只有 36px 高：用矮一点的按钮
         all_btn.setFixedHeight(30)
+        self.download_all_btn = all_btn
         hh.addWidget(all_btn)
         self.parse_head = head
         v.addWidget(head)
@@ -404,7 +405,7 @@ class ResultsPage:
             self.notify(f'识别二维码失败：{e}', 'error')
             return
         text, msg, kind = qr_import.explain(texts)
-        self._append_log('info', f'识别{what}里的二维码：{len(texts)} 个' + (f'（{texts[0][:80]}）' if texts else ''))
+        self._append_log('info', f'识别{what}里的二维码：{len(texts)} 个')
         if not text:
             self.notify(msg, kind)
             return
@@ -1047,6 +1048,10 @@ class ResultsPage:
         failed = sum(map(len, self._failed_cards()))
         self.retry_btn.setText(f'重试失败的 {failed} 个')
         self.retry_btn.setVisible(failed > 1)
+        self.download_all_btn.setEnabled(bool(ok) or any(
+            shiboken6.isValid(card) and card.state == 'list' and not (card.result or {}).get('downloadNote')
+            and not card._stage_blocked for card in self.pan_cards.values()) or any(
+            shiboken6.isValid(card) and card.state == 'list' for card in self.tg_cards.values()))
         self.side_spark.set_busy(busy > 0)
         self._update_parse_mode()
 
@@ -1264,7 +1269,9 @@ class ResultsPage:
                 skipped += 1
         # 网盘分享：还没下载过、不需要先登录的，按卡片里勾选的文件下载
         for card in list(self.pan_cards.values()):
-            if shiboken6.isValid(card) and card.state == 'list' and card.tree is not None and not card.adding                     and not (card.result or {}).get('downloadNote') and card.lines.count() == 0 and card.tree.picked():
+            if (shiboken6.isValid(card) and card.state == 'list' and card.tree is not None and not card.adding
+                    and not card._stage_blocked and not (card.result or {}).get('downloadNote')
+                    and card.lines.count() == 0 and card.tree.picked()):
                 card.download()
                 n += 1
         # Telegram 频道：按卡片里勾选的文件下载（已经点过下载的不重复）

@@ -145,6 +145,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.res_label: ElidedLabel
         self.parse_status: QLabel
         self.retry_btn: QPushButton
+        self.download_all_btn: QPushButton
         self.parse_head: QWidget
         self.parse_stack: QStackedWidget
         self.hero_spark: Spark
@@ -198,6 +199,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.tg_cards: dict
         self.tg_status: dict
         self._tg_proxy: str
+        self._tg_picker: ui.Modal | None
         self.cloud: object | None
         self.cloud_drive: object | None
         self.chip_cloud: Chip | None
@@ -249,8 +251,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.hist_picking = False
         self.hist_submitting = False
         self.hist_rows = []
+        self.hist_selected = set()
+        self.hist_targets = {}
         self.hist_scope = None
-        self.hist_pick = self.hist_send = None
+        self.hist_pick = self.hist_send = self.hist_all = self.hist_delete = self.hist_actions = None
         self._hist_limit = 150
         self._hist_gen = 0               # 历史页 / 侧边栏的数据在后台查：只用最后一次查询的结果
         self._side_gen = 0

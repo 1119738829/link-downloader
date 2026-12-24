@@ -18,11 +18,16 @@ class HistoryRow(QWidget):
     def __init__(self, win, h):
         super().__init__()
         self.win, self.h = win, h
+        self.rec = h
         self.setAttribute(Qt.WA_Hover)
         self.setFixedHeight(62)
         # 文件还在不在：历史页是后台线程查好放在 h['exists'] 里的（下载目录在机械盘 / 移动硬盘 / 网络位置时查起来慢）
         exists = h['exists'] if 'exists' in h else (bool(h['filepath']) and os.path.exists(h['filepath']))
         lay = QHBoxLayout(self)
+        self.pick = QCheckBox()
+        self.pick.setAccessibleName('选择下载记录 ' + (h['title'] or h['url'] or ''))
+        self.pick.hide()
+        lay.addWidget(self.pick)
         lay.setContentsMargins(12, 8, 10, 8)
         lay.setSpacing(12)
         tag_box = clear_widget()
@@ -69,21 +74,25 @@ class HistoryRow(QWidget):
             b.setEnabled(ok)
             oh.addWidget(b)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(lambda pos: win._item_menu(h, self.mapToGlobal(pos)))
+        self.customContextMenuRequested.connect(lambda pos: self.pick.isHidden() and win._item_menu(h, self.mapToGlobal(pos)))
         self.ops.setVisible(False)
         lay.addWidget(self.ops)
         self.exists = exists
 
     def enterEvent(self, e):
-        self.ops.setVisible(True)
+        self.ops.setVisible(self.pick.isHidden())
         super().enterEvent(e)
 
     def leaveEvent(self, e):
         self.ops.setVisible(False)
         super().leaveEvent(e)
 
+    def mouseReleaseEvent(self, e):
+        if not self.pick.isHidden() and e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.pick.click()
+
     def mouseDoubleClickEvent(self, e):
-        if self.exists:
+        if self.pick.isHidden() and self.exists:
             self.win._open_recent(self.h)
 
     def paintEvent(self, e):

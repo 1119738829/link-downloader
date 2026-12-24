@@ -1225,6 +1225,19 @@ class BiliHostTest(unittest.TestCase):
 class TelegramRoutingTest(unittest.TestCase):
     """Telegram 链接交给 Telegram 部分（不交给视频解析）；文件夹名、卡片的键。"""
 
+    def test_private_choices_and_images(self):
+        from app import tg
+        a = tg.link_key({'token': 'aa'})
+        self.assertNotEqual(a, tg.link_key({'token': 'bb'}))
+        self.assertNotEqual(a, tg.link_key({'username': 'aa'}))
+        self.assertFalse(tg.is_tg_url(a))
+        self.assertFalse(tg.has_tg_link(a))
+        self.assertEqual('私聊', tg.peer_label('private'))
+        self.assertEqual('图片', tg.KIND_NAMES['photo'])
+        self.assertEqual('动图', tg.KIND_NAMES['gif'])
+        self.assertEqual('1280×960', tg.item_meta({'kind': 'photo', 'width': 1280, 'height': 960}))
+        self.assertEqual('480×640', tg.item_meta({'kind': 'file', 'mime': 'image/webp', 'width': 480, 'height': 640}))
+
     def test_tg_urls(self):
         from app import tg as tg_ui
         for u in ('https://t.me/zsygr222', 'https://t.me/zsygr222/3894', 't.me/s/durov/1', 'https://telegram.me/x_y',

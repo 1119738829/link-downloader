@@ -376,6 +376,9 @@ class VideoRestoreTest(unittest.TestCase):
         n = self.b.history_add(self.key, self.choice, 'content://media/1', 42)
         self.assertIsInstance(n, int)
         self.assertEqual(json.loads(self.b.history_item(n))['filepath'], 'content://media/1')
+        result = self.b._video_result(self.i, self.url, None, types.SimpleNamespace(locked_formats=''), probe=False)
+        self.addCleanup(self.b.release_result, result['key'])
+        self.assertEqual([hit['id'] for hit in result['history']], [n])
         self.b.history_delete(n)
         self.assertFalse(json.loads(self.b.history_item(n)))
 
@@ -1213,3 +1216,52 @@ class PhoneOfflineTest(unittest.TestCase):
         r = self.again()
         self.assertEqual((r.get('tag'), r.get('note')), ('1080p', '服务器上缺了 1 小段视频（约 4 秒），已跳过'), r)
         self.assertFalse(self.b._halfway)
+
+
+class HistoryBatchTest(unittest.TestCase):
+    def setUp(self):
+        from app.history import History
+        self.h = History(':memory:')
+        self.addCleanup(self.h.conn.close)
+
+    def test_all_results_and_selection_snapshot(self):
+        h = self.h
+        section = h.create_section('样本', kind='pan')
+        ids = [h.add_parse('pan', f'q{i}', '子分区_1', '测试', '', f'https://example.org/{i}') for i in range(1003)]
+        other = h.add_parse('pan', 'other', '子分区A1', '测试', '', 'other')
+        h.move_parses([other, *ids], section)
+        scope = ('parses', 'pan', section, '_1')
+        targets = h.targets(*scope)
+        self.assertEqual([x[0] for x in targets], ids[::-1])
+        h.move_parses([ids[0]], None)  # 确认时有一条已移出，一条新加入
+        extra = h.add_parse('pan', 'new', '子分区_1', '测试', '', 'new')
+        h.move_parses([extra], section)
+        self.assertEqual(set(h.delete_selected(*scope, ids + [other])), set(ids[1:]))
+        self.assertEqual(h.targets(*scope), [(extra, 'new')])
+        self.assertEqual(h.parse_count(), 3)
+
+    def test_downloads_and_parses_with_same_id(self):
+        h = self.h
+        parsed = h.add_parse('video', 'q1', '1', 'B站', '', 'parse')
+        one, two = [h.add_record('v1', '1', 'B站', '', 'video', q, 'keep', 1) for q in ('1080p', '720p')]
+        self.assertEqual(parsed, one)
+        sid = h.record(one)['section_id']
+        other = h.add_record('v2', '2', 'X', '', 'other', '720p', 'keep', 1)
+        scope = ('downloads', '', sid, '')
+        self.assertEqual(h.delete_selected(*scope, []), [])
+        self.assertEqual(h.delete_selected(*scope, [one, one, other]), [one])
+        self.assertEqual(h.targets(*scope), [(two, 'video')])
+        self.assertEqual(h.targets('parses', 'video', None, ''), [(parsed, 'parse')])
+        self.assertEqual(h.count(), 2)
+        with self.assertRaises(ValueError):
+            h.delete_selected('unknown', '', None, '', [two])
+
+    def test_single_delete_keeps_another_quality_and_its_owner(self):
+        h = self.h
+        one, two = [h.add_record('post', '图文', '测试', '', 'post', q, 'same', 1)
+                    for q in ('普通', '高清')]
+        h.placed('post', 'same')
+        h.delete(one)
+        self.assertEqual(h.places('same', only=True), [('same', 'post', 3)])
+        h.delete(two)
+        self.assertEqual(h.places('same', only=True), [])
