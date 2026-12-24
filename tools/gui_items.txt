@@ -867,7 +867,7 @@ UpdateDialog	文字	•
 UpdateDialog	文字	一条 &nbsp;代码&nbsp; 粗体
 UpdateDialog	文字	从GitHub下载没成功（测试：下不动）。可以点「重试」，或者用镜像下载。
 UpdateDialog	文字	又一条
-UpdateDialog	文字	当前 N.N.N · 发布于 N 年 N 月 N 日 · 安装包 N MB
+UpdateDialog	文字	当前 {APP_VERSION} · 发布于 N 年 N 月 N 日 · 安装包 N MB
 UpdateDialog	文字	新功能
 UpdateDialog	文字	正在下载 N% · N MB / N MB
 UpdateDialog	文字	链接解析下载器 N.N.N
@@ -908,6 +908,7 @@ SettingsPanel	文字	启动时检查软件新版本
 SettingsPanel	文字	和其他用户、作者一起交流；遇到问题也可以在群里问
 SettingsPanel	文字	已登录：小明 · 年度大会员
 SettingsPanel	文字	当前版本 N.N.N
+SettingsPanel	文字	当前版本 {APP_VERSION}
 SettingsPanel	文字	数据
 SettingsPanel	文字	数据文件夹
 SettingsPanel	文字	新手帮助
@@ -916,7 +917,7 @@ SettingsPanel	文字	更新通道
 SettingsPanel	文字	最常遇到的问题
 SettingsPanel	文字	有新版本时在侧边栏左下角提示，可以选择跳过某个版本
 SettingsPanel	文字	每个功能怎么用、常见问题
-SettingsPanel	文字	版本 N.N.N · 解析内核 yt-dlp N.N.N
+SettingsPanel	文字	版本 {APP_VERSION} · 解析内核 yt-dlp N.N.N
 SettingsPanel	文字	用法
 SettingsPanel	文字	电脑上已经装了 JS 运行时，不需要另外下载
 SettingsPanel	文字	界面框架（LGPL）

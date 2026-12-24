@@ -698,6 +698,7 @@ def look(w, name='', now=False):
 
 def _plain(text):
     """每次不一样的去掉：数字写成 N，路径写成 <路径>，几分钟前都算「刚刚」；太长的只留前面"""
+    from app import APP_VERSION
     text = re.sub(r'<[^>]+>', '', text)
     # TEMP 可能有空格。只有本次测试的目录前缀可以跨空格，路径后面的操作文字仍须核对。
     if ' ' in BOX and ':' in text:
@@ -719,6 +720,8 @@ def _plain(text):
         text = re.sub(box + rf'(?:[\\/][^{stop}]*)?(?=$|[{stop}])', '<路径>', text, flags=re.I)
     text = re.sub(r'\b[A-Za-z]:[\\/]\S*', '<路径>', text)
     text = re.sub(r'\d+ (分钟|小时)前|昨天 \d+:\d+', '刚刚', text)
+    # 只有完整的当前应用版本（含预览序号）能匹配。保留解析内核自己的「当前版本 N.N.N」。
+    text = re.sub(rf'^((?:当前版本|版本|当前) ){re.escape(APP_VERSION)}(?= · |$)', r'\1{APP_VERSION}', text)
     text = ' '.join(re.sub(r'\d+', 'N', text).split())
     return text[:60] + '…' * (len(text) > 60)
 
