@@ -6,6 +6,17 @@
 
 **[下载最新版](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest)** · [新手帮助](使用文档/新手帮助.md) · [功能说明](使用文档/功能说明.md) · QQ 交流群 **1139904997**
 
+## 社区移植
+
+感谢社区开发者为其他平台做的适配！本项目官方仍只维护 Windows 和 Android。
+
+- macOS / iOS：[KlaraGraff](https://github.com/KlaraGraff/link-downloader)
+- macOS：[Mizar-Silexeth](https://github.com/Mizar-Silexeth/link-downloader-macos-overlay) · [MichaleMing](https://github.com/MichaleMing/link-downloader-macos)
+- iOS：[StarrySkyehk](https://github.com/StarrySkyehk/link-downloader-iOS) · [yiwusanba](https://github.com/yiwusanba/Link-downloader-iOS)
+- Linux：[wentlwr](https://github.com/wentlwr/link-downloader-linux)（源码移植版）
+
+以上版本由各自开发者独立维护，未经过本项目实机验证。安装说明和问题反馈请以对应仓库为准。
+
 ![电脑版界面](界面设计/电脑版界面预览.png)
 
 电脑版可以一次解析多条链接，逐个选画质，也可以全部下载。
@@ -80,7 +91,7 @@
 
 ## 支持的平台
 
-只有 Windows 和安卓版，没有苹果（macOS、iOS）和 Linux 版，也不打算做；给这些平台做适配的代码（PR）不会合并（[为什么](使用文档/开发说明.md#平台支持说明)）。需要的话，欢迎按 GPL-3.0 许可证复制一份（Fork）自己做。
+本项目官方仅维护 Windows 和 Android。macOS、iOS 和 Linux 不在本项目的开发计划中；给这些平台做适配的代码（PR）不会合并（[为什么](使用文档/开发说明.md#平台支持说明)）。需要的话，可以参考上方的[社区移植](#社区移植)，也欢迎按 GPL-3.0 许可证复制一份（Fork）自己做。
 
 想自己编译、改代码，看 [开发说明](使用文档/开发说明.md)。
 
