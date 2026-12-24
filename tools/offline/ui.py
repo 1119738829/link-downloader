@@ -344,8 +344,10 @@ class RecentDirsTest(unittest.TestCase):
         with patch.object(QFileDialog, 'getExistingDirectory', return_value=self.b):
             cards[0]._choose_dir()
         self.assertEqual(cards[1].save_dir, tg)
+        cards[1]._update_summary = Mock()
         next(x for x in self.menu(cards[1]).actions() if x.data() == self.b).trigger()
         cards[1].list.refresh_marks.assert_called_once()
+        cards[1]._update_summary.assert_called_once_with()
         next(x for x in self.menu(cards[0]).actions() if x.data() == self.a).trigger()
         self.assertEqual([c.save_dir for c in cards], [self.a, self.b])
         self.assertEqual(win.settings.download_dir, self.a)
