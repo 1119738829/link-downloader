@@ -1,11 +1,14 @@
 package com.videodl.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -14,6 +17,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
@@ -25,7 +29,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -167,6 +173,55 @@ class SiteLoginActivity : ComponentActivity() {
     private class Popup(val web: WebView) { var host by mutableStateOf("") }
     private val popups = mutableStateListOf<Popup>()
 
+    private class CameraRequest(val view: WebView, val request: PermissionRequest, val url: String, val sites: LoginCameraSites)
+    private var cameraDenied by mutableStateOf(false)
+    private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // 系统对话框关闭时，登录页可能还没有回到前台。
+        lifecycleScope.launch { lifecycle.withResumed { cameraResult(granted) } }
+    }
+    private val camera = LoginCameraRequests<CameraRequest>(
+        current = { c ->
+            !isFinishing && !isDestroyed && !cameraDenied && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                c.view === (popups.lastOrNull()?.web ?: web) && c.view.isShown && c.view.isAttachedToWindow &&
+                c.view.url == c.url && loginCameraSites(site.key, c.url, c.request.origin.toString(), c.request.resources) == c.sites
+        },
+        reply = { c, allow ->
+            if (allow) c.request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else c.request.deny()
+        },
+        askPermission = {
+            runCatching { askCamera.launch(Manifest.permission.CAMERA) }.onFailure { cameraResult(false) }
+        }
+    )
+
+    private fun hasCameraPermission() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun cameraResult(granted: Boolean) {
+        if (camera.permissionResult(granted && hasCameraPermission())) cameraDenied = true
+    }
+
+    private fun dismissCamera(view: WebView? = null) {
+        camera.pending?.takeIf { view == null || it.view === view }?.let { camera.dismiss(it) }
+    }
+
+    override fun onStop() {
+        dismissCamera()
+        cameraDenied = false
+        super.onStop()
+    }
+
+    @Composable
+    private fun CameraDialog() {
+        camera.question?.let { c ->
+            val (page, requester) = c.sites
+            val text = if (page == requester) "$requester 想使用相机。"
+                else "正在登录 $page。页面中的 $requester 想使用相机。"
+            VdAlert("允许网页使用相机？", text + "\n\n允许后，$requester 可以获取相机画面。仅在你正在验证身份并信任这个网站时允许。",
+                "本次允许", dismiss = "拒绝", onConfirm = { camera.allow(c, hasCameraPermission()) }, onDismiss = { camera.dismiss(c) })
+        }
+        if (cameraDenied) VdAlert("没有相机权限", "如需验证，请在系统设置里允许本应用使用相机，回到网页后点「重试」。",
+            "去设置", onConfirm = { cameraDenied = false; openAppSettings(this) }, onDismiss = { cameraDenied = false })
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppInit.login(this) { openLogin(savedInstanceState) }
@@ -210,6 +265,7 @@ class SiteLoginActivity : ComponentActivity() {
                         if (p == null) web?.goBack() else if (p.web.canGoBack()) p.web.goBack() else popups.remove(p)
                     }
                 }
+                CameraDialog()
                 // 登录成功后页面不一定跳转：每秒看一次有没有出现登录 Cookie
                 LaunchedEffect(Unit) {
                     while (site.names.isNotEmpty()) {
@@ -223,6 +279,23 @@ class SiteLoginActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private inner class LoginClient(private val popup: Popup? = null) : InAppClient() {
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            dismissCamera(view)
+            popup?.host = url?.let { android.net.Uri.parse(it).host } ?: ""
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            if (popup == null) canGoBack = view.canGoBack()
+            camera.pending?.takeIf { it.view === view && it.url != url }?.let { camera.dismiss(it) }
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            camera.pending?.takeIf { it.view === view }?.let { camera.dismiss(it, withdrawn = true) }
+            return super.onRenderProcessGone(view, detail)
         }
     }
 
@@ -246,22 +319,32 @@ class SiteLoginActivity : ComponentActivity() {
         settings.mediaPlaybackRequiresUserGesture = false
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val page = w.url.orEmpty()
+                val sites = loginCameraSites(site.key, page, request.origin.toString(), request.resources)
+                if (sites == null) request.deny() else camera.offer(CameraRequest(w, request, page, sites))
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                camera.pending?.takeIf { it.request === request }?.let { camera.dismiss(it, withdrawn = true) }
+            }
+
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 if (popups.size >= 3) return false
+                dismissCamera()
                 val p = Popup(WebView(this@SiteLoginActivity))
-                setup(p.web).webViewClient = object : InAppClient() {
-                    override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                        p.host = url?.let { android.net.Uri.parse(it).host } ?: ""
-                    }
-                }
+                setup(p.web).webViewClient = LoginClient(p)
                 popups.add(p)
                 transport.webView = p.web
                 resultMsg.sendToTarget()
                 return true
             }
 
-            override fun onCloseWindow(window: WebView) { popups.removeAll { it.web === window } }      // 网页自己关掉小窗口
+            override fun onCloseWindow(window: WebView) {
+                dismissCamera(window)
+                popups.removeAll { it.web === window }
+            }
         }
     }
 
@@ -274,7 +357,7 @@ class SiteLoginActivity : ComponentActivity() {
                     modifier = Modifier.weight(1f))
                 TextButton(onClick = { popups.remove(p) }) { Text("关闭小窗口", color = P.accent, fontSize = 14.sp) }
             }
-            AndroidView(modifier = Modifier.fillMaxSize(), factory = { p.web }, onRelease = { it.destroy() })
+            AndroidView(modifier = Modifier.fillMaxSize(), factory = { p.web }, onRelease = { dismissCamera(it); it.destroy() })
         }
     }
 
@@ -282,15 +365,12 @@ class SiteLoginActivity : ComponentActivity() {
     private fun WebPage() {
         AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
             setup(WebView(ctx)).apply {
-                webViewClient = object : InAppClient() {
-                    override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                        canGoBack = view.canGoBack()
-                    }
-                }                                       // 链接都在这个页面里打开，不跳到外面的浏览器
+                webViewClient = LoginClient()
                 web = this
                 loadUrl(site.url)
             }
         }, onRelease = {                                // 不关的话，登录完了网页还在后台放视频、跑流量
+            dismissCamera(it)
             web = null
             it.destroy()
         })
