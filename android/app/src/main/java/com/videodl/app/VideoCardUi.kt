@@ -122,7 +122,10 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 }
                 LinkTag(LineIcons.Info, "详细信息") { vm.detailsItem = item }
                 if (item.isText && item.seriesUrl.isNotEmpty()) {
-                    LinkTag(LineIcons.Book, "解析整本") { vm.submitUrls(listOf(item.seriesUrl)) }
+                    LinkTag(LineIcons.Book, "解析整本") {
+                        // 从私密收藏打开的单章，整本也要核对同一账号并跳过解析历史。
+                        vm.submitUrls(listOf(item.seriesUrl), privatePick = item.privatePick)
+                    }
                 }
                 if (canComments) LinkTag(LineIcons.Chat, "评论" + if (item.commentCount > 0) " " + fmtCount(item.commentCount) else "") {
                     vm.openComments(item.pageUrl, item.title, item.commentCount)

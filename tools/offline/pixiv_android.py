@@ -184,8 +184,22 @@ class PixivAndroidTest(unittest.TestCase):
         self.assertTrue(row['private'])
         self.assertEqual(row['url'], 'https://www.pixiv.net/novel/show.php?id=456')
         self.assertNotIn('私密单章', str(self.results.collection(parsed['key'])))
+        self.responses['/ajax/novel/456'] = dict(id='456', title='私密单章', content='正文',
+                                               seriesNavData={'seriesId': '999'})
+        self.responses['/ajax/novel/series/999'] = dict(id='999', title='整本', publishedContentCount=1,
+                                                      cover={'urls': {'480mw': 'https://i.pximg.net/cover.jpg'}})
+        self.responses['/ajax/novel/series/999/content_titles'] = [dict(id='456')]
+        with mock.patch.object(self.pixiv, 'verify_login', return_value=self.client.uid):
+            ticket = json.loads(self.b.pixiv_verify_private(parsed['key'], parsed['source']))['ticket']
+        chapter = json.loads(self.b.parse(row['url'], False, None, '', ticket))
+        self.addCleanup(self.results.release_result, chapter['key'])
+        series = json.loads(self.b.parse(chapter['series_url'], True, None, '', ticket))
+        self.addCleanup(self.results.release_result, series['key'])
+        self.assertEqual(series['thumbnail'], '')
+        self.assertNotIn(ticket, str(series))
         self.history.add_parse.assert_not_called()
         self.client.uid = '234'
+        self.assertTrue(json.loads(self.b.parse(chapter['series_url'], True, None, '', ticket))['login_changed'])
         blocked = json.loads(self.b.collection_switch(parsed['key'], parsed['source']))
         self.assertTrue(blocked['login_changed'])
 
