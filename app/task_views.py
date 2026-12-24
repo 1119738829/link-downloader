@@ -109,12 +109,13 @@ class TaskView(Card):
     def _tag_text(self):
         task = self.task
         s = self.win.settings
-        extras = ['封面'] if task.save_cover else []
+        pixiv = task.video.info.get('extractor_key') in ('Pixiv', 'PixivNovel')
+        extras = ['封面'] if task.save_cover and not pixiv else []
         if task.save_danmaku and s.save_danmaku and core.has_danmaku(task.video.info):
             extras.append('弹幕版' if self._will_burn() else '弹幕')
         if task.save_subs and s.save_subs and any(core.pick_subtitles(task.video.info, s.sub_langs)):
             extras.append(core.LYRICS if core.LYRICS in task.video.info['subtitles'] else '字幕')
-        pick = f' · {len(task.pick)}/{len(task.video.info.get("vd_gallery") or [])} 张' if task.pick else ''   # 图文只选了几张
+        pick = f' · {len(task.pick)}/{len(task.video.info.get("vd_gallery") or [])} 张' if task.pick and not pixiv else ''
         return task.tag.replace('] [', ' · ') + pick + ''.join(f' + {x}' for x in extras)
 
     def _will_burn(self):

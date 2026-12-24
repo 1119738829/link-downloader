@@ -40,10 +40,23 @@ If you changed the destination, check **设置 → 下载** (Settings → Downlo
 - **Cloud shares.** Baidu, Quark, 123 Cloud, MEGA and PikPak have different sign-in and storage requirements. **提取码** means the share's extraction code. Some services ask you to sign in before downloading even when you can browse the files. Some downloads temporarily save a copy to your own cloud storage. Check the [provider notes](功能说明.md#网盘分享) before starting a large batch.
 - **QR images.** On Windows paste a screenshot with **Ctrl+V** or drag the image into the app. On Android select **+ → 扫二维码 / 识别图片** (Scan or choose an image). Enter any code printed next to the QR image if prompted. Keep account sign-in QR codes private.
 - **Bilibili galleries.** Paste a creator's profile and choose **图文投稿** to browse image posts. Use **继续读** for the next page or **读取剩余全部** to load the rest. Turn off **解析完自动下载** to pick individual images before downloading. **详细信息 → 文字内容** shows the post text.
+- **[Pixiv](#pixiv).** Sign in through the app to save original illustrations, manga pages and novels. Paste a creator's profile to select several works at once.
 - **Torrents.** Paste a magnet link or use **+** to open a `.torrent` file. Local BT is the default. **迅雷云盘解析** sends the BTIH to your signed-in Xunlei account for a preview. Check **以后优先用迅雷云盘解析磁链** to use this preview automatically for future BTIH magnets. Previewing does not save files.
 - **Saving a magnet.** Select files and click **存云盘并下载**. Xunlei saves the whole torrent to `PanDL磁力下载` using your cloud storage and quota. The app downloads and verifies only your selection and keeps the cloud copy. For a cloud copy alone, click **存到迅雷云盘**. You can use **下载到本机** later.
 - **External downloaders.** **其他应用打开** sends a magnet link to another app. On Windows, use the default app or choose an installed download client's `.exe` for this link only. On Android, pick an app from the system list.
 - **Telegram.** Sign in within the app, including for public channels. Private messages and groups require access through your own account. Items marked **受保护** show attachment details and are excluded from downloads.
+
+## Pixiv
+
+Paste a Pixiv link on Windows or Android. Follow the sign-in prompt, finish verification on the Pixiv page and select **完成** (Done). After switching accounts, paste the link again. Open **详细信息** (Details) on a work's card to see its tags and description when available.
+
+**Browse a creator's profile.** In **选择作品** (Choose works), switch between **插画·漫画** (illustrations and manga), **精选** (the creator's picks), **小说** (novels), **公开画作收藏** (public artwork bookmarks) and **公开小说收藏** (public novel bookmarks). The creator's novels list groups chapters by series. Bookmarks keep the individual story or chapter. Select **继续读** to load another page or **读取剩余全部** to load the rest. Search by title among the loaded works. **全选** selects the current matches. Your selections carry over between public lists.
+
+**Choose whole works or individual pages.** Public lists default to **解析完自动下载** (download automatically). With this on, **加入解析** starts downloading the selected works as soon as they are ready. To pick pages, turn it off first. Then open the thumbnail strip on each result card. Each artwork gets its own `Title [Pixiv ID]` folder, even for a single image. File names retain the original page numbers, so page 7 might be `007.png`. Only originals your account can view are supported. Animated works are skipped.
+
+**Private bookmarks.** Open your own profile to see **我的私密画作收藏** (My private artwork bookmarks) and **我的私密小说收藏** (My private novel bookmarks). Entering, switching between or leaving these lists clears the current selection. Automatic downloads are off by default here. Switching accounts clears the previous account's private lists.
+
+**Novels.** A work link saves one story or one chapter. For a full series, select **解析整本** (Load full series) on a chapter card or paste the series link. On the series card choose **下载** on Windows or **下载 TXT** on Android. The app combines the published chapters in reading order into one UTF-8 text file. It includes the tags and description when available and uses markers or links for illustrations. Only complete, free, public text is supported. A missing or restricted chapter stops the download without saving an incomplete book.
 
 ## What's new in 2.9.7
 

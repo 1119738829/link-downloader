@@ -34,13 +34,18 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
     // 勾选按链接记，连同它在哪个来源里：B站 主页 / 收藏夹换来源后，之前勾的还在（一起加入解析）
-    val picked = remember(sheet) { mutableStateMapOf<String, Pair<String, Episode>>() }
-    var search by remember(sheet, if (sheet.hasOpus) sheet.source else "") { mutableStateOf("") }
-    var autoDl by remember { mutableStateOf(true) }
+    // 进入或离开私密收藏时重新勾选，避免将另一份列表中不可见的作品一起加入。
+    val privateSource = sheet.source.takeIf { sheet.isPrivatePixiv }
+    val picked = remember(sheet, privateSource) { mutableStateMapOf<String, Pair<String, Episode>>() }
+    var search by remember(sheet, if (sheet.hasOpus || sheet.isPixiv) sheet.source else "") { mutableStateOf("") }
+    var autoDl by remember(sheet, privateSource) { mutableStateOf(!sheet.isPrivatePixiv) }
     var res by remember(sheet) { mutableIntStateOf(vm.defaultRes) }
     var sourceMenu by remember { mutableStateOf(false) }
-    val known = remember(sheet) { vm.items.map { it.url }.toSet() }
+    val known = remember(sheet) {
+        vm.items.filterNot { sheet.isPixiv && it.canReloadPixiv(fromList = true) }.map { it.url }.toSet()
+    }
     val episodes = sheet.episodes
+    val displayedSource = sheet.source
     // 搜索：标题或所在那一集的标题（合集里的分P）对上就显示
     val visible = remember(episodes, search) {
         if (search.isBlank()) episodes else episodes.filter { search.trim() in it.title || search.trim() in it.group }
@@ -66,7 +71,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
 
     Dialog(onDismissRequest = { vm.episodeSheet = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding().padding(horizontal = 14.dp)) {
-            TopBar("选集", { vm.episodeSheet = null })
+            TopBar(if (sheet.isPixiv) "选择作品" else "选集", { vm.episodeSheet = null })
             val grouped = sheet.episodeCount > 0 && episodes.any { it.group.isNotEmpty() }
             Text("${sheet.kind}：${sheet.title.ifEmpty { "未命名" }}" + when {
                     sheet.sources.size > 1 || sheet.posts != null && sheet.isPosts -> ""
@@ -136,7 +141,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 SmallChip("全选") { visible.forEach { if (ok(it)) set(it, true) } }
                 SmallChip("全不选") {
-                    if (sheet.hasOpus) visible.forEach { if (ok(it)) set(it, false) } else picked.clear()
+                    if (sheet.hasOpus) visible.forEach { if (ok(it)) set(it, false) } else if (!sheet.switching) picked.clear()
                 }
                 SmallChip("反选") { visible.forEach { if (ok(it)) set(it, it.url !in picked) } }
                 if (sheet.current >= 0) SmallChip("当前之后") { episodes.forEach { if (ok(it)) set(it, it.index > sheet.current) } }
@@ -168,13 +173,13 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                         .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (e.group.isNotEmpty()) Spacer(Modifier.width(14.dp))           // 分P：缩进一点，看得出属于上面那一集
                         Checkbox(checked = on, onCheckedChange = { set(e, it) }, enabled = ok(e))
-                        if (e.thumbnail.isNotBlank()) AsyncImage(e.thumbnail, null, contentScale = ContentScale.Crop,
+                        if (e.thumbnail.isNotBlank()) AsyncImage(previewImage(e.thumbnail), null, contentScale = ContentScale.Crop,
                             modifier = Modifier.padding(end = 8.dp).size(44.dp, 52.dp).clip(RoundedCornerShape(6.dp)))
                         Column(Modifier.weight(1f)) {
                             Text(if (e.group.isNotEmpty() || sheet.kind == "短剧") e.title else "${if (e.no > 0) e.no else e.index + 1}. ${e.title}",
                                 fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 color = if (have || e.invalid) P.text3 else P.text)
-                            val meta = listOfNotNull(if (e.image) "图文" else if (sheet.isDouyin) "视频" else null,
+                            val meta = listOfNotNull(if (sheet.isPixiv) null else if (e.image) "图文" else if (sheet.isDouyin) "视频" else null,
                                 e.date.ifEmpty { null }, fmtDuration(e.duration).ifEmpty { null },
                                 if (e.index == sheet.current) "▶ 当前" else null, if (e.url in known) "已在列表里" else null,
                                 if (e.invalid) "已失效" else null)
@@ -187,10 +192,10 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
             CardBox(Modifier.padding(bottom = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("解析完自动下载", fontSize = 15.sp, color = P.text, modifier = Modifier.weight(1f))
-                    Switch(checked = autoDl, onCheckedChange = { autoDl = it })
+                    Switch(checked = autoDl, onCheckedChange = { autoDl = it }, enabled = !sheet.switching)
                 }
                 val picturesOnly = sheet.hasOpus && (if (picked.isEmpty()) sheet.isOpus else picked.values.all { it.second.image })
-                if (autoDl && !picturesOnly) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (autoDl && !picturesOnly && !sheet.isPixiv) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     VIDEO_RESOLUTIONS.forEach { (v, name) ->
                         Text(name, fontSize = 13.sp, color = if (res == v) P.accent else P.text2,
                             modifier = Modifier.clip(CircleShape)
@@ -200,9 +205,11 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                PrimaryButton(if (count > 0) "加入解析（$count）" else if (sheet.isDouyin || sheet.hasOpus) "请勾选要下载的作品" else "请勾选要下载的视频",
-                    Modifier.fillMaxWidth(), enabled = count > 0) {
-                    vm.addEpisodes(inOrder(), autoDl, res)
+                PrimaryButton(if (count > 0) "加入解析（$count）" else if (sheet.isDouyin || sheet.hasOpus || sheet.isPixiv) "请勾选要下载的作品" else "请勾选要下载的视频",
+                    Modifier.fillMaxWidth(), enabled = count > 0 && !sheet.switching) {
+                    if (vm.episodeSheet === sheet && displayedSource == sheet.source && !sheet.switching) {
+                        vm.addEpisodes(inOrder(), autoDl, res)
+                    }
                 }
             }
         }

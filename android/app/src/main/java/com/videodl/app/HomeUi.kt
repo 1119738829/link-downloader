@@ -178,14 +178,14 @@ private fun RecentRow(h: HistoryRecord, vm: MainViewModel, goHome: () -> Unit) {
 }
 
 internal fun openRecord(ctx: Context, h: HistoryRecord, vm: MainViewModel) {
-    if (h.exists) openSaved(ctx, h.uri, vm)
+    if (h.exists) openSaved(ctx, h.uri, vm, h.quality == "TXT")
     else vm.toast("文件已被删除，可以长按选「重新解析」再下载一次")
 }
 
 /** 打开以前下载的文件：记录里没存类型，问系统（视频、音频、图文的图片、GIF 都有） */
-internal fun openSaved(ctx: Context, uri: String, vm: MainViewModel) {
+internal fun openSaved(ctx: Context, uri: String, vm: MainViewModel, text: Boolean) {
     val u = Uri.parse(uri)
-    openUri(ctx, u, runCatching { ctx.contentResolver.getType(u) }.getOrNull() ?: "video/*", vm)
+    openUri(ctx, u, if (text) "text/plain" else runCatching { ctx.contentResolver.getType(u) }.getOrNull() ?: "video/*", vm)
 }
 
 /** 一条下载记录的菜单（侧边栏、历史记录、搜索通用） */
@@ -193,7 +193,9 @@ internal fun openSaved(ctx: Context, uri: String, vm: MainViewModel) {
 internal fun RecordMenu(h: HistoryRecord, vm: MainViewModel, expanded: Boolean, onDismiss: () -> Unit, goHome: () -> Unit) {
     val ctx = LocalContext.current
     DropdownMenu(expanded, onDismiss, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
-        if (h.exists) MenuItem(LineIcons.PlayCircle, "打开") { onDismiss(); openSaved(ctx, h.uri, vm) }
+        if (h.exists) MenuItem(if (h.quality == "TXT") LineIcons.Book else LineIcons.PlayCircle, "打开") {
+            onDismiss(); openRecord(ctx, h, vm)
+        }
         MenuItem(LineIcons.Info, "详细信息") { onDismiss(); vm.detailsOf = h }
         MenuItem(LineIcons.Edit, "重命名") { onDismiss(); vm.renaming = h }
         MenuItem(LineIcons.FolderMove, "移至分区") { onDismiss(); vm.moving = h }
@@ -295,7 +297,12 @@ private fun ResultList(vm: MainViewModel) {
                     val lists = vm.items.count { it.state == "list" }
                     val total = vm.items.size - lists
                     val galleries = vm.items.count { it.state == "ok" && it.gallery.isNotEmpty() }
-                    val unit = when (galleries) { 0 -> "个视频"; total -> "篇图文"; else -> "个作品" }
+                    val unit = when {
+                        vm.items.any { it.platform == "Pixiv" || it.loginSite == PIXIV.key } -> "个作品"
+                        galleries == 0 -> "个视频"
+                        galleries == total -> "篇图文"
+                        else -> "个作品"
+                    }
                     Text(listOfNotNull(if (total > 0) "$ok / $total $unit" else null,
                         if (lists > 0) "$lists 个列表" else null,
                         shares.count { it.originalProvider != "torrent" }.let { n -> if (n > 0) "$n 个网盘分享" else null },

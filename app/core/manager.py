@@ -258,6 +258,13 @@ class DownloadManager:
                 return
         self.on_update(task)
 
+    def pause_pixiv(self):
+        """切换或退出登录时暂停旧账号的任务。续传前仍须核对任务绑定的账号。"""
+        with self._lock:
+            tasks = [t for t in self.tasks if t.video.info.get('extractor_key') in ('Pixiv', 'PixivNovel')]
+        for task in tasks:
+            self.pause(task)
+
     def pause_for_exit(self):
         with self._lock:
             for task in self.tasks:
@@ -594,6 +601,8 @@ class DownloadManager:
             return
         if task.option.kind == 'gallery':
             return self._download_gallery(task)
+        if task.option.kind == 'text' or core.is_novel(task.video.info):
+            return self._download_novel(task)
         if not task.live:
             task.stage = '正在连接'         # 选下载节点、连服务器要一两秒到十几秒：别只显示一个 0%
         logger = core._Logger(self.log, f'[任务{task.id}] ', _stream_ids(task.option))
@@ -808,6 +817,66 @@ class DownloadManager:
             self._transition(task, core.CANCELED if canceled else core.PAUSED, speed=0, eta=None)
             return canceled
 
+    def _download_novel(self, task):
+        """整本只发布一个校验过目录的成品。不把未完成的正文交给历史、转码或上传。"""
+        from .. import pixiv, pixiv_novel
+        settings, info = self.get_settings(), task.video.info
+        temp = ''
+
+        def progress(done, total):
+            task.progress, task.downloaded = done / total, stream.tell()
+            task.stage = f'正在保存小说 · {done}/{total} 章'
+            self.on_update(task)
+
+        try:
+            if not core.is_novel(info) or task.option.kind != 'text':
+                raise pixiv.PixivError('小说任务缺少书目信息，请重新解析')
+            if task._stop:
+                raise InterruptedError
+            # 整本每次重读，先清理退出时登记且未变动的半成品。保留外部修改的文件。
+            task.files.cleanup()
+            task.progress, task.downloaded, task.total = 0.0, 0, 0
+            task.stage = '正在核对小说和登录账号'
+            self.on_update(task)
+            core.site_cookies_fresh(task.video.url, self.log)
+            with pixiv.PixivClient(settings, should_stop=lambda: bool(task._stop)) as client:
+                if client.uid != info.get('vd_pixiv_uid'):
+                    raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新解析')
+                if task._stop:
+                    raise InterruptedError
+                name = client.ydl.prepare_filename({**info, 'ext': 'txt'}, outtmpl=self._outtmpl(task, settings))
+                target = os.path.splitext(name)[0] + '.txt'
+                temp = task.files.temp(target)
+                stamp = None
+                try:
+                    with open(temp, 'xb') as stream:
+                        stamp = os.fstat(stream.fileno())
+                        pixiv_novel.write_txt(client, info, stream, progress=progress, should_stop=lambda: bool(task._stop))
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                finally:
+                    # 写到一半遇到受限章节时，关闭文件才会刷完最后的缓冲。先关再登记大小和修改时间。
+                    if stamp is not None:
+                        if not os.path.samestat(stamp, os.stat(temp, follow_symlinks=False)):
+                            raise OSError('小说临时文件已变化，请重新下载')
+                        task.files.finished(temp, changed=True)
+            if task._stop:
+                raise InterruptedError
+            task.filepath = temp
+            task.files.publish(task, temp)
+        except Exception as exc:
+            task.progress, task.downloaded, task.total = 0.0, 0, 0
+            if temp:
+                task.filepath = ''
+                task.files.cleanup()
+            if task._stop:
+                self._stopped(task)
+            else:
+                msg, raw = (str(exc), '') if isinstance(exc, pixiv.PixivError) else core.friendly_error(exc, task.video.url)
+                self._fail_task(task, error=msg, error_raw=raw)
+            return
+        self._finish(task)
+
     GALLERY_WORKERS = 4
 
     def _gallery_place(self, task, paths, target):
@@ -881,6 +950,9 @@ class DownloadManager:
         t0 = time.monotonic()
         try:
             with core.new_ydl(dict(core.base_options(s, logger), vd_cancel_http=lambda: bool(task._stop))) as ydl:
+                if info.get('extractor_key') == 'Pixiv':
+                    from .. import pixiv
+                    jobs = pixiv.checked_pages(ydl, info, jobs)
                 paths = self._gallery_place(task, *core.gallery_paths(ydl, info, task.video.title, self._outtmpl(task, s), jobs))
                 ydl.vd_gallery_files = True
                 for job, path in zip(jobs, paths):
@@ -946,7 +1018,8 @@ class DownloadManager:
                 task.files.cleanup()
             return
         if errors:
-            msg, raw = core.friendly_error(errors[0], task.video.url)
+            from ..pixiv import PixivError
+            msg, raw = (str(errors[0]), '') if isinstance(errors[0], PixivError) else core.friendly_error(errors[0], task.video.url)
             hint = f'{len(errors)} 个文件下载失败：{msg}（点重试会接着下没下好的）' if got['done'] else msg
             self._fail_task(task, error=hint, error_raw=raw)
             return
@@ -956,7 +1029,7 @@ class DownloadManager:
         for t in others:            # 同一篇图文的别的任务：这几张现在是下好的文件了，它再取消也不能删
             t.files.release(saved)
         task.filepath = task._expected_name
-        if len(jobs) == 1 and (created or paths[0] == task.filepath):       # 只有一个文件：扩展名可能按真实格式改过
+        if len(jobs) == 1 and info.get('extractor_key') != 'Pixiv' and (created or paths[0] == task.filepath):
             task.filepath = saved[0]
         task.progress, task.stage = 1.0, ''
         task.downloaded = task.total = got['bytes']

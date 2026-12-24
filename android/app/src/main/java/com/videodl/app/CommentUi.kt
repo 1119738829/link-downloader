@@ -247,7 +247,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
     val name = if (job.douyin) job.pf else " ${job.pf} "         // 汉字之间不空格
     val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == android.app.Activity.RESULT_OK) {
-            vm.onSiteLoggedIn(it.data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存")
+            vm.onSiteLoggedIn(it.data)
             job.signedIn = true
             job.error = ""          // 上次没抓到的红字
         }

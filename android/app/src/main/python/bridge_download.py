@@ -31,6 +31,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
     os.makedirs(out_dir, exist_ok=True)
+    if info.get('extractor_key') in ('Pixiv', 'PixivNovel'):
+        return _pixiv_download(info, opt, index, out_dir, callback, pick)
     if opt.kind == 'gallery':
         chosen = tuple(int(x) for x in str(pick or '').split(',') if x.strip().isdigit()) or None
         try:
@@ -143,6 +145,71 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                            'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a', 'cover': bool(bridge._cover_url(info)),
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
+
+
+def _pixiv_download(info, opt, index, out_dir, callback, pick):
+    """会话只在下载时持有，不把身份、正文或带权限的链接交给任务快照。"""
+    from app import pixiv, pixiv_novel
+    from bridge_login import pixiv_revision, pixiv_result
+    import tempfile
+    tmp = None
+    revision = pixiv_revision()
+
+    def stopped():
+        return callback.is_cancelled() or pixiv_revision() != revision
+
+    try:
+        if stopped():
+            raise _Cancelled()
+        with pixiv.PixivClient(bridge._settings(), should_stop=stopped) as client:
+            if stopped():
+                raise _Cancelled()
+            if not client.uid or client.uid != info.get('vd_pixiv_uid'):
+                raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新解析作品')
+            result = dict(title=info.get('title') or info['id'], tag=opt.tag, index=index,
+                          choice=_choice(opt), fallback='', nodes=[], subs=[], cover=False)
+            if opt.kind == 'text' and info.get('vd_novel'):
+                with tempfile.NamedTemporaryFile(mode='wb', suffix='.txt.part', dir=out_dir, delete=False) as file:
+                    tmp = file.name
+                    pixiv_novel.write_txt(client, info, file, should_stop=stopped,
+                                          progress=lambda n, total: callback.say(f'已读取 {n}/{total} 章'))
+                    if not file.tell():
+                        raise pixiv.PixivError('Pixiv 没有返回小说正文，请重新解析')
+                if callback.is_cancelled():
+                    raise _Cancelled()
+            elif opt.kind == 'gallery' and info.get('vd_gallery'):
+                from bridge_history import pixiv_gallery_tag
+                count = len(info['vd_gallery'])
+                chosen = tuple(int(x) for x in str(pick).split(',')) if pick else None
+                if chosen and (len(set(chosen)) != len(chosen) or any(not 1 <= i <= count for i in chosen)):
+                    raise pixiv.PixivError('勾选的页码有变化，请重新解析作品')
+                files, numbers = _download_gallery(info, opt, out_dir, callback, chosen, client.ydl, stopped)
+                result.update(files=files, numbers=numbers, gallery=True, pixiv_id=info['id'], count=count,
+                              tag=pixiv_gallery_tag(opt.tag, count, numbers), images=len(files),
+                              ext=os.path.splitext(files[0])[1].lstrip('.'))
+            else:
+                raise pixiv.PixivError('Pixiv 作品格式有变化，请重新解析')
+        with pixiv_result(revision):
+            if tmp:
+                path = tmp.removesuffix('.part')
+                os.replace(tmp, path)
+                tmp = None
+                result.update(files=[path], ext='txt')
+            return json.dumps(result, ensure_ascii=False)
+    except Exception as exc:  # noqa: BLE001 - 网络或文件错误可能带有临时地址
+        if pixiv_revision() != revision or isinstance(exc, pixiv.PixivLoginRequired):
+            return json.dumps({'error': 'Pixiv 登录信息已更改，请重新登录或解析', 'login_changed': True}, ensure_ascii=False)
+        if callback.is_cancelled() or isinstance(exc, (_Cancelled, InterruptedError)):
+            return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
+        if isinstance(exc, pixiv.PixivError):
+            return json.dumps({'error': str(exc)}, ensure_ascii=False)
+        return json.dumps({'error': 'Pixiv 下载失败，请检查网络和可用空间后重试'}, ensure_ascii=False)
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _tag_song(path, info, opt):
@@ -295,17 +362,22 @@ def _refresh_info(key, opt, callback, strict=False):
     return new if all(fid in have for fid, _ in opt.streams) else None
 
 
-def _download_gallery(info, opt, out_dir, callback, pick=None):
+def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, should_stop=None):
     """图文：几张图同时下到 out_dir（「标题_01.jpg」…，实况视频和它那张图同名；帖子只有一张图时就叫「标题.jpg」）。
     pick：只下这几张（保留原来的序号）。
     扩展名按文件真实格式纠正（core.fetch_file）。返回文件列表；取消抛 _Cancelled，有文件下载失败抛第一个错误。"""
     from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
 
     from yt_dlp.utils import sanitize_filename
     core = bridge._core
+    should_stop = should_stop or callback.is_cancelled
     jobs = core.gallery_files(info, opt.format in ('gallery+live', 'gallery+motion'), pick, bridge._codec_pref)
     if not jobs:
         raise RuntimeError('这个图文里没有找到图片')
+    if pixiv_ydl is not None:
+        from app import pixiv
+        jobs = pixiv.checked_pages(pixiv_ydl, info, jobs)
     title = info.get('title') or info.get('id') or 'image'
     short = sanitize_filename(title)[:40].strip(' .') or 'image'
     total = len(info.get('vd_gallery') or []) or len(jobs)
@@ -331,10 +403,11 @@ def _download_gallery(info, opt, out_dir, callback, pick=None):
             got['bytes'] += k
         report()
 
-    with core.new_ydl(dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=callback.is_cancelled)) as ydl:
+    with (nullcontext(pixiv_ydl) if pixiv_ydl is not None else core.new_ydl(
+            dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=callback.is_cancelled))) as ydl:
         def one(i):
             _idx, urls, headers, _ext, _live = jobs[i]
-            _size, final = core.fetch_file(ydl, urls, headers, paths[i], on_bytes, callback.is_cancelled)
+            _size, final = core.fetch_file(ydl, urls, headers, paths[i], on_bytes, should_stop)
             with lock:
                 got['done'] += 1
                 results[i] = final
@@ -349,7 +422,7 @@ def _download_gallery(info, opt, out_dir, callback, pick=None):
                     pass
                 except Exception as e:  # noqa: BLE001 - 一张失败不影响别的，最后报第一个错误
                     errors.append(e)
-    if callback.is_cancelled():
+    if should_stop() or (not errors and None in results):
         raise _Cancelled()
     if errors:
         raise errors[0]

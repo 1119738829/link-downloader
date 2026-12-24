@@ -1279,6 +1279,87 @@ class MenuTest(kit.Smoke):
 
 @needs('PySide6')
 class CardTest(kit.Smoke):
+    @staticmethod
+    def _pixiv_book(count=1):
+        chapter = count == 1
+        url = 'https://www.pixiv.net/novel/' + ('show.php?id=21' if chapter else 'series/35')
+        book = dict(kind='novel', id='21', series_id='35', count=1) if chapter else dict(kind='series', id='35', count=count)
+        info = dict(extractor_key='PixivNovel', id='novel-21' if chapter else 'series-35', title='山中游记',
+                    webpage_url=url, vd_novel=book, vd_pixiv_uid='456', tags=['旅行'], description='书的简介')
+        return core.ParsedVideo(url, info, info['title'], 'Pixiv', 0, '作者', core.build_options(info))
+
+    def test_pixiv_chapter_opens_series_and_refreshes_updated_book(self):
+        WIN._set_preset('audio')
+        chapter = self._pixiv_book()
+        whole = self._pixiv_book(6)
+        token = WIN._new_row(chapter.url)
+        WIN._on_parsed(token, chapter)
+        kit.parsed()
+        row = WIN.rows[token]
+        self.assertEqual('单章 TXT', row.combo.currentText())
+        chip, = [b for b in row.card.body.findChildren(ui.Chip) if b.text() == '解析整本']
+        with mock.patch.object(WIN.parser, 'submit') as submit:
+            chip.click()
+            self.assertEqual(whole.url, submit.call_args.args[0])
+            series, = [r for r in WIN.rows.values() if r.url == whole.url]
+            WIN._on_parsed(series.token, whole)
+            kit.parsed()
+            self.assertFalse(any(b.text() == '解析整本' for b in series.card.body.findChildren(ui.Chip)))
+            self.assertEqual('整本 TXT', series.combo.currentText())
+            chip.click()
+            self.assertEqual(2, submit.call_count)
+            self.assertEqual(2, len(WIN.rows))
+            WIN._on_parsed(series.token, self._pixiv_book(7))
+            kit.parsed()
+        self.assertEqual('TXT · 7 章', series.combo.currentData().tag)
+        self.assertTrue(WIN._download_row(series.token))
+        task, = WIN.manager.tasks
+        self.assertEqual(('text', 'txt', False), (task.option.kind, task.option.format, task.save_cover))
+
+    def test_pixiv_early_parse_and_late_history_autodownload_once(self):
+        book = self._pixiv_book(6)
+        token = WIN._new_row(book.url)
+        row = WIN.rows[token]
+        row.auto_download = True
+        self.assertTrue(row.pending_render)
+        WIN._on_parsed(token, book)
+        self.assertTrue(row.auto_download)
+        kit.spin(lambda: not row.auto_download, why='等绘制与历史查询后自动下载')
+        self.assertEqual(1, len(WIN.manager.tasks))
+        WIN._render_result(row)
+        kit.settle()
+        self.assertFalse(row.auto_download)
+        self.assertEqual(1, len(WIN.manager.tasks))
+        self.assertEqual('TXT · 6 章', WIN.manager.tasks[0].tag)
+
+    def test_pixiv_automatic_download_waits_for_existing_history(self):
+        book = self._pixiv_book(6)
+        record = dict(quality='TXT · 6 章', exists=True, ts=time.time(), filepath='book.txt')
+        with mock.patch.object(WIN, '_history_of', return_value=[record]):
+            token = WIN._new_row(book.url)
+            row = WIN.rows[token]
+            row.auto_download = True
+            WIN._on_parsed(token, book)
+            kit.spin(lambda: not row.auto_download, why='已有整本时跳过本次下载')
+        self.assertFalse(WIN.manager.tasks)
+        self.assertEqual([record], row.hist)
+        with mock.patch.object(WIN, '_history_of', return_value=[dict(record, exists=False)]):
+            WIN._download_all()
+            kit.spin(lambda: bool(WIN.manager.tasks), why='移走文件后再点全部下载')
+        self.assertEqual(1, len(WIN.manager.tasks))
+
+    def test_pixiv_bulk_reselect_clears_old_page_numbers(self):
+        row, = kit.parse('gallery')
+        row.url = 'https://www.pixiv.net/artworks/123'
+        row.video.platform, row.pick = 'Pixiv', (2,)
+        with mock.patch.object(WIN.parser, 'submit') as submit:
+            self.assertEqual(1, WIN._submit_urls([row.url], from_collection=True, auto_download=True))
+            submit.assert_called_once()
+        self.assertEqual('parsing', row.state)
+        self.assertIsNone(row.pick)
+        self.assertTrue(row.auto_download)
+        self.assertEqual(1, len(WIN.rows))
+
     def check(self, what, make, skip=()):
         """make() 造出一张卡片：画一遍，再把上面能点的都点一遍"""
         looked = []

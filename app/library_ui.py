@@ -27,6 +27,8 @@ _IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp')
 
 def probe(path):
     """从文件里读分辨率、编码、时长……（details.rows 的 media）。图文文件夹、读不出来的返回空的。"""
+    if path and os.path.splitext(path)[1].lower() == '.txt':
+        return {}
     ff = ffmpeg_executable('ffprobe')
     if not os.path.isfile(path or '') or not os.path.isfile(ff) or os.path.splitext(path)[1].lower() in _IMAGES[:4]:
         return {}
@@ -117,7 +119,7 @@ class LibraryCovers(QObject):
             img = QImage(path)
             if not img.isNull():
                 return img
-        if os.path.isfile(path):
+        if os.path.isfile(path) and not path.lower().endswith('.txt'):
             img = self._from_video(path, meta)
             if img is not None:
                 return img

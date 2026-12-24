@@ -24,7 +24,9 @@ def _move_new(source, dest):
 
 def output_template(task, s, now_name):
     """输出文件名模板（完整路径，yt-dlp 格式）：下载目录 [/平台[/作者]]/文件名模板"""
-    tmpl = FILENAME_TEMPLATES[s.filename_template][1].replace('{quality}', task.tag.replace('%', '%%'))
+    # Pixiv 的「选页 · 1/3 张」只用于显示。斜杠不能进入路径，选页和整部也要使用同一作品目录。
+    tag = task.option.tag if task.video.info.get('extractor_key') == 'Pixiv' and task.option.kind == 'gallery' else task.tag
+    tmpl = FILENAME_TEMPLATES[s.filename_template][1].replace('{quality}', tag.replace('%', '%%'))
     if task.live:
         # yt-dlp 会在标题后面加上现在的时间，但是只到分钟，标题太长时还会被截掉，再录一次就和上次的重名：自己加
         tmpl = re.sub(r'%\(title\)(\.\d+s)', lambda m: f'%(vd_title){m.group(1)} {task.began or now_name()}', tmpl)

@@ -52,8 +52,15 @@ val YUANBAO = LoginSite("tencent.com", "腾讯元宝", "https://yuanbao.tencent.
 /** 下载不用登录。手机版网页只会叫人打开抖音，没有登录的地方 */
 val DOUYIN = LoginSite("douyin.com", "抖音", "https://www.douyin.com/", listOf("douyin.com"), listOf("sessionid"), "看评论、作者主页用", desktop = true)
 
+val PIXIV = LoginSite("pixiv.net", "Pixiv", "https://accounts.pixiv.net/login", listOf("pixiv.net"), listOf("PHPSESSID"))
+
+/** 网页在登录前也可能有会话。这里只取主站实际收到的唯一候选，身份由 Python 向 Pixiv 核实。 */
+internal fun pixivSession(header: String?): String? = header.orEmpty().split(';').map { it.trim() }
+    .filter { it.startsWith("PHPSESSID=") }.map { it.substringAfter('=') }.filter { it.isNotBlank() }.distinct().singleOrNull()
+
 /** 常用网站。YouTube 不在这里：谷歌不允许在 App 内嵌的网页里登录，还是用「导入 cookies.txt」。 */
 val LOGIN_SITES = listOf(
+    PIXIV,
     LoginSite("tiktok.com", "TikTok", "https://www.tiktok.com/login", listOf("tiktok.com"), listOf("sessionid")),
     LoginSite("x.com", "X", "https://x.com/i/flow/login", listOf("x.com", "twitter.com"), listOf("auth_token")),
     LoginSite("instagram.com", "Instagram", "https://www.instagram.com/accounts/login/", listOf("instagram.com"), listOf("sessionid")),
@@ -247,6 +254,7 @@ class SiteLoginActivity : ComponentActivity() {
                 var status by remember { mutableStateOf(
                     if (site.key == YUANBAO.key) "微信不在网页上放视频号的视频，要借腾讯元宝的网页来解析。用手机号或 QQ 登录一次，登录好会自动保存"
                     else if (site.key == DOUYIN.key) "这是抖音的电脑版网页，可以用两个手指放大。点网页右上角的「登录」，用手机号登录，登录好会自动保存"
+                    else if (site.key == PIXIV.key) "请在 Pixiv 网页登录，完成验证后点「完成」。核对账号后才会加密保存登录信息。"
                     else (if (site.names.isEmpty()) "登录好，或者做完网站弹出来的验证、看得到视频了，就点右上角的「完成」" else "登录好以后会自动保存；没有反应就点右上角的「完成」") +
                         "。用谷歌账号登录会弹出小窗口，停住不动的话关掉它，改用邮箱或手机号登录") }
                 Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding()) {
@@ -270,7 +278,7 @@ class SiteLoginActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     while (site.names.isNotEmpty()) {
                         delay(1000)
-                        if (!saving && loggedIn()) {
+                        if (!saving && loggedIn() && (site.key != PIXIV.key || web?.url?.startsWith("https://www.pixiv.net/") == true)) {
                             status = "已检测到登录，正在保存…"
                             delay(1500)               // 等登录后的跳转走完
                             save(manual = false) { status = it }
@@ -380,6 +388,10 @@ class SiteLoginActivity : ComponentActivity() {
     private fun collect(): JSONObject {
         val cm = CookieManager.getInstance()
         val out = JSONObject()
+        if (site.key == PIXIV.key) {
+            val session = pixivSession(cm.getCookie("https://www.pixiv.net/")) ?: return out
+            return out.put(PIXIV.key, JSONObject().put("PHPSESSID", session))
+        }
         for (d in site.domains) {
             val pairs = JSONObject()
             for (url in listOf("https://$d/", "https://www.$d/", "https://m.$d/")) {
@@ -394,7 +406,7 @@ class SiteLoginActivity : ComponentActivity() {
     private fun forget() {
         val cm = CookieManager.getInstance()
         fun names(host: String) = cookiePairs(cm.getCookie("https://$host/")).map { (name, value) -> if (value == null) name else "$name=" }
-        for (d in site.domains) for (host in listOf(d, "www.$d", "m.$d")) {
+        for (d in site.domains) for (host in listOfNotNull(d, "www.$d", "m.$d", if (d == PIXIV.key) "accounts.$d" else null)) {
             for (n in names(host)) for (scope in listOf("", "; domain=.$d", "; domain=.$host"))
                 cm.setCookie("https://$host/", "$n; Max-Age=0; path=/; Secure$scope")
         }
@@ -417,20 +429,21 @@ class SiteLoginActivity : ComponentActivity() {
             return
         }
         saving = true
-        onStatus("正在保存登录信息…")
+        val pixiv = site.key == PIXIV.key
+        onStatus(if (pixiv) "正在向 Pixiv 确认登录…" else "正在保存登录信息…")
         CookieManager.getInstance().flush()
         lifecycleScope.launch(Dispatchers.IO) {
             val r = runCatching { PyBridge.saveSiteCookies(site.key, cookies.toString()) }.getOrNull()
-            val saved = r != null && !r.has("error")
-            if (saved && site.names.isNotEmpty()) withContext(Dispatchers.Main) { onStatus("保存好了，正在问 ${site.name} 认不认这个登录…") }
-            val test = if (saved) runCatching { PyBridge.loginTest(site.key) }.getOrNull() else null
+            val saved = r != null && !r.has("error") && (!pixiv || r.optBoolean("verified"))
+            if (saved && !pixiv && site.names.isNotEmpty()) withContext(Dispatchers.Main) { onStatus("保存好了，正在问 ${site.name} 认不认这个登录…") }
+            val test = if (saved && !pixiv) runCatching { PyBridge.loginTest(site.key) }.getOrNull() else null
             withContext(Dispatchers.Main) {
                 if (test?.optString("state") == "bad") {
                     saving = false
                     onStatus("${site.name} 说还没有登录上：看看下面是不是还要输验证码、确认身份，弄完再点右上角的「完成」")
                 } else if (saved) {
                     setResult(Activity.RESULT_OK, intent.putExtra(RESULT_SAID, when {
-                        test?.optString("state") == "ok" -> "✓ ${site.name} 登录成功，登录信息已加密保存"
+                        pixiv || test?.optString("state") == "ok" -> "✓ ${site.name} 登录成功，登录信息已加密保存"
                         site.key == "x.com" -> "X 的登录信息已加密保存。" +
                             (test?.optString("detail")?.takeIf { it.isNotBlank() } ?: "登录状态未确认，请稍后重新检查")
                         test?.optBoolean("offline") == true -> "${site.name} 的登录信息已加密保存（刚才没连上它，没法确认有没有效）"
