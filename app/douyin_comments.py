@@ -169,9 +169,9 @@ def _to_jpg(data, width=0):
 
 
 def _ffmpeg_jpg(src, out, width):
-    from .config import exe_name, ffmpeg_dir
+    from .config import ffmpeg_executable
     from .ffmpeg_runner import run_ffmpeg
-    run_ffmpeg([os.path.join(ffmpeg_dir() or '', exe_name('ffmpeg')), '-v', 'error', '-i', src,
+    run_ffmpeg([ffmpeg_executable(), '-v', 'error', '-i', src,
                 *(['-vf', f"scale='min({width},iw)':-2"] if width else []), '-frames:v', '1', '-q:v', '5' if width else '2', out])
 
 

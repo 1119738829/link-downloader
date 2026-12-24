@@ -2,6 +2,7 @@
 import collections
 import io
 import logging
+import os
 import re
 import time
 import urllib.parse
@@ -47,6 +48,10 @@ page_fetch = None       # 用真的浏览器打开网页拿源码的函数（见
 def new_ydl(opts, cookies=()):
     """cookies：只给这一次用的额外 Cookie（网页嗅探到的资源，带着浏览器里那个页面的 Cookie）。"""
     y = core.yt()
+    if os.name == 'nt' and opts.get('ffmpeg_location'):
+        # 仅解析时内核也会为默认清晰度检测 ffmpeg，第一次下载之前就要能处理超时。
+        from .. import ffprog
+        ffprog.install()
     y.extractors.page_fetch = core.page_fetch
     from_browser = opts.pop(core._BROWSER_KEY, None)
     no_login = opts.pop(core._NO_LOGIN_KEY, ())

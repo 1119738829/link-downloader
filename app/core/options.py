@@ -4,7 +4,7 @@ import re
 import shutil
 import time
 from .. import runtime_update, core
-from ..config import ROOT, exe_name, ffmpeg_dir
+from ..config import ROOT, exe_name, ffmpeg_dir, ffmpeg_executable
 
 
 _ALREADY_RE = re.compile(r'\[download\] (.+) has already been downloaded')
@@ -161,8 +161,11 @@ def base_options(settings, logger):
         opts['file_access_retries'] = len(core._FILE_RETRY_WAIT)
         opts['retry_sleep_functions']['file_access'] = _file_retry_sleep
     ff = ffmpeg_dir()
+    executable = ffmpeg_executable()
+    if os.path.isabs(executable):
+        # 指定实际文件。打包版就算丢了自带的工具，也不去工作目录找同名程序。
+        opts['ffmpeg_location'] = executable
     if ff:
-        opts['ffmpeg_location'] = ff
         # yt-dlp 的片段下载只在 PATH 里找 ffmpeg（不认 ffmpeg_location），把自带的加到本进程 PATH 前面
         if ff not in os.environ.get('PATH', '').split(os.pathsep):
             os.environ['PATH'] = ff + os.pathsep + os.environ.get('PATH', '')

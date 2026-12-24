@@ -365,9 +365,20 @@ def exe_name(name):
     return name + ('.exe' if os.name == 'nt' else '')
 
 
+def bundled_ffmpeg_dir():
+    """安装版用该版本自己的工具。根目录里的旧版可能在后台被清理，不能拿来代替。"""
+    base = os.path.normpath(getattr(sys, '_MEIPASS', ROOT))
+    if os.path.basename(base) == '_internal':  # 免安装版
+        base = ROOT
+    return os.path.join(base, 'ffmpeg')
+
+
 def ffmpeg_dir():
-    # 安装版使用和当前入口同版本的工具。旧版的 ffmpeg 留给回退时使用。
-    for d in (os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg'), os.path.join(ROOT, 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, exe_name('ffmpeg'))):
-            return d
-    return None
+    d = bundled_ffmpeg_dir()
+    return d if os.path.isfile(os.path.join(d, exe_name('ffmpeg'))) else None
+
+
+def ffmpeg_executable(name='ffmpeg'):
+    """打包版始终指定本版程序的绝对路径。只有源码运行时才允许用系统安装的工具。"""
+    folder = bundled_ffmpeg_dir() if getattr(sys, '_MEIPASS', None) else ffmpeg_dir()
+    return os.path.join(folder or '', exe_name(name))
