@@ -103,7 +103,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         get() = shownSheet
         set(value) {
             value?.let { PyBridge.retain(it.key) }
-            shownSheet?.let { it.stopReading(); PyBridge.release(it.key) }
+            shownSheet?.let { it.dismiss(); PyBridge.release(it.key) }
             shownSheet = value
         }
     var loadingEpisodes by mutableStateOf(false)
@@ -648,7 +648,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val n = submittedUrls(fresh, again.map { it.url })
         if (!quiet) toast(when {
             n == 0 -> "这些链接已经在列表里了"
-            autoRes != null -> "已加入 $n 个视频，解析完自动下载"
+            autoRes != null -> "已加入 $n 个作品，解析完自动下载"
             else -> "开始解析 $n 个链接"
         })
         return n
@@ -734,7 +734,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // 粘贴的是 B站 主页 / 收藏夹 / 播放列表：卡片留着当「列表卡片」（点「选择视频」随时再打开选集），
             // 先弹出选集。Python 那边记了一条解析记录（历史记录里点一下就能重新打开）
             val p = r.getJSONObject("playlist")
-            item.sheet = p
+            item.sheet = sheetOf(p)
             item.key = p.optString("key")
             PyBridge.retain(item.key)
             item.title = p.optString("title").ifEmpty { item.url }
@@ -743,7 +743,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             item.listLabel = p.optString("label").ifEmpty { p.optString("kind", "播放列表") }
             item.listInfo = p.optString("summary")
             item.state = "list"
-            episodeSheet = sheetOf(p)
+            episodeSheet = item.sheet
             afterParseRecorded()
             return
         }
@@ -835,7 +835,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 列表卡片的「选择视频」：再打开一次选集 */
     fun openList(item: VideoItem) {
-        item.sheet?.let { episodeSheet = sheetOf(it) }
+        item.sheet?.let { episodeSheet = it }
     }
 
     fun openCollection(item: VideoItem) {
@@ -853,25 +853,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.invokeOnCompletion { PyBridge.release(key) }
     }
 
-    /** 选集面板里换来源（B站 主页的投稿 / 合集 / 收藏夹，我的收藏夹里的各个收藏夹） */
+    private fun updateListInfo(sheet: EpisodeSheet) {
+        items.firstOrNull { it.sheet === sheet }?.listInfo = sheet.summary()
+    }
+
+    /** 选集面板里换来源。视频和图文分别记进度，关闭后过期的请求不能覆盖重开的列表。 */
     fun switchSource(sheet: EpisodeSheet, key: String) {
-        if (sheet.switching || key == sheet.source || sheet.key.isEmpty()) return
+        if (episodeSheet !== sheet || sheet.switching || key == sheet.source || sheet.key.isEmpty()) return
         sheet.stopReading()
         sheet.postMessage = ""
-        if (key.startsWith("up:") && sheet.posts != null) {
-            sheet.episodes = sheet.postRows
-            sheet.source = key
+        if (sheet.restorePosts(key)) {
+            updateListInfo(sheet)
             return
         }
-        sheet.switching = true
+        val token = Any()
+        sheet.loading = token
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { PyBridge.collectionSwitch(sheet.key, key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
-                if (episodeSheet !== sheet) return@withContext
-                sheet.switching = false
+                if (episodeSheet !== sheet || sheet.loading !== token) return@withContext
+                sheet.loading = null
                 if (r.has("error")) { toast("读取列表失败：${r.optString("error")}"); return@withContext }
-                sheet.episodes = episodesOf(r.optJSONArray("entries") ?: org.json.JSONArray())
-                sheet.source = key
+                sheet.selectSource(key, episodesOf(r.optJSONArray("entries") ?: org.json.JSONArray()), r.optJSONObject("posts"))
+                updateListInfo(sheet)
             }
         }
     }
@@ -891,28 +895,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val r = PyBridge.collectionMore(sheet.key, source, cursor.toString(), rows.joinToString("\n") { it.url })
                         r to (r.optJSONArray("entries")?.let { episodesOf(it, rows.size) } ?: emptyList())
                     }
-                    if (episodeSheet !== sheet || sheet.source != source) break
+                    if (episodeSheet !== sheet || sheet.source != source || sheet.reader !== coroutineContext[kotlinx.coroutines.Job]) break
                     if (result.has("error")) {
                         sheet.postMessage = result.optString("error")
                         break
                     }
                     val state = result.getJSONObject("posts")
                     sheet.episodes = rows + more
-                    sheet.postRows = sheet.episodes
                     sheet.posts = state
-                    // 从卡片再次打开选集时也用已读页。只更新同一次解析的卡片。
-                    items.firstOrNull { it.key == sheet.key }?.let { card ->
-                        val added = result.getJSONArray("entries")
-                        card.sheet?.let { page ->
-                            val entries = page.getJSONArray("entries")
-                            for (i in 0 until added.length()) entries.put(added.getJSONObject(i))
-                            page.put("posts", state)
-                        }
-                        val total = state.optInt("total")
-                        card.listInfo = (if (sheet.isDouyin) "作品" else "投稿") + "已读 ${sheet.episodes.size}" +
-                            (if (total > 0) " / $total" else "") + " 个"
-                    }
-                    if (!all || state.optInt("next") == 0) break
+                    updateListInfo(sheet)
+                    if (!all || state.optInt("next") == 0 || (sheet.isOpus && more.isEmpty())) break
                     delay(if (sheet.isDouyin) 4000L else 500L)
                 } while (true)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -983,7 +975,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pan.shares.filter { it.readyForBatch }
             .forEach { pan.download(it); n++ }
         // Telegram 频道：按勾选的文件下载（已经点过下载的不重复）
-        tg.shares.filter { it.state == "list" && it.batchIds.isEmpty() && !it.adding && it.picked().isNotEmpty() }
+        tg.shares.filter { it.readyForBatch }
             .forEach { tg.download(it); n++ }
         items.filter { it.state == "ok" }.forEach { item ->
             val busy = tasks.any { it.card === item.identity && it.option.choice == item.options[item.selected].choice && it.section == null && (it.active || it.status == TaskStatus.DONE) }

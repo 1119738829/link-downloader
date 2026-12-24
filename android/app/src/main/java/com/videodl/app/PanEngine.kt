@@ -215,13 +215,19 @@ object PanEngine {
              cb: ((Any?, EngineError) -> Unit)? = null): Long {
         val id = ids.getAndIncrement()
         val pipe = writer
-        val timeout = engineTimeout(method)
+        val provider = params?.optJSONObject("link")?.optString("provider")
+        val timeout = engineTimeout(method, provider)
         val waiting = cb != null || save != null
         if (waiting) {
             val expiry = Runnable {
                 val request = take(id) ?: return@Runnable
                 if (request.pipe === writer) interrupt(id)
-                deliver(request, null, "网盘解析组件没有响应，请先核对任务列表再重试")
+                val reason = when {
+                    method == "openShare" && provider == "torrent" -> "未能及时取得种子信息，请检查网络和代理，或换一种解析方式"
+                    method == "saveMagnet" -> "未能确认迅雷云盘是否已接单，请先核对云盘的传输列表"
+                    else -> "网盘解析组件没有响应，请先核对任务列表再重试"
+                }
+                deliver(request, null, reason)
             }
             callbacks[id] = Pending(pipe, EngineReply(save, cb), expiry)
             main.postDelayed(expiry, timeout)

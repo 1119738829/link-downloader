@@ -575,6 +575,8 @@ func (d *Download) worker(ctx context.Context, n int, finished chan struct{}) er
 	var buf []byte
 	fails := 0
 	afterCut := false
+	var last503Gen int
+	var last503Bytes int64
 	for {
 		seg, wait := d.claim(n)
 		if seg == nil {
@@ -601,6 +603,7 @@ func (d *Download) worker(ctx context.Context, n int, finished chan struct{}) er
 		afterCut = false
 		if err == nil {
 			fails = 0
+			last503Gen = 0
 			continue
 		}
 		if ctx.Err() != nil {
@@ -610,6 +613,17 @@ func (d *Download) worker(ctx context.Context, n int, finished chan struct{}) er
 			return err // 交回队列等网络，保留已经写入的进度
 		}
 		kind := classify(err)
+		if n > 1 && kind == kindThrottle && d.canShrinkOn503(err, gen) {
+			// 同一地址连续两次拒绝这条连接，退避期间其他连接仍在写入。
+			// release 已交回未完成的分段。只退出多余的连接，保留最后一条的重试上限。
+			written := d.downloaded.Load()
+			if last503Gen == gen && written > last503Bytes && d.active.Load() > 0 {
+				return nil
+			}
+			last503Gen, last503Bytes = gen, written
+		} else {
+			last503Gen = 0
+		}
 		switch kind {
 		case kindSlowCut: // 被限速了：马上重连，不算失败
 			afterCut = true
@@ -652,6 +666,16 @@ func (d *Download) worker(ctx context.Context, n int, finished chan struct{}) er
 			return ctx.Err()
 		}
 	}
+}
+
+func (d *Download) canShrinkOn503(err error, gen int) bool {
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Code != http.StatusServiceUnavailable {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.ranges && d.srcGen == gen && d.src.ShrinkOn503
 }
 
 func backoff(attempt int, base, max time.Duration) time.Duration {

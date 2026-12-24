@@ -39,7 +39,7 @@ var kindFilters = map[string]tg.MessagesFilterClass{
 	KindFile:  &tg.InputMessagesFilterDocument{},
 }
 
-// Item 是一条消息里可下载的附件。下载所需的引用只留在引擎里。
+// Item 是一条消息的附件信息。受保护的消息只能显示文字和规格，不带任何文件引用。
 type Item struct {
 	ID        string `json:"id"`    // 消息号（字符串，界面里当作行的 ID）
 	MsgID     int    `json:"msgId"` // 消息号
@@ -58,6 +58,7 @@ type Item struct {
 	Performer string `json:"performer,omitempty"`
 	Song      string `json:"song,omitempty"`
 	Views     int    `json:"views,omitempty"`
+	Protected bool   `json:"protected,omitempty"`
 
 	doc       *tg.Document
 	photo     *tg.Photo
@@ -66,7 +67,12 @@ type Item struct {
 }
 
 func protected(msg *tg.Message) bool {
-	if msg.Noforwards || msg.TTLPeriod > 0 {
+	return msg.Noforwards || hiddenMedia(msg)
+}
+
+// 限时、阅后即焚和带访问限制的消息连只读列表也不进入。
+func hiddenMedia(msg *tg.Message) bool {
+	if msg.TTLPeriod > 0 || len(msg.RestrictionReason) > 0 {
 		return true
 	}
 	switch m := msg.Media.(type) {
@@ -78,10 +84,18 @@ func protected(msg *tg.Message) bool {
 	return false
 }
 
-// itemFromMessage 只处理消息自己的附件，不跟进网页预览或付费内容。
+// itemFromMessage 用于下载、单条消息和缩略图。只读行不能进入这几个入口。
 func itemFromMessage(mc tg.MessageClass) *Item {
 	msg, ok := mc.(*tg.Message)
-	if !ok || protected(msg) {
+	if !ok || msg.Noforwards {
+		return nil
+	}
+	return scanItem(msg)
+}
+
+// scanItem 只处理消息自己的附件，不跟进网页预览或付费内容。
+func scanItem(msg *tg.Message) *Item {
+	if hiddenMedia(msg) {
 		return nil
 	}
 	it := &Item{
@@ -113,13 +127,22 @@ func itemFromMessage(mc tg.MessageClass) *Item {
 	default:
 		return nil
 	}
+	it.Title = displayTitle(it)
+	if msg.Noforwards {
+		// Telegram 的搜索统计也包含禁止保存的消息。只交给界面可读字段，
+		// 不保留文档、照片、缩略图或能被其他相册项用作文件名的说明。
+		return &Item{
+			Protected: true, ID: it.ID, MsgID: it.MsgID, Kind: it.Kind, Date: it.Date,
+			Title: it.Title, Caption: it.Caption, Mime: it.Mime, Size: it.Size,
+			Duration: it.Duration, Width: it.Width, Height: it.Height,
+		}
+	}
 	for _, t := range thumbs {
 		if s, ok := t.(*tg.PhotoStrippedSize); ok {
 			it.Thumb = blurred(s.Bytes)
 			break
 		}
 	}
-	it.Title = displayTitle(it)
 	return it
 }
 

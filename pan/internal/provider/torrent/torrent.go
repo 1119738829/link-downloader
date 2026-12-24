@@ -25,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/dht/v2"
@@ -82,11 +81,15 @@ type Manager struct {
 	started time.Time       // client 是什么时候启动的
 	closed  bool
 	running map[metainfo.Hash]bool // 正在下载的种子（同一个种子同时只能有一个任务）
+	recent  []recentPeers          // 刚才连通过的公开做种端，切换到下载时优先重连，不写入磁盘
 
-	limit *rate.Limiter // 下载限速，所有种子共用
+	limit          *rate.Limiter // 下载限速，所有种子共用
+	dhtRetryDelays [3]time.Duration
 
-	fetching  atomic.Bool // 正在取公开 Tracker 列表
-	trackerMu sync.Mutex  // 公开清单晚到时，不能把已撤下的地址加回私有任务
+	trackerMu    sync.Mutex // 公开清单晚到时，不能把已撤下的地址加回私有任务
+	refresh      *trackerRefresh
+	trackerCtx   context.Context
+	stopTrackers context.CancelFunc
 
 	// 测试用：改客户端设置（关掉 DHT、Tracker）、种子加进客户端后（加上本地做种的节点）
 	testConfig func(*torrent.ClientConfig)
@@ -100,21 +103,33 @@ func New(dataDir string, httpClient *http.Client) *Manager {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{dir: filepath.Join(dataDir, "torrent"), http: httpClient, running: map[metainfo.Hash]bool{},
-		limit: rate.NewLimiter(rate.Inf, 1<<20)} // 一次能攒的额度不能比一次读的数据小，不然 BT 库会崩溃
+		trackerCtx: ctx, stopTrackers: cancel,
+		// 先让冷启动的路由表有机会收到回复，最后一次仍留到约两分钟时。
+		dhtRetryDelays: [3]time.Duration{5 * time.Second, 25 * time.Second, 90 * time.Second},
+		limit:          rate.NewLimiter(rate.Inf, 1<<20)} // 一次能攒的额度不能比一次读的数据小，不然 BT 库会崩溃
 }
 
 // Close 关掉 BT 客户端（退出时调用）。
 func (m *Manager) Close() {
+	m.stopTrackers()
 	m.mu.Lock()
 	public, private := m.client, m.private
 	m.client, m.private = nil, nil
+	m.recent = nil
 	m.closed = true
 	m.mu.Unlock()
 	if public != nil || private != nil {
 		done := make(chan struct{})
 		go func() {
 			var wg sync.WaitGroup
+			m.trackerMu.Lock()
+			if refresh := m.refresh; refresh != nil {
+				clear(refresh.waiting)
+				wg.Go(func() { <-refresh.done })
+			}
+			m.trackerMu.Unlock()
 			if public != nil {
 				wg.Go(func() { m.saveNodes(public); public.Close() })
 			}
@@ -181,6 +196,11 @@ func (m *Manager) clientFor(private bool) (*torrent.Client, error) {
 	if m.testConfig != nil {
 		m.testConfig(cfg)
 	}
+	// 客户端默认把所有监听套接字同时用作拨号器。保留同一批套接字，调整主动连接的先后。
+	preferTCP := cfg.DialForPeerConns && !cfg.DisableTCP && !cfg.DisableUTP
+	if preferTCP {
+		cfg.DialForPeerConns = false
+	}
 	cl, err := torrent.NewClient(cfg)
 	if err != nil && cfg.ListenPort != 0 { // 上次的端口被别的软件占了：换一个
 		cfg.ListenPort = 0
@@ -188,6 +208,19 @@ func (m *Manager) clientFor(private bool) (*torrent.Client, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("BT 组件启动失败：%w", err)
+	}
+	if preferTCP {
+		for _, listener := range cl.Listeners() {
+			d, ok := listener.(torrent.Dialer)
+			if !ok {
+				cl.Close()
+				return nil, errors.New("BT 组件启动失败：无法初始化节点连接")
+			}
+			if strings.HasPrefix(d.DialerNetwork(), "udp") {
+				d = fallbackUTP{d}
+			}
+			cl.AddDialer(d)
+		}
 	}
 	*target = cl
 	if !cfg.NoDHT {
@@ -304,7 +337,13 @@ func privateSourceError(mi *metainfo.MetaInfo) error {
 	return nil
 }
 
-func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInfo, error) {
+func (m *Manager) magnetInfo(parent context.Context, uri string) (*metainfo.MetaInfo, error) {
+	// 总时限包含读缓存、启动客户端和获取种子信息。上层提前取消或超时须保留原因。
+	ctx, cancel := context.WithTimeout(parent, metadataTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	spec, err := torrent.TorrentSpecFromMagnetUri(uri)
 	if err != nil {
 		return nil, fmt.Errorf("磁力链接格式不对：%w", err)
@@ -362,19 +401,31 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 		return nil, fmt.Errorf("添加磁力链接失败：%w", err)
 	}
 	if isNew {
-		defer t.Drop()
+		defer m.dropTorrent(t)
 	}
 	if m.testAdded != nil {
 		m.testAdded(t)
 	}
-	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
-	defer cancel()
 	if keys == nil { // 带着个人密钥的是 PT 站的：从一开始就只找它自己的
-		m.addTrackers(context.WithoutCancel(ctx), t)
+		m.addTrackers(t)
+		if isNew {
+			m.retryDHT(ctx, cl, t, key, true)
+		}
 	}
 	select {
 	case <-t.GotInfo():
+	case <-t.Closed():
+		// 并发解析时，先拿到元数据的一方可能已经退出。此时两个通道都已关闭。
+		if t.Info() == nil {
+			if err := parent.Err(); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("磁力链接解析已停止，请重试")
+		}
 	case <-ctx.Done():
+		if err := parent.Err(); err != nil {
+			return nil, err
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			if m.noDHT(cl) {
 				return nil, engine.Permanent(errors.New("等了 3 分钟还没拿到种子信息：" + noDHTHint + "；也可能已经没人分享这个资源了"))
@@ -394,6 +445,9 @@ func (m *Manager) magnetInfo(ctx context.Context, uri string) (*metainfo.MetaInf
 			return nil, err
 		}
 		return &mi, privateSourceError(&mi)
+	}
+	if keys == nil {
+		m.rememberPeers(t)
 	}
 	return &mi, m.remember(&mi)
 }
@@ -707,7 +761,7 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 
 	// 打开分享时取元数据加进去的同一个种子（或者上次没关干净的）：先去掉，换上这个任务的存储位置
 	if old, ok := cl.Torrent(ih); ok {
-		old.Drop()
+		m.dropTorrent(old)
 		waitClosed(old)
 	}
 	spec, err := torrent.TorrentSpecFromMetaInfoErr(mi)
@@ -723,7 +777,7 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		return fmt.Errorf("添加种子失败：%w", err)
 	}
 	defer func() {
-		t.Drop()
+		m.dropTorrent(t)
 		waitClosed(t)
 	}()
 	// 种子库默认只停下载，不会让下面的等待结束。不要在回调中等待或关闭种子。
@@ -738,7 +792,9 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		m.testAdded(t)
 	}
 	if !isPrivate(info) {
-		m.addTrackers(ctx, t)
+		m.reconnect(ih, t)
+		m.addTrackers(t)
+		m.retryDHT(ctx, cl, t, ih, false)
 	}
 	select {
 	case <-t.GotInfo():
@@ -816,7 +872,7 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 	}
 
 	// 关掉种子并释放写入句柄后，再核对所选文件。
-	t.Drop()
+	m.dropTorrent(t)
 	waitClosed(t)
 	return work.finish(info, sel, path)
 }

@@ -1038,6 +1038,12 @@ class UcWebLoginTest(unittest.TestCase):
 
 class XunleiWebLoginTest(unittest.TestCase):
     @needs_program('node')
+    def test_magnet_preview_cloud_add_and_file_identity(self):
+        script = os.path.join(ROOT, 'tools', 'offline', 'xunlei_magnet.cjs')
+        result = subprocess.run([PROGRAMS['node'], script], capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace')[-600:])
+
+    @needs_program('node')
     def test_transfer_receipts_and_recycle_guards(self):
         script = os.path.join(ROOT, 'tools', 'offline', 'xunlei_web.cjs')
         result = subprocess.run([PROGRAMS['node'], script], capture_output=True, timeout=20)

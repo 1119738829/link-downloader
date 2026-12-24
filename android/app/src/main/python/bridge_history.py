@@ -54,7 +54,7 @@ def history_outputs(row_id):
 def _details(rec, meta, media=None, where=''):
     """「详细信息」要显示的：{rows: [[名称, 内容, 种类]], texts: 能单独复制的几段 [[叫什么, 内容]]}"""
     from app import details
-    return json.dumps({'rows': details.rows(rec, meta, media, where), 'texts': details.texts(rec['title'], (meta or {}).get('desc'))},
+    return json.dumps({'rows': details.rows(rec, meta, media, where), 'texts': details.record_texts(rec, meta)},
                       ensure_ascii=False)
 
 

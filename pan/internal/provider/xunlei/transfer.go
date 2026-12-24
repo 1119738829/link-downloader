@@ -67,7 +67,13 @@ func (p *Provider) current(a account.Account) bool {
 
 func (p *Provider) Resolve(ctx context.Context, raw json.RawMessage, _ bool) (*engine.Source, error) {
 	var t task
-	if json.Unmarshal(raw, &t) != nil || !validShare.MatchString(t.Share) || !remoteID.MatchString(t.ID) || t.Name == "" || t.Size < 0 {
+	if json.Unmarshal(raw, &t) != nil || t.Name == "" || t.Size < 0 {
+		return nil, errChanged
+	}
+	if len(t.Magnet) > 0 {
+		return p.resolveMagnet(ctx, t)
+	}
+	if !validShare.MatchString(t.Share) || !remoteID.MatchString(t.ID) {
 		return nil, errChanged
 	}
 	if t.Pending {
@@ -194,7 +200,7 @@ func source(address string, t task, digest string, persist json.RawMessage) (*en
 // Finish 由队列持久化后调用。网页再检查原目录、文件归属和内容，只允许将单个副本移到回收站。
 func (p *Provider) Finish(ctx context.Context, raw json.RawMessage) error {
 	var t task
-	if json.Unmarshal(raw, &t) != nil || t.Pending {
+	if json.Unmarshal(raw, &t) != nil || t.Pending || len(t.Magnet) > 0 && len(t.Receipt) > 0 {
 		return staging.ErrRetained
 	}
 	if len(t.Receipt) == 0 {

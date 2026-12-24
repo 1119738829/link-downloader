@@ -323,6 +323,9 @@ var methods = map[string]method{
 	"openShare": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.OpenShare(ctx, p.Link, p.Pwd)
 	}},
+	"saveMagnet": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
+		return s.core.SaveMagnet(ctx, p.SessionID)
+	}},
 	"listDir": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.ListShareDir(ctx, p.SessionID, p.DirID)
 	}},

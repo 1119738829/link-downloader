@@ -696,10 +696,21 @@ func (m *Manager) scheduleLocked() {
 			return
 		}
 	}
+	// 同一批文件还在等待云端准备时，不让后面的每个文件也去查一遍。
+	// 定时器被暂停、移除或触发后自然失效，其他批次仍可以调度。
+	var pending map[string]bool
+	for id := range m.timers {
+		if t := m.tasks[id]; t != nil && t.waitPhase != "" && t.BatchID != "" && t.Status == StatusQueued {
+			if pending == nil {
+				pending = make(map[string]bool)
+			}
+			pending[t.BatchID] = true
+		}
+	}
 	for len(m.jobs) < m.settings.MaxConcurrent {
 		var next *Task
 		for _, id := range m.order {
-			if t := m.tasks[id]; t.Status == StatusQueued && t.RetryAt == 0 && (!probing || t.NetworkWaits == 0) {
+			if t := m.tasks[id]; t.Status == StatusQueued && t.RetryAt == 0 && !pending[t.BatchID] && (!probing || t.NetworkWaits == 0) {
 				if t.NetworkWaits == 0 && waiting >= 2 && !m.allowFresh {
 					continue
 				}
@@ -725,6 +736,7 @@ func (m *Manager) startLocked(t *Task) {
 	j := &job{cancel: cancel, phase: "正在解析", done: make(chan struct{})}
 	m.jobs[t.ID] = j
 	t.Status = StatusRunning
+	t.waitPhase = ""
 	t.Error, t.NeedLogin, t.Code = "", false, ""
 	t.RetryAt = 0
 	m.saveLocked()
@@ -1307,6 +1319,7 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 	t.Crashes = 0
 	cause := context.Cause(ctx)
 	var rc removeCause
+	var wait *engine.BatchWait
 	switch {
 	case errors.As(cause, &rc):
 		j.removal = m.removeLocked(t, err == nil, rc.deleteFile)
@@ -1326,6 +1339,11 @@ func (m *Manager) finishJob(ctx context.Context, t *Task, j *job, err error) {
 		t.Status = StatusPaused
 	case errors.Is(cause, errShutdown):
 		t.Status = StatusQueued // 下次启动继续
+	case errors.As(err, &wait) && wait.Delay > 0 && !m.closed:
+		t.Status = StatusQueued
+		t.NetworkWaits, t.waitSince = 0, time.Time{}
+		t.waitPhase = wait.Phase
+		m.retryLaterLocked(t, wait.Delay)
 	case engine.NetworkTimeout(err) && !account.NeedsLogin(err) && !m.closed &&
 		(t.waitSince.IsZero() || !m.networkOK.After(t.waitSince)):
 		// 尚无证据表明只是一个坏节点。让出下载名额，原任务自己限频重连。
@@ -1466,7 +1484,10 @@ func (m *Manager) viewLocked(t *Task) TaskView {
 		Verified:   t.Verified,
 		Files:      t.Files,
 	}
-	if t.Status == StatusQueued && t.NetworkWaits > 0 && t.RetryAt != 0 {
+	if t.Status == StatusQueued && t.waitPhase != "" && t.RetryAt != 0 {
+		v.Status = StatusRunning
+		v.Phase = t.waitPhase
+	} else if t.Status == StatusQueued && t.NetworkWaits > 0 && t.RetryAt != 0 {
 		// 沿用两端已支持的可暂停等待状态，不向 UI 报失败，也不占实际连接。
 		v.Status = StatusRunning
 		v.Phase = "网络没有反应，正在重新连接"

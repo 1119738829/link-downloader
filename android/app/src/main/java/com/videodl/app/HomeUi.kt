@@ -293,11 +293,13 @@ private fun ResultList(vm: MainViewModel) {
                 Column(Modifier.weight(1f)) {
                     Text("解析结果", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = P.text)
                     val lists = vm.items.count { it.state == "list" }
-                    val videos = vm.items.size - lists
-                    Text(listOfNotNull(if (videos > 0) "$ok / $videos 个视频" else null,
+                    val total = vm.items.size - lists
+                    val galleries = vm.items.count { it.state == "ok" && it.gallery.isNotEmpty() }
+                    val unit = when (galleries) { 0 -> "个视频"; total -> "篇图文"; else -> "个作品" }
+                    Text(listOfNotNull(if (total > 0) "$ok / $total $unit" else null,
                         if (lists > 0) "$lists 个列表" else null,
-                        shares.count { it.provider != "torrent" }.let { n -> if (n > 0) "$n 个网盘分享" else null },
-                        shares.count { it.provider == "torrent" }.let { n -> if (n > 0) "$n 个种子" else null },
+                        shares.count { it.originalProvider != "torrent" }.let { n -> if (n > 0) "$n 个网盘分享" else null },
+                        shares.count { it.originalProvider == "torrent" }.let { n -> if (n > 0) "$n 个种子" else null },
                         if (channels.isNotEmpty()) "${channels.size} 个 Telegram 对话" else null).joinToString(" · ") +
                         (if (busy > 0) " · 正在解析 $busy 个" else "") + if (failed > 1) " · $failed 个没成功" else "",
                         fontSize = 12.sp, color = P.text3)
@@ -306,7 +308,7 @@ private fun ResultList(vm: MainViewModel) {
                 RoundIcon(LineIcons.Trash, { vm.clearItems() }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.width(4.dp))
                 PrimaryButton("全部下载", icon = LineIcons.Download, enabled = ok > 0 || shares.any { it.readyForBatch } ||
-                    channels.any { it.state == "list" }) { vm.downloadAll() }
+                    channels.any { it.readyForBatch }) { vm.downloadAll() }
             }
         }
         items(cards, key = { it.cardKey }, contentType = { it::class }) {

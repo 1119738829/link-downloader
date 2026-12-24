@@ -78,6 +78,7 @@ type EventSink interface {
 // Task 是保存到磁盘的任务数据。
 type Task struct {
 	waitSince time.Time
+	waitPhase string // 暂时让出名额的批次。重启后重新查询，不持久化网页状态。
 	BatchID   string `json:"batchId,omitempty"`
 	BatchSize int    `json:"batchSize,omitempty"`
 	BatchKey  string `json:"batchKey,omitempty"` // 来源、账号和整批选择的摘要，仅用于本地防重

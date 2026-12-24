@@ -127,8 +127,8 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var generation = 0
     var fromCollection = false
     var playlet = ""
-    /** 列表卡片（state = "list"：B站 主页 / 收藏夹 / 播放列表）：选集面板的内容，点「选择视频」再打开 */
-    var sheet: JSONObject? = null
+    /** 列表卡片保留已读取的各来源。再开选集时沿用同一份，避免把一页图文追加到视频列表。 */
+    var sheet: EpisodeSheet? = null
     var listLabel by mutableStateOf("")     // 列表的类型：UP 主主页 / 收藏夹 / 合集…
     var listInfo by mutableStateOf("")      // 投稿视频 305 个 · 共 19 个列表
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
@@ -154,16 +154,43 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
                    val episodeCount: Int = 0) {      // B站 合集一共几集（有分P展开时和 episodes 的个数不一样）
     var episodes by mutableStateOf(episodes)
     var source by mutableStateOf(source)
+        private set
+    val hasOpus = sources.any { it.key.startsWith("opus:") }
+    val isOpus get() = source.startsWith("opus:")
     val isDouyin get() = source.startsWith("douyin:")
-    val isPosts get() = isDouyin || source.startsWith("up:")
-    var switching by mutableStateOf(false)
-    internal var posts by mutableStateOf<org.json.JSONObject?>(null)
-    internal var postRows = episodes
+    val isPosts get() = isDouyin || isOpus || source.startsWith("up:")
+    internal var loading by mutableStateOf<Any?>(null)
+    val switching get() = loading != null
+    internal var posts by mutableStateOf<JSONObject?>(null)
+    private val pages = mutableMapOf<String, Pair<List<Episode>, JSONObject>>()
     internal var postMessage by mutableStateOf("")
     internal var reader by mutableStateOf<kotlinx.coroutines.Job?>(null)
+    internal fun selectSource(key: String, rows: List<Episode>, cursor: JSONObject?) {
+        posts?.let { pages[source] = episodes to it }
+        source = key
+        episodes = rows
+        posts = cursor
+        postMessage = ""
+    }
+    internal fun restorePosts(key: String): Boolean {
+        val (rows, cursor) = pages.remove(key) ?: return false
+        selectSource(key, rows, cursor)
+        return true
+    }
+    internal fun summary(): String {
+        if (!isPosts) return "${sources.firstOrNull { it.key == source }?.label.orEmpty()} ${episodes.size} 个 · 共 ${sources.size} 个列表"
+        val what = if (isDouyin) "作品" else if (isOpus) "图文投稿" else "投稿视频"
+        val total = posts?.optInt("total") ?: 0
+        return "${what}已读 ${episodes.size}" + (if (total > 0) " / $total" else "") + " 个"
+    }
     internal fun stopReading() {
         reader?.cancel()
         reader = null
+    }
+    internal fun dismiss() {
+        stopReading()
+        loading = null
+        postMessage = ""
     }
 }
 

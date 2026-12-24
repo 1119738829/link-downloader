@@ -45,7 +45,7 @@ func TestProtocol(t *testing.T) {
 		"shutdown": new(bool), "ping": new(string), "debugStacks": new(string),
 		"detect": &share.DetectResult{}, "openShare": &core.OpenResult{}, "listDir": &[]share.Entry{},
 		"listTree": &core.TreeResult{}, "addShareTasks": &core.AddResult{},
-		"downloadNote": new(string), "stageNote": &core.StageNote{},
+		"downloadNote": new(string), "stageNote": &core.StageNote{}, "saveMagnet": new(string),
 		"accounts": &[]core.AccountView{}, "startQR": &core.QRView{}, "pollQR": &core.QRPoll{},
 		"loginToken": &core.AccountView{}, "refreshAccount": &core.AccountView{},
 		"listTasks": &[]queue.TaskView{}, "removeMany": &queue.RemovalReport{}, "retryFailed": new(int), "getSettings": &config.Settings{},

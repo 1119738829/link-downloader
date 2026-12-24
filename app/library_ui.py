@@ -365,7 +365,8 @@ class DetailsDialog(ui.Dialog):
         self.body.addWidget(self.area)
         self.copies = []
         self._add_copy('复制全部', lambda: details.as_text(self.full, self.items))
-        for name, text in details.texts(rec.get('title'), meta.get('desc')):
+        self.texts = details.record_texts(rec, meta)
+        for name, text in self.texts:
             self._add_copy(f'复制{name}', lambda text=text: text)
         path = rec.get('filepath') or ''
         if os.path.exists(path):
@@ -388,7 +389,9 @@ class DetailsDialog(ui.Dialog):
                 w.hide()
                 w.deleteLater()
         self.items = details.rows(self.rec, self.meta, media)
-        shown = self.items if not self.cut or any(name == '文案' for name, _v, _k in self.items) else [('标题', self.full, 'long'), *self.items]
+        # 图文没有独立标题时，下面的「文字内容」已经包含完整原文。
+        same_text = any(name == '文案' for name, _v, _k in self.items) or len(self.texts) == 1 and self.texts[0][0] == '文字内容'
+        shown = self.items if not self.cut or same_text else [('标题', self.full, 'long'), *self.items]
         for i, (name, value, kind) in enumerate(shown):
             a = QLabel(name)
             a.setObjectName('meta')

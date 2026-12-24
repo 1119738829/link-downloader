@@ -1153,16 +1153,19 @@ class BilibiliOpusIE(InfoExtractor):
         post_id = post_id or self._search_regex(r'/opus/(\d+)', urlh.url, 'opus id', default=None) or f'cv{cv}'
         detail = traverse_obj(self._search_json(r'window\.__INITIAL_STATE__\s*=', webpage, 'initial state', post_id, default={}),
                               ('detail', {dict})) or {}
+        if post_id.isdigit() and detail.get('id_str') and str(detail['id_str']) != post_id:
+            raise ExtractorError('B站返回的图文编号与所选投稿不符，请重新解析', expected=True)
         images = self._images(detail)
         if not images:
             return self._not_images(post_id, cv)
         modules = traverse_obj(detail, ('modules', ..., {dict}))
         author = traverse_obj(modules, (..., 'module_author', {dict}), get_all=False) or {}
-        text = '\n'.join(filter(None, (
-            ''.join(traverse_obj(para, ('text', 'nodes', ..., ('word', 'rich'), ('words', 'text'), {str})))
-            for para in traverse_obj(modules, (..., 'module_content', 'paragraphs', ..., {dict})))))
-        title = traverse_obj(modules, (..., 'module_title', 'text', {str}), get_all=False) or \
-            re.sub(r'\s*-\s*哔哩哔哩\s*$', '', traverse_obj(detail, ('basic', 'title', {str})) or '') or text
+        text = self._text(modules)
+        title = traverse_obj(modules, (..., 'module_title', 'text', {str}), get_all=False)
+        if not title:
+            title = re.sub(r'\s*-\s*哔哩哔哩\s*$', '', traverse_obj(detail, ('basic', 'title', {str})) or '')
+            if not title or title == f'{author.get("name")}的动态':
+                title = text
         return gallery_info({
             'id': post_id, 'title': ' '.join(title.split())[:100] or f'B站图文_{post_id}', 'description': text or None,
             'uploader': author.get('name'), 'uploader_id': str(author['mid']) if author.get('mid') else None,
@@ -1171,6 +1174,23 @@ class BilibiliOpusIE(InfoExtractor):
             'comment_count': int_or_none(traverse_obj(modules, (..., 'module_stat', 'comment', 'count'), get_all=False)),
             'webpage_url': f'https://www.bilibili.com/opus/{post_id}' if post_id.isdigit() else page,
         }, images)
+
+    @staticmethod
+    def _text(modules):
+        """保留正文的段落、空行和列表。富文本原文里有作者贴的地址，显示文字可能只是「网页链接」。"""
+        lines = []
+        for para in traverse_obj(modules, (..., 'module_content', 'paragraphs', ..., {dict})):
+            blocks = traverse_obj(para, (('text', 'heading'), {dict})) + traverse_obj(para, ('list', 'items', ..., {dict}))
+            for block in blocks:
+                words = []
+                for node in traverse_obj(block, ('nodes', ..., {dict})):
+                    words.append(traverse_obj(node, ('word', 'words', {str}), ('rich', 'orig_text', {str}, filter),
+                                              ('rich', 'text', {str}), ('formula', 'latex_content', {str})) or '')
+                lines.append(''.join(words))
+            code = traverse_obj(para, ('code', 'content', {str}))
+            if code:
+                lines.append(code)
+        return '\n'.join(lines).strip()
 
     def _images(self, detail):
         out, seen = [], set()

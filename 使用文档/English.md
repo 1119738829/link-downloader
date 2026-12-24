@@ -39,7 +39,11 @@ If you changed the destination, check **设置 → 下载** (Settings → Downlo
 - **Videos and photo posts.** Supported sites include Bilibili, Douyin, YouTube, X and Instagram. Available options vary by site and account. Look for **仅音频** (audio only), **字幕** (subtitles) and **封面** (cover). On Windows the scissors button lets you select a clip.
 - **Cloud shares.** Baidu, Quark, 123 Cloud, MEGA and PikPak have different sign-in and storage requirements. **提取码** means the share's extraction code. Some services ask you to sign in before downloading even when you can browse the files. Some downloads temporarily save a copy to your own cloud storage. Check the [provider notes](功能说明.md#网盘分享) before starting a large batch.
 - **QR images.** On Windows paste a screenshot with **Ctrl+V** or drag the image into the app. On Android select **+ → 扫二维码 / 识别图片** (Scan or choose an image). Enter any code printed next to the QR image if prompted. Keep account sign-in QR codes private.
-- **Torrents and Telegram.** Paste a magnet link or use **+** to open a `.torrent` file. Telegram requires an in-app sign-in, including for public channels. Private messages and groups require access through your own account.
+- **Bilibili galleries.** Paste a creator's profile and choose **图文投稿** to browse image posts. Use **继续读** for the next page or **读取剩余全部** to load the rest. Turn off **解析完自动下载** to pick individual images before downloading. **详细信息 → 文字内容** shows the post text.
+- **Torrents.** Paste a magnet link or use **+** to open a `.torrent` file. Local BT is the default. **迅雷云盘解析** sends the BTIH to your signed-in Xunlei account for a preview. Check **以后优先用迅雷云盘解析磁链** to use this preview automatically for future BTIH magnets. Previewing does not save files.
+- **Saving a magnet.** Select files and click **存云盘并下载**. Xunlei saves the whole torrent to `PanDL磁力下载` using your cloud storage and quota. The app downloads and verifies only your selection and keeps the cloud copy. For a cloud copy alone, click **存到迅雷云盘**. You can use **下载到本机** later.
+- **External downloaders.** **其他应用打开** sends a magnet link to another app. On Windows, use the default app or choose an installed download client's `.exe` for this link only. On Android, pick an app from the system list.
+- **Telegram.** Sign in within the app, including for public channels. Private messages and groups require access through your own account. Items marked **受保护** show attachment details and are excluded from downloads.
 
 ## What's new in 2.9.7
 

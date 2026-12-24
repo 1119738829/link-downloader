@@ -1,7 +1,7 @@
-"""选集窗口：从合集 / 分P / 播放列表里勾选要下载的视频。
+"""选集窗口：从合集 / 分P / 播放列表里勾选要下载的作品。
 
 B站 UP 主主页、「我的收藏夹」这类有好几个列表的（col['sources']），顶部多一个下拉框切换列表：
-切换时在后台读取（loader(col, key) → entries），在不同列表里勾选的视频会累积起来一起加入解析。
+切换时在后台读取（loader(col, key) → entries），在不同列表里勾选的作品会累积起来一起加入解析。
 B站 合集里有分P的那几集（entries 带 'group'）：先放一行组名（第几集 + 标题），下面是这一集的各个分P；点组名整集勾选 / 取消。
 """
 import threading
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
 )
 
-from .ui import Combo, Modal
+from .ui import Combo, Modal, plain_tip
 
 
 def _dur(sec):
@@ -58,6 +58,7 @@ class EpisodeDialog(Modal):
         self.head.setTextFormat(Qt.PlainText)
         v.addWidget(self.head)
         self.sources = None
+        self.other_posts = None
         if len(col.get('sources') or []) > 1:
             self.sources = Combo()
             for src in col['sources']:
@@ -65,11 +66,18 @@ class EpisodeDialog(Modal):
                 self.sources.addItem(f'{src["label"]}' + (f'（{n}）' if n else ''), src['key'])
             idx = self.sources.findData(col.get('source'))
             self.sources.setCurrentIndex(max(0, idx))
-            self.sources.setToolTip('换一个列表：在不同列表里勾选的视频会一起加入解析')
+            self.sources.setToolTip('换一个列表：在不同列表里勾选的作品会一起加入解析')
             self.sources.currentIndexChanged.connect(self._switch)
-            v.addWidget(self.sources)
+            bar = QHBoxLayout()
+            bar.addWidget(self.sources, 1)
+            if any(s['key'].startswith('opus:') for s in col['sources']):
+                self.other_posts = QPushButton()
+                self.other_posts.setObjectName('small')
+                self.other_posts.clicked.connect(self._switch_posts)
+                bar.addWidget(self.other_posts)
+            v.addLayout(bar)
         self.posts = None
-        if col.get('posts'):
+        if col.get('posts') or self.other_posts:
             bar = QHBoxLayout()
             self.posts = QLabel()
             self.posts.setWordWrap(True)
@@ -111,7 +119,7 @@ class EpisodeDialog(Modal):
         v.addLayout(bar)
 
         self.list = QListWidget()
-        self._thumbs = getattr(parent, 'thumbs', None) if col['kind'] == '抖音主页' else None
+        self._thumbs = getattr(parent, 'thumbs', None) if col['kind'] == '抖音主页' or self.other_posts else None
         if self._thumbs:
             self.list.setIconSize(QSize(42, 46))
             self.list.verticalScrollBar().valueChanged.connect(self._covers)
@@ -147,9 +155,22 @@ class EpisodeDialog(Modal):
         key = self.col.get('source')
         return next((s for s in self.col.get('sources') or [] if s['key'] == key), None)
 
+    def _is_opus(self):
+        return self.col.get('source', '').startswith('opus:')
+
+    def _switch_posts(self):
+        target = 'up:' if self._is_opus() else 'opus:'
+        idx = next((i for i, s in enumerate(self.col['sources']) if s['key'].startswith(target)), None)
+        if idx is not None:
+            self.sources.setCurrentIndex(idx)
+
     def _set_head(self, loading=False):
         col = self.col
         src = self._source()
+        if self.other_posts:
+            self.other_posts.setEnabled(not loading)
+            self.other_posts.setText('投稿视频' if self._is_opus() else '图文投稿')
+            self.search.setPlaceholderText('搜索图文标题或摘要…' if self._is_opus() else '搜索标题…')
         if src is not None and self.sources is not None:
             text = f'{col["kind"]}：{col.get("title") or "未命名"}　·　{src["label"]}'
         else:
@@ -197,13 +218,13 @@ class EpisodeDialog(Modal):
                 num = ''  # 有可靠集号时标题已包含，缺集号时不能拿列表位置代替
             text = f'{num}{e["title"]}' + (f'　·　{_dur(e.get("duration"))}' if e.get('duration') else '') \
                 + ('　·　已失效' if bad else '') + mark
-            if self.col['kind'] == '抖音主页':
+            if self.col['kind'] == '抖音主页' or e.get('image'):
                 meta = ['图文' if e.get('image') else '视频', e.get('date'), _dur(e.get('duration'))]
                 text = f'{num}{e["title"]}\n' + '  ·  '.join(s for s in meta if s)
             item = QListWidgetItem(text)
-            if self._thumbs:
+            if self._thumbs and (self.col['kind'] == '抖音主页' or e.get('image')):
                 item.setSizeHint(QSize(0, 56))
-                item.setToolTip(e['title'])
+                item.setToolTip(plain_tip(e['title']))
             item.setData(GROUP, e.get('no') if group else None)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if e['url'] in self.picked else Qt.Unchecked)
@@ -227,7 +248,9 @@ class EpisodeDialog(Modal):
         self._update_count()
 
     def _covers(self, *_):
-        if not self._thumbs or not self.isVisible():
+        if not self._thumbs or self._loading or self.list.signalsBlocked() or not self.isVisible():
+            return
+        if not (self._is_opus() or self.col['kind'] == '抖音主页'):
             return
         first = self.list.indexAt(self.list.viewport().rect().topLeft()).row()
         for i in range(max(0, first), self.list.count()):
@@ -242,19 +265,23 @@ class EpisodeDialog(Modal):
                 if pixmap:
                     item.setIcon(QIcon(pixmap))
                 else:
-                    self._thumbs.request(url, 'https://www.douyin.com/')
+                    self._thumbs.request(url, 'https://www.bilibili.com/' if self._is_opus() else 'https://www.douyin.com/')
 
     def _is_posts(self):
-        return self.posts is not None and not self._loading and self.col.get('source', '').startswith(('up:', 'douyin:'))
+        return self.posts is not None and not self._loading and self.col.get('source', '').startswith(('up:', 'opus:', 'douyin:'))
 
     def _post_status(self, message=''):
-        cursor = self.col['posts']
+        cursor = self.col.get('posts') or {}
         on = self._is_posts()
         self.posts.setVisible(on)
         busy = self._reading is not None
-        for button in (self.more, self.all_posts):
-            button.setVisible(on and not busy and bool(cursor['next']))
+        more = on and not busy and bool(cursor.get('next'))
+        self.more.setVisible(more)
+        self.all_posts.setVisible(more and cursor['next'] > 1)
         self.stop.setVisible(on and busy)
+        if not on:
+            return
+        self.more.setText('重试' if cursor['next'] == 1 else '继续读')
         total = cursor['total']
         note = message or ('正在读取…' if busy else cursor['note'])
         self.posts.setText(f'已读 {len(self.entries)}' + (f' / {total}' if total else '') + (f' · {note}' if note else ''))
@@ -303,8 +330,11 @@ class EpisodeDialog(Modal):
         start = len(self.entries)
         self.entries.extend(rows)
         self.col['posts'] = cursor
-        self._source().update(loaded=len(self.entries), count=cursor['total'])
-        if read_all and cursor['next']:
+        src = self._source()
+        src.update(loaded=len(self.entries), count=cursor['total'])
+        if self.other_posts:
+            src.update(posts=cursor, post_entries=self.entries)
+        if read_all and cursor['next'] and not (self._is_opus() and not rows):
             delay = 4000 if self.col['kind'] == '抖音主页' else 500
             QTimer.singleShot(delay, self, lambda: self._next_page(token, True))
         else:
@@ -329,7 +359,7 @@ class EpisodeDialog(Modal):
             except Exception as e:  # noqa: BLE001
                 entries, error = None, str(e) or e.__class__.__name__
             try:
-                self._loaded.emit(token, (key, entries), error)
+                self._loaded.emit(token, (key, entries, snapshot), error)
             except RuntimeError:
                 pass
         threading.Thread(target=work, daemon=True).start()
@@ -337,7 +367,7 @@ class EpisodeDialog(Modal):
     def _on_loaded(self, token, result, error):
         if token is not self._loading:
             return
-        key, entries = result
+        key, entries, snapshot = result
         self._loading = None
         self.list.setEnabled(True)
         if error:
@@ -347,13 +377,16 @@ class EpisodeDialog(Modal):
             self._set_head()
             self.head.setText(f'读取失败：{error}')
             return
-        self.col.update(source=key, entries=entries)
+        if self.other_posts and key != self.col.get('source'):
+            self.search.clear()
+        self.col.update(source=key, entries=entries, sources=snapshot['sources'], posts=snapshot.get('posts'))
         src = self._source()
         if src is not None and self.sources is not None:
             src['loaded'] = len(entries)
             i = self.sources.findData(key)
             if i >= 0:
-                self.sources.setItemText(i, f'{src["label"]}（{src.get("count") or len(entries)}）')
+                n = src.get('count') or (0 if src.get('posts') else len(entries))
+                self.sources.setItemText(i, src['label'] + (f'（{n}）' if n else ''))
         self._fill(entries)
 
     def _items(self, visible_only=True):
@@ -378,6 +411,8 @@ class EpisodeDialog(Modal):
         self._update_count()
 
     def _bulk(self, fn, visible_only=True):
+        if self._loading:
+            return
         self.list.blockSignals(True)
         for it in self._items(visible_only):
             it.setCheckState(fn(it))

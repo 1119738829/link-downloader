@@ -158,7 +158,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))
-                PrimaryButton("选择视频", icon = LineIcons.List) { vm.openList(item) }
+                PrimaryButton(if (item.sheet?.hasOpus == true) "选择作品" else "选择视频", icon = LineIcons.List) { vm.openList(item) }
             }
         } else {
             // 按钮多、字体大时一行放不下：换行

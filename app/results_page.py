@@ -648,7 +648,7 @@ class ResultsPage:
         n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True,
                               playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')})
         tip = '，解析完自动下载' if dlg.auto_download else ''
-        what = '作品' if col['kind'] == '抖音主页' else '视频'
+        what = '作品' if col['kind'] in ('抖音主页', 'UP 主') else '视频'
         self.notify(f'已加入 {n} 个{what}{tip}' if n else f'选中的{what}都已经在列表里了', 'ok' if n else 'info')
 
     def _open_collection(self, token):
@@ -880,8 +880,8 @@ class ResultsPage:
         act.setSpacing(6)
         act.addStretch(1)
         act.addWidget(button('移除', lambda: self._remove_result(token), 'ghost'))
-        act.addWidget(button('选择视频…', lambda: self._open_list(token), 'primary',
-                             '打开列表，勾选要下载的视频（可以换列表、全选）', 'list'))
+        act.addWidget(button('选择作品…' if lst.get('kind') == 'UP 主' else '选择视频…', lambda: self._open_list(token), 'primary',
+                             '打开列表，勾选要下载的作品（可以换列表、全选）', 'list'))
         col.addLayout(act)
 
     def _render_status(self, row, token, cover, col):
@@ -1036,8 +1036,12 @@ class ResultsPage:
         busy = sum(1 for r in self.rows.values() if r.state == 'parsing')
         busy += sum(1 for card in self.pan_cards.values() if shiboken6.isValid(card) and card.state == 'opening')
         busy += sum(1 for card in self.tg_cards.values() if shiboken6.isValid(card) and card.state == 'opening')
-        bits = [f'{ok} / {total} 个视频' if total else '', f'{lists} 个列表' if lists else '',
-                f'{len(self.pan_cards)} 个网盘分享' if self.pan_cards else '',
+        torrents = sum(1 for provider, _ in self.pan_cards if provider == 'torrent')
+        shares = len(self.pan_cards) - torrents
+        galleries = sum(1 for r in self.rows.values() if r.state == 'ok' and r.video and core.is_gallery(r.video.info))
+        unit = '篇图文' if galleries == total else '个作品' if galleries else '个视频'
+        bits = [f'{ok} / {total} {unit}' if total else '', f'{lists} 个列表' if lists else '',
+                f'{shares} 个网盘分享' if shares else '', f'{torrents} 个种子' if torrents else '',
                 f'{len(self.tg_cards)} 个 Telegram 对话' if self.tg_cards else '']
         if self.sniff_card is not None:
             bits.append('网页嗅探')
@@ -1049,9 +1053,8 @@ class ResultsPage:
         self.retry_btn.setText(f'重试失败的 {failed} 个')
         self.retry_btn.setVisible(failed > 1)
         self.download_all_btn.setEnabled(bool(ok) or any(
-            shiboken6.isValid(card) and card.state == 'list' and not (card.result or {}).get('downloadNote')
-            and not card._stage_blocked for card in self.pan_cards.values()) or any(
-            shiboken6.isValid(card) and card.state == 'list' for card in self.tg_cards.values()))
+            shiboken6.isValid(card) and card.can_download for card in self.pan_cards.values()) or any(
+            shiboken6.isValid(card) and card.ready_for_batch for card in self.tg_cards.values()))
         self.side_spark.set_busy(busy > 0)
         self._update_parse_mode()
 
@@ -1269,15 +1272,13 @@ class ResultsPage:
                 skipped += 1
         # 网盘分享：还没下载过、不需要先登录的，按卡片里勾选的文件下载
         for card in list(self.pan_cards.values()):
-            if (shiboken6.isValid(card) and card.state == 'list' and card.tree is not None and not card.adding
-                    and not card._stage_blocked and not (card.result or {}).get('downloadNote')
+            if (shiboken6.isValid(card) and card.can_download and card.tree is not None
                     and card.lines.count() == 0 and card.tree.picked()):
                 card.download()
                 n += 1
         # Telegram 频道：按卡片里勾选的文件下载（已经点过下载的不重复）
         for card in list(self.tg_cards.values()):
-            if shiboken6.isValid(card) and card.state == 'list' and not card.adding and card.lines.count() == 0 \
-                    and card.picked():
+            if shiboken6.isValid(card) and card.ready_for_batch:
                 card.download()
                 n += 1
         if n:
@@ -1340,8 +1341,10 @@ class ResultsPage:
             return
         m = ui.popup_menu(self)
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
+        copies = ()
         if row.state == 'ok':
             gallery, live = core.is_gallery(row.video.info), bool(row.video.info.get('is_live'))
+            copies = details.texts(row.video.title, row.video.info.get('description'), opus=row.video.platform == 'B站' and gallery)
             m.addAction(ic('record' if live else 'download'), '录制' if live else '下载', lambda: self._download_row(token))
             if not gallery and not live:
                 m.addAction(ic('scissors'), '下载片段…', lambda: self._download_section(token))
@@ -1358,11 +1361,12 @@ class ResultsPage:
             m.addAction(ic('info'), '详细信息…', lambda: self._show_parsed(token))
             m.addSeparator()
         if row.state == 'list':
-            m.addAction(ic('list'), '选择视频…', lambda: self._open_list(token))
+            pick = '选择作品…' if (row.collection or {}).get('kind') == 'UP 主' else '选择视频…'
+            m.addAction(ic('list'), pick, lambda: self._open_list(token))
             m.addSeparator()
         m.addAction(ic('refresh'), '重新解析', lambda: self._start_parse(token))
         m.addAction(ic('copy'), '复制链接', lambda: QGuiApplication.clipboard().setText(row.url))
-        for name, text in details.texts(row.video.title, row.video.info.get('description')) if row.state == 'ok' else ():
+        for name, text in copies:
             m.addAction(ic('copy'), f'复制{name}', lambda name=name, text=text: (QGuiApplication.clipboard().setText(text), self.notify(f'已复制{name}')))
         m.addAction(ic('external'), '在浏览器中打开', lambda: QDesktopServices.openUrl(QUrl(row.url)))
         if row.extra is None and row.state != 'list':

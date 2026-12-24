@@ -35,7 +35,7 @@ import androidx.compose.ui.window.DialogProperties
 internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
     // 勾选按链接记，连同它在哪个来源里：B站 主页 / 收藏夹换来源后，之前勾的还在（一起加入解析）
     val picked = remember(sheet) { mutableStateMapOf<String, Pair<String, Episode>>() }
-    var search by remember { mutableStateOf("") }
+    var search by remember(sheet, if (sheet.hasOpus) sheet.source else "") { mutableStateOf("") }
     var autoDl by remember { mutableStateOf(true) }
     var res by remember(sheet) { mutableIntStateOf(vm.defaultRes) }
     var sourceMenu by remember { mutableStateOf(false) }
@@ -57,7 +57,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
         LazyListState(maxOf(0, if (cur != null && cur.group.isNotEmpty() && cur.p in 1..4) sheet.current + heads - cur.p
                                else sheet.current + heads - 2))
     }
-    fun ok(e: Episode) = e.url !in known && e.index != sheet.current && !e.invalid
+    fun ok(e: Episode) = !sheet.switching && e.url !in known && e.index != sheet.current && !e.invalid
     fun set(e: Episode, on: Boolean) { if (on) picked[e.url] = sheet.source to e else picked.remove(e.url) }
     // 上面那个表不记先后：按列表里的顺序排好再加入（不然解析出来、下载的顺序是乱的）
     fun inOrder() = sheet.sources.map { it.key }.let { keys ->
@@ -74,16 +74,27 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     else -> "（共 ${episodes.size} 个）"
                 },
                 fontSize = 13.sp, color = P.text3, maxLines = 2, modifier = Modifier.padding(horizontal = 6.dp))
-            if (sheet.sources.size > 1) Box(Modifier.padding(top = 10.dp)) {
+            if (sheet.sources.size > 1) Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val cur = sheet.sources.firstOrNull { it.key == sheet.source }
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.surface)
+                Row(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(P.surface)
                     .border(1.dp, P.border, RoundedCornerShape(14.dp)).clickable(enabled = !sheet.switching) { sourceMenu = true }
                     .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                     LIcon(LineIcons.List, P.text3, 18.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text(if (sheet.switching) "正在读取…" else (cur?.label ?: "选择列表") + "（${episodes.size} 个）",
+                    Text(when {
+                        sheet.switching -> "正在读取…"
+                        sheet.isPosts -> cur?.label ?: "选择列表" // 下方单独显示已读数量，后续还可翻页
+                        else -> (cur?.label ?: "选择列表") + "（${episodes.size} 个）"
+                    },
                         fontSize = 15.sp, color = P.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     LIcon(LineIcons.ChevronDown, P.text3, 18.dp)
+                }
+                if (sheet.hasOpus && !sheet.switching) {
+                    val target = if (sheet.isOpus) "up:" else "opus:"
+                    sheet.sources.firstOrNull { it.key.startsWith(target) }?.let { other ->
+                        Spacer(Modifier.width(8.dp))
+                        SmallChip(if (sheet.isOpus) "投稿视频" else "图文投稿") { vm.switchSource(sheet, other.key) }
+                    }
                 }
                 DropdownMenu(sourceMenu, { sourceMenu = false }, containerColor = P.surface, shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.heightIn(max = 520.dp)) {
@@ -104,8 +115,8 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     if (sheet.reader != null) {
                         SmallChip("停止读取") { sheet.stopReading(); sheet.postMessage = "已停止" }
                     } else if (page.optInt("next") > 0) {
-                        SmallChip("继续读") { vm.readPosts(sheet, false) }
-                        SmallChip("读取剩余全部") { vm.readPosts(sheet, true) }
+                        SmallChip(if (page.optInt("next") == 1) "重试" else "继续读") { vm.readPosts(sheet, false) }
+                        if (page.optInt("next") > 1) SmallChip("读取剩余全部") { vm.readPosts(sheet, true) }
                     }
                 }
                 if (message.isNotEmpty()) Text(message, fontSize = 12.sp, color = P.text3)
@@ -117,11 +128,16 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                 Spacer(Modifier.width(10.dp))
                 BasicTextField(search, { search = it }, singleLine = true, textStyle = TextStyle(fontFamily = Sans, fontSize = 15.sp, color = P.text),
                     cursorBrush = SolidColor(P.accent), modifier = Modifier.weight(1f),
-                    decorationBox = { inner -> Box { if (search.isEmpty()) Text("搜索标题…", color = P.text4, fontSize = 15.sp); inner() } })
+                    decorationBox = { inner -> Box {
+                        if (search.isEmpty()) Text(if (sheet.isOpus) "搜索图文标题或摘要…" else "搜索标题…", color = P.text4, fontSize = 15.sp)
+                        inner()
+                    } })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 SmallChip("全选") { visible.forEach { if (ok(it)) set(it, true) } }
-                SmallChip("全不选") { picked.clear() }
+                SmallChip("全不选") {
+                    if (sheet.hasOpus) visible.forEach { if (ok(it)) set(it, false) } else picked.clear()
+                }
                 SmallChip("反选") { visible.forEach { if (ok(it)) set(it, it.url !in picked) } }
                 if (sheet.current >= 0) SmallChip("当前之后") { episodes.forEach { if (ok(it)) set(it, it.index > sheet.current) } }
                 Spacer(Modifier.weight(1f))
@@ -173,7 +189,8 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     Text("解析完自动下载", fontSize = 15.sp, color = P.text, modifier = Modifier.weight(1f))
                     Switch(checked = autoDl, onCheckedChange = { autoDl = it })
                 }
-                if (autoDl) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val picturesOnly = sheet.hasOpus && (if (picked.isEmpty()) sheet.isOpus else picked.values.all { it.second.image })
+                if (autoDl && !picturesOnly) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     VIDEO_RESOLUTIONS.forEach { (v, name) ->
                         Text(name, fontSize = 13.sp, color = if (res == v) P.accent else P.text2,
                             modifier = Modifier.clip(CircleShape)
@@ -183,7 +200,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                PrimaryButton(if (count > 0) "加入解析（$count）" else if (sheet.isDouyin) "请勾选要下载的作品" else "请勾选要下载的视频",
+                PrimaryButton(if (count > 0) "加入解析（$count）" else if (sheet.isDouyin || sheet.hasOpus) "请勾选要下载的作品" else "请勾选要下载的视频",
                     Modifier.fillMaxWidth(), enabled = count > 0) {
                     vm.addEpisodes(inOrder(), autoDl, res)
                 }

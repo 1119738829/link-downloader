@@ -287,6 +287,7 @@ def guard():
         # 开程序：换 __init__，不换整个类（yt_dlp 会继承它）。QProcess 是另一条路（设置里更新内核用它跑 pip）
         (subprocess.Popen, '__init__', deny('想开程序', lambda _self, args=(), *_a, **_k: args)),
         (QProcess, 'start', deny('想开程序', lambda *a: a[1:])),
+        (QProcess, 'startDetached', deny('想开程序', lambda *a: a)),
         (os, 'startfile', opened('startfile')), (QDesktopServices, 'openUrl', opened('openUrl')),
         # 各页和控件也会直接导入这个函数，逐处替换，真正的进程启动仍由上面拦截。
         *((mod, 'reveal_in_explorer', opened('reveal')) for mod in app_modules().values()

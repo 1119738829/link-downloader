@@ -140,7 +140,7 @@ def _list_sheet(col):
     key = results.remember(col=col)
     from app import collection
     return {'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': -1,
-            'posts': col.get('posts'),
+            'posts': _phone_posts(col),
             'platform': col.get('platform') or '', 'uploader': col.get('uploader') or '',
             'label': collection.kind_label(col), 'summary': collection.summary(col),
             'entries': col.get('entries') or [], 'source': col.get('source') or '',
@@ -148,25 +148,30 @@ def _list_sheet(col):
                         for x in col.get('sources') or []]}
 
 
+def _phone_posts(col):
+    state = col.get('posts')
+    return dict(state, note=_bili_error(state['note'])) if state and state.get('note') else state
+
+
 def collection_switch(key, source):
-    """选集面板里换了来源（投稿 / 某个收藏夹 / 合集…）：返回 {entries, source} 或 {error}"""
+    """换来源。图文和视频投稿都只读首页，各自返回继续读取的位置。"""
     col = results.collection(key)
     if not col:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
     from app import bili_lists
     try:
-        entries = bili_lists.switch(dict(col, sources=[dict(src) for src in col['sources']]), source,
-                                     bridge._settings().proxy)
+        snapshot = dict(col, sources=[dict(src) for src in col['sources']])
+        entries = bili_lists.switch(snapshot, source, bridge._settings().proxy)
     except Exception as e:  # noqa: BLE001
         return json.dumps({'error': _bili_error(e)}, ensure_ascii=False)
-    return json.dumps({'entries': entries, 'source': source}, ensure_ascii=False)
+    return json.dumps({'entries': entries, 'source': source, 'posts': _phone_posts(snapshot)}, ensure_ascii=False)
 
 
 def collection_more(key, source, cursor, urls):
     """只返回增量。切换或停止前的请求即使晚到，也不能改写选集或推进页码。"""
-    from app import collection
+    from app import bili_lists, collection
     col = results.collection(key) or {}
-    src = next((s for s in col.get('sources', []) if s['key'] == source and s.get('kind') in ('投稿视频', '作者作品')), None)
+    src = next((s for s in col.get('sources', []) if s['key'] == source and s.get('kind') in (*bili_lists.POST_KINDS, '作者作品')), None)
     if not src:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
     try:
