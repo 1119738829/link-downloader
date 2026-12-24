@@ -6,6 +6,10 @@ Link Downloader is a free, open-source app for Windows and Android. Paste a shar
 
 The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.7](#whats-new-in-297) or read the [full release notes in Chinese](../发布说明/2.9.7.md).
 
+**Trying 2.9.8?** Select `v2.9.8-preview.1` on the [GitHub releases page](https://github.com/MoyerZhang-Claude/link-downloader/releases). This [preview](../发布说明/2.9.8-preview.1.md) adds Pixiv, image posts from Bilibili profiles and an optional Xunlei Cloud route for magnets. Protected Telegram attachments show their details and remain read-only. Magnet downloads may still be slower than in the Xunlei app. Stable users will not receive this preview automatically.
+
+The preview shares settings and sign-ins with the stable release. Back up important data before upgrading. On Android, you cannot install 2.9.7 directly over the preview.
+
 Use the app only for content you own or have explicit permission to download. Read the [terms and disclaimer](../README.md#使用条款与免责声明) before using it. DRM-protected content and material your account cannot access are unsupported.
 
 ## Install

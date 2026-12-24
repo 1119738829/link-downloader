@@ -4,7 +4,9 @@
 
 免费、开源，有 Windows 电脑版和安卓版。使用前请先看 [使用条款与免责声明](#使用条款与免责声明)。
 
-**[下载最新版](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest)** · [选安装包](#下载) · [三步上手](#三步上手) · [English](使用文档/English.md) · QQ 交流群 **1139904997**
+**[下载最新正式版](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest)** · [选安装包](#下载) · [三步上手](#三步上手) · [English](使用文档/English.md) · QQ 交流群 **1139904997**
+
+想试用 Pixiv、B 站图文投稿、Telegram 受保护附件列表和磁链云盘下载，请先看 [2.9.8 预览版说明](发布说明/2.9.8-preview.1.md)，再到 [GitHub 发布列表](https://github.com/MoyerZhang-Claude/link-downloader/releases) 选择 `v2.9.8-preview.1`。预览版不会自动推送，磁链速度仍待改善。
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
