@@ -108,8 +108,11 @@ def java():
 
 
 def environment(more):
-    """代理去掉：测试用的是本机的假服务器，走代理就连不上了"""
+    """代理去掉：测试用的是本机的假服务器，走代理就连不上了。
+    临时文件夹写全名：GitHub 的 Windows 给的是短写法（C:\\Users\\RUNNER~1\\…），软件会换成全名，测试拿两种写法一比就对不上"""
     env = {k: v for k, v in os.environ.items() if not k.upper().endswith('_PROXY')}
+    if os.name == 'nt':
+        env['TEMP'] = env['TMP'] = os.path.realpath(tempfile.gettempdir())
     return {**env, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8', **more}
 
 

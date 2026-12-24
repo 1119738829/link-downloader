@@ -236,9 +236,9 @@ class Delivery(unittest.TestCase):
 
     def test_products_get_the_folders_permissions(self):
         """下载文件夹共享给电视、别的账户时，AI 下的文件也要能打开，和软件自己下的一样"""
-        def acl(path):
+        def acl(path):          # 先写文件名，后面才是权限。英文 Windows 打不出中文名，只能比后面的
             text = subprocess.run(['icacls', path], capture_output=True, creationflags=NO_WINDOW, check=True).stdout
-            return [line.strip() for line in text.decode('mbcs').replace(str(path), '').splitlines()[:-1] if line.strip()]
+            return [line.strip() for line in text.decode('mbcs', 'replace').split('.mp4 ', 1)[1].splitlines()[:-1] if line.strip()]
         self.out.mkdir()
         subprocess.run(['icacls', self.out, '/grant', '*S-1-1-0:(OI)(CI)RX'], capture_output=True,
                        creationflags=NO_WINDOW, check=True)                                 # 所有人可读
@@ -247,6 +247,7 @@ class Delivery(unittest.TestCase):
         stage.publish('样品')
         plain = self.out / '平常下的.mp4'
         plain.write_bytes(b'x')
+        self.assertTrue(any(line.endswith('(RX)') for line in acl(plain)))                 # 真的读到了刚才给的
         self.assertEqual(acl(self.out / '下载 - 样品' / '视频.mp4'), acl(plain))
 
 
