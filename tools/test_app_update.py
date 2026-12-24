@@ -644,6 +644,7 @@ class InstallHere(unittest.TestCase):
         manifest.parent.mkdir(exist_ok=True)
         manifest.write_text(f'{"0" * 64} a.dll\n{hashlib.sha256(b"x").hexdigest()} mcp.new\n', 'utf-8-sig')
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
     def test_helper_left_on_the_old_version(self):
         """更新时助手没换上（被杀毒软件拦了、断了电）：它还靠旧版的文件。能补着换就换，换不了旧的一样都不删"""
         old, helper, fresh = self.root / '_internal-2.9.3/a.dll', self.root / 'LinkDownloaderMCP.exe', self.root / '_internal-2.9.5/mcp.new'
@@ -661,6 +662,7 @@ class InstallHere(unittest.TestCase):
             self.assertEqual(self.installer.drop_old(), 0)
             self.assertTrue(old.exists())
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
     def test_drops_older_versions_only(self):
         """新版开起来以后收走旧版。更新的那一份可能正在装，别的软件的、用户自己的都不能碰"""
         ours = ['LinkDownloader.previous-2.9.5.exe', 'LinkDownloader.previous-2.9.3-0a1b2c3d.exe', '_internal-2.9.3/a/b.dll', '_internal-2.9.4.old/c.dll',
@@ -678,6 +680,7 @@ class InstallHere(unittest.TestCase):
             self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()), sorted(keep))
             self.assertEqual(self.installer.drop_old(), 0)
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 才有')
     def test_keeps_old_files_when_unsure(self):
         """旁边有别的程序时 _internal 可能是它在用；运行库对不上、是免安装版的，什么都不删"""
         self.old_files('_internal/pan-engine.exe', 'ffmpeg/ffmpeg.exe', '_internal-2.9.5/a.dll', '_internal-2.9.3/a.dll')
