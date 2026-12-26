@@ -385,17 +385,16 @@ def _from_page(by_domain):
 def verify_start(site, url, page=''):
     """「去验证」：解析 url 时，拦人的是哪个网页（卡片上记着 page 的就是它：重开以后，这里没有了）；在网页里跑什么，看得出还停在验证上（look）"""
     from app import explain, human_check
-    human_check.met(page)
     return json.dumps({'page': page or human_check.page(site, url), 'look': explain.gate_script()}, ensure_ascii=False)
 
 
-def verified(site, cookies_json):
-    """在 App 打开的网页里自己做完了人机验证：那个网页的 Cookie（格式同 site_cookies_save）只放在内存里，不存成登录（human_check.py）。
+def verified(site, cookies_json, page):
+    """在 App 打开的网页（page）里自己做完了人机验证：那个网页的 Cookie（格式同 site_cookies_save）只放在内存里，不存成登录（human_check.py）。
     返回 {}，什么都没有接到的是 {error}"""
     from app import login_check
     by_domain = json.loads(cookies_json) or {}
     login = login_check.SITES[site][2] if site in login_check.SITES else ()
-    got = bridge._core.verified(site, _from_page(by_domain), any((pairs or {}).get(n) for pairs in by_domain.values() for n in login))
+    got = bridge._core.verified(site, _from_page(by_domain), any((pairs or {}).get(n) for pairs in by_domain.values() for n in login), page)
     return json.dumps({} if got else {'error': '没有读到验证的结果，网页可能没有打开：检查网络，重新加载再试'}, ensure_ascii=False)
 
 

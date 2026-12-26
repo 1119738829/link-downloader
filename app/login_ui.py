@@ -224,7 +224,6 @@ class VerifyDialog(LoginDialog):
 
     def _launch(self):
         self.since = time.monotonic()
-        human_check.met(self.url)               # 要验证的就是这一页：做完了，先用它这个域名上的访客编号
         browser.open_plain(self.url, self.browser, app=True, proxy=self.proxy)
 
     def _poll_work(self):
@@ -265,7 +264,7 @@ class VerifyDialog(LoginDialog):
             cookies = self._read()
             logged = site_login.has_login(self.site, cookies)
             if self.ours:
-                n = core.verified(self.site.key, [site_login._to_cookie(c) for c in cookies], logged)
+                n = core.verified(self.site.key, [site_login._to_cookie(c) for c in cookies], logged, self.url)
             else:                               # 有的网站做完了不给 Cookie：验证那一页看着是过去了的，也算
                 n = len(site_login.of_site(self.site, cookies)) or int(self.gate and self.clear > 0)
             if logged or not (self.ours or self.site.names):        # 顺手在那个窗口里登录了的，也存下来

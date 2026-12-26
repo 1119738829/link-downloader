@@ -24,16 +24,22 @@ _STALE = '__ac_', 'msToken'             # 网站随时换新的，存下来的�
 _LOGIN = re.compile(r'(?i)^(b?userid|passtoken|sessionid\w*|s?sid_\w+|uid_tt\w*|passport_\w+)$|_(st|ph)$')
 _GOOD, _SOON = 3600, 600                # 验证过一次，多久里算数；多久里又被拦，要说「刚才验证过了」
 _lock = threading.Lock()
-_page, _done, _jar = {}, {}, {}         # 网站: 拦过人的网页，最近的在最后 / 什么时候验证的 / 接过来的 Cookie（没有这一项 = 那次验证不算数了）
+# 网站: 拦过人的网页，最近的在最后 / (什么时候验证的, 在哪个域名上) / {域名: 接过来的 Cookie}（没有这个域名 = 在那里不算数了）
+_page, _done, _jar = {}, {}, {}
 
 
-def key_of(url):
-    """这个网址是哪个网站的。只有上面那两个，别的是空的"""
+def _domain(key, url):
+    """这个网址在这个网站的哪个域名上，都不是的是空的"""
     try:
         host = urlsplit(url or '').hostname or ''
     except ValueError:
         return ''
-    return next((key for key, domains in SITES.items() if any(match(host, d) for d in domains)), '')
+    return next((d for d in SITES.get(key, ()) if match(host, d)), '')
+
+
+def key_of(url):
+    """这个网址是哪个网站的。只有上面那两个，别的是空的"""
+    return next((key for key in SITES if _domain(key, url)), '')
 
 
 def asked(msg, url):
@@ -49,10 +55,16 @@ def met(url):
 
 
 def refused(url):
-    """验证过的那个网页，又要验证了：前面那次不算数了，接过来的也不再带。什么时候验证的还记着，刚验证过又被拦的要换一种说法"""
+    """这个网页又要验证了：在那里的访客不算数了，接过来的不再带，抄到别的域名上的也是同一个。别的域名上是另一个访客的照样用：
+    手机上在分享页做完，主站的网页用的还是以前的编号，那里拦着，不等于分享页也不认。什么时候验证的还记着，刚验证过又被拦的要换一种说法"""
     met(url)
+    key = key_of(url)
     with _lock:
-        _jar.pop(key_of(url), None)
+        mine = dict(_jar.pop(key, ()))
+        bad = {(c.name, c.value) for c in mine.pop(_domain(key, url), ())}
+        mine = {d: tuple(c for c in row if (c.name, c.value) not in bad) for d, row in mine.items()}
+        if any(mine.values()):
+            _jar[key] = {d: row for d, row in mine.items() if row}
 
 
 def drop(key=''):
@@ -69,29 +81,29 @@ def page(key, default=''):
 
 
 def _since(key):
-    return time.monotonic() - _done[key] if key in _done else float('inf')
+    return time.monotonic() - _done[key][0] if key in _done else float('inf')
 
 
 def verified(key):
-    """用户刚在这个网站的网页里做过验证，还算数"""
-    return key in _jar and _since(key) < _GOOD
+    """用户刚在这个网站的网页里做过验证，主站的网页还认"""
+    return key in _jar.get(key, ()) and _since(key) < _GOOD
 
 
-def recently(key):
-    """刚做过验证：又被拦的话，再做一次多半也没有用"""
-    return _since(key) < _SOON
+def recently(key, url=''):
+    """刚做过验证：又被拦的话，再做一次多半也没有用。url：只算在这个网页的域名上做的（手机上分享页、主站的网页各要做一次；
+    电脑的浏览器打开分享页会自己转到主站，做一次就够）"""
+    return _since(key) < _SOON and (not url or _done[key][1] in ('', _domain(key, url)))
 
 
-def passed(key, cookies, logged=False):
-    """用户在网页里做完了。cookies：那个浏览器里的（http.cookiejar.Cookie），logged：在里面登录着这个网站。
+def passed(key, cookies, logged=False, at=''):
+    """用户在网页里做完了。cookies：那个浏览器里的（http.cookiejar.Cookie），logged：在里面登录着这个网站，at：打开的是哪个网页。
     返回接到了几条。一条都没有（网页没打开）：不算做过"""
-    domains = SITES.get(key, ())
+    domains, at = SITES.get(key, ()), _domain(key, at or page(key))
     mine = [c for c in cookies if c.name and any(match(c.domain, d) for d in domains) and not c.is_expired()
             and (c.name in VISITOR if logged else not c.name.startswith(_STALE) and not _LOGIN.search(c.name))]
     if key == DOUYIN:
-        host = urlsplit(page(key)).hostname or ''
         for name in VISITOR:
-            have = sorted((c for c in mine if c.name == name), key=lambda c: not match(host, c.domain.lstrip('.')))
+            have = sorted((c for c in mine if c.name == name), key=lambda c: not match(c.domain, at))
             for d in domains if have else ():
                 if not any(match(c.domain, d) for c in have):
                     c = copy.copy(have[0])
@@ -99,7 +111,8 @@ def passed(key, cookies, logged=False):
                     mine.append(c)
     if mine or logged and domains:
         with _lock:
-            _jar[key], _done[key] = tuple(mine), time.monotonic()
+            _jar[key] = {d: tuple(c for c in mine if match(c.domain, d)) for d in domains}
+            _done[key] = time.monotonic(), at
         return len(mine) or 1
     return 0
 
@@ -107,13 +120,17 @@ def passed(key, cookies, logged=False):
 def cookies(key=''):
     """接过来的、还算数的 Cookie（key：只要这个网站的）"""
     with _lock:
-        return tuple(c for k, row in _jar.items() if (not key or k == key) and _since(k) < _GOOD for c in row if not c.is_expired())
+        return tuple(c for k, mine in _jar.items() if (not key or k == key) and _since(k) < _GOOD for row in mine.values() for c in row if not c.is_expired())
 
 
 def fill(jar):
-    """放进这一次请求的 Cookie 里。已经有同名的（登录着的那一份）不动"""
+    """放进这一次请求的 Cookie 里。登录着的那一份里也有访客编号，是登录那时候的：用刚验证过的，网页里登录和它本来就是一起用的。别的同名的不动"""
+    ours, places = cookies(), SITES[DOUYIN]
+    fresh = {(c.name, d) for c in ours for d in places if c.name in VISITOR and match(c.domain, d)}
+    for c in [c for c in jar if any((c.name, d) in fresh and match(c.domain, d) for d in places)]:
+        jar.clear(c.domain, c.path, c.name)
     have = {(c.domain.lstrip('.'), c.name) for c in jar}
-    for c in cookies():
+    for c in ours:
         if (c.domain.lstrip('.'), c.name) not in have:
             jar.set_cookie(c)
 
@@ -137,5 +154,5 @@ def strip(info):
 def forget(domain, name):
     """这个域名上的这一条不管用：不再带"""
     with _lock:
-        for key, rows in _jar.items():
-            _jar[key] = tuple(c for c in rows if c.name != name or not match(c.domain, domain))
+        for key, mine in _jar.items():
+            _jar[key] = {d: tuple(c for c in row if c.name != name or not match(c.domain, domain)) for d, row in mine.items()}

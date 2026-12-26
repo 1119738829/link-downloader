@@ -131,8 +131,8 @@ object PyBridge {
     /** 「去验证」：拦人的是哪个网页（page），在网页里跑什么看得出还停在验证上（look）。见 [VERIFY_SITES] */
     fun verifyStart(site: String, url: String, page: String): JSONObject = JSONObject(module.callAttr("verify_start", site, url, page).toString())
 
-    /** 用户自己做完了人机验证。cookies：{域名: {名字: 值}}，只放在内存里。什么都没有接到（网页没打开）的，返回 {error} */
-    fun verified(site: String, cookies: String): JSONObject = JSONObject(module.callAttr("verified", site, cookies).toString())
+    /** 用户自己在网页（page）里做完了人机验证。cookies：{域名: {名字: 值}}，只放在内存里。什么都没有接到（网页没打开）的，返回 {error} */
+    fun verified(site: String, cookies: String, page: String): JSONObject = JSONObject(module.callAttr("verified", site, cookies, page).toString())
     /** 「再查一次」时才碰到人机验证，原来的结果还留着：返回卡片上换上的那句话 */
     fun markGate(key: String, page: String): String = module.callAttr("mark_gate", key, page).toString()
 

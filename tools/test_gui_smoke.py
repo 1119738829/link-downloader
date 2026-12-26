@@ -452,6 +452,9 @@ def open_verify():
     assert ask(link, gate, gate, '标题 - 抖音', '标题 - 抖音') == (True, True), '做完了没有接着走'
     assert opened == [((page, 'Edge'), {'app': True, 'proxy': ''})], opened
     assert [c.value for c in human_check.cookies('douyin.com') if c.domain == '.iesdouyin.com'] == ['new']
+    with mock.patch.object(core, 'verified', return_value=1) as got:
+        ask(link, gate, '标题', '标题')
+    assert got.call_args.args[::3] == ('douyin.com', page), '要记得是在哪个网页上做的'
     assert ask(link, '标题', then=away) == (True, True)
     assert ask(link, '正在加载', None, None, then=still) == (False, False) == ask(link, gate, *[None] * 5, then=gone)
     assert ask(link, '标题', then=lambda d: d.done_btn.click(), cookies=[]) == (False, False) and '没有读到' in WIN.toast._text, '网页没打开，不能当成做完了'

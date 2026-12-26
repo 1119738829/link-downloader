@@ -265,10 +265,10 @@ def try_now(key=human_check.DOUYIN):
     douyin_detail.wake()
 
 
-def verified(key, cookies, logged=False):
-    """用户自己在网页里做完了人机验证（human_check.py）：后面的请求带上网站发给访客的 Cookie，前面歇着的不接着歇。
+def verified(key, cookies, logged=False, at=''):
+    """用户自己在网页（at）里做完了人机验证（human_check.py）：后面的请求带上网站发给访客的 Cookie，前面歇着的不接着歇。
     返回接到了几条，0 = 网页没有打开，不算做过"""
-    if got := human_check.passed(key, cookies, logged):
+    if got := human_check.passed(key, cookies, logged, at):
         if key == human_check.DOUYIN:
             _douyin_visitor.clear()         # 被拦的那个访客编号不再用
         try_now(key)

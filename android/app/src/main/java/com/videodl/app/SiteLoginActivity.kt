@@ -172,6 +172,7 @@ fun loginSiteFor(text: String): LoginSite? {
 class SiteLoginActivity : ComponentActivity() {
     companion object {
         const val RESULT_SAID = "said"           // 登录成功没有（给用户看的话）
+        private const val NOT_OPEN = "网页还没有打开：检查网络，重新加载，做完验证再点「完成」"
 
         /** again：以前登录过、现在不能用了（过期）。先把网页组件里旧的 Cookie 清掉，不然一打开就会被当成已经登录好了 */
         fun intent(ctx: Context, site: LoginSite, again: Boolean = false): Intent = Intent(ctx, SiteLoginActivity::class.java)
@@ -325,6 +326,7 @@ class SiteLoginActivity : ComponentActivity() {
                         while (true) {              // 没接过来的留在这一页，还能再做一次
                             delay(1000)
                             val w = web?.takeIf { !saving && it.load.failure == null } ?: continue
+                            if (status == NOT_OPEN && !w.load.blank) status = tip()         // 重新加载出来了
                             if (gate.look(ask(w, script) ?: continue)) passed { status = it }
                         }
                     }
@@ -481,7 +483,7 @@ class SiteLoginActivity : ComponentActivity() {
      *  没给 Cookie 的也照样能接着找）；认得出登录没有的，这次新登录了才存。没接过来的留在这一页，说清楚 */
     private fun passed(onStatus: (String) -> Unit) {
         if (saving) return
-        if (web?.load?.let { it.failure == null && !it.blank } != true) return onStatus("网页还没有打开：检查网络，重新加载，做完验证再点「完成」")
+        if (web?.load?.let { it.failure == null && !it.blank } != true) return onStatus(NOT_OPEN)
         saving = true
         onStatus("好了，正在接着往下做…")
         CookieManager.getInstance().flush()
@@ -490,7 +492,7 @@ class SiteLoginActivity : ComponentActivity() {
         lifecycleScope.launch {
             val bad = withContext(Dispatchers.IO) {
                 runCatching {
-                    val r = if (known) PyBridge.verified(site.key, cookies.toString()) else JSONObject()
+                    val r = if (known) PyBridge.verified(site.key, cookies.toString(), site.url) else JSONObject()
                     // 登录只在主站上，和登录时存的一样
                     if (!login || r.has("error")) r
                     else PyBridge.saveSiteCookies(site.key, (if (known) JSONObject(cookies, arrayOf(site.key)) else cookies).toString())

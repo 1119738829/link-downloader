@@ -37,9 +37,9 @@ def try_now(urls):
         ex.try_now(key)
 
 
-def verified(key, cookies, logged=False):
+def verified(key, cookies, logged=False, at=''):
     """用户自己在网页里做完了人机验证（extractors.verified）"""
-    return core.yt().extractors.verified(key, cookies, logged)
+    return core.yt().extractors.verified(key, cookies, logged, at)
 
 
 @dataclass

@@ -195,13 +195,13 @@ def _gate(title, key, url):
 
 def _verify(key, head, url):
     """抖音、快手觉得这个网络要得太多，要真人点一下：把拦人的那个网页打开给用户自己点（human_check.py）"""
-    name = login_check.name_of(key)
-    if human_check.recently(key):
+    name, page = login_check.name_of(key), human_check.page(key, url)
+    if human_check.recently(key, page if PHONE else ''):
         body = f'刚才已经验证过了，{name}还是要求验证，多半是限制了这个网络：过一个小时左右，或者换一个网络再试。'
     else:
         body = (f'这个网络短时间里解析得太多，{name}要看看是不是真人，软件不能代替。点「去验证」，在打开的{"网页" if PHONE else "浏览器窗口"}里'
                 '自己点一下、拖一下，做完会接着解析。不想做的话，过一个小时左右，或者换一个网络再试。')
-    return Why(head, body, VERIFY, key, human_check.page(key, url))
+    return Why(head, body, VERIFY, key, page)
 
 
 _DRM = Why('这个视频加了密（DRM 版权保护），下不了', '网站不允许保存，登录了会员也解不开，这不是软件坏了。', dead=True)
