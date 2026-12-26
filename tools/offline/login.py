@@ -1109,6 +1109,60 @@ class XunleiWebLoginTest(unittest.TestCase):
                 xunlei.login(stop)
             self.assertFalse(list(Path(td).iterdir()))
 
+    def test_never_sent_or_never_again(self):
+        """浏览器没启动成、网页没打开，请求就还没发出去：可以再试，不行也要照实说。交给网页以后，不管听没听到回话都不能再发一次（X-192）"""
+        from pathlib import Path
+        from app import xunlei
+        lost, seen = xunlei.browser.BrowserError('测试'), []
+
+        class Tab:
+            closed = False
+
+            def __init__(self, step):
+                self.step = step
+
+            def call(self, method, params=None, session=None, timeout=15):
+                if method == 'Target.createTarget' and self.step == 'crash':
+                    raise lost
+                if method != 'Runtime.evaluate':
+                    return {'targetId': 't', 'sessionId': 's'}
+                if 'awaitPromise' not in params:
+                    if self.step == 'cancel':
+                        stop.set()
+                    return {'result': {'value': self.step != 'loading'}}
+                seen.append('发出去')
+                if self.step == 'lost':
+                    raise lost
+                return {'result': {'value': {'status': 'OK'}}}
+
+        class Fake:
+            def __init__(self, **kw):
+                seen.append('启动')
+                step = steps.pop(0)
+                if step == 'busy':
+                    raise lost
+                self.cdp = Tab(step)
+
+            def close(self):
+                seen.append('关闭')
+
+        ok, unsent = {'status': 'OK'}, {'error': 'unsent'}
+        ask = {'op': 'stage', 'shareId': 'SampleShare', 'profile': 'c' * 32}
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(xunlei.browser, 'Browser', Fake), \
+                mock.patch.object(xunlei, '_managed', lambda profile: Path(td)), mock.patch.object(xunlei, '_OPEN', .6), \
+                mock.patch.object(xunlei, '_AGAIN', (0, .01, .02)):
+            for steps, want, done in (
+                    (['ok'], ok, '启动 发出去 关闭'),
+                    (['busy', 'crash', 'ok'], ok, '启动 启动 关闭 启动 发出去 关闭'),
+                    (['busy'] * 3, unsent, '启动 启动 启动'),
+                    (['loading'], unsent, '启动 关闭'),
+                    (['cancel'], unsent, '启动 关闭'),
+                    (['lost', 'ok'], {'error': 'browser'}, '启动 发出去 关闭')):
+                stop = threading.Event()
+                seen.clear()
+                with self.subTest(steps=list(steps)):
+                    self.assertEqual((xunlei.execute(ask, stop), ' '.join(seen)), (want, done))
+
     def test_profile_and_script_stay_local(self):
         from app import xunlei
         payload = {'op': 'list', 'shareId': 'TestID', 'profile': 'b' * 32,

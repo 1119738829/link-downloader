@@ -164,7 +164,7 @@ func (s *Magnet) Save(ctx context.Context) (string, error) {
 	s.saving = false
 	if err != nil {
 		switch r.Error {
-		case "login", "verify", "quota", "space", "magnetConflict", "magnetHistory", "magnetFailed", "operation", "magnet":
+		case "login", "verify", "quota", "space", "magnetConflict", "magnetHistory", "magnetFailed", "operation", "magnet", "unsent", "origin":
 			return "", err
 		}
 		if sent {

@@ -18,6 +18,8 @@ _folders = Path(DATA) / 'xunlei'
 _lock = threading.Lock()
 _READ_SHARE = ('list', 'link', 'stage')
 _READ_DRIVE = ('account', 'saved', 'trash', 'magnetList', 'magnetSave', 'magnetFile')
+_OPEN = 30                  # 启动浏览器、打开网页最多这么久。加上执行脚本的 40 秒，要赶在引擎不等了（75 秒）之前回话
+_AGAIN = (0, .7, 1.5)       # 浏览器没启动成时，隔多久再试
 
 
 def _path(profile):
@@ -48,6 +50,25 @@ def _script(request):
     return f'({js})({json.dumps(params)})'
 
 
+def _ready(cdp, url, stop, end):
+    """打开网页，等官网自己准备好。返回网页的编号；到点还没好、中途取消了返回空的"""
+    tid = cdp.call('Target.createTarget', {'url': 'about:blank'})['targetId']
+    sid = cdp.call('Target.attachToTarget', {'targetId': tid, 'flatten': True})['sessionId']
+    cdp.call('Network.enable', {}, sid)
+    cdp.call('Network.setBlockedURLs', {'urls': ['*.mp4*', '*.mp3*', '*.m3u8*', '*.webm*']}, sid)
+    cdp.call('Page.navigate', {'url': url}, sid)
+    while time.monotonic() < end and not cdp.closed and not stop.wait(.25):
+        try:
+            if cdp.call('Runtime.evaluate', {'expression':
+                    "location.origin === 'https://pan.xunlei.com' && document.readyState !== 'loading' && "
+                    "!!window.$nuxt?.$store?.state.users && !window.$nuxt.$store.state.users.isCheckingLogin",
+                    'returnByValue': True}, sid)['result'].get('value'):
+                return sid
+        except browser.BrowserError:
+            pass                    # 正在从登录页跳转
+    return ''
+
+
 def _read(profile, request, stop):
     share = request.get('shareId', '')
     url = ORIGIN + '/'
@@ -55,31 +76,30 @@ def _read(profile, request, stop):
         if not re.fullmatch(r'[A-Za-z0-9_-]{6,128}', share):
             return {'error': 'origin'}
         url += 's/' + share
-    b = browser.Browser(headless=True, profile=str(profile), extra=_FLAGS)
+    script = _script(request)
+    end = time.monotonic() + _OPEN
+    b = sid = None
     try:
-        cdp = b.cdp
-        tid = cdp.call('Target.createTarget', {'url': 'about:blank'})['targetId']
-        sid = cdp.call('Target.attachToTarget', {'targetId': tid, 'flatten': True})['sessionId']
-        cdp.call('Network.enable', {}, sid)
-        cdp.call('Network.setBlockedURLs', {'urls': ['*.mp4*', '*.mp3*', '*.m3u8*', '*.webm*']}, sid)
-        cdp.call('Page.navigate', {'url': url}, sid)
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and b.alive and not stop.wait(.25):
+        # 交给网页之前，云盘上什么都没有动过：可以再试，还不行就照实说「没有发出去」，引擎会重来（X-192）
+        for wait in _AGAIN:
+            if stop.wait(wait) or time.monotonic() > end:
+                break
             try:
-                ready = cdp.call('Runtime.evaluate', {'expression':
-                    "location.origin === 'https://pan.xunlei.com' && document.readyState !== 'loading' && "
-                    "!!window.$nuxt?.$store?.state.users && !window.$nuxt.$store.state.users.isCheckingLogin",
-                    'returnByValue': True}, sid)['result'].get('value')
-                if not ready:
-                    continue
+                b = browser.Browser(headless=True, profile=str(profile), extra=_FLAGS)
+                sid = _ready(b.cdp, url, stop, end)
+                break
             except browser.BrowserError:
-                continue  # 正在从登录页跳转
-            reply = cdp.call('Runtime.evaluate', {'expression': _script(request), 'awaitPromise': True,
-                                                   'returnByValue': True}, sid, timeout=40)
-            return reply['result'].get('value') or {'error': 'network'}
-        return {'error': 'timeout'}
+                if b:
+                    b.close()
+                    b = None
+        if not sid or stop.is_set():
+            return {'error': 'unsent'}
+        # 从这里开始不管出什么错都不能再来一次：可能已经转存好了，只是没听到回话
+        reply = b.cdp.call('Runtime.evaluate', {'expression': script, 'awaitPromise': True, 'returnByValue': True}, sid, timeout=40)
+        return reply['result'].get('value') or {'error': 'network'}
     finally:
-        b.close()
+        if b:
+            b.close()
 
 
 def execute(request, stop=None):

@@ -18,7 +18,7 @@ async function readXunlei(request) {
             (!sharePage || store.state.share?.shareInfo?.shareStatusName)) break;
         await wait(150);
     }
-    if (!store?.state.users || store.state.users.isCheckingLogin) return {error: "timeout"};
+    if (!store?.state.users || store.state.users.isCheckingLogin) return {error: "unsent"};
     const user = () => store.getters["users/isLogin"] ? String(store.getters["users/userId"] || "") : "";
     const uid = user();
     if (op === "account") return {uid};
@@ -371,7 +371,8 @@ async function readXunlei(request) {
         const root = await store.dispatch("share/getShare", {params: {
             ...common, pass_code: pass || "", page_token: folder ? "" : page || ""
         }});
-        if (root?.share_status !== "OK") return {status: root?.share_status || "UNKNOWN"};
+        if (root?.share_status !== "OK")
+            return op === "stage" ? {error: "unsent"} : {status: root?.share_status || "UNKNOWN"};
         const params = {...common, pass_code_token: root.pass_code_token,
                         parent_id: folder || "", page_token: page || ""};
         if (op === "list") {
@@ -408,7 +409,7 @@ async function readXunlei(request) {
         if (typeof kind === "string" && kind.includes("captcha")) return {error: "verify"};
         if (typeof kind === "string" && /space_not_enough|quota_exceeded|space_insufficient/.test(kind))
             return {error: "space"};
-        if (op === "stage") return {error: "restore"};
-        return {error: "network"};
+        // 转存、云添加还没有提交就断了：引擎可以放心重来一次。提交过的在上面就返回了。
+        return {error: op === "stage" || op === "magnetSave" ? "unsent" : "network"};
     }
 }

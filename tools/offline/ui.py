@@ -2,11 +2,13 @@
 import json
 import os
 import shutil
+import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
-from testkit import needs
+from testkit import ROOT, needs
 from app import core, help_guide
 from .sites import core_pan_url
 from . import _TMP
@@ -1285,6 +1287,96 @@ class PanSubmissionTest(unittest.TestCase):
                 call.call_args.args[2](dict(added=[dict(id='late')]), '')
                 self.assertFalse(card.queued)
                 card.win.notify.assert_not_called()
+
+
+@unittest.skipUnless(os.name == 'nt', '只有电脑版自己启动浏览器')
+class BrowserProcessTest(unittest.TestCase):
+    """启动、关闭内置浏览器：用一个真的会占住配置目录的假浏览器程序（fake_browser.py）。
+    Edge 被系统加了兼容性设置时会自己重开一次，最初那个马上退出：迅雷云盘一批文件坏一半就是这么来的（X-192）"""
+
+    def setUp(self):
+        from app import browser, stdio
+        self.b, real = browser, stdio.quiet_popen
+        self.dir = tempfile.mkdtemp(dir=_TMP)
+        self.launched, self.fake, self.killed = [], [], []
+
+        def start(args, **kw):
+            self.launched.append((args, kw))
+            return real([sys.executable, os.path.join(ROOT, 'tools', 'offline', 'fake_browser.py'), *self.fake, *args[1:]], **kw)
+        kill = browser._kill_pid
+        self.enterContext(patch.object(stdio, 'quiet_popen', start))
+        self.enterContext(patch.object(browser, '_kill_pid', lambda pid, force=False: (self.killed.append(pid), kill(pid, force))))
+        self.enterContext(patch.object(browser, 'find_browser', lambda name='': ('msedge.exe', name or 'Edge')))
+
+    def open(self, *fake, **kw):
+        self.fake = fake
+        b = self.b.Browser(headless=True, profile=self.dir, **kw)
+        self.addCleanup(b.kill)
+        with open(os.path.join(self.dir, 'seen.json'), encoding='utf-8') as f:
+            self.seen = json.load(f)
+        return b
+
+    def busy(self):
+        return os.path.exists(os.path.join(self.dir, 'lockfile'))
+
+    def test_close_waits_for_the_real_one(self):
+        """最初那个进程早就退出了，也要等真的那个退出：不然马上再开，会撞上还没关完的"""
+        for i in range(2):
+            b = self.open('--fake-relaunch', '--fake-linger=.7')
+            self.assertNotEqual(b.proc.pid, self.seen['pid'])
+            self.assertEqual((b.pid, b.alive, self.busy()), (self.seen['pid'], True, True))
+            b.close()
+            self.assertFalse(self.busy())
+        b = self.open()                                     # 没有重开的，和原来一样
+        self.assertEqual((b.pid, b.proc.poll()), (self.seen['pid'], None))
+        b.close()
+        self.assertEqual((self.busy(), b.proc.poll(), self.killed), (False, 0, []))
+
+    def test_slow_start_after_relaunch(self):
+        """重开的那个在慢电脑上要好几秒才起来：不能三秒一到就说没启动成功"""
+        self.open('--fake-relaunch', '--fake-slow=3.6').close()
+
+    def test_real_one_does_not_quit(self):
+        """叫它关也不关的，结束真的那个，不能只看最初那个进程已经没了"""
+        for fake in (('--fake-relaunch', '--fake-deaf'), ('--fake-deaf',)):
+            b = self.open(*fake)
+            b.close(wait=.3)
+            self.assertEqual((self.killed, self.busy()), ([self.seen['pid'] if len(fake) == 2 else b.proc.pid], False))
+            self.killed.clear()
+
+    def test_folder_in_use(self):
+        """这个配置目录正开着（登录窗口、上一个没关完）：等一会儿，还开着就说清楚。不能把网址塞给它，也不能去关它"""
+        first = self.open()
+        self.launched.clear()
+        with patch.object(self.b.Browser, 'WAIT', .3), self.assertRaisesRegex(self.b.BrowserError, '还没完全关闭'):
+            self.b.Browser(headless=True, profile=self.dir)
+        self.assertEqual((self.launched, self.killed, first.alive), ([], [], True))
+        threading.Timer(.5, first.close).start()            # 一会儿就关好了的，等到了就接着开
+        self.open().close()
+
+    def test_never_ready(self):
+        """重开以后一直没有给出端口：不能把那个进程留在那里，不然以后再也开不了"""
+        folders = []
+
+        def look(folder=''):
+            folders.append(folder)
+            with open(os.path.join(self.dir, 'seen.json'), encoding='utf-8') as f:
+                return [(1, False), (json.load(f)['pid'], True)]
+        self.fake = '--fake-relaunch', '--fake-slow=60'
+        wait = self.b.Browser._wait_ws
+        with patch.object(self.b, 'profile_processes', look), patch.object(self.b.Browser, '_wait_ws', lambda s: wait(s, 1.5)), \
+                self.assertRaisesRegex(self.b.BrowserError, '超时'):
+            self.b.Browser(headless=True, profile=self.dir)
+        self.assertEqual((folders, len(self.killed), self.busy()), ([self.dir], 1, False))
+
+    def test_no_compat_layer(self):
+        """软件自己被加了兼容性设置时，不传给浏览器；Edge 再告诉它不用重开。别的浏览器不认识这个参数，不加"""
+        flag = '--edge-skip-compat-layer-relaunch'
+        with patch.dict(os.environ, {'__COMPAT_LAYER': 'RunAsInvoker'}):
+            for name in ('Edge', 'Chrome'):
+                self.open(name=name).close()
+                self.assertEqual((self.seen['layer'], flag in self.seen['args']), (None, name == 'Edge'))
+            self.assertEqual(os.environ['__COMPAT_LAYER'], 'RunAsInvoker')
 
 
 class NeutralHooksTest(unittest.TestCase):

@@ -142,7 +142,7 @@ func TestNoStagingWithoutProof(t *testing.T) {
 func TestStageMustHaveDurableIntent(t *testing.T) {
 	const name = "test.bin"
 	raw, _ := json.Marshal(task{Share: "ShareTest", ID: "source", Name: name, Size: 3})
-	for _, mode := range []string{"offline", "conflict", "lost", "cancelAfterSend"} {
+	for _, mode := range []string{"offline", "conflict", "unsent", "operation", "lost", "cancelAfterSend"} {
 		t.Run(mode, func(t *testing.T) {
 			parent, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -165,7 +165,12 @@ func TestStageMustHaveDurableIntent(t *testing.T) {
 					if mode == "lost" {
 						return Result{Error: "network"}
 					}
-					return Result{Error: "conflict"}
+					if mode == "unsent" && len(calls) > 2 {
+						return Result{Status: "OK", Dir: "trialdir", Backup: "copy1", Owned: true}
+					}
+					return Result{Error: mode}
+				case "saved":
+					return Result{Status: "OK", URL: "https://dl.xunlei.com/copy"}
 				case "trash":
 					return Result{Status: "OK"}
 				default:
@@ -184,7 +189,8 @@ func TestStageMustHaveDurableIntent(t *testing.T) {
 				current = task{}
 				return json.Unmarshal(last, &current)
 			})
-			if _, err := p.Resolve(ctx, raw, false); err == nil {
+			_, failed := p.Resolve(ctx, raw, false)
+			if failed == nil {
 				t.Fatal("不应继续下载")
 			}
 			bg := context.Background()
@@ -196,6 +202,17 @@ func TestStageMustHaveDurableIntent(t *testing.T) {
 			case "conflict":
 				if current.Pending || len(last) == 0 || p.Finish(bg, last) != nil || len(calls) != 2 {
 					t.Fatal("同名冲突不应误报发生了转存")
+				}
+			case "unsent", "operation":
+				// 浏览器没启动、网页没打开，请求根本没有发出去：不能说成“转存结果未确认”，要能自动重试（X-192）
+				if string(last) != string(raw) || engine.IsPermanent(failed) || errors.Is(failed, errPending) || p.Finish(bg, last) != nil {
+					t.Fatal("没有发出去的请求不应留下待确认标记", failed)
+				}
+				if mode == "unsent" {
+					src, err := p.Resolve(ctx, last, false)
+					if err != nil || src.URL == "" || current.Pending || len(current.Receipt) == 0 || !reflect.DeepEqual(calls, []string{"link", "stage", "link", "stage", "saved"}) {
+						t.Fatal("重试时应当重新转存一次", err, calls)
+					}
 				}
 			case "lost":
 				if _, err := p.Resolve(bg, last, true); !errors.Is(err, errPending) || !current.Pending || len(calls) != 2 {

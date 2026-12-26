@@ -92,6 +92,25 @@ class XunleiTest {
         }
     }
 
+    /** 请求还没交给网页就出了错：云盘上什么都没动过，要照实说，引擎才敢重来。交出去以后跳到别的网页也不能这么说（X-192） */
+    @Test fun aRequestThatWasNeverSentSaysSo() {
+        for ((raw, error) in listOf(magnet("magnetSave") to "magnetPending", transfer("stage") to "restore")) {
+            val req = XunleiRequest.parse(raw)!!
+            val exchange = XunleiExchange(req)
+            fun told(code: String) = exchange.outcome(xunleiError(code)).getString("error")
+            for (code in listOf("timeout", "browser", "network", "origin")) assertEquals(code, "unsent", told(code))
+            for (code in listOf("login", "operation")) assertEquals(code, told(code))
+            assertNull(exchange.pageStarted(req.url))
+            exchange.receive(Any(), true, origin, req.url, "ready") {}
+            for (code in listOf("timeout", "browser", "network")) assertEquals(code, told(code))
+            assertEquals(error, exchange.pageStarted("https://i.xunlei.com/login")?.optString("error"))
+            assertEquals("timeout", told("timeout"))
+            assertEquals("unsent", req.result("""{"error":"unsent"}""").getString("error"))
+        }
+        val away = XunleiExchange(XunleiRequest.parse(transfer("stage"))!!)
+        assertEquals("origin", away.pageStarted("https://i.xunlei.com/login")?.optString("error"))
+    }
+
     @Test fun readCanReconnectAfterNavigationButOnlyTheNewDocumentCanReply() {
         val req = XunleiRequest.parse(magnet("magnetFile"))!!
         val exchange = XunleiExchange(req)

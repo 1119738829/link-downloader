@@ -16,7 +16,7 @@ private val magnetFields = setOf("profile", "owner", "infoHash")
 private val infoHash = Regex("[a-f0-9]{40}")
 private val errors = setOf("login", "verify", "file", "timeout", "operation", "origin", "network",
     "magnet", "magnetConflict", "magnetPending", "magnetFailed", "magnetHistory", "quota",
-    "retained", "space", "restore", "missing", "noLink", "changed", "conflict")
+    "retained", "space", "restore", "missing", "noLink", "changed", "conflict", "unsent")
 
 private fun magnetPart(s: String) = s.isNotBlank() && s.length <= 1024 && s != "." && s != ".." &&
     s.none { it.isISOControl() || it == '/' || it == '\\' }
@@ -211,16 +211,16 @@ internal class XunleiRequest private constructor(
 internal class XunleiExchange(private val request: XunleiRequest) {
     private var frame: Any? = null
     private var closed = false
+    private var sent = false
 
     fun pageStarted(url: String?): JSONObject? {
         if (closed) return null
         // 官网即使只刷新原页，也可能已经收到上一页的写操作。回执丢失时交给引擎核对。
         val error = when {
+            sent && request.op == "magnetSave" -> "magnetPending"
+            sent && request.op == "stage" -> "restore"
             !request.matches(url) -> "origin"
-            frame == null -> return null
-            request.op == "magnetSave" -> "magnetPending"
-            request.op == "stage" -> "restore"
-            request.op == "trash" -> "retained"
+            sent && request.op == "trash" -> "retained"
             else -> null
         }
         if (error != null) {
@@ -237,6 +237,7 @@ internal class XunleiExchange(private val request: XunleiRequest) {
         if (message == "ready") {
             if (frame == null) {
                 frame = from
+                sent = true
                 send(request.payload)
             }
             return null
@@ -245,6 +246,10 @@ internal class XunleiExchange(private val request: XunleiRequest) {
         close()
         return request.result(message)
     }
+
+    /** 出错时请求还没交给网页，云盘上就什么都没动过：照实告诉引擎，可以放心重来（X-192） */
+    fun outcome(result: JSONObject): JSONObject =
+        if (sent || !result.has("error") || result.optString("error") in setOf("login", "operation")) result else xunleiError("unsent")
 
     fun close() { frame = null; closed = true }
 }

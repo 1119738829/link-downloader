@@ -140,8 +140,8 @@ func (p *Provider) Resolve(ctx context.Context, raw json.RawMessage, _ bool) (*e
 				return nil, err
 			}
 			switch result.Error {
-			case "conflict", "file", "changed", "space", "login", "verify":
-				// 官网明确拒绝了操作，可以在原问题解决后重试。
+			case "conflict", "file", "changed", "space", "login", "verify", "unsent", "operation", "origin":
+				// 官网明确拒绝了操作，或者浏览器没启动、网页没打开，请求还没有发出去（X-192）：可以在原问题解决后重试。
 				if saveErr := engine.PersistSource(ctx, raw); saveErr != nil {
 					return nil, saveErr
 				}

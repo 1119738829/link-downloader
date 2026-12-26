@@ -206,10 +206,17 @@ class DesktopPage(unittest.TestCase):
                 process.destinations({'www.douyin.com'}, Route(None))
 
     def test_private_pipe_offline_and_cleanup(self):
-        exe = process.installed()
-        if not exe:
+        edge = Path(os.environ.get('ProgramFiles(x86)', ''), 'Microsoft/Edge/Application/msedge.exe')
+        found = [exe for exe in dict.fromkeys((process.installed(), edge)) if exe and exe.is_file()]
+        if not found:
             self.skipTest('未安装可用的 Chrome 或 Edge')
-        env = isolated_env(self.base)
+        for exe in found:
+            with self.subTest(exe.stem):
+                self.pipe(exe)
+
+    def pipe(self, exe):
+        # 软件被加了兼容性设置时，Edge 会自己重开一次，重开的那个没有管道（X-192）
+        env = isolated_env(self.base) | {'__COMPAT_LAYER': 'RunAsInvoker'}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch('socket.getaddrinfo', return_value=[
                 (0, 0, 0, '', ('93.184.216.34', 443))]):
             self.runtime.prepare()

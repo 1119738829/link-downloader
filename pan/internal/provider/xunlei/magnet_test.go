@@ -171,14 +171,14 @@ func TestMagnetPreviewSaveAndResolve(t *testing.T) {
 func TestMagnetRejectIncompleteListsAndUnknownWrite(t *testing.T) {
 	ctx := context.Background()
 	answer := Result{Status: "OK", Title: "a"}
-	writes := 0
+	writes, failure := 0, "unsent"
 	p := testProvider(t, func(q Request) Result {
 		if q.Op == "magnetList" {
 			return answer
 		}
 		if q.Op == "magnetSave" {
 			writes++
-			return Result{Error: "network"}
+			return Result{Error: failure}
 		}
 		t.Fatal("多余的操作")
 		return Result{}
@@ -204,6 +204,11 @@ func TestMagnetRejectIncompleteListsAndUnknownWrite(t *testing.T) {
 	if _, err = m.Save(stop); !errors.Is(err, context.Canceled) || writes != 0 {
 		t.Fatal("取消后仍提交", err)
 	}
+	// 网页都没打开，请求没有发出去：可以再点一次（X-192）
+	if _, err = m.Save(ctx); err == nil || errors.Is(err, errMagnetPending) || m.DownloadNote() == errMagnetPending.Error() {
+		t.Error("没有发出去的请求不应说成未能确认", err)
+	}
+	writes, failure = 0, "network"
 	for i := 0; i < 2; i++ {
 		if _, err = m.Save(ctx); err == nil {
 			t.Error("没有回执不能当作已保存")

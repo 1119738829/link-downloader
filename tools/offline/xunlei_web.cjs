@@ -20,13 +20,16 @@ function site() {
         getters:{'users/isLogin':true, 'users/userId':'88'},
         state:{users:{}, share:{shareInfo:{shareStatusName:'OK'}}, drive:{all:{trial:folder,copy}}},
         async dispatch(op,arg) {
+            if(op === 'share/postRestore' && s.fail === op) changes.push(['restore']);
+            if(s.fail === op) throw Error('network');
             switch(op) {
-                case 'share/getShare': return {share_status:'OK', pass_code_token:'s'};
+                case 'share/getShare': return {share_status:s.share, pass_code_token:'s'};
                 case 'share/getShareFileInfo': return original;
                 case 'drive/getFolders': return arg.parent_id === '' ? [folder] : children;
                 case 'share/postRestore':
                     changes.push(['restore',arg.file_ids.join(','),arg.parent_id]);
                     children.push(copy);
+                    s.after();
                     return receipt;
                 case 'drive/batchGetFileInfo': return {files:[copy]};
                 case 'drive/getFileInfo': return;
@@ -42,8 +45,9 @@ function site() {
     const run = vm.runInNewContext('(' + script + ')', {
         window:{$nuxt:{$store:store}}, location, setTimeout: fn=>fn()
     });
-    return {request,folder,original,copy,changes,receipt,children,store,location,
-            go:(op,extra={})=>run({...request,op,...extra})};
+    const s = {request,folder,original,copy,changes,receipt,children,store,location, fail:'', share:'OK', after(){},
+               go:(op,extra={})=>run({...request,op,...extra})};
+    return s;
 }
 
 async function test() {
@@ -84,6 +88,19 @@ async function test() {
     stale.copy.trashed=true;
     assert.equal((await stale.go('trash')).error,'missing');
     assert.deepEqual(stale.changes,[]);
+    // 出错的那一刻有没有真的向云盘提交过，要分得清：没提交过的可以放心重试，提交过的绝不能再来一次（X-192）
+    for(const [error,happened,change] of [
+        ['unsent',[],s=>s.store.state.users.isCheckingLogin=true], ['unsent',[],s=>s.fail='share/getShare'],
+        ['unsent',[],s=>s.fail='share/getShareFileInfo'], ['unsent',[],s=>s.fail='drive/getFolders'],
+        ['unsent',[],s=>s.share='UNKNOWN'],
+        ['restore',['restore'],s=>s.fail='share/postRestore'],
+        ['restore',['restore'],s=>s.receipt.share_status='UNKNOWN'],
+        ['restore',['restore'],s=>s.after=()=>s.fail='drive/getFolders']]) {
+        const s=site();
+        change(s);
+        assert.equal((await s.go('stage')).error,error,String(change));
+        assert.deepEqual(s.changes.map(c=>c[0]),happened,String(change));
+    }
     const modified=site();
     modified.original.hash='0'.repeat(40);
     assert.equal((await modified.go('stage')).error,'changed');

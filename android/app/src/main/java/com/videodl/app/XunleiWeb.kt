@@ -214,7 +214,7 @@ internal object XunleiWeb {
             web = null
             view?.releaseXunlei()
             temporary?.let { forgetXunlei(it) }
-            if (result != null) done(result)
+            if (result != null) done(exchange.outcome(result))
         }
     }
 }

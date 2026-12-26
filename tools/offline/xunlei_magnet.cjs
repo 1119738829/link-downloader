@@ -157,6 +157,16 @@ async function test() {
     const uncertain=mobile();
     uncertain.form.onUpload=async function(){this.finish([]);};
     assert.equal((await uncertain.save()).error,'magnetPending');
+    // 还没点官网的按钮就断了：什么都没提交，可以再来一次；点了以后断的不行（X-192）
+    for (const [error,writes,mutate] of [
+        ['unsent',[],a=>a.st.state.users.isCheckingLogin=true],
+        ['unsent',[],a=>{const old=a.st.dispatch.bind(a.st);a.st.dispatch=(op,arg)=>op==='drive/getTasks'?Promise.reject(Error()):old(op,arg);}],
+        ['magnetPending',['tried'],a=>a.box.handleOk=async()=>{a.writes.push('tried');throw Error();}],
+    ]) {
+        const a=site();mutate(a);
+        assert.equal((await a.save()).error,error,String(mutate));
+        assert.deepEqual(a.writes,writes);
+    }
     const s = site();
     s.tree['']=[];
     const data = await s.go('magnetList');
