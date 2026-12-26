@@ -1494,6 +1494,7 @@ def reset():
     WIN.expanded_sections.clear()
     WIN._set_collapsed(False)
     WIN.notice.hide()
+    WIN._kept_last, WIN._kept_older, WIN._kept_order = [], [], ()       # 上次留下来的解析结果也不要
     WIN._clear_results()
     for t in list(WIN.manager.tasks):
         t.status = core.CANCELED

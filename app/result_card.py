@@ -1,4 +1,5 @@
 """解析结果卡片、行状态与弹幕提示。"""
+import uuid
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QVBoxLayout
 from . import core
@@ -34,6 +35,10 @@ class ResultRow:
         self.url = url
         self.state = 'parsing'
         self.run = 0                 # 第几次解析：又重新解析了，前一次的结果就不算数了
+        self.begun = 0               # 轮到了、开始解析的是第几次（和 run 不一样 = 还在排队）
+        self.held = False            # 先停着，还没解析：点了「暂停解析」，或者上次关掉软件时还没轮到（见 kept_results.py）
+        self.sid = uuid.uuid4().hex  # 存一份在本机时的编号
+        self.kept = None             # 存着的是什么样：(选择和状态, 视频, 列表)；None = 还没存
         self.video = None
         self.error = ''
         self.error_raw = ''

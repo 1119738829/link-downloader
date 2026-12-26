@@ -34,7 +34,7 @@ Dialog	文字	清掉失败的 N 个任务？
 Dialog	文字	下载中 N 个、已暂停 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
 Dialog	文字	没查到更高清晰度的 N 个，以后查到了也不再自动下载。
 Dialog	文字	等待中 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
-Dialog	文字	还在解析的 N 个照常解析，解析完不再自动下载。
+Dialog	文字	还没解析完的 N 个，解析完不再自动下载。
 
 [CardTest.test_cancel_all_keeps_finished_files]
 Dialog	文字	已暂停 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。 图文下到一半的，这次存下…
@@ -373,6 +373,16 @@ MainWindow	文字	https://example.com/goneN
 MainWindow	文字	没有找到这个页面（N）
 MainWindow	文字	链接可能复制得不完整，或者视频已经删了。在浏览器里打开这个链接看看；能看到视频的话，点「分享」重新复制一次。
 
+[CardTest.test_pause_parsing]
+MainWindow	按钮	暂停解析
+MainWindow	按钮	继续解析 N 个
+MainWindow	按钮	解析
+MainWindow	文字	N / N 个视频 · 正在解析 N 个
+MainWindow	文字	N / N 个视频 · 正在解析 N 个 · N 个先停着
+MainWindow	文字	https://example.com/N/video
+MainWindow	文字	先停着，还没解析
+MainWindow	文字	正在解析…
+
 [CardTest.test_quality_not_seen]
 CommentDialog	文字	抖音显示 N 条评论（包括楼中楼）
 CommentDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
@@ -392,7 +402,7 @@ DetailsDialog	文字	标题很长标题很长标题很长标题很长标题很�
 DetailsDialog	文字	评论 N
 MainWindow	下拉	Np · 原画未确认 · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
 MainWindow	按钮	再查一次
-MainWindow	按钮	再查一次画质（N 个）
+MainWindow	按钮	再查画质 N 个
 MainWindow	按钮	评论 N
 MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。点「去验证」自己做一下，或者过一个小时左右、换一个网络再查
 MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。点「去验证」自己做一下，或者过一个小时左右、换一个网络再查。先不自动…
@@ -409,6 +419,17 @@ SectionDialog	输入	例如 N:N
 TaskView	文字	Np
 VerifyDialog	文字	人机验证 · 抖音
 VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 抖音 的网页，在那里自己点一下、拖一下。 做完以后窗口…
+
+[CardTest.test_read_a_list_again]
+EpisodeDialog	下拉	投稿（N） ¦ 收藏（N）
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频，N 个已失效）
+EpisodeDialog	文字	主页：新的名字 · 投稿 （共 N 个视频，N 个已失效）
+EpisodeDialog	文字	已选 N 个
+EpisodeDialog	输入	搜索标题…
+ResultCard	按钮	看详细步骤 ¦ 移除 ¦ 重试 ¦ 用原来的列表 ¦ 从网页里找视频
+ResultCard	文字	https://example.com/video
+ResultCard	文字	没有网络
 
 [CardTest.test_result_cards]
 CommentDialog	文字	B站 显示 N,N 条评论（包括楼中楼）
@@ -428,13 +449,8 @@ DetailsDialog	文字	汽水音乐
 DetailsDialog	文字	网页
 DetailsDialog	文字	自制歌曲 - 测试（试听片段）
 DetailsDialog	文字	评论 N.N 万
-EpisodeDialog	下拉	投稿（N） ¦ 收藏（N）
-EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
 EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
-EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频，N 个已失效）
 EpisodeDialog	文字	合集：合集名字 （共 N 个视频，N 个已失效）
-EpisodeDialog	文字	已选 N 个
-EpisodeDialog	输入	搜索标题…
 GalleryPicker	按钮	关闭（Esc） ¦ 全选 ¦ 全不选 ¦ 反选 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 取消 ¦ 下载选中的 N 张
 GalleryPicker	文字	单击勾选，双击看大图。只下勾选的几张，文件名保留原来的序号（标题_N.jpg），以后补下别的不会重名
 GalleryPicker	文字	已选 N / N 张
@@ -447,6 +463,7 @@ MainWindow	按钮	合集 · 选集
 MainWindow	按钮	录制
 MainWindow	按钮	找网页里的其它视频
 MainWindow	按钮	选择视频…
+MainWindow	按钮	重新解析
 MainWindow	文字	N / N 篇图文
 MainWindow	文字	主页
 MainWindow	文字	作者 · N:N
@@ -1293,11 +1310,18 @@ Dialog	文字	已下载的部分会保留：视频下次下载同一清晰度时
 Dialog	文字	正在抓的评论会停下，已经抓到的先存好。
 Dialog	文字	评论还没抓完，确定退出吗？
 
+[QuitTest.test_last_results_wait_below]
+MainWindow	按钮	还有上次的 N 个解析结果
+
 [QuitTest.test_quit_and_reopen]
 MainWindow	按钮	改过的名字 未登录 B站 · 设置与更多
 
-[QuitTest.test_waiting_in_line]
-Dialog	文字	还在排队解析的 N 个，本来要解析完自动下载：下次打开不会接着来，要重新加一次。
+[QuitTest.test_results_are_kept]
+Dialog	文字	还没解析完的 N 个会留着：下次打开先点首页的「回到上次的解析结果」，再点「继续解析」，解析完照样自动下载。
+MainWindow	下拉	所选 N 张图片 · JPG · 最大 N×N
+MainWindow	按钮	回到上次的 N 个解析结果
+MainWindow	按钮	重试 N 个
+MainWindow	文字	N / N 个作品 · N 个列表 · N 个先停着
 
 [WindowTest.test_bili_check]
 MainWindow	按钮	B站 · 小明
@@ -1308,7 +1332,6 @@ MainWindow	按钮	小明 B站 · 大会员
 
 [WindowTest.test_home]
 MainWindow	按钮	忽略
-MainWindow	按钮	解析
 MainWindow	文字	剪贴板里有新链接：https://example.com/video
 
 [WindowTest.test_look]

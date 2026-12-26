@@ -43,7 +43,7 @@ if kit.HAVE_QT:
     from app import (
         ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
         episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, human_check, library_ui, login_check, login_ui,
-        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
+        pacing, pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
         widgets,
     )
     from link_agent import workspace
@@ -1756,7 +1756,7 @@ class CardTest(kit.Smoke):
             kit.INFOS.update(unseen=kit.fresh_info('unseen'), unseen2={**kit.fresh_info('unseen'), 'id': 'u2'})
             kit.reset()
             kit.parse('unseen', 'unseen2', 'video')
-            self.assertEqual((WIN.retry_btn.text(), WIN.retry_btn.isVisibleTo(WIN)), ('再查一次画质（2 个）', True))
+            self.assertEqual((WIN.retry_btn.text(), WIN.retry_btn.isVisibleTo(WIN)), ('再查画质 2 个', True))
             kit.look(WIN, 'quality-not-seen')
             kit.INFOS.update(unseen=full, unseen2={**full, 'id': 'u2'})
             with mock.patch.object(WIN.parser, 'submit', wraps=WIN.parser.submit) as submit:
@@ -1769,9 +1769,9 @@ class CardTest(kit.Smoke):
         """解析先不出结果：交给解析器的回调一个一个记下来，由用例决定什么时候回话"""
         calls = []
 
-        def submit(url, on_result, on_error, _on_expand=None, **kw):
-            calls.append(types.SimpleNamespace(url=url, ok=lambda video: on_result(url, video), wanted=kw['wanted'], say=lambda text: kw['on_status'](url, text),
-                                               bad=lambda: on_error(url, explain.Why('没有网络'), 'x')))
+        def submit(url, on_result, on_error, on_expand=None, **kw):
+            calls.append(types.SimpleNamespace(url=url, ok=lambda video: on_result(url, video), expand=lambda col: on_expand(url, col), wanted=kw['wanted'], say=lambda text: kw['on_status'](url, text),
+                                               begin=kw['on_begin'], bad=lambda: on_error(url, explain.Why('没有网络'), 'x')))
         with mock.patch.object(WIN.parser, 'submit', submit):
             yield calls
 
@@ -1809,6 +1809,133 @@ class CardTest(kit.Smoke):
             calls[1].bad()
             kit.spin(lambda: row.state != 'parsing', why='没查成')
         self.assertEqual((row.state, row.video is before), ('ok', True))
+
+    def test_read_a_list_again(self):
+        """主页、收藏夹：点「重新解析」、又粘贴一次同一个链接，都从头再读，读好了直接弹选集。没读成的说明原因，原来读到的还能接着用"""
+        def press(text):
+            return lambda: next(b for b in kit.buttons(row.card) if b.text() == text).click()
+
+        def failed(call):
+            with kit.expect('解析失败'):
+                call.bad()
+                kit.spin(lambda: row.state == 'error', why='没读成')
+        row = kit.list_row()
+        video, row.video = row.video, None
+        WIN._keep_again(row)
+        old, new = row.collection, kit.collection_info(sources=True, title='新的名字')
+        with self.held_back() as calls:
+            WIN._submit_urls([row.url])                         # 又粘贴一次
+            self.assertEqual((row.state, len(WIN.rows), len(calls)), ('parsing', 1, 1))
+            failed(calls[0])
+            kit.look(row.card, 'list-failed')
+            kit.step(press('用原来的列表'), episode_dialog.EpisodeDialog)
+            self.assertEqual((row.state, row.collection), ('list', old))
+            press('重新解析')()
+            kit.step(lambda: (calls[1].begin(), calls[1].expand(new)), episode_dialog.EpisodeDialog)
+            self.assertEqual((row.state, row.collection), ('list', new))
+            press('重新解析')()
+            WIN._toggle_parse()                                 # 还排着队就点了「暂停解析」：原来的还在，不变成「还没解析」
+            kit.spin()
+            self.assertEqual((row.state, row.held, calls[2].wanted()), ('list', False, False))
+            press('重新解析')()
+            failed(calls[3])
+            WIN._kept_io.submit(int).result()
+            (old, body), = map(WIN._kept.one, WIN._kept.ids()[0])
+            self.assertEqual((old['state'], body['col']['title']), ('list', '新的名字'))       # 存着的还是读到的那一份
+            press('重试')()
+            calls[4].ok(video)                      # 这次给的是一个视频
+            kit.spin(lambda: row.state == 'ok', why='视频')
+            self.assertIsNone(row.collection)
+
+    def test_retry_button_until_the_last_one(self):
+        """顶上的重试：只剩一个没解析成、没查全画质的也在，点了又没成也在。原来剩一个就没了，几十张卡片里要一张张翻着找。
+        只有一张卡片时不出来，卡片上自己就有"""
+        button = lambda: WIN.retry_btn.isVisibleTo(WIN) and WIN.retry_btn.text()       # noqa: E731
+        with kit.expect('解析失败'):
+            kit.parse('video', 'gone1')
+        self.assertEqual(button(), '重试失败的 1 个')
+        with kit.expect('解析失败'):
+            WIN._retry_failed()
+            kit.parsed()
+        self.assertEqual(button(), '重试失败的 1 个')
+        kit.reset()
+        with mock.patch.dict(kit.INFOS):
+            kit.parse('unseen', 'video')
+            for again in range(2):
+                self.assertEqual(button(), '再查画质 1 个')
+                WIN._retry_failed()
+                kit.parsed()
+            kit.INFOS['unseen'] = {**kit.VIDEO, 'id': 'u', 'formats': [kit._format(720), kit._format(2160)]}
+            WIN._retry_failed()
+            kit.parsed()
+            self.assertFalse(button())
+        kit.reset()
+        kit.parse('unseen')
+        self.assertFalse(button())
+
+    def test_pause_parsing(self):
+        """暂停解析：排着队的先停着，正在解析的做完；停着的时候新加的、单独点的照常解析。点继续，停着的再一起排队"""
+        button = lambda: WIN.hold_btn.isVisibleTo(WIN) and WIN.hold_btn.text()         # noqa: E731
+        row, = kit.parse('video')
+        video = row.video
+        kit.reset()
+        with self.held_back() as calls:
+            WIN._submit_urls([f'https://example.com/{i}/video' for i in range(4)], auto_download=True)
+            rows = list(WIN.rows.values())
+            calls[0].begin()
+            kit.spin()
+            self.assertEqual(button(), '暂停解析')
+            kit.look(WIN, 'parse-queued')
+            WIN.hold_btn.click()
+            kit.spin()
+            self.assertEqual(([c.wanted() for c in calls], [r.held for r in rows]), ([True, False, False, False], [False, True, True, True]))
+            self.assertEqual((button(), WIN.res_label._full), ('继续解析 3 个', '0 / 4 个视频 · 正在解析 1 个 · 3 个先停着'))
+            kit.look(WIN, 'parse-paused')
+            calls[0].ok(video)
+            kit.spin(lambda: rows[0].state == 'ok', why='正在解析的做完')
+            self.assertEqual(len(WIN.manager.tasks), 1)
+            WIN._submit_urls(['https://example.com/9/video'])           # 新加的
+            WIN._look_again(rows[1].token)                              # 停着的里面单独点一个
+            self.assertEqual(([c.wanted() for c in calls[4:]], [r.held for r in rows]), ([True, True], [False, False, True, True]))
+            for c in calls[4:]:
+                c.begin()
+            kit.spin()
+            self.assertEqual(button(), '继续解析 2 个')
+            WIN.hold_btn.click()
+            kit.spin()
+            self.assertEqual(([c.url for c in calls[6:]], any(r.held for r in rows)), ([rows[2].url, rows[3].url], False))
+            for c in calls[6:]:
+                c.begin()
+            kit.spin()
+            self.assertFalse(button())                                  # 都轮到了，没有排着的
+            for c in calls[4:]:
+                c.ok(video)
+            kit.spin(lambda: all(r.state == 'ok' for r in WIN.rows.values()), why='都解析完')
+            self.assertTrue(all(not r.auto_download for r in rows))     # 说好解析完自动下载的，停过一次照样下
+        kit.reset()
+        row, _other = kit.parse('unseen', 'video')
+        before = row.video
+        with self.held_back() as calls:                                 # 「再查一次」排着队的：原来的结果还在，停下来就变回去
+            WIN._look_again(row.token)
+            WIN._toggle_parse()
+            kit.spin()
+            self.assertEqual((calls[0].wanted(), row.state, row.video is before, row.held, button()), (False, 'ok', True, False, False))
+        kit.reset()
+        with self.held_back() as calls:                                 # 停着的时候登录了 B站：别的重新解析，停着的还停着
+            WIN._submit_urls([f'https://www.bilibili.com/video/BV{i}' for i in range(2)])
+            calls[0].begin()
+            WIN._toggle_parse()
+            self.assertEqual(([r.held for r in WIN.rows.values()], WIN._reparse_bilibili(), len(calls)), ([False, True], 1, 3))
+        kit.reset()
+        with mock.patch.object(WIN.settings, 'parse_gap', 30), mock.patch.dict(pacing._lines, clear=True):      # 真的排一次队
+            WIN._submit_urls([f'https://example.com/{i}/video' for i in range(3)])
+            kit.spin(lambda: [r.state for r in WIN.rows.values()].count('ok') == 1 and button() == '暂停解析', why='第一个解析完，别的排着')
+            WIN.hold_btn.click()
+            kit.spin(lambda: not WIN.parser._lines, why='队伍散了')
+        self.assertEqual([r.held for r in WIN.rows.values()], [False, True, True])
+        WIN.hold_btn.click()
+        kit.parsed()
+        self.assertEqual([r.state for r in WIN.rows.values()], ['ok'] * 3)
 
     def test_looked_again_and_got_less(self):
         """「再查一次」还是没查到，抖音这次给的又比原来少：留着原来的"""
@@ -2119,6 +2246,16 @@ class CardTest(kit.Smoke):
         with mock.patch.object(comment_ui.comments.Fetcher, 'fetch', fetch):
             kit.step(lambda: WIN.open_comments(url, '甲'), (dialog, first))
         self.assertEqual(asked, [url, 'https://www.douyin.com/video/813'])
+
+    def test_paused_lets_the_computer_sleep(self):
+        with self.held_back(), mock.patch.object(gui.proc_job, 'stay_awake') as awake:
+            WIN._submit_urls(['https://example.com/video'])
+            for want in (1, 0):
+                WIN._awake_at = -99
+                awake.reset_mock()
+                WIN._refresh_status()
+                self.assertEqual(awake.call_count, want)
+                WIN._toggle_parse()
 
     def test_computer_stays_awake(self):
         """抓评论、排着队一个一个解析，都没有下载速度，常常要很久：电脑不能自己睡着。都做完了就不再拦着"""
@@ -3668,13 +3805,13 @@ class QuitTest(kit.Smoke):
         self.reopen()
 
     def test_waiting_in_line(self):
-        """说好解析完自动下载的还排着队：退出前也问一声，这些下次打开不会接着来"""
+        """说好解析完自动下载的还排着队：退出前也问一声，下次打开要点一下才接着来"""
         said = []
         with mock.patch.object(WIN.parser, 'submit'):
             WIN._submit_urls(['https://example.com/1/video', 'https://example.com/2/video'], auto_download=True)
             kit.step(WIN._quit, (ui.Dialog, lambda d: said.extend(x.text() for x in d.findChildren(QLabel))))         # 按 Esc：不退
             self.assertTrue(WIN.isVisible())
-            self.assertRegex(' '.join(said), '还有 2 个任务没下完.*还在排队解析的 2 个')
+            self.assertRegex(' '.join(said), '还有 2 个任务没下完.*还没解析完的 2 个会留着')
 
     def test_comment_window_in_front(self):
         """评论窗口总在主窗口前面。开着它退出，「确定退出吗」会整个被盖住，看着像点了没反应：问的时候先收起来，不退再放回去"""
@@ -3694,8 +3831,8 @@ class QuitTest(kit.Smoke):
                     kit.step(lambda: WIN.open_comments(kit.INFOS['douyin']['webpage_url'], '甲'), (comment_ui.CommentDialog, leave))
 
     def test_restart_for_new_core(self):
-        """「更新内核后重试」：重启以后，刚才像是内核过期的那几个链接自动重新解析"""
-        row, = kit.parse('video')
+        """「更新内核后重试」：重启以后，刚才像是内核过期的那几个链接自动重新解析，别的结果也还在"""
+        _other, row = kit.parse('page', 'video')
         kit.fail(row, outdated=True)
         WIN._core_pending = True
         with mock.patch.object(gui.MainWindow, '_spawn_self', lambda self: kit.OPENED.append(('restart',))):
@@ -3704,7 +3841,137 @@ class QuitTest(kit.Smoke):
         self.reopen()
         kit.spin(lambda: WIN.rows, why='自动重新解析')
         kit.parsed()
-        self.assertEqual([(r.url, r.state) for r in WIN.rows.values()], [('https://example.com/video', 'ok')])
+        self.assertEqual([(r.url, r.state) for r in WIN.rows.values()], [('https://example.com/page', 'ok'), ('https://example.com/video', 'ok')])
+
+    def restart(self):
+        WIN._force_quit = True                                  # 还有没下完的也不问
+        kit.run_loop(WIN._quit)
+        self.reopen()
+
+    def test_results_are_kept(self):
+        """关掉软件再打开：在首页点一下，解析结果一张张和原来一样，选过的清晰度也在；没解析完的先停着，点继续才接着来。不自己联网、不自己下载"""
+        def shown():
+            return [(r.url, r.state, r.held, kit.words(r.card), r.combo.currentIndex() if r.combo else None) for r in
+                    sorted(WIN.rows.values(), key=lambda r: WIN.res_list.indexOf(r.card))]
+        chip = lambda: WIN.back_chip.isVisibleTo(WIN) and WIN.back_chip.text()         # noqa: E731
+        more = {'song': kit.SONG, 'series': {**kit.VIDEO, 'id': 's', 'collection': kit.collection_info()},
+                'lazy': {**kit.VIDEO, 'id': 'z', 'collection': kit.collection_info(entries=None, current=-1)}}
+        with mock.patch.dict(kit.INFOS, more):
+            keys = list(kit.INFOS)
+            with kit.expect('解析失败'):
+                rows = dict(zip(keys, kit.parse(*keys, 'gone1')))
+            for key, n in (('video', 2), ('gallery', 1)):
+                rows[key].combo.setCurrentIndex(n)
+                rows[key].combo.activated.emit(n)
+            rows['gallery'].pick = (1, 3)
+            WIN._render_result(rows['gallery'])
+            col = rows['page']
+            col.state, col.video, col.collection = 'list', None, kit.collection_info(sources=True)
+            WIN._render_result(col)
+            WIN._keep_again(col)
+            with mock.patch.object(WIN.parser, 'submit'):
+                WIN._submit_urls(['https://example.com/1/video'], auto_download=True)
+                WIN._toggle_parse()
+            kit.spin()
+            before = shown()
+            kit.run_loop(lambda: kit.step(WIN._quit, (ui.Dialog, kit.agree)))
+            with mock.patch.object(core, 'extract', side_effect=AssertionError('自己去联网了')):
+                self.reopen()
+                self.assertEqual((WIN.rows, WIN.parse_stack.currentIndex(), chip()), ({}, 0, f'回到上次的 {len(before)} 个解析结果'))
+                kit.look(WIN, 'kept-home')
+                WIN.back_chip.click()
+                kit.spin(lambda: WIN.rows and not WIN._render_queue, why='摆出来')
+                self.assertEqual(WIN.parse_stack.currentIndex(), 1)
+                for old, new in zip(before, shown(), strict=True):
+                    with self.subTest(old[0]):
+                        self.assertEqual(new, old)
+                self.assertEqual(WIN.manager.tasks, [])
+                kit.look(WIN, 'kept-open')
+            WIN.hold_btn.click()
+            kit.parsed()
+            self.assertEqual([t.video.url for t in WIN.manager.tasks], ['https://example.com/1/video'])      # 说好解析完自动下载的
+            row = next(r for r in WIN.rows.values() if r.url.endswith('/video'))
+            WIN._remove_result(row.token)
+        self.restart()
+        self.assertEqual(chip(), f'回到上次的 {len(before) - 1} 个解析结果')
+
+    def test_last_results_wait_below(self):
+        """重开以后没点「回到上次的」，先解析了别的：上次的不丢，在结果的最下面点一下接上。再下一次还没点，才不要了"""
+        more = lambda: WIN.kept_btn.isVisibleTo(WIN) and WIN.kept_btn.text()          # noqa: E731
+        chip = lambda: WIN.back_chip.isVisibleTo(WIN) and WIN.back_chip.text()         # noqa: E731
+        shown = lambda: [r.url.rsplit('/', 1)[-1] for r in sorted(WIN.rows.values(), key=lambda r: WIN.res_list.indexOf(r.card))]     # noqa: E731
+
+        def back(button):
+            button.click()
+            kit.spin(lambda: not WIN._kept_n and not WIN._render_queue, why='摆出来')
+            kit.spin()
+        kit.parse('page', 'gallery')
+        self.assertFalse(more())
+        self.restart()
+        with kit.expect('解析失败'):
+            kit.parse('gone1', 'video')
+        self.assertEqual((shown(), more(), chip()), (['gone1', 'video'], '还有上次的 2 个解析结果', False))
+        kit.look(WIN, 'kept-below')
+        self.restart()
+        self.assertEqual(chip(), '回到上次的 4 个解析结果')
+        with kit.expect('解析失败'):
+            kit.parse('gallery', 'gone1')
+        self.assertEqual(more(), '还有上次的 2 个解析结果')       # 再上一次的不要了，不然越攒越多
+        WIN._clear_results()
+        kit.spin()
+        self.assertEqual((WIN.parse_stack.currentIndex(), chip()), (0, '回到上次的 2 个解析结果'))           # 清空的是看得见的
+        kit.parse('douyin')
+        self.assertEqual(more(), '还有上次的 2 个解析结果')
+        back(WIN.kept_btn)
+        self.assertEqual((shown(), more()), (['douyin', 'gone1', 'video'], False))
+        WIN._new_parse()
+        self.assertEqual(chip(), '回到刚才的 3 个解析结果')
+        WIN._back_to_results()
+        self.restart()
+        with mock.patch.dict(kit.INFOS):        # 这次又解析过的不重复摆，除非这次没成、上次成了
+            kit.INFOS['gone1'] = kit.INFOS.pop('video')
+            with kit.expect('解析失败'):
+                kit.parse('gone1', 'video')
+        back(WIN.kept_btn)
+        self.assertEqual([(r.url.rsplit('/', 1)[-1], r.state) for r in sorted(WIN.rows.values(), key=lambda r: WIN.res_list.indexOf(r.card))],
+                         [('gone1', 'ok'), ('douyin', 'ok'), ('video', 'ok')])
+        WIN._clear_results()                                    # 都清空了：下次打开什么都没有
+        self.restart()
+        self.assertEqual((WIN._kept_n, chip()), (0, False))
+
+    def test_kept_results_are_careful(self):
+        """存着的那一份：Pixiv 私密收藏的不存，换了账号 Pixiv 的不留；接在后面的不丢掉上次的；文件坏了照样打开"""
+        rows = kit.parse('video', 'douyin', 'live')
+        rows[0].private_pick = True
+        rows[1].url = 'https://www.pixiv.net/artworks/1'
+        WIN._update_res_label()
+        self.restart()
+        self.assertEqual(WIN._kept_n, 2)
+        WIN.drop_pixiv_results()
+        kit.spin(lambda: WIN._kept_n == 1, why='去掉 Pixiv 的')
+        WIN._open_kept()
+        kit.spin(lambda: WIN.rows, why='摆出来')
+        self.assertEqual([r.url for r in WIN.rows.values()], ['https://example.com/live'])
+        row, = WIN.rows.values()
+        row.url = 'https://www.pixiv.net/artworks/2'
+        self.restart()
+        WIN._open_kept()
+        WIN.drop_pixiv_results()                                # 正在摆出来时换了账号：摆好了再去一遍
+        self.assertFalse(WIN.rows)
+        kit.spin(lambda: not WIN._kept_opening and not WIN._kept_n, why='摆出来')
+        kit.spin()
+        self.assertFalse(WIN.rows)
+        kit.parse('video')
+        kit.run_loop(WIN._quit)
+        path = os.path.join(kit.DATA, 'results.db')
+        with open(path, 'r+b') as f:
+            f.write(b'x' * 4096)
+        with kit.expect('存着的解析结果坏了'):
+            self.reopen()
+        self.assertEqual((WIN._kept_n, WIN.fresh), (0, False))
+        kit.parse('video')
+        self.restart()
+        self.assertEqual(WIN._kept_n, 1)
 
 
 START = '''

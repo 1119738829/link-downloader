@@ -31,6 +31,58 @@ internal fun episodesOf(arr: org.json.JSONArray, offset: Int = 0) = List(arr.len
         it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"), it.optBoolean("private"))
 } }
 
+/** 存起来的样子，和 [episodesOf] 对得上。私密收藏的不会存 */
+internal fun entriesJson(rows: List<Episode>) = org.json.JSONArray().apply {
+    for (e in rows) put(JSONObject().apply {
+        put("url", e.url)
+        put("title", e.title)
+        if (e.duration > 0) put("duration", e.duration)
+        for ((k, v) in listOf("group" to e.group, "thumbnail" to e.thumbnail, "date" to e.date)) if (v.isNotEmpty()) put(k, v)
+        for ((k, v) in listOf("no" to e.no, "p" to e.p)) if (v != 0) put(k, v)
+        for ((k, v) in listOf("invalid" to e.invalid, "image" to e.image)) if (v) put(k, true)
+        if (e.playlet.isNotEmpty()) put("playlet", JSONObject(e.playlet))
+    })
+}
+
+/** 解析好的一个视频填进卡片，卡片要用的那一份（[VideoItem.key]）由调用的去留住。存着的读回来也用它，所以这里不提示、不下载。
+ *  [removed]：解析期间删掉的下载记录；[exists]：下载好的文件还在不在；[default]：按设置选第几种清晰度 */
+internal fun VideoItem.fill(r: JSONObject, removed: Set<Long>, exists: (String) -> Boolean, default: (List<QualityOpt>) -> Int) {
+    key = r.getString("key")
+    videoKey = r.getString("video_key")
+    pageUrl = r.optString("url")
+    title = r.getString("title")
+    platform = r.optString("platform")
+    uploader = r.optString("uploader")
+    duration = r.optDouble("duration", 0.0)
+    thumbnail = r.optString("thumbnail")
+    locked = r.optString("locked")
+    notice = r.optString("notice")
+    unseen = r.optString("unseen")
+    options = qualityOptions(r)
+    danmaku = r.optBoolean("danmaku")
+    gallery = r.optString("gallery")
+    seriesUrl = r.optString("series_url")
+    novel = r.optString("novel")
+    images = galleryImages(r)
+    pick = null
+    commentCount = r.optInt("comment_count")
+    subs = subtitleNames(r)
+    history = historyHits(r, removed).filter { exists(it.uri) }
+    collection = collectionInfo(r)
+    settle(default(options), keep = true)
+}
+
+/** 主页、收藏夹、播放列表：卡片留着当「列表卡片」，点「选择视频」随时再打开选集 */
+internal fun VideoItem.fillList(p: JSONObject) {
+    sheet = sheetOf(p)
+    key = p.optString("key")
+    title = p.optString("title").ifEmpty { url }
+    platform = p.optString("platform")
+    uploader = p.optString("uploader").takeIf { it != title } ?: ""
+    listLabel = p.optString("label").ifEmpty { p.optString("kind", "播放列表") }
+    listInfo = sheet?.takeIf { it.isPixiv }?.summary() ?: p.optString("summary")
+}
+
 /** 片段的清晰度记成「1080P] [片段 1m23s-2m05s」（拼进文件名时两边正好各有一个方括号），显示时换成间隔点 */
 internal fun showTag(tag: String) = tag.replace("] [", " · ")
 

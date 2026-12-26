@@ -1,0 +1,289 @@
+"""解析结果留一份在本机（result_store.py，两端共用），和手机上存、读的那一半（bridge_results.py）。
+界面上的「关掉再打开」：电脑版在 test_gui_smoke.py，手机版在 KeptResultsTest.kt。"""
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from testkit import BRIDGE
+from app import core, result_store
+from app.result_store import ResultStore
+from . import _TMP
+
+
+def _video(n=0, **more):
+    fmt = {'format_id': 'v', 'url': f'https://cdn.example/{n}.mp4?sign=1', 'ext': 'mp4', 'vcodec': 'avc1', 'acodec': 'mp4a', 'height': 1080, 'width': 1920,
+           'cookies': 'sessionid=secret; Domain=.example.com', 'http_headers': {'User-Agent': 'UA', 'Referer': 'https://example.com/', 'Cookie': 'sessionid=secret',
+                                                                                'Authorization': 'Bearer secret'}}
+    return {'id': str(n), 'title': f'标题 {n} 😀', 'extractor_key': 'DouyinShare', 'webpage_url': f'https://www.douyin.com/video/{n}', 'formats': [fmt], 'duration': 61,
+            'cookies': 'sessionid=secret', 'http_headers': dict(fmt['http_headers']), 'vd_source_side': 2160, **more}
+
+
+class ResultStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(tempfile.mkdtemp(dir=_TMP), 'results.db')
+
+    def store(self):
+        store = ResultStore(self.path)
+        self.addCleanup(store.close)
+        return store
+
+    def again(self, store):
+        """关掉软件再打开"""
+        store.close()
+        return self.store()
+
+    def raw(self):
+        with open(self.path, 'rb') as f:
+            return f.read()
+
+    @staticmethod
+    def load(store):
+        return [(cid, *store.one(cid)) for ids in store.ids() for cid in ids]
+
+    def test_comes_back_in_the_same_order(self):
+        """存下的都还在，从上到下还是那个先后；只改选择时，解析出来的东西不用重写"""
+        store = self.store()
+        self.assertEqual((store.ids(), store.one('x'), store.drop(bool), os.path.exists(self.path)), (([], []), None, [], False))      # 没存过的不建文件
+        store.arrange([])
+        self.assertFalse(os.path.exists(self.path))
+        for n in range(3):
+            store.put(f'c{n}', {'url': str(n)}, {'info': _video(n)})
+        store.arrange(['c2', 'c0', 'c1'])
+        store.put('c0', {'url': '0', 'picked': '1080'})
+        store.put('没有这一张', {'url': 'x'})
+        store = self.again(store)
+        self.assertEqual(store.ids(), (['c2', 'c0', 'c1'], []))
+        self.assertEqual([(c, h, b['info']['title']) for c, h, b in self.load(store)],
+                         [('c2', {'url': '2'}, '标题 2 😀'), ('c0', {'url': '0', 'picked': '1080'}, '标题 0 😀'), ('c1', {'url': '1'}, '标题 1 😀')])
+        self.assertIsNone(store.one('没有这一张'))
+        self.assertEqual(store.drop(lambda head: head['url'] == '2'), ['c2'])
+        store.arrange(['c1'])
+        self.assertEqual(self.again(store).ids(), (['c1'], []))
+
+    def test_last_time_waits_below(self):
+        """重开以后先解析了别的：上次的那些还在，和这次的分得清，先后也不变；再下一次不要了的才删"""
+        store = self.store()
+        for n in range(3):
+            store.put(f'a{n}', {'url': str(n)}, {})
+        store.arrange(['a1', 'a0', 'a2'])
+        store = self.again(store)
+        store.put('b', {'url': 'b'}, {})
+        store.arrange(['b'], ['a1', 'a0', 'a2'])
+        store = self.again(store)
+        self.assertEqual(store.ids(), (['b'], ['a1', 'a0', 'a2']))
+        store.arrange([], ['b'])
+        self.assertEqual(self.again(store).ids(), ([], ['b']))
+
+    def test_no_logins_on_disk(self):
+        """登录内容不写进文件：每个格式里的 Cookie、请求头里的 Cookie 和 Authorization。清空以后，解析出来的东西也不留在文件里"""
+        store = self.store()
+        info = result_store.slim(_video())
+        self.assertNotIn('secret', json.dumps(info))
+        self.assertEqual(info['formats'][0]['http_headers'], {'User-Agent': 'UA', 'Referer': 'https://example.com/'})
+        self.assertEqual((info['formats'][0]['url'], info['vd_source_side']), ('https://cdn.example/0.mp4?sign=1', 2160))
+        extra = result_store.clean({'headers': {'Referer': 'https://a/', 'cookie': 'secret'}, 'cookies': [{'value': 'secret'}], 'title': '标题'})
+        self.assertEqual(extra, {'headers': {'Referer': 'https://a/'}, 'title': '标题'})
+        self.assertIsNone(result_store.clean(None))
+        store.put('a', {'url': 'https://example.com/private-link'}, {'info': info})
+        self.assertIn(b'private-link', self.raw())
+        store.arrange([])
+        store.close()
+        self.assertNotIn(b'private-link', self.raw())
+
+    def test_only_the_auto_subtitles_that_may_be_used(self):
+        """YouTube 的自动字幕有一百多种语言，占了一大半。只留换哪种字幕设置都可能用到的，选出来的和原来一样"""
+        subs = {x: [{'url': f'https://a/{x}?' + 'x' * 500, 'ext': 'vtt'}] for x in ['en-orig', 'en', 'zh-Hans', 'zh-Hant', 'ja', *(f'x{i}' for i in range(150))]}
+        info = _video(automatic_captions=subs, subtitles={}, language='en')
+        slim = result_store.slim(info)
+        self.assertLess(len(slim['automatic_captions']), 6)
+        for mode in ('zh_orig', 'zh', 'all'):
+            self.assertEqual(core.pick_subtitles(slim, mode), core.pick_subtitles(info, mode), mode)
+
+    def test_same_video_when_it_comes_back(self):
+        """存了再读回来，列出来的清晰度、有没有没查到的都和原来一样"""
+        for info in (_video(), _video(formats=[dict(_video()['formats'][0], height=h, width=h * 16 // 9, format_id=str(h), vd_unconfirmed='verify') for h in (720, 1080)])):
+            back = json.loads(json.dumps(result_store.slim(info)))
+            self.assertEqual([(o.label, o.tag, o.selection, o.res) for o in core.build_options(back, 'compat')],
+                             [(o.label, o.tag, o.selection, o.res) for o in core.build_options(info, 'compat')])
+            self.assertEqual(bool(core.unseen(back)), bool(core.unseen(info)))
+
+    def test_open_list(self):
+        """主页、收藏夹读回来：正在看的来源和列表上的还是同一份，接着往下读时两边一起变多；正在读的那个记号不留"""
+        entries = [{'url': 'https://a/1'}]
+        col = {'source': 'up:1', 'entries': entries, 'posts': {'next': 2}, 'loading': True,
+               'sources': [{'key': 'up:1', 'posts': {'next': 2}, 'post_entries': entries}, {'key': 'opus:1'}]}
+        back = result_store.open_list(json.loads(json.dumps(col)))
+        self.assertIs(back['sources'][0]['post_entries'], back['entries'])
+        self.assertIs(back['sources'][0]['posts'], back['posts'])
+        self.assertNotIn('loading', back)
+        for plain in (None, {'entries': None, 'loading': True}, {'entries': entries, 'source': 'fav:1', 'sources': [{'key': 'fav:1'}]}):
+            result_store.open_list(plain)
+
+    def test_broken_file(self):
+        """文件坏了、是别的版本存的：不要了，从头来，不报错；一张读不出来的只留链接，别的不受影响"""
+        store = self.store()
+        store.put('a', {'url': 'a'}, {'info': {}})
+        store.close()
+        with sqlite3.connect(self.path) as db:
+            db.execute('PRAGMA user_version=99')
+        db.close()
+        store = self.store()
+        self.assertEqual(store.ids(), ([], []))
+        for n in range(2):
+            store.put(f'c{n}', {'url': str(n)}, {'info': n})
+        store.close()
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE cards SET body=x'00' WHERE id='c0'")
+        db.close()
+        store = self.store()
+        self.assertEqual(self.load(store), [('c0', {'url': '0'}, {}), ('c1', {'url': '1'}, {'info': 1})])
+        store.close()
+        with open(self.path, 'wb') as f:
+            f.write(b'not a database' * 500)
+        with self.assertLogs('app.result_store', 'WARNING'):
+            store = self.store()
+            self.assertEqual(store.ids(), ([], []))
+        store.put('b', {'url': 'b'}, {})
+        self.assertEqual(self.again(store).ids(), (['b'], []))
+
+    def test_cannot_write(self):
+        """盘满了、写不进去：只是这一份没存上，软件照常用；好了以后接着存"""
+        store = self.store()
+        store.put('a', {'url': 'a'}, {})
+        with mock.patch.object(store, '_open', side_effect=sqlite3.OperationalError('database or disk is full')), self.assertLogs('app.result_store', 'WARNING'):
+            store.put('b', {'url': 'b'}, {})
+            store.arrange(['b'])
+            self.assertEqual((store.ids(), store.one('a'), store.drop(bool)), (([], []), None, []))
+        store.put('c', {'url': 'c'}, {})
+        self.assertEqual(store.ids(), (['a', 'c'], []))
+
+
+class PhoneResultsTest(unittest.TestCase):
+    """手机上存一张、读一张：读回来的和刚解析好时交给界面的一模一样，接着下载、翻页都能用"""
+    def setUp(self):
+        sys.path.insert(0, BRIDGE)
+        self.addCleanup(sys.path.remove, BRIDGE)
+        import android_bridge as b
+        from app.history import History
+        self.b = b
+        history = History(':memory:')
+        self.addCleanup(history.conn.close)
+        self.path = os.path.join(tempfile.mkdtemp(dir=_TMP), 'results.db')
+        for name, value in (('_history', history), ('_core', core), ('_kept', ResultStore(self.path))):
+            self.enterContext(mock.patch.object(b, name, value))
+        self.addCleanup(lambda: b._kept.close())
+        self.users = dict(b.results._users)
+
+    def tearDown(self):
+        self.assertEqual(self.b.results._users, self.users)         # 都归还了
+
+    def parsed(self, info, locked='', probe=False):
+        got = self.b._video_result(info, info['webpage_url'], None, types.SimpleNamespace(locked_formats=locked), probe=probe)
+        self.assertNotIn('error', got)
+        return json.loads(json.dumps(got))
+
+    def keep(self, sid, head, got=None, sheet=''):
+        """存好就把解析结果归还：手机上卡片没了，等着写的那一份要自己拿着"""
+        key = got['key'] if got else ''
+        self.b.keep_result(sid, json.dumps(head), True, key, sheet)
+        self.b.release_result(key)
+
+    def back(self, sid):
+        """重启手机再打开"""
+        self.b._kept.close()
+        self.b._kept = ResultStore(self.path)
+        return json.loads(self.b.kept_open(sid) or 'null')
+
+    def test_the_same_card(self):
+        vp9 = {'format_id': '313', 'url': 'https://a/vp9', 'ext': 'webm', 'vcodec': 'vp9', 'acodec': 'none', 'height': 2160, 'width': 3840, 'fps': 30, 'tbr': 9000}
+        opus = {'format_id': '251', 'url': 'https://a/opus', 'ext': 'webm', 'vcodec': 'none', 'acodec': 'opus', 'abr': 128}
+        aac = {'format_id': '140', 'url': 'https://a/aac', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 128}
+        h264 = {'format_id': '137', 'url': 'https://a/h264', 'ext': 'mp4', 'vcodec': 'avc1', 'acodec': 'none', 'height': 1080, 'width': 1920, 'fps': 30, 'tbr': 4000}
+        subs = [{'url': 'https://a/s', 'ext': 'vtt'}]
+        pictures = [{'url': f'https://a/{i}.jpg', 'urls': [f'https://a/{i}.jpg'], 'thumb': f'https://a/t{i}.jpg', 'ext': 'jpg', 'width': 1080, 'height': 1440,
+                     **({'live': {'url': 'https://a/l.mp4', 'urls': ['https://a/l.mp4']}} if i == 1 else {})} for i in range(3)]
+        infos = {
+            'youtube': _video(extractor_key='Youtube', webpage_url='https://www.youtube.com/watch?v=1', formats=[vp9, opus, aac, h264], subtitles={'en': subs},
+                              automatic_captions={'zh-Hans': subs, 'en-orig': subs, 'fr': subs}, language='en', uploader='作者', comment_count=3),
+            'unseen': _video(1, formats=[{**_video(1)['formats'][0], 'vd_unconfirmed': 'timeout'}]),
+            'gallery': _video(2, formats=[], vd_gallery=pictures),
+            'novel': {'extractor_key': 'PixivNovel', 'id': 'novel-345', 'title': '小说', 'uploader': '作者', 'webpage_url': 'https://www.pixiv.net/novel/show.php?id=345',
+                      'thumbnail': '', 'vd_pixiv_uid': '99', 'vd_novel': {'kind': 'novel', 'id': '345', 'count': 1, 'series_id': '456', 'series_title': '书'}},
+            'bilibili': _video(3, extractor_key='BiliBili', webpage_url='https://www.bilibili.com/video/BV1xx411c7mD', subtitles={'danmaku': subs}),
+        }
+        self.assertEqual({k: core.is_gallery(v) for k, v in infos.items()}['gallery'], True)
+        with mock.patch.object(self.b, '_media_caps', types.SimpleNamespace(container_for=lambda *_a: 'webm')):
+            for name, info in infos.items():
+                with self.subTest(name):
+                    got = self.parsed(info, locked='1080P 高码率' if name == 'bilibili' else '')
+                    head = {'url': info['webpage_url'], 'state': 'ok', 'locked': got['locked'], 'pick': [1]}
+                    self.keep(name, head, got)
+                    back = self.back(name)
+                    self.assertEqual(back['head'], head)
+                    result = back['result']
+                    key = result.pop('key')
+                    self.assertNotEqual(key, got.pop('key'))
+                    self.assertEqual(result, got)
+                    for row in got['options']:              # 下载时认得出选的是哪一种
+                        self.assertGreaterEqual(self.b.results.selection(key, row['choice'])[2], 0)
+                    self.b.release_result(key)
+        self.assertEqual(self.b._history.parse_count(), len(infos))         # 读回来不再记一次解析记录
+
+    def test_lists(self):
+        """主页、收藏夹：翻到第几页、正在看哪个来源都在；播放列表没有来源，也照样"""
+        entries = [{'url': f'https://www.bilibili.com/video/BV{i}', 'title': f'第 {i} 个', 'duration': 60} for i in range(4)]
+        col = {'kind': '主页', 'title': '甲', 'platform': 'B站', 'uploader': '甲', 'entries': entries[:2], 'source': 'up:1', 'posts': {'next': 2, 'total': 9, 'note': ''},
+               'sources': [{'key': 'up:1', 'label': '投稿视频', 'count': 9, 'mid': 1}, {'key': 'fav:2', 'label': '收藏夹', 'count': 3, 'id': 2}]}
+        sheet = self.b._list_sheet(col)
+        now = {'kind': '主页', 'title': '甲', 'current': -1, 'entries': entries[2:], 'source': 'fav:2', 'posts': None}     # 换了来源
+        self.keep('list', {'url': 'https://space.bilibili.com/1', 'state': 'list'}, sheet, json.dumps(now))
+        back = self.back('list')['result']['playlist']
+        self.assertEqual((back['entries'], back['source'], back['posts'], back['sources'], back['label'], back['platform']),
+                         (entries[2:], 'fav:2', None, sheet['sources'], sheet['label'], 'B站'))
+        self.assertEqual(self.b.results.collection(back['key'])['sources'], col['sources'])         # 接着换来源、翻页要用的都在
+        self.b.release_result(back['key'])
+        plain = {'kind': '播放列表', 'title': '列表', 'current': -1, 'entries': entries, 'platform': 'YouTube', 'label': '播放列表', 'summary': '4 个', 'episodes': 4}
+        self.keep('plain', {'url': 'https://www.youtube.com/playlist?list=1', 'state': 'list'}, None, json.dumps(plain))
+        self.assertEqual(self.back('plain')['result'], {'playlist': plain})
+
+    def test_collection_of_a_video(self):
+        col = {'kind': '合集', 'title': '合集', 'entries': [{'url': 'https://a/1', 'title': '一'}, {'url': 'https://a/2', 'title': '二'}], 'current': 1}
+        with mock.patch('app.collection.probe', return_value=col):
+            got = self.parsed(_video(), probe=True)
+        self.keep('a', {'url': got['url'], 'state': 'ok'}, got)
+        result = self.back('a')['result']
+        self.assertEqual(result['collection'], got['collection'])
+        self.assertEqual(json.loads(self.b.collection_entries(result['key']))['entries'], col['entries'])
+        self.b.release_result(result['key'])
+
+    def test_only_the_link_is_left(self):
+        """没解析成的、停着的只有链接；存的时候解析结果已经没了、读出来用不了的，当成还没解析"""
+        self.keep('bad', {'url': 'https://a/1', 'state': 'error', 'error': '没有网络'})
+        self.assertEqual(self.back('bad'), {'head': {'url': 'https://a/1', 'state': 'error', 'error': '没有网络'}})
+        self.keep('wait', {'url': 'https://a/2', 'state': 'wait', 'auto': 1080})
+        self.b.keep_result('wait', json.dumps({'url': 'https://a/2', 'state': 'wait'}), False)
+        self.assertEqual(self.back('wait'), {'head': {'url': 'https://a/2', 'state': 'wait'}})
+        self.b.keep_result('gone', json.dumps({'url': 'https://a/3', 'state': 'ok'}), True, 'parse:没有这个')
+        self.assertEqual(self.back('gone'), {'head': {'url': 'https://a/3', 'state': 'wait'}})
+        got = self.parsed(_video())
+        self.keep('hdr', {'url': got['url'], 'state': 'ok'}, got)
+        with mock.patch.object(self.b, '_phone_options', lambda info: (info, [])):          # 关掉了「显示 HDR」
+            self.assertNotIn('result', self.back('hdr'))
+        self.assertIsNone(self.back('没有这一张'))
+        self.b.keep_order(json.dumps(['hdr', 'bad']), json.dumps(['wait']))
+        self.assertEqual(json.loads(self.b.kept_ids()), [['hdr', 'bad'], ['wait']])
+
+    def test_private_and_changed_pixiv(self):
+        """私密收藏那一页不存；换了 Pixiv 账号，读到的作品去掉，没解析成的留着"""
+        url = 'https://www.pixiv.net/users/11/bookmarks/artworks'
+        for sid, link, state in (('private', url + '?rest=hide', 'wait'), ('public', url, 'wait'), ('failed', 'https://www.pixiv.net/artworks/1', 'error'),
+                                 ('other', 'https://a/1', 'wait')):
+            self.keep(sid, {'url': link, 'state': state})
+        self.assertEqual(json.loads(self.b.kept_ids())[0], ['public', 'failed', 'other'])
+        self.assertEqual(json.loads(self.b.kept_drop_pixiv()), ['public'])
+        self.assertEqual(json.loads(self.b.kept_ids())[0], ['failed', 'other'])

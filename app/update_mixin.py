@@ -158,9 +158,20 @@ class UpdateMixin:
         except (OSError, ValueError):
             return
         urls = [u for u in urls if isinstance(u, str)][:200] if isinstance(urls, list) else []
-        if urls and self._submit_urls(urls):
-            self.notify(f'解析内核已更新到 {core_update.current_version(block=False)}，正在重新解析刚才失败的 {len(urls)} 个链接',
-                        'ok')
+        if not urls:
+            return
+
+        def again():
+            tokens = [token for token, row in self.rows.items() if row.state == 'error' and row.url in urls]
+            if tokens:
+                self._look_again(*tokens)
+            if tokens or self._submit_urls(urls):
+                self.notify(f'解析内核已更新到 {core_update.current_version(block=False)}，正在重新解析刚才失败的 {len(urls)} 个链接',
+                            'ok')
+        if self._kept_n:                # 重启前的结果都留着：在原来的卡片上重新解析
+            self._open_kept(again)
+        else:
+            again()
 
     def _check_app_update(self, clean=True):
         """启动时（软件一直开着时每 12 小时）在后台看一下 GitHub 上有没有软件新版本；失败不打扰。

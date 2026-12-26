@@ -117,7 +117,7 @@ def _failed(why, raw, logger):
 
 def _pixiv_result(url, private_pick=''):
     """已识别的 Pixiv 链接只走登录会话。列表、作品、小说沿用各自的解析结果生命周期。"""
-    from app import pixiv, pixiv_lists, pixiv_novel
+    from app import pixiv, pixiv_lists
     from bridge_login import pixiv_revision, pixiv_result, private_ticket
     revision = pixiv_revision()
     settings = bridge._settings()
@@ -142,8 +142,6 @@ def _pixiv_result(url, private_pick=''):
             if private_pick and private_ticket(info.get('vd_pixiv_uid')) != private_pick:
                 raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新打开自己的收藏')
             result = _video_result(info, url, settings, bridge._core._Logger(), probe=False, private=bool(private_pick))
-        if series := pixiv_novel.series_url(info):
-            result['series_url'] = series
         return result
     except pixiv.PixivLoginRequired:
         if private_pick:
@@ -344,21 +342,12 @@ def _video_result(info, url, s, logger, probe=True, private=False):
         return {'error': '这个视频只有 HDR / 杜比视界版本：在「下载选项」里打开「显示 HDR / 杜比视界版本」后可以下载'}
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
-    from app import explain
     from app.history import video_key
     col = None
     if probe:
         from app import collection
         col = collection.probe(info, url, lambda u: core.Parser._flat(u, s))
     key = results.remember((info, options), col)
-    human, autos = ([], []) if core.is_novel(info) else core.pick_subtitles(info, 'zh_orig')
-    subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
-    hist = []
-    try:
-        hist = [{'id': h['id'], 'quality': h['quality'], 'uri': h['filepath'], 'ts': h['ts']}
-                for h in bridge._history.lookup(info)]
-    except Exception:  # noqa: BLE001
-        pass
     try:
         dur = int(round(info.get('duration') or 0))
         length = (f'{dur // 3600}:{dur // 60 % 60:02d}:{dur % 60:02d}' if dur >= 3600 else f'{dur // 60:02d}:{dur % 60:02d}') \
@@ -369,7 +358,25 @@ def _video_result(info, url, s, logger, probe=True, private=False):
                                core.short_summary(info, options, length))
     except Exception:  # noqa: BLE001 - 记不上历史不影响解析
         pass
+    return _video_card(key, info, options, url, col, logger.locked_formats, private)
+
+
+def _video_card(key, info, options, url, col, locked, private=False):
+    """解析好的一个视频 → 卡片上要的东西。存着的读回来也用它，所以这里不联网、不记历史"""
+    core = bridge._core
+    from app import explain, pixiv_novel
+    from app.history import video_key
+    human, autos = ([], []) if core.is_novel(info) else core.pick_subtitles(info, 'zh_orig')
+    subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
+    hist = []
+    try:
+        hist = [{'id': h['id'], 'quality': h['quality'], 'uri': h['filepath'], 'ts': h['ts']}
+                for h in bridge._history.lookup(info)]
+    except Exception:  # noqa: BLE001
+        pass
+    series = pixiv_novel.series_url(info)
     return {
+        **({'series_url': series} if series else {}),
         'key': key, 'video_key': video_key(info),
         'url': info.get('webpage_url') or url,
         'title': info.get('title') or info.get('id') or url,
@@ -377,7 +384,7 @@ def _video_result(info, url, s, logger, probe=True, private=False):
         'uploader': info.get('uploader') or info.get('channel') or '',
         'duration': info.get('duration') or 0,
         'thumbnail': '' if private else _cover_url(info),
-        'locked': logger.locked_formats,
+        'locked': locked,
         'notice': explain.offer(core.preview_note(info)), 'unseen': core.unseen(info),
         'subs': subs,
         'danmaku': core.has_danmaku(info),

@@ -473,6 +473,7 @@ def open_picker(win, token):
         if cur is None or cur.kind != 'gallery':        # 卡片上停在「仅音频」：勾选了图片，就是要下图片
             row.picked = next((o.format for o in row.video.options if o.kind == 'gallery'), None)
         win._render_result(row)
+        win._update_res_label()         # 选了哪几张也存着
         win._download_row(token)
     old = getattr(win, '_gallery_picker', None)
     if old is not None:

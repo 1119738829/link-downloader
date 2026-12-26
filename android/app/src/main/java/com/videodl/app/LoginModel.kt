@@ -173,8 +173,9 @@ internal class LoginModel(private val vm: MainViewModel) {
     /** 登录成功后：刷新状态，并重新解析列表里的 B站视频（解锁大会员画质）。 */
     fun onBiliLoggedIn() {
         refreshBili()
-        val biliItems = vm.items.filter { it.platform.startsWith("B站") || "bilibili.com" in it.url || "b23.tv" in it.url }
-        vm.parseAll(biliItems)
+        val biliItems = vm.items.filter { it.state != "paused" &&       // 先停着的，等用户点继续
+            (it.platform.startsWith("B站") || "bilibili.com" in it.url || "b23.tv" in it.url) }
+        vm.lookAgain(biliItems)
         vm.toast("✓ B站登录成功" + if (biliItems.isNotEmpty()) "，已重新解析 ${biliItems.size} 个 B站视频" else "")
     }
 

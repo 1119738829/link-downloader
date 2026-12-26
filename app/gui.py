@@ -63,6 +63,7 @@ from .bili_mixin import BiliMixin
 from .history_page import HistoryPage
 from .sidebar import SidebarMixin
 from .results_page import ResultsPage, PRESETS, AUDIO_PRESETS, PRESET_BY_KEY
+from .kept_results import KeptResults, ResultStore
 
 
 _themed_buttons = ui_kit._themed_buttons
@@ -93,7 +94,7 @@ def _page_fetch(url, marks):
     return webpage.fetch(url, marks)
 
 
-class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMixin, HistoryPage, SidebarMixin, ResultsPage, QMainWindow):
+class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMixin, HistoryPage, SidebarMixin, KeptResults, ResultsPage, QMainWindow):
     def __init__(self, instance=None):
         super().__init__()
         # 在各页实际构建时才赋值。这里仅声明，不提前改变 hasattr 或 getattr 的结果。
@@ -141,6 +142,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.res_label: ElidedLabel
         self.parse_status: QLabel
         self.retry_btn: QPushButton
+        self.hold_btn: QPushButton
         self.download_all_btn: QPushButton
         self.parse_head: QWidget
         self.parse_stack: QStackedWidget
@@ -148,6 +150,15 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.greeting: QLabel
         self.hero_slot: QVBoxLayout
         self.back_chip: Chip
+        self.kept_btn: Chip
+        self.kept_bar: QWidget
+        self._kept: ResultStore
+        self._kept_io: ThreadPoolExecutor
+        self._kept_order: tuple | None
+        self._kept_opening: list
+        self._kept_done: bool
+        self._kept_last: list
+        self._kept_older: list
         self.res_list: QVBoxLayout
         self.res_scroll: ui.SmoothScrollArea
         self.dock_slot: QVBoxLayout
@@ -265,6 +276,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._failed_seen = set()       # 失败了、用户也看过了的任务：任务栏图标不再为它们变红
         self.page = 'parse'
         self.fresh = False               # 点了「解析新链接」：显示首页，之前的结果暂时收起
+        self._kept_init()
         self.settings_panel = None
         self.library_covers = None
         self.search_panel = None
@@ -904,7 +916,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 text += f'\n正在添加的 {len(adding)} 批网盘文件不再添加。'
             parsing = sum(r.state == 'parsing' for r in waiting)
             if parsing:
-                text += f'\n还在解析的 {parsing} 个照常解析，解析完不再自动下载。'
+                text += f'\n还没解析完的 {parsing} 个，解析完不再自动下载。'
             if len(waiting) > parsing:
                 text += f'\n没查到更高清晰度的 {len(waiting) - parsing} 个，以后查到了也不再自动下载。'
             if any(t.live and t.status == core.RUNNING for t in self.manager.tasks):
@@ -924,6 +936,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 row.auto_download = False
                 if row.state == 'ok':                       # 卡片上写着「查到了再下」
                     self._render_result(row)
+        self._update_res_label()
         picked = todo + failed * (answer == 'both')
         n = sum(self._count_unfinished(picked)) + len(waiting) + len(adding)
         self._batch_done = whole = stuck = 0    # 剩下的不是下完的，别说「全部下载完成」
@@ -1349,7 +1362,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         now = time.monotonic()
         # 抓评论、一个一个解析没有速度，也常常要很久
         if now - self._awake_at > 20 and (speed or any(t.status == core.MERGING for t in running) or self._talks()
-                                          or any(r.state == 'parsing' for r in self.rows.values())):
+                                          or any(r.state == 'parsing' and not r.held for r in self.rows.values())):
             self._awake_at = now
             proc_job.stay_awake()
         active = n_run + processing + queued
@@ -1448,7 +1461,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if (n_own or n_ai or talks or waiting) and not self._force_quit:
             what = '重启' if self._restart_pending else '退出'
             notes = (['已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。' + self._live_note(active)] * bool(n_own)
-                     + [f'还在排队解析的 {waiting} 个，本来要解析完自动下载：下次打开不会接着来，要重新加一次。'] * bool(waiting)
+                     + [f'还没解析完的 {waiting} 个会留着：下次打开先点首页的「回到上次的解析结果」，再点「继续解析」，解析完照样自动下载。'] * bool(waiting)
                      + ['AI 工具让下的会中断，要回到那边让它重试，从头下。'] * bool(n_ai)
                      + ['正在抓的评论会停下，已经抓到的先存好。'] * bool(talks))
             left = n_own + n_ai + waiting
@@ -1502,6 +1515,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         threads = [threading.Thread(target=finish, args=(fn,), daemon=True, name='shutdown') for fn in jobs]
         for thread in threads:
             thread.start()
+        finish(self._sync_kept)
+        thread = threading.Thread(target=finish, args=(self._kept_stop,), daemon=True, name='shutdown')
+        thread.start()
+        threads.append(thread)
         finish(self._save_tasks)
         finish(self._save_settings)
         for thread in threads:

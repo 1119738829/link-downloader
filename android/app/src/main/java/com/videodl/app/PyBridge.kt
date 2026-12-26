@@ -56,6 +56,14 @@ object PyBridge {
     fun parse(url: String, probe: Boolean, playlet: String, privatePick: String, more: Boolean, note: ParseNote): JSONObject =
         JSONObject(module.callAttr("parse", url, probe, note, playlet, privatePick, more).toString())
 
+    // 解析结果留在手机上（KeptResults.kt）
+    fun keptIds() = JSONArray(module.callAttr("kept_ids").toString())
+    fun keepOrder(ids: String, rest: String) { module.callAttr("keep_order", ids, rest) }
+    fun keepResult(sid: String, head: String, whole: Boolean, key: String, sheet: String) { module.callAttr("keep_result", sid, head, whole, key, sheet) }
+    /** {head, result?}。result 和 [parse] 给的一样，用完要 [releaseParsed] */
+    fun keptOpen(sid: String): JSONObject? = module.callAttr("kept_open", sid).toString().takeIf { it.isNotEmpty() }?.let(::JSONObject)
+    fun keptDropPixiv() = JSONArray(module.callAttr("kept_drop_pixiv").toString())
+
     fun directMedia(key: String, choice: String): String = module.callAttr("direct_media_url", key, choice).toString()
 
     fun retain(key: String) = key.isNotEmpty() &&

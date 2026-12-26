@@ -108,9 +108,12 @@ sealed interface ResultCard {
     val cardKey: String
 }
 
-class VideoItem(val id: Long, val url: String, override val batch: Int) : ResultCard {
+/** [sid]：存在手机上时用的编号，重开以后还是它（见 KeptResults.kt）；[id] 每次打开重新排 */
+class VideoItem(val id: Long, val url: String, override val batch: Int,
+                internal val sid: String = java.util.UUID.randomUUID().toString()) : ResultCard {
     override val cardKey get() = "v$id"
-    var state by mutableStateOf("parsing")        // parsing / ok / error
+    var state by mutableStateOf("parsing")        // parsing / paused 先停着，还没解析 / ok / list / error
+    internal var begun by mutableStateOf(false)    // parsing 时：真的开始解析了，不是还排着队
     var waiting by mutableStateOf(false)           // parsing 时：还在排队，没轮到
     var note by mutableStateOf("")                 // parsing 时：为什么要多等一会儿（YouTube 拦了一下，自动再试）
     var title by mutableStateOf(url)
@@ -125,7 +128,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var held by mutableStateOf(false)              // 本来要自动下载，等查到了更清楚的再下
     var options by mutableStateOf(listOf<QualityOpt>())
     var selected by mutableStateOf(0)
-    private var picked = ""                        // 自己挑的是哪一种
+    internal var picked by mutableStateOf("")      // 自己挑的是哪一种
     internal fun choose(i: Int) { selected = i; picked = options[i].choice }
     /** 按设置选。[keep]：重新解析的，自己挑过的那一种还在就还选它，和电脑版一样 */
     internal fun settle(default: Int, keep: Boolean = false) {
@@ -159,7 +162,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var pageUrl = ""                // 作品自己的网址。贴的是短链时，看它才知道是视频还是图文
     var videoKey = ""               // 同一个视频，重新解析也不变
     var generation = 0
-    internal var keepOld = false     // 「再查一次」：原来的结果先留着，这次没查成还用它
+    internal var keepOld = false     // 「再查一次」「重新解析」：原来的结果先留着，这次没成还用它
     var fromCollection = false
     internal var privatePick = ""    // 本次私密收藏核验的临时标识，不写入历史或任务快照
     var playlet = ""
@@ -168,7 +171,18 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var listLabel by mutableStateOf("")     // 列表的类型：UP 主主页 / 收藏夹 / 合集…
     var listInfo by mutableStateOf("")      // 投稿视频 305 个 · 共 19 个列表
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
-    var autoRes: Int? = null          // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
+    var autoRes by mutableStateOf<Int?>(null)      // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
+    /** 用户要再试一次：没查全清晰度的、读过的列表，原来的先留着 */
+    internal fun keepForNow() { if (state != "parsing") keepOld = sheet != null || state == "ok" && unseen.isNotEmpty() }
+    /** 暂停解析：排着队、还没轮到的先停着。「再查一次」还没轮到的，原来的结果还在 */
+    internal fun pause() {
+        if (state != "parsing" || begun) return
+        generation++                // 队里的那一个不算数了，轮到时自己会走
+        note = ""
+        waiting = false
+        state = if (!keepOld) "paused" else if (sheet != null) "list" else "ok"
+        keepOld = false
+    }
     /** 小说下载时能看的章数和解析时不一样：卡片跟着改，不然和下载记录对不上，「全部下载」每次都再下一份。这期间重新解析过的不动 */
     internal fun follow(task: DownloadTask) {
         val r = task.novel ?: return

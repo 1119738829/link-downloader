@@ -81,9 +81,9 @@ class VideoQueueTest {
         val all = ask(2, TaskStatus.RUNNING, TaskStatus.QUEUED, TaskStatus.QUEUED, TaskStatus.MERGING, TaskStatus.FAILED, TaskStatus.DONE)
         assertEquals("取消没下完的 5 个任务？", all.title)
         assertEquals("下载中 1 个、等待中 2 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。\n" +
-            "还在解析的 2 个照常解析，解析完不再自动下载。\n已经下完、正在合并处理的会做完。", all.text)
+            "还没解析完的 2 个，解析完不再自动下载。\n已经下完、正在合并处理的会做完。", all.text)
         assertEquals(1, all.failed)
-        assertEquals("还在解析的 1 个照常解析，解析完不再自动下载。", ask(1).text)
+        assertEquals("还没解析完的 1 个，解析完不再自动下载。", ask(1).text)
         val held = CancelAsk(emptyList(), 0, 3)
         assertEquals("取消没下完的 3 个任务？", held.title)
         assertEquals("没查到更高清晰度的 3 个，以后查到了也不再自动下载。", held.text)

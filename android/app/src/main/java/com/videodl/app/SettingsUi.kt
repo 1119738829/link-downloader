@@ -654,6 +654,7 @@ fun restartApp(ctx: Context) {
     // （安卓 14 起不允许用定时器从后台拉起界面）
     val component = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.component ?: return
     ctx.startActivity(Intent.makeRestartActivityTask(component))
+    KeptResults.finish()
     Runtime.getRuntime().exit(0)
 }
 

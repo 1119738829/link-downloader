@@ -645,6 +645,26 @@ class AndroidSyncListTest(unittest.TestCase):
                                                        '手机走得到就加进名单，走不到就写进 PC_ONLY')
         self.assertEqual(set(), PC_ONLY - used, '这几个不用再写在 PC_ONLY 里了')
 
+    def test_kept_results(self):
+        """解析结果重开还在、暂停解析：两端存在同一种文件里，按钮和说法一样"""
+        desk = ''.join(read('app', n) for n in ('kept_results.py', 'results_page.py', 'result_card.py', 'gui.py'))
+        phone = ''.join(read(KOTLIN, n) for n in ('KeptResults.kt', 'HomeUi.kt', 'VideoCardUi.kt', 'TasksUi.kt'))
+        again = '验证做好了。前面读到的可以先勾选下载；要接着往下读，点卡片上的「重新解析」'
+        self.assertIn(again, read('app', 'episode_dialog.py'))
+        self.assertIn(again, read(KOTLIN, 'EpisodeUi.kt'))
+        phone = re.sub(r'\$(\w+)', r'{\1}', phone)
+        for text in ('暂停解析', '继续解析', '先停着，还没解析', '个先停着', '回到刚才的 {n} 个解析结果', '上次的都已经在列表里了',
+                     '上次的解析结果读不出来了，要重新解析', '用原来的列表', '重新解析'):
+            with self.subTest(text):
+                self.assertIn(text, desk)
+                self.assertIn(text, phone)
+        for text in (r'回到上次的 \{\w+\} 个解析结果', r'还有上次的 \{\w+\} 个解析结果', r'还没解析完的 \{\w+\} 个，解析完不再自动下载。'):
+            with self.subTest(text):
+                self.assertRegex(desk, text)
+                self.assertRegex(phone, text)
+        self.assertIn("os.path.join(DATA, 'results.db')", desk)
+        self.assertIn("os.path.join(files_dir, 'results.db')", read(BRIDGE, 'android_bridge.py'))
+
     def test_bridges_use_listed_modules(self):
         for file, src in sources(BRIDGE, '.py').items():
             for mod, inside in app_imports(src):

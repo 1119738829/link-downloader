@@ -42,8 +42,13 @@ class MainActivity : ComponentActivity() {
         AppInit.ensure(this)
         if (!vm.shareTaken) {                       // 转屏时界面会重建，不再解析一遍
             vm.shareTaken = true
-            // 软件在后台被系统关掉过、重新打开：还是上次那个 intent。点通知安装新版本的不再来一遍，不然一打开就弹安装界面
-            if (savedInstanceState == null || intent?.action != AppUpdate.ACTION_INSTALL) handleShare(intent)
+            // 软件在后台被系统关掉过、重新打开：当时在看解析结果的，接着看
+            val results = savedInstanceState?.getBoolean(RESULTS)
+            if (results == true) vm.kept.open()
+            // 这时还是上次那个 intent，已经处理过了。点通知安装新版本的不再来一遍，不然一打开就弹安装界面；清空了结果的也不再来
+            val old = savedInstanceState != null || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+            if (!old) handleShare(intent)
+            else if (intent?.action != AppUpdate.ACTION_INSTALL && results != false) handleShare(intent, again = true)
         }
         // 安卓 13+ 需要用户允许，才能在通知栏显示下载进度
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -51,6 +56,11 @@ class MainActivity : ComponentActivity() {
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent { App(vm, this) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(RESULTS, vm.showingResults)
     }
 
     override fun onResume() {
@@ -73,10 +83,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 在抖音 / B站、网盘等 App 里「分享 → 链接解析下载器」：直接开始解析。
-     *  点网页里的磁力链接、在文件管理里点种子文件（选本应用打开）：交给 BT 下载。 */
-    private fun handleShare(intent: Intent?) {
-        if (intent?.action == AppUpdate.ACTION_INSTALL) {           // 点了通知「新版本已经下好」。从最近任务里重新打开的不算
-            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+     *  点网页里的磁力链接、在文件管理里点种子文件（选本应用打开）：交给 BT 下载。
+     *  [again]：以前就处理过的，视频不再解析一遍（结果留着），网盘、Telegram 要重新打开 */
+    private fun handleShare(intent: Intent?, again: Boolean = false) {
+        if (intent?.action == AppUpdate.ACTION_INSTALL) {           // 点了通知「新版本已经下好」
             AppUpdate.tapNotice()           // 马上就到 onResume：打开更新窗口，下好了的接着装
             return
         }
@@ -100,10 +110,12 @@ class MainActivity : ComponentActivity() {
                 // 其它直接发给本应用的图片：打开头像编辑
                 stream != null && isImage -> vm.openAvatarImage(stream)
                 stream != null -> vm.handleSharedFile(stream, intent.type)      // 分享的是文件：登录文件先确认，否则提取里面的链接
-                text != null -> vm.submit(text)
+                text != null -> if (again) vm.submitAgain(text) else vm.submit(text)
             }
         }
     }
+
+    private companion object { const val RESULTS = "results" }
 }
 
 fun openUri(ctx: Context, uri: Uri, mime: String, vm: MainViewModel) {

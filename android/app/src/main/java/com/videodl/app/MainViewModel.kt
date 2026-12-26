@@ -273,6 +273,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val cloud = (app as LinkApplication).cloud              // 谷歌云盘备份
     private val parseSlots = Semaphore(3)
     private val slowSlots = Semaphore(2)        // 抖音单独排队：别的网站不用陪着等
+    /** 上次的解析结果。划掉后台、重启手机以后还能接着用 */
+    internal val kept = KeptResults(items, viewModelScope, ids::getAndIncrement,
+        { item, r -> item.fill(r, emptySet(), ::uriExists) { defaultQuality(item, it) } }, ::remove, ::toast)
 
     // 新手帮助（文字在 app/help_guide.py）；第一次装好打开时弹 4 页引导，只出现一次
     var help by mutableStateOf<JSONObject?>(null)
@@ -335,7 +338,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cloud.onMessage = notifyUi
         DownloadRepo.onMessage = notifyUi
         DownloadRepo.onDone = { task -> onDownloaded(task) }
-        DownloadRepo.waiting = { if (lines.idle) waitingCount else items.count { it.state == "parsing" } }
+        DownloadRepo.waiting = { items.count { it.state == "parsing" && (it.autoRes != null || !lines.idle) } }
         DownloadRepo.comments = { commentJob?.takeIf { it.running } }
         // 流量保护：换到移动数据时暂停下载（设置 → 后台与网站登录 →「用移动数据时」）
         NetGuard.changeMode(prefs.getString("metered_mode", "ask").let { if (it == "continue" || it == "wifi") it else "ask" })
@@ -348,9 +351,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val a = runCatching { AvatarStore.load(app) }.getOrNull()
             withContext(Dispatchers.Main) { avatar = a }
         }
+        viewModelScope.launch { kept.watch() }
         viewModelScope.launch(Dispatchers.IO) {
             if (!AppInit.ensure(app).await()) {
                 withContext(Dispatchers.Main) {
+                    kept.load(false)
                     ready = true       // 停止启动动画，等候的操作也要结束
                     toast(AppInit.ERROR)
                 }
@@ -364,7 +369,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { PyBridge.setParseGap(parseGap) }
             DownloadRepo.restore()
             cloud.start()
-            withContext(Dispatchers.Main) { ready = true }
+            withContext(Dispatchers.Main) {
+                kept.load(true)
+                ready = true
+            }
             if (freshInstall && !prefs.getBoolean("tour_done", false)) withContext(Dispatchers.Main) { openTour() }
             else if (!prefs.contains("tour_done")) prefs.edit().putBoolean("tour_done", true).apply()   // 从旧版升级：不弹引导
             refreshBili()
@@ -392,8 +400,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tasks.reversed().filter { it.canResume }.forEach { DownloadRepo.resume(it) }
     }
 
-    /** 还在解析、说好解析完自动下载的有几个 */
-    val waitingCount get() = items.count { it.autoRes != null && it.state == "parsing" }
+    /** 还没解析完、说好解析完自动下载的有几个 */
+    val waitingCount get() = items.count { it.autoRes != null && (it.state == "parsing" || it.state == "paused") }
 
     /** 没查到更高的清晰度，先没自动下载的有几个 */
     val heldCount get() = items.count { it.held }
@@ -408,6 +416,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         episodeSheet = null
         commentJob?.let { stopComments(it) }        // 界面没了，结果没有地方放：别在后台占着，再打开就抓不了
+        kept.close()
         clearVideos()
         pan.detach()
         // 新窗口可能先一步接管，旧窗口只能移除自己登记的回调。
@@ -572,16 +581,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *  其余的交给视频解析。 */
     fun submit(raw: String) = submitInput(raw)
 
+    /** 软件在后台被系统关掉过、重新打开，还是上次分享来的那段文字：视频上次就解析过了，结果留着（没有了是用户自己移除的）；
+     *  网盘、Telegram 的卡片不留，要再打开一次 */
+    fun submitAgain(raw: String) = submitInput(raw, seen = true)
+
     internal fun submitHistory(urls: List<String>) {
         val unique = urls.distinct()
         submitInput(unique.joinToString("\n"), urls.size, unique.size)
     }
 
-    private fun submitInput(raw: String, selected: Int = 0, unique: Int = 0) {
+    private fun submitInput(raw: String, selected: Int = 0, unique: Int = 0, seen: Boolean = false) {
         bridgeJob("识别链接失败，请重新打开软件后再试") {
             val text = PyBridge.unwrapLinks(raw)
             val urls0 = PyBridge.extractUrls(text)
-            val urls = urls0.filter { !PanModel.isPanUrl(it) && !TgModel.isTgUrl(it) }
+            val urls = if (seen) emptyList() else urls0.filter { !PanModel.isPanUrl(it) && !TgModel.isTgUrl(it) }
             val hasPan = PanModel.hasPanLink(text)
             val hasTg = TgModel.hasTgLink(text)
             if (hasPan || hasTg) {
@@ -596,7 +609,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val noLink = if (urls.isEmpty() && shares.isEmpty()) PyBridge.noLinkReason(text).ifEmpty { "没有识别到链接" } else ""
             withContext(Dispatchers.Main) {
                 if (urls.isEmpty() && shares.isEmpty() && tgLinks.isEmpty()) {
-                    toast(if (selected > 0) "选中 $selected 条，未能识别或解析，请检查链接和解析组件"
+                    if (!seen) toast(if (selected > 0) "选中 $selected 条，未能识别或解析，请检查链接和解析组件"
                           else missingLinkMessage(hasPan || hasTg, PanEngine.alive, PanEngine.error, noLink))
                     return@withContext
                 }
@@ -652,10 +665,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val known = items.map { it.url }.toSet()
         val fresh = urls.filter { it !in known }
-        // 上次没解析成功的又粘贴一次（登录好了、开了代理再分享过来）：重新解析，不是只说一句「已经在列表里了」
+        // 上次没解析成功的又粘贴一次（登录好了、开了代理再分享过来）：重新解析，不是只说一句「已经在列表里了」。
+        // 主页和列表也是：从头再读，看看有没有新的
         val asked = urls.toSet()
-        val again = items.filter { it.url in asked && (it.state == "error" || it.canReloadPixiv(fromCollection)) }
+        val again = items.filter { it.url in asked && (it.state in setOf("error", "paused", "list") || it.canReloadPixiv(fromCollection)) }
         again.forEach {
+            if (it.state != "ok") it.keepForNow()
             if (it.platform == "Pixiv") it.fromCollection = fromCollection
             it.privatePick = privatePick
             it.autoRes = autoRes
@@ -711,14 +726,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的，这次没查成就留着原来的 */
     fun lookAgain(list: List<VideoItem>) {
-        list.forEach { if (it.state == "ok") it.keepOld = it.unseen.isNotEmpty() }
+        list.forEach { it.keepForNow() }
         parseAll(list, again = true)
     }
+
+    /** 排着队、还没轮到的有几个；先停着的有几个 */
+    val queuedCount get() = items.count { it.state == "parsing" && !it.begun }
+    val pausedCount get() = items.count { it.state == "paused" }
+
+    /** 暂停解析：排着队的先停着，正在解析的做完。换好网络、改好间隔再继续 */
+    fun pauseParsing() = items.forEach { it.pause() }
+    fun resumeParsing() = lookAgain(items.filter { it.state == "paused" })
 
     /** 卡片回到「正在解析」，返回这是第几次解析 */
     private fun startParsing(item: VideoItem): Int {
         if (!item.keepOld) releaseCard(item)
         item.removedDuringParse = emptySet()
+        item.begun = false
         item.state = "parsing"
         item.error = ""
         item.errorBody = ""
@@ -731,8 +755,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun parseNow(item: VideoItem, generation: Int, privatePick: String, more: Boolean) = withContext(Dispatchers.IO) {
-        if (item !in items || generation != item.generation) return@withContext         // 排队时卡片已经移除、又重新解析了
-        item.waiting = false
+        val wanted = withContext(Dispatchers.Main) {        // 排队时卡片已经移除、先停着了、又重新解析了
+            (item in items && generation == item.generation).also {
+                if (it) {
+                    item.begun = true
+                    item.waiting = false
+                }
+            }
+        }
+        if (!wanted) return@withContext
         val r = runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet, privatePick, more) {
             if (item !in items || generation != item.generation) false else {
                 item.note = it
@@ -768,7 +799,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun applyParse(item: VideoItem, r: JSONObject, removed: Set<Long> = item.removedDuringParse) {
         item.removedDuringParse = emptySet()
-        if (item.keepOld) {
+        if (item.keepOld && item.sheet != null) {
+            item.keepOld = false
+            if (!r.has("error")) releaseCard(item)      // 没读成的，卡片上还能点「用原来的列表」
+        } else if (item.keepOld) {
             item.keepOld = false
             val less = !r.has("error") && gotLess(item.options, qualityOptions(r), r.optString("unseen"))
             if (less || r.has("error")) {
@@ -809,15 +843,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (r.has("playlist")) {
             // 粘贴的是 B站 主页 / 收藏夹 / 播放列表：卡片留着当「列表卡片」（点「选择视频」随时再打开选集），
             // 先弹出选集。Python 那边记了一条解析记录（历史记录里点一下就能重新打开）
-            val p = r.getJSONObject("playlist")
-            item.sheet = sheetOf(p)
-            item.key = p.optString("key")
+            item.fillList(r.getJSONObject("playlist"))
             PyBridge.retain(item.key)
-            item.title = p.optString("title").ifEmpty { item.url }
-            item.platform = p.optString("platform")
-            item.uploader = p.optString("uploader").takeIf { it != item.title } ?: ""
-            item.listLabel = p.optString("label").ifEmpty { p.optString("kind", "播放列表") }
-            item.listInfo = item.sheet?.takeIf { it.isPixiv }?.summary() ?: p.optString("summary")
             item.state = "list"
             episodeSheet = item.sheet
             afterParseRecorded()
@@ -839,34 +866,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (item.outdated) updatesModel.checkCoreOnFailure()
             return
         }
-        item.key = r.getString("key")
+        item.fill(r, removed, ::uriExists) { defaultQuality(item, it) }
         PyBridge.retain(item.key)
-        item.videoKey = r.getString("video_key")
-        item.pageUrl = r.optString("url")
-        item.title = r.getString("title")
-        item.platform = r.optString("platform")
-        item.uploader = r.optString("uploader")
-        item.duration = r.optDouble("duration", 0.0)
-        item.thumbnail = r.optString("thumbnail")
-        item.locked = r.optString("locked")
-        item.notice = r.optString("notice")
-        item.unseen = r.optString("unseen")
-        item.options = qualityOptions(r)
-
-        item.danmaku = r.optBoolean("danmaku")
-        item.gallery = r.optString("gallery")
-        item.seriesUrl = r.optString("series_url")
-        item.novel = r.optString("novel")
-        item.images = galleryImages(r)
-
-        item.pick = null
-        item.commentCount = r.optInt("comment_count")
-        item.subs = subtitleNames(r)
-        item.history = historyHits(r, removed).filter { uriExists(it.uri) }
-
-        item.collection = collectionInfo(r)
-
-        item.settle(pickDefaultQuality(item.options, defaultRes, wantAudioOnly, item.autoRes, novelEpub), keep = true)
         item.state = "ok"
         if (item.privatePick.isEmpty()) afterParseRecorded()
         item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true
@@ -876,6 +877,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun defaultQuality(item: VideoItem, opts: List<QualityOpt>) = pickDefaultQuality(opts, defaultRes, wantAudioOnly, item.autoRes, novelEpub)
+
     private fun releaseCard(item: VideoItem) {
         PyBridge.release(item.key)
         item.key = ""
@@ -883,6 +886,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearVideos() {
+        kept.stop()
         items.forEach { releaseCard(it) }
         items.clear()
     }
@@ -896,8 +900,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (detailsItem?.platform == "Pixiv") detailsItem = null
         if (duplicate?.first?.platform == "Pixiv") duplicate = null
         // 选集失败项可能还带着自动下载，不能跟着「登录后重试」转到另一个账号。
-        items.filter { it.privatePick.isNotEmpty() || it.platform == "Pixiv" || (it.state == "parsing" || it.fromCollection || it.autoRes != null) &&
+        items.filter { it.privatePick.isNotEmpty() || it.platform == "Pixiv" ||
+            (it.state == "parsing" || it.state == "paused" || it.fromCollection || it.autoRes != null) &&
             loginSiteOfLink(it.url)?.key == PIXIV.key }.forEach { remove(it) }
+        kept.dropPixiv()
     }
 
     fun remove(item: VideoItem) {
@@ -923,12 +929,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun backToResults() { fresh = false }
+    fun openKept() {
+        fresh = false
+        kept.open()
+    }
+
+    /** 正在看解析结果，不是首页的问候语 */
+    val showingResults get() = !fresh && (items.isNotEmpty() || pan.shares.isNotEmpty() || tg.shares.isNotEmpty())
 
     // ------------------------------------------------------------ 合集 / 选集
 
-    /** 列表卡片的「选择视频」：再打开一次选集 */
+    /** 列表卡片的「选择视频」：再打开一次选集。重新解析没成的，接着用原来读到的 */
     fun openList(item: VideoItem) {
         val sheet = item.sheet ?: return
+        item.state = "list"
         episodeSheet = sheet
         if (sheet.isPixiv && sheet.source.isEmpty()) {
             sheet.sources.firstOrNull { !it.key.endsWith(":private") }?.let { switchSource(sheet, it.key) }
@@ -945,7 +959,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r = runCatching { PyBridge.collectionEntries(key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
                 loadingEpisodes = false
-                if (r.has("error")) toast("获取列表失败：${r.optString("error")}") else episodeSheet = sheetOf(r)
+                if (r.has("error")) toast("获取列表失败：${r.optString("error")}") else {
+                    episodeSheet = sheetOf(r)
+                    if (item.key == key && item.collection?.count == -1) kept.again(item)       // 点开才去读的：读好了一起留着
+                }
             }
         }.invokeOnCompletion { PyBridge.release(key) }
     }

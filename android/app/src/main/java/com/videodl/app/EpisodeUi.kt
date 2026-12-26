@@ -72,7 +72,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
     // 主页读到一半要人机验证：那个网页已经停了，做完也接不上，得重新读
     val verify = rememberVerify(vm) {
         sheet.posts?.remove("verify")
-        sheet.postMessage = "验证做好了。前面读到的可以先勾选下载；要接着往下读，把主页链接再解析一次"
+        sheet.postMessage = "验证做好了。前面读到的可以先勾选下载；要接着往下读，点卡片上的「重新解析」"
     }
     Dialog(onDismissRequest = { vm.episodeSheet = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding().padding(horizontal = 14.dp)) {

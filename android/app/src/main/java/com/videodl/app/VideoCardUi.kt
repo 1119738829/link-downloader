@@ -66,6 +66,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                     item.thumbnail.isNotEmpty() -> AsyncImage(previewImage(item.thumbnail), null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
                     item.state == "parsing" -> Spark(30.dp, busy = true)
+                    item.state == "paused" -> Text("还没解析", color = P.text3, fontSize = 12.sp)
                     item.state == "error" -> Text("解析失败", color = P.text3, fontSize = 12.sp)
                     item.state == "list" -> LIcon(LineIcons.List, P.text3, 28.dp)
                     item.isText -> LIcon(LineIcons.Book, P.text3, 28.dp)
@@ -85,6 +86,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                         PageFetcher.watching == item.url -> "正在后台打开网页找视频，最多半分钟…"
                         else -> item.note.ifEmpty { "正在解析…" }
                     }, color = P.text3, fontSize = 13.sp)
+                    "paused" -> Text("先停着，还没解析", color = P.text3, fontSize = 13.sp)
                     "error" -> Unit
                     "list" -> Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -180,6 +182,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))
+                OutlineButton("重新解析", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
+                Spacer(Modifier.width(8.dp))
                 PrimaryButton(if (item.sheet?.hasOpus == true || item.sheet?.isPixiv == true) "选择作品" else "选择视频",
                     icon = LineIcons.List) { vm.openList(item) }
             }
@@ -188,6 +192,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { vm.remove(item) }) { Text("移除", color = P.text3) }
+                if (item.state == "paused") OutlineButton("解析", icon = LineIcons.Play) { vm.lookAgain(listOf(item)) }
+                if (item.state == "error" && item.sheet != null) OutlineButton("用原来的列表", icon = LineIcons.List) { vm.openList(item) }
                 if (item.state == "error" && !item.dead) OutlineButton("重试", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
                 // 要登录才能看：直接去登录这个网站，登录好以后自动重新解析
                 val act = if (item.state == "error") item.act else ""

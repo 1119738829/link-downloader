@@ -1,0 +1,162 @@
+"""解析结果留一份在这台机器上：关掉软件、划掉后台、重启以后，在首页点一下还能接着用，不用从头解析（X-199）。两端都用。
+
+一张卡片一行，放在 results.db 里：head 是链接、解析成没有、怎么选的（小，常常改），body 是解析出来的东西（大，压缩过）。
+从列表里移除、清空时跟着删。重开以后先解析了别的，上次的那些排在 rest 里等着，点一下还能接上；再下一次还没点，才不要了。
+写坏了、版本对不上就整个不要：丢了也只是要重新解析一次。
+- 不存登录内容：yt-dlp 会把和视频地址同域名的 Cookie 放进每个格式里，存之前去掉（和 task_store.py 一样）。
+- Pixiv 私密收藏里的一张都不存（和解析记录一样），由两端自己不往这里放。
+- 视频的下载地址过几个小时会过期，下载时碰到了本来就会重新解析。
+"""
+import json
+import logging
+import os
+import sqlite3
+import threading
+import zlib
+
+from .config import SUB_LANG_MODES
+
+VERSION = 1
+HEADERS = {'user-agent', 'referer', 'origin', 'accept', 'accept-language', 'accept-encoding', 'range', 'connection'}
+log = logging.getLogger(__name__)
+
+
+def clean(value):
+    """去掉登录内容。请求头只留下载要用的那几种（防盗链要看从哪个网页来的、是什么浏览器），别的可能带着账号"""
+    if isinstance(value, dict):
+        return {k: {h: v for h, v in (x or {}).items() if h.lower() in HEADERS} if k in ('http_headers', 'headers') else clean(x)
+                for k, x in value.items() if k != 'cookies'}
+    if isinstance(value, (list, tuple)):
+        return [clean(x) for x in value]
+    return value
+
+
+def slim(info):
+    """一个视频解析出来的信息，要存的样子。YouTube 的自动字幕有一百多种语言，占了一大半，只留可能用到的"""
+    from . import core
+    out = clean({k: v for k, v in info.items() if k != 'automatic_captions'})
+    if auto := info.get('automatic_captions'):
+        want = {x for mode in SUB_LANG_MODES for x in core.pick_subtitles(info, mode)[1]}
+        out['automatic_captions'] = {k: clean(v) for k, v in auto.items() if k in want}
+    return out
+
+
+def open_list(col):
+    """读回来的列表。正在看的那个来源，已读的作品和列表上的是同一份（接着往下读时两边一起变多），存的时候拆成了两份"""
+    if col:
+        col.pop('loading', None)        # 存的时候正在读整个合集：没读完，要重新点
+        src = next((s for s in col.get('sources') or [] if s.get('key') == col.get('source')), None)
+        if src and src.get('posts') and col.get('posts'):
+            src.update(posts=col['posts'], post_entries=col['entries'])
+    return col
+
+
+class ResultStore:
+    """用到时才打开文件。存不下、读不出来都不打扰用户：少的只是重开以后的这一份"""
+
+    def __init__(self, path):
+        self.path = path
+        self._lock = threading.Lock()
+        self._db = None
+
+    def _open(self):
+        if self._db is None:
+            db = sqlite3.connect(self.path, check_same_thread=False)
+            try:
+                db.execute('PRAGMA secure_delete=ON')       # 清空了的，文件里不留
+                if db.execute('PRAGMA user_version').fetchone()[0] != VERSION:
+                    db.executescript(f'''DROP TABLE IF EXISTS cards; PRAGMA auto_vacuum=FULL; VACUUM;
+                        CREATE TABLE cards (id TEXT PRIMARY KEY, place INTEGER DEFAULT 0, head TEXT, body BLOB);
+                        PRAGMA user_version={VERSION}''')
+            except BaseException:
+                db.close()
+                raise
+            self._db = db
+        return self._db
+
+    def _run(self, work, default=None):
+        with self._lock:
+            for again in (True, False):
+                try:
+                    with self._open() as db:
+                        return work(db)
+                except sqlite3.OperationalError as e:       # 盘满了、只读、别的程序占着
+                    log.warning('解析结果没存上：%s', e)
+                    break
+                except sqlite3.DatabaseError as e:          # 文件坏了：删掉重来
+                    log.warning('存着的解析结果坏了，不要了：%s', e)
+                    self._close()
+                    if not again or not self._delete():
+                        break
+        return default
+
+    def _close(self):
+        db, self._db = self._db, None
+        if db is not None:
+            db.close()
+
+    def _delete(self):
+        try:
+            os.remove(self.path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning('删不掉存着的解析结果：%s', e)
+            return False
+        return True
+
+    def close(self):
+        with self._lock:
+            self._close()
+
+    def put(self, cid, head, body=None):
+        """存一张。body 不给：只改 head，解析出来的东西不动"""
+        head = json.dumps(head, ensure_ascii=False)
+        if body is None:
+            self._run(lambda db: db.execute('UPDATE cards SET head=? WHERE id=?', (head, cid)))
+            return
+        body = zlib.compress(json.dumps(body, ensure_ascii=False).encode('utf-8', 'surrogatepass'), 6)
+        self._run(lambda db: db.execute(
+            'INSERT INTO cards (id, head, body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET head=excluded.head, body=excluded.body',
+            (cid, head, body)))
+
+    def _empty(self):
+        return self._db is None and not os.path.exists(self.path)
+
+    def arrange(self, ids, rest=()):
+        """只留这些。ids：摆着的，从上到下就是这个先后；rest：上次留下来、这次还没摆出来的"""
+        place = {cid: n for n, cid in enumerate(ids)} | {cid: -1 - n for n, cid in enumerate(rest)}
+        if not place and self._empty():
+            return
+
+        def work(db):
+            old = dict(db.execute('SELECT id, place FROM cards'))
+            db.executemany('DELETE FROM cards WHERE id=?', [(cid,) for cid in old if cid not in place])
+            db.executemany('UPDATE cards SET place=? WHERE id=?', [(n, cid) for cid, n in place.items() if old.get(cid, n) != n])
+        self._run(work)
+
+    def drop(self, test):
+        """head 符合 test 的删掉，返回删了哪几张"""
+        def work(db):
+            gone = [cid for cid, head in db.execute('SELECT id, head FROM cards') if test(json.loads(head))]
+            db.executemany('DELETE FROM cards WHERE id=?', [(cid,) for cid in gone])
+            return gone
+        return [] if self._empty() else self._run(work, [])
+
+    def ids(self):
+        """(上次摆着的, 上次就没摆出来的)，都是从上到下的编号"""
+        rows = [] if self._empty() else self._run(
+            lambda db: db.execute('SELECT id, place FROM cards ORDER BY place<0, abs(place), rowid').fetchall(), [])
+        return [cid for cid, n in rows if n >= 0], [cid for cid, n in rows if n < 0]
+
+    def one(self, cid):
+        """(head, body)，没有这一张是 None。解析出来的东西读不出来的，body 是空的（链接还在，再解析一次就行）"""
+        row = None if self._empty() else self._run(lambda db: db.execute('SELECT head, body FROM cards WHERE id=?', (cid,)).fetchone())
+        if row is None:
+            return None
+        head, body = row
+        try:
+            body = json.loads(zlib.decompress(body).decode('utf-8', 'surrogatepass')) if body else {}
+        except (ValueError, zlib.error):
+            body = {}
+        return json.loads(head), body

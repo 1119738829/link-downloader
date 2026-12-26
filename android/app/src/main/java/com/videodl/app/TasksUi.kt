@@ -185,7 +185,7 @@ private fun VideoActions(vm: MainViewModel) {
     }
 }
 
-/** 点「全部取消」时问的话，和电脑版 gui.py 的 _cancel_all 一样。[waiting]：还在解析、说好解析完自动下载的有几个；
+/** 点「全部取消」时问的话，和电脑版 gui.py 的 _cancel_all 一样。[waiting]：还没解析完、说好解析完自动下载的有几个；
  *  [held]：没查到更高的清晰度、先没下的有几个 */
 internal class CancelAsk(tasks: List<DownloadTask>, waiting: Int, held: Int = 0) {
     val todo = tasks.count { it.unfinished } + waiting + held
@@ -198,7 +198,7 @@ internal class CancelAsk(tasks: List<DownloadTask>, waiting: Int, held: Int = 0)
         listOfNotNull(
             if (todo == 0) "会从列表移除，$gone" else null,
             if (what.isNotEmpty()) what.joinToString("、") { "${it.first} ${it.second} 个" } + "，都会停下并从列表移除。$gone" else null,
-            if (waiting > 0) "还在解析的 $waiting 个照常解析，解析完不再自动下载。" else null,
+            if (waiting > 0) "还没解析完的 $waiting 个，解析完不再自动下载。" else null,
             if (held > 0) "没查到更高清晰度的 $held 个，以后查到了也不再自动下载。" else null,
             if (todo > 0 && tasks.any { it.active && !it.unfinished }) "已经下完、正在合并处理的会做完。" else null).joinToString("\n")
     }

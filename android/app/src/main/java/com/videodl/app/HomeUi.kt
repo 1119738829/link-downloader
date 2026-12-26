@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private fun clipboardText(ctx: Context): String {
@@ -260,11 +261,34 @@ private fun EmptyHome(vm: MainViewModel) {
         Spacer(Modifier.height(18.dp))
         Text(vm.greeting, fontFamily = Serif, fontSize = 30.sp, lineHeight = 40.sp, color = P.text, textAlign = TextAlign.Center)
         val n = vm.items.size + vm.pan.shares.size + vm.tg.shares.size
+        val last = vm.kept.count            // 上次关掉软件时留下来的
         if (vm.fresh && n > 0) {
             Spacer(Modifier.height(22.dp))
             OutlineButton("回到刚才的 $n 个解析结果", icon = LineIcons.List) { vm.backToResults() }
+        } else if (last > 0) {
+            Spacer(Modifier.height(22.dp))
+            OutlineButton("回到上次的 $last 个解析结果", icon = LineIcons.List) { vm.openKept() }
         }
         Spacer(Modifier.height(60.dp))
+    }
+}
+
+/** 暂停、继续解析。一两个链接很快就轮到，排了半秒还没轮到的才出来，免得闪一下 */
+@Composable
+private fun PauseRow(vm: MainViewModel) {
+    val queued = vm.queuedCount
+    val paused = vm.pausedCount
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(queued > 0, paused > 0) {
+        if (queued > 0 && paused == 0) delay(500)
+        shown = queued + paused > 0
+    }
+    if (!shown || queued + paused == 0) return
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (queued > 0) "还有 $queued 个排着队" + (if (paused > 0) "，$paused 个先停着" else "") else "$paused 个先停着，还没解析",
+            fontSize = 13.sp, color = P.text2, modifier = Modifier.weight(1f))
+        if (queued > 0) OutlineButton("暂停解析", icon = LineIcons.Pause) { vm.pauseParsing() }
+        else OutlineButton("继续解析", icon = LineIcons.Play) { vm.resumeParsing() }
     }
 }
 
@@ -285,7 +309,7 @@ private fun ResultList(vm: MainViewModel) {
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
+            Column { Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
                 val ok = vm.items.count { it.state == "ok" }
                 val shares = vm.pan.shares
                 val channels = vm.tg.shares
@@ -309,22 +333,31 @@ private fun ResultList(vm: MainViewModel) {
                         shares.count { it.originalProvider != "torrent" }.let { n -> if (n > 0) "$n 个网盘分享" else null },
                         shares.count { it.originalProvider == "torrent" }.let { n -> if (n > 0) "$n 个种子" else null },
                         if (channels.isNotEmpty()) "${channels.size} 个 Telegram 对话" else null).joinToString(" · ") +
-                        (if (busy > 0) " · 正在解析 $busy 个" else "") + (if (failed > 0 && failed + unseen > 1) " · $failed 个没成功" else "") +
-                        if (unseen > 0 && failed + unseen > 1) " · $unseen 个没查全画质" else "",
+                        (if (busy > 0) " · 正在解析 $busy 个" else "") + (if (failed > 0 && cards.size > 1) " · $failed 个没成功" else "") +
+                        if (unseen > 0 && cards.size > 1) " · $unseen 个没查全画质" else "",
                         fontSize = 12.sp, color = P.text3)
                 }
-                if (failed + unseen > 1) RoundIcon(LineIcons.Refresh, { vm.retryFailed() }, size = 38.dp, iconSize = 19.dp)
+                // 剩最后一个也要在：一屏放不下几张卡片，没有它就得一张张翻着找。只有一张卡片时，卡片上自己就有
+                if (failed + unseen > 0 && cards.size > 1) RoundIcon(LineIcons.Refresh, { vm.retryFailed() }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.Trash, { vm.clearItems() }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.width(4.dp))
                 PrimaryButton("全部下载", icon = LineIcons.Download, enabled = ok > 0 || shares.any { it.readyForBatch } ||
                     channels.any { it.readyForBatch }) { vm.downloadAll() }
             }
+            PauseRow(vm) }
         }
         items(cards, key = { it.cardKey }, contentType = { it::class }) {
             when (it) {
                 is TgShare -> TgShareCard(it, vm)
                 is PanShare -> PanShareCard(it, vm)
                 is VideoItem -> VideoCard(it, vm)
+            }
+        }
+        // 重开以后没点「回到上次的」，先解析了别的：上次的在最下面等着
+        val last = vm.kept.count
+        if (last > 0) item(key = "kept") {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                OutlineButton("还有上次的 $last 个解析结果", icon = LineIcons.List) { vm.openKept() }
             }
         }
     }

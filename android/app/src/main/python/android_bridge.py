@@ -20,6 +20,7 @@ import bridge_login as _part_login
 import bridge_js as _part_js
 import bridge_updates as _part_updates
 import bridge_comments as _part_comments
+import bridge_results as _part_results
 
 _choice = results._choice
 _infos, _cols = results._infos, results._cols  # 兼容原来的 Python 测试入口
@@ -29,6 +30,7 @@ _core_override = False
 _core_override_error = ['']
 _core = None
 _history = None
+_kept = None
 
 
 def direct_media_url(key, choice):
@@ -51,7 +53,7 @@ def release_result(key):
 def init(files_dir, cache_dir, crypto=None):
     """App 启动时调用：把登录信息、下载历史等放到 App 私有目录。
     crypto：Kotlin 端的 SecureStore（encrypt / decrypt，收发都是 base64 字符串），密钥在 Android Keystore 里。"""
-    global _ready, _core, _history
+    global _ready, _core, _history, _kept
     if _ready:
         return
     os.environ['APPDATA'] = files_dir          # bilibili.py 把登录信息存在 %APPDATA%\\VideoDownloader
@@ -74,6 +76,7 @@ def init(files_dir, cache_dir, crypto=None):
             lambda blob: base64.b64decode(str(crypto.decrypt(base64.b64encode(blob).decode('ascii')))))
     from app import core
     from app.history import History
+    from app.result_store import ResultStore
     _core = core
     core.fragfix.aes_cbc = _part_download._aes_cbc          # 要在第一次用 yt-dlp 之前
     # 导入的登录信息（如 YouTube cookies）放在 App 私有目录，解析核心自动读取（和电脑版的 cookies 文件夹同一机制）
@@ -82,6 +85,7 @@ def init(files_dir, cache_dir, crypto=None):
     _part_login.recover_import()
     _use_android_error_hints()
     _history = History(os.path.join(files_dir, 'history.db'))
+    _kept = ResultStore(os.path.join(files_dir, 'results.db'))
     _ready = True
 
 
@@ -237,6 +241,7 @@ bili_favorites = _part_parse.bili_favorites
 _is_full_video = _part_parse._is_full_video
 _playlist_result = _part_parse._playlist_result
 _video_result = _part_parse._video_result
+_video_card = _part_parse._video_card
 _sniff_page = _part_parse._sniff_page
 _first_video = _part_parse._first_video
 collection_entries = _part_parse.collection_entries
@@ -359,3 +364,9 @@ app_download = _part_updates.app_download
 
 comments_fetch = _part_comments.comments_fetch
 _net_error = _part_comments._net_error
+
+kept_ids = _part_results.kept_ids
+keep_order = _part_results.keep_order
+keep_result = _part_results.keep_result
+kept_open = _part_results.kept_open
+kept_drop_pixiv = _part_results.kept_drop_pixiv
