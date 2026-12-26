@@ -5,7 +5,7 @@ import os
 import threading
 import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
-from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication
+from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication, QPainter
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
 from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, human_check, icons, pacing, pan, ui
 from .core import direct_media
@@ -30,6 +30,34 @@ PRESETS = [('pick', '逐个选择', None, '每个视频默认最高画质，可�
            ('mp3', '全部转为 MP3', 'mp3', '只列出音频，默认选转为 MP3')]
 AUDIO_PRESETS = ('audio', 'mp3')
 PRESET_BY_KEY = {k: (name, val, tip) for k, name, val, tip in PRESETS}
+
+
+class _Greeting(QLabel):
+    """先按一行居中排版。长称呼遇到窄窗口时，允许换行并保留完整问候。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName('greeting')
+        self.setTextFormat(Qt.PlainText)
+        self.setAlignment(Qt.AlignCenter)
+        self.setWordWrap(True)
+        self.setMinimumWidth(1)
+
+    def sizeHint(self):
+        return self.fontMetrics().size(Qt.TextSingleLine, self.text())
+
+    def paintEvent(self, event):
+        if self.fontMetrics().horizontalAdvance(self.text()) <= self.width():
+            return super().paintEvent(event)
+        # 没有空格的长英文昵称也能断行。空间不足时只缩小这次绘制的字号。
+        flags = int(Qt.AlignCenter | Qt.TextWordWrap | Qt.TextWrapAnywhere)
+        with QPainter(self) as p:
+            p.setPen(self.palette().color(self.foregroundRole()))
+            font = self.font()
+            while font.pixelSize() > 12 and p.boundingRect(self.rect(), flags, self.text()).height() > self.height():
+                font.setPixelSize(font.pixelSize() - 1)
+                p.setFont(font)
+            p.drawText(self.rect(), flags, self.text())
 
 
 class ResultsPage:
@@ -105,7 +133,7 @@ class ResultsPage:
         greet.addStretch(1)
         self.hero_spark = Spark(42)
         greet.addWidget(self.hero_spark)
-        self.greeting = label('', 'greeting')
+        self.greeting = _Greeting()
         self._new_greeting()
         greet.addWidget(self.greeting)
         greet.addStretch(1)
@@ -190,7 +218,7 @@ class ResultsPage:
             self._cloud_sync_chip()
         bv.addWidget(self.composer)
         under = QHBoxLayout()
-        under.setContentsMargins(Composer.SHADOW + 2, 0, Composer.SHADOW + 2, 0)
+        under.setContentsMargins(Composer.INSET + 2, 0, Composer.INSET + 2, 0)
         self.folder_btn = SelectButton('', 'folder')
         self.folder_btn.clicked.connect(self._folder_menu)
         self.preset_btn = SelectButton('')
@@ -218,10 +246,10 @@ class ResultsPage:
         x = IconButton('x', '忽略', size=30, icon_size=16)
         x.clicked.connect(self._hide_clip_bar)
         h.addWidget(x)
-        bar.setContentsMargins(Composer.SHADOW, 0, Composer.SHADOW, 0)
+        bar.setContentsMargins(Composer.INSET, 0, Composer.INSET, 0)
         wrap = clear_widget()
         wl = QHBoxLayout(wrap)
-        wl.setContentsMargins(Composer.SHADOW, 0, Composer.SHADOW, 2)
+        wl.setContentsMargins(Composer.INSET, 0, Composer.INSET, 2)
         wl.addWidget(bar)
         wrap.hide()
         return wrap
@@ -311,7 +339,7 @@ class ResultsPage:
         m.addAction(icons.icon('globe', c('text2')), '从网页里找视频…', lambda: self.sniff_prompt())
         m.addAction(icons.icon('brand_telegram', c('text2')), '我的 Telegram 对话…', self.tg_pick_channel)
         m.addSeparator()
-        m.addAction(icons.icon('settings', c('text2')), '下载选项…', lambda: self._open_settings('download'))
+        m.addAction(icons.icon('sliders', c('text2')), '下载选项…', lambda: self._open_settings('download'))
         m.addAction(icons.icon('user', c('text2')), '网盘账号…', lambda: self._open_settings('network'))
         m.exec(self.composer.plus.mapToGlobal(QPoint(0, self.composer.plus.height() + 4)))
 
@@ -1201,7 +1229,6 @@ class ResultsPage:
         self.download_all_btn.setEnabled(bool(ok) or any(
             shiboken6.isValid(card) and card.can_download for card in self.pan_cards.values()) or any(
             shiboken6.isValid(card) and card.ready_for_batch for card in self.tg_cards.values()))
-        self.side_spark.set_busy(busy > 0)
         self._update_parse_mode()
         self._check_all_done()              # 最后一个没解析成功、先不下的：前面的早就下完了
 

@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QStyleOptionComboBox, QStyleOptionSlider, QStylePainter, QToolTip, QVBoxLayout, QWidget,
 )
 
-from . import config, icons, theme
+from . import config, icon_motion, icons, theme
 from .theme import PLATFORM_COLORS, P, c
 from .titlebar import TITLE_H
 
@@ -288,6 +288,11 @@ class _HoverButton(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
 
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        if not getattr(self, 'platform', None):
+            icon_motion.start(self, getattr(self, '_icon', None))
+
     def _hov(self):
         return self.underMouse() and self.isEnabled()
 
@@ -304,7 +309,9 @@ class IconButton(_HoverButton):
             self.setToolTip(tip)
 
     def set_icon(self, name, tip=None):
-        self._icon = name
+        previous, self._icon = self._icon, name
+        if previous != name and {previous, name} == {'pause', 'play'}:
+            icon_motion.start(self, name, previous)
         if tip is not None:
             self.setToolTip(tip)
         self.update()
@@ -339,8 +346,8 @@ class IconButton(_HoverButton):
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r, self.radius, self.radius)
         s = self.icon_px
-        icons.paint(p, self._icon, QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s), fg,
-                    2.0 if v in ('accent', 'primary') else 1.75)
+        icon_motion.paint(self, p, self._icon, QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s), fg,
+                          2.0 if v in ('accent', 'primary') else 1.75)
 
 
 class Chip(_HoverButton):
@@ -386,7 +393,7 @@ class Chip(_HoverButton):
         p.drawRoundedRect(r, rad, rad)
         x = 12
         if self._icon:
-            icons.paint(p, self._icon, QRectF(x, (self.height() - 16) / 2, 16, 16), icon_fg)
+            icon_motion.paint(self, p, self._icon, QRectF(x, (self.height() - 16) / 2, 16, 16), icon_fg)
             x += 22
         p.setPen(fg)
         p.setFont(self.font())
@@ -427,7 +434,7 @@ class SelectButton(_HoverButton):
         fg = c('text' if hov else 'text2')
         x = 8
         if self._icon:
-            icons.paint(p, self._icon, QRectF(x, 7, 16, 16), c('text2' if hov else 'text3'))
+            icon_motion.paint(self, p, self._icon, QRectF(x, 7, 16, 16), c('text2' if hov else 'text3'))
             x += 22
         p.setFont(self.font())
         p.setPen(fg)
@@ -440,6 +447,8 @@ class SelectButton(_HoverButton):
 
 class NavItem(_HoverButton):
     """侧边栏项目：图标 + 文字（+ 右侧小角标）。special=True 时图标是橙色圆底加号（新建）。"""
+    leading_offset = 0      # 最近下载的缩略图给标题留出的额外空间
+    platform = None         # 内置分区的原名，用户改名后仍按平台着色
 
     def __init__(self, text, icon=None, special=False, height=36, font_px=14, parent=None):
         super().__init__(parent)
@@ -456,6 +465,43 @@ class NavItem(_HoverButton):
         self._fm = px_metrics(font_px, area='side')
         self._shown = None          # (文字, 可用宽度) -> 省略后的文字：不用每次重画都重新量
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def _tint(self, direction):
+        if not self.platform or not self.isEnabled() or not icon_motion.enabled():
+            return
+        if not hasattr(self, '_fade'):
+            self._fade = QVariantAnimation(self)
+            self._fade.setStartValue(0.)
+            self._fade.setEndValue(1.)
+            self._fade.setDuration(160)
+            self._fade.valueChanged.connect(self.update)
+        self._fade.setDirection(direction)
+        self._fade.start()
+
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        self._tint(QAbstractAnimation.Forward)
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        self._tint(QAbstractAnimation.Backward)
+
+    def _paint_logo(self, p, rect, fg, hov):
+        # 只复用原色、平台色两张缓存图，避免把每个过渡色都放进 SVG 缓存。
+        fade = getattr(self, '_fade', None)
+        t = fade.currentValue() if fade and fade.state() == QAbstractAnimation.Running else float(hov)
+        if t < 1:
+            icons.paint(p, self._icon, rect, fg)
+        if t > 0:
+            color = QColor(PLATFORM_COLORS.get(self.platform, c('brand')))
+            if self.platform == '抖音':
+                color = QColor('#11b8bd' if c('sidebar').lightness() < 128 else '#008f95')
+            elif c('sidebar').lightness() < 128 and color.lightness() < 135:
+                color = color.lighter(135)
+            p.save()
+            p.setOpacity(t)
+            icons.paint(p, self._icon, rect, color)
+            p.restore()
 
     def set_badge(self, text):
         if text != self.badge:
@@ -498,7 +544,11 @@ class NavItem(_HoverButton):
             p.drawEllipse(QRectF(x, iy, 20, 20))
             icons.paint(p, 'plus', QRectF(x + 4, iy + 4, 12, 12), c('on_accent'), 2.4)
         elif self._icon:
-            icons.paint(p, self._icon, QRectF(x + 1, iy + 1, 18, 18), c('text' if on or hov else 'text2'))
+            rect = QRectF(x + 1, iy + 1, 18, 18)
+            if self.platform:
+                self._paint_logo(p, rect, c('text' if on else 'text2'), hov)
+            else:
+                icon_motion.paint(self, p, self._icon, rect, c('text' if on or hov else 'text2'))
         if self.badge:
             f = px_font(11, 600, area='side')
             bw = max(18, px_metrics(11, 600, 'side').horizontalAdvance(self.badge) + 10)
@@ -514,7 +564,7 @@ class NavItem(_HoverButton):
             p.drawText(br, int(Qt.AlignCenter), self.badge)
         if self.collapsed:
             return
-        tx = x + (30 if (self._icon or self.special) else 1)
+        tx = x + (30 if (self._icon or self.special) else 1 + self.leading_offset)
         tail = 0
         if self.trailing and not self.badge:
             f2 = px_font(12, area='side')
@@ -1012,6 +1062,8 @@ class FluentStyle(QProxyStyle):
     注意：样式表里不能再写 QScrollBar 的规则——写了就由样式表自己画，这里接不到。"""
 
     def pixelMetric(self, m, opt=None, w=None):
+        if m == QStyle.PixelMetric.PM_SmallIconSize and isinstance(w, QMenu):
+            return 18
         if m == QStyle.PixelMetric.PM_ScrollBarExtent:
             return SCROLL_LANE
         if m == QStyle.PixelMetric.PM_ScrollBarSliderMin:
@@ -1506,14 +1558,14 @@ class _Edit(QPlainTextEdit):
 
 
 class Composer(QWidget):
-    """Claude 式的大输入框：圆角、柔和投影，左下角「+」和选项胶囊，右下角陶土橙发送按钮。"""
+    """链接输入框。只画一条细边，留白与剪贴板提示和保存目录对齐。"""
     submitted = Signal()
-    SHADOW = 10
+    INSET = 10
 
     def __init__(self, placeholder='', parent=None):
         super().__init__(parent)
         self.min_lines = 2
-        s = self.SHADOW
+        s = self.INSET
         v = QVBoxLayout(self)
         v.setContentsMargins(s + 16, s + 14, s + 12, s + 12)
         v.setSpacing(10)
@@ -1581,21 +1633,15 @@ class Composer(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        s = self.SHADOW
+        s = self.INSET + .5
         r = QRectF(self.rect()).adjusted(s, s, -s, -s)
-        rad = 20
-        sh = c('shadow')
-        base = sh.alphaF()
-        p.setPen(Qt.NoPen)
-        for i in range(1, s + 1):     # 柔和投影：一圈圈越来越淡，偏向下方
-            col = QColor(sh)
-            col.setAlphaF(base * (1 - i / (s + 1)) ** 2 * 0.32)
-            p.setBrush(col)
-            p.drawRoundedRect(r.adjusted(-i * 0.8, -i * 0.4 + 2, i * 0.8, i + 2), rad + i * 0.6, rad + i * 0.6)
         p.setBrush(c('surface'))
-        focus = self.edit.hasFocus()
-        p.setPen(QPen(c('border_strong') if focus else c('border'), 1))
-        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
+        # 保留主题底色和字号。聚焦仅加深轮廓，输入框上下都不叠加投影。
+        edge = c('composer_ring')
+        if self.edit.hasFocus():
+            edge.setAlphaF(edge.alphaF() + .04)
+        p.setPen(QPen(edge, 1))
+        p.drawRoundedRect(r, 14, 14)
 
 
 # ---------------------------------------------------------------- 轻提示
@@ -1850,7 +1896,7 @@ class Dialog(Overlay):
     def add_button(self, text, key=None, kind='', left=False):
         """kind：'' 普通 / 'primary' 深色主按钮 / 'accent' 橙色主按钮 / 'danger' 红字 / 'link' 文字按钮。
         key：exec() 返回的值（不给就是 None，相当于取消）。"""
-        b = QPushButton(text)
+        b = icon_motion.MotionButton(text)
         if kind:
             b.setObjectName(kind)
         b.setCursor(Qt.PointingHandCursor)
@@ -1998,7 +2044,7 @@ class ChromeFilter(QObject):
 
 
 def popup_menu(parent=None):
-    m = QMenu(parent)
+    m = icon_motion.MotionMenu(parent)
     m.setFont(px_font(13))
     return m
 
@@ -2056,7 +2102,7 @@ def folder_menu(win, button, current, open_dir, choose_dir, switch):
     head.setToolTip(current)
     m.addSeparator()
     m.addAction(icons.icon('folder', c('text2')), '打开文件夹', open_dir)
-    m.addAction(icons.icon('settings', c('text2')), '更改保存位置…', choose_dir)
+    m.addAction(icons.icon('sliders', c('text2')), '更改保存位置…', choose_dir)
     paths = win.settings.recent_dirs
     if paths:
         m.addSeparator()

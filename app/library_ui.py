@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -16,7 +17,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QCheckBox, QGridLayout, QLabel, QSizePolicy, QWidget
 
-from . import details, icons, ui
+from . import details, icon_motion, icons, ui
 from .config import DATA, ffmpeg_executable
 from .theme import c
 from .widgets import compose_thumb
@@ -96,18 +97,31 @@ class LibraryCovers(QObject):
     def _work(self, key, rec, meta):
         img = None
         try:
-            path = os.path.join(CACHE, key + '.jpg')
-            img = QImage(path) if os.path.isfile(path) else None
-            if img is None or img.isNull():
-                raw = self._find(rec, meta)
-                img = compose_thumb(raw, COVER_W, COVER_H) if raw is not None and not raw.isNull() else None
-                if img is not None:
-                    os.makedirs(CACHE, exist_ok=True)
-                    img.convertToFormat(QImage.Format_RGB32).save(path + '.tmp', 'JPG', 88)
-                    os.replace(path + '.tmp', path)
+            img = self.read_image(key, rec, meta)
         except Exception as fallback:  # noqa: BLE001 - 没有封面就显示图标
             logging.getLogger(__name__).info('缓存视频库封面失败：%s', type(fallback).__name__)
         self._made.emit(key, img)
+
+    def read_image(self, key, rec, meta):
+        """后台共用的本地封面缓存。侧栏不传 thumb，缺少本地素材时不会请求网络。"""
+        path = os.path.join(CACHE, key + '.jpg')
+        if os.path.isfile(path):
+            cached = QImage(path)
+            if not cached.isNull():
+                return cached
+        raw = self._find(rec, meta)
+        if raw is None or raw.isNull():
+            return None
+        img = compose_thumb(raw, COVER_W, COVER_H)
+        # 视频库和侧栏可能同时请求这张图，分开写入，避免相互覆盖临时文件。
+        try:
+            os.makedirs(CACHE, exist_ok=True)
+            tmp = f'{path}.{threading.get_ident()}.tmp'
+            if img.convertToFormat(QImage.Format_RGB32).save(tmp, 'JPG', 88):
+                os.replace(tmp, path)
+        except OSError as exc:
+            logging.getLogger(__name__).info('写入封面缓存失败：%s', type(exc).__name__)
+        return img
 
     def _find(self, rec, meta):
         url, path = meta.get('thumb') or '', rec.get('filepath') or ''
@@ -207,9 +221,12 @@ class VideoCard(QWidget):
 
     def enterEvent(self, e):
         self.more.setVisible(self.pick.isHidden())
+        if self.exists and self.pick.isHidden():
+            icon_motion.start(self, 'play_circle')
         self.update()
 
     def leaveEvent(self, e):
+        icon_motion.stop(self)
         self.more.hide()
         self.unsetCursor()
         self.update()
@@ -253,7 +270,8 @@ class VideoCard(QWidget):
             p.drawText(r, int(Qt.AlignCenter), '文件已不在原位置')
         elif self.underMouse() and self.pick.isHidden():
             p.fillRect(r, QColor(0, 0, 0, 60))
-            icons.paint(p, 'play_circle', QRectF(r.center().x() - 22, r.center().y() - 22, 44, 44), QColor(255, 255, 255, 240), 1.4)
+            icon_motion.paint(self, p, 'play_circle', QRectF(r.center().x() - 22, r.center().y() - 22, 44, 44),
+                              QColor(255, 255, 255, 240), 1.4)
         n, dur = self.rec.get('count') or 0, self.meta.get('dur') or 0
         badge = f'{n} 张' if n else details.length(dur) if dur else ''
         if badge:

@@ -792,11 +792,54 @@ class SharedRulesTest(unittest.TestCase):
         self.assertEqual([(int(a), int(b), k, strings(words)) for a, b, k, words in periods], g.PERIODS)
         fixed = re.findall(r'Triple\((\d+) to (\d+), (\d+), listOf\((.*?)\)\)', src)
         self.assertEqual([(int(a), int(b), int(n), strings(words)) for a, b, n, words in fixed], g.FIXED_HOLIDAYS)
-        for field, want in [('lunar', g.LUNAR_HOLIDAYS), ('lunarText', g.LUNAR_TEXT)]:
+        for field, want in [('lunar', g.LUNAR_HOLIDAYS), ('lunarText', g.LUNAR_TEXT), ('family', g.FAMILY_TEXT)]:
             part = src.split('val ' + field + ' = mapOf(', 1)[1].split('\n    )')[0]
             self.assertEqual({key: strings(words) for key, words in re.findall(r'"([^"]+)" to listOf\((.*?)\)', part)}, want)
         general = strings(src.split('val general = listOf(', 1)[1].split(')')[0])
-        self.assertEqual(general + ['网盘里有什么要搬下来的？'], g.GENERAL)
+        self.assertEqual(general + ['{n}，网盘里有什么要搬下来的？'], g.GENERAL)
+
+    def test_greeting_templates(self):
+        import datetime
+        from app import greetings as g
+        groups = [words for *_, words in g.FIXED_HOLIDAYS] + list(g.LUNAR_TEXT.values()) + list(g.FAMILY_TEXT.values())
+        for texts in groups:
+            self.assertGreaterEqual(len(set(texts)), 4)
+        groups += [words for *_, words in g.PERIODS] + [g.GENERAL]
+        groups += [g._weekday_templates(datetime.date(2026, 1, day)) for day in range(1, 8)]
+        for texts in groups:
+            for text in texts:
+                self.assertEqual(g._fill(text, '小禾').count('小禾'), 1, text)
+                plain = g._fill(text, '')
+                self.assertTrue(plain and plain == plain.strip('，') and '，？' not in plain and '{n}' not in plain, text)
+
+    def test_greeting_dates(self):
+        import datetime
+        from app import greetings as g
+        # 每组先用完再重复，包括同一天的两个节日。闰五月不再过一次端午。
+        for day, count, keyword in [('2026-02-10', 4, '小年'), ('2026-02-11', 4, '小年'),
+                                    ('2026-05-04', 4, '青年节'), ('2026-05-10', 4, '母亲节'),
+                                    ('2026-06-21', 4, '父亲节'), ('2026-12-24', 6, '平安夜'),
+                                    ('2026-12-25', 6, '圣诞快乐'), ('2027-02-05', 4, '除夕'),
+                                    ('2027-02-06', 6, '拜年'), ('2028-04-04', 4, '清明'),
+                                    ('2028-05-28', 4, '端午'), ('2028-10-03', 4, '中秋'),
+                                    ('2041-01-10', 4, '腊八'), ('2041-09-10', 8, '中秋'),
+                                    ('2041-12-30', 4, '腊八')]:
+            now = datetime.datetime.fromisoformat(day)
+            templates = g._holiday_templates(now)
+            self.assertEqual(len(templates), count, day)
+            self.assertIn(keyword, ''.join(templates), day)
+            last = ''
+            for name in ('小禾', ''):
+                for _ in range(2):
+                    cycle = [g.greeting(name, now) for _ in templates]
+                    self.assertNotEqual(cycle[0], last)
+                    self.assertEqual(set(cycle), {g._fill(t, name) for t in templates})
+                    last = cycle[-1]
+        self.assertFalse(g._holiday_templates(datetime.datetime(2028, 6, 27)))
+        for year, entries in g.LUNAR_HOLIDAYS.items():
+            for entry in entries:
+                datetime.datetime.strptime(year + entry[:4], '%Y%m%d')
+                self.assertIn(entry[4:], g.LUNAR_TEXT)
 
     def test_colors(self):
         # 不导入 Qt，少装依赖的 Linux 检查也能跑。

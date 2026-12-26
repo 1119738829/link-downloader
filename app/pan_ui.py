@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .ui_kit import label as _label, clear_widget as _clear
+from .icon_motion import MotionButton
+from .ui_kit import label as _label, clear_widget as _clear, set_btn_icon
 from . import icons, theme, ui
 from .folder_dialog import TextDialog
 from .history import PAN
@@ -87,14 +88,14 @@ def pixmap_from_data_uri(uri):
 
 
 def _button(text, slot=None, name='', tip='', icon=None):
-    b = QPushButton(text)
+    b = MotionButton(text) if icon else QPushButton(text)
     if name:
         b.setObjectName(name)
     if tip:
         b.setToolTip(tip)
     if icon:
         role = 'on_primary' if name == 'primary' else 'text2'
-        b.setIcon(icons.icon(icon, c(role), 16))
+        set_btn_icon(b, icon, role)
         b._icon_name, b._icon_role = icon, role
     b.setCursor(Qt.PointingHandCursor)
     if slot:

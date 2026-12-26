@@ -6,8 +6,8 @@ import threading
 import weakref
 
 import shiboken6
-from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtCore import QEvent, QObject, QProcess, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPainter
 from PySide6.QtWidgets import (
     QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout,
     QWidget,
@@ -113,20 +113,33 @@ class _Desc(QLabel):
 class SettingsPanel(ui.Overlay):
     def __init__(self, host, win):
         super().__init__(host, 960, 680)
+        self.setProperty('staticIcons', True)
         self.win = win
         self.s = win.settings
         self._proc = None
+        self._grab = None
+        self._moved = False
         v = QVBoxLayout(self.panel)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        head = QHBoxLayout()
+        self._header = _clear()
+        self._header.setCursor(Qt.OpenHandCursor)
+        self._header.installEventFilter(self)
+        head = QHBoxLayout(self._header)
         head.setContentsMargins(26, 18, 16, 10)
-        head.addWidget(_label('设置', 'panelTitle'))
+        title = _label('设置', 'panelTitle')
+        title.setAttribute(Qt.WA_TransparentForMouseEvents)
+        head.addWidget(title)
+        head.addStretch(1)
+        handle = ui.Card(radius=2, fill='border_strong', border=None)
+        handle.setFixedSize(36, 4)
+        handle.setAttribute(Qt.WA_TransparentForMouseEvents)
+        head.addWidget(handle)
         head.addStretch(1)
         x = IconButton('x', '关闭（Esc）', size=34, icon_size=18)
         x.clicked.connect(self.close_panel)
         head.addWidget(x)
-        v.addLayout(head)
+        v.addWidget(self._header)
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
@@ -178,7 +191,49 @@ class SettingsPanel(ui.Overlay):
         self.show_page('general')
 
     # ------------------------------------------------------------ 框架
+    def _place_panel(self, pos):
+        # 面板可以移出窗口，标题和关闭键留在可见的部分，仍能把它拖回来。
+        width = self.panel.width()
+        x = max(210 - width, min(pos.x(), self.width() - 210))
+        y = max(ui.TITLE_H + 8, min(pos.y(), self.height() - self._header.height() - 8))
+        self.panel.move(x, y)
+        self._header.layout().setContentsMargins(26 + max(0, -x), 18, 16 + max(0, x + width - self.width()), 10)
+
+    def _layout(self):
+        pos = self.panel.pos()
+        self._header.layout().setContentsMargins(26, 18, 16, 10)
+        super()._layout()
+        if self._moved:
+            self._place_panel(pos)
+
+    def eventFilter(self, obj, ev):
+        if obj is getattr(self, '_header', None):
+            if ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                self._grab = self.panel.mapFromGlobal(ev.globalPosition().toPoint())
+                self._header.setCursor(Qt.ClosedHandCursor)
+                return True
+            if self._grab is not None:
+                if ev.type() == QEvent.MouseMove and ev.buttons() & Qt.LeftButton:
+                    self._place_panel(self.mapFromGlobal(ev.globalPosition().toPoint()) - self._grab)
+                    if not self._moved:
+                        self._moved = True
+                        self.update()
+                    return True
+                if (ev.type() in (QEvent.UngrabMouse, QEvent.Hide, QEvent.WindowDeactivate, QEvent.MouseMove)
+                        or ev.type() == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton):
+                    self._grab = None
+                    self._header.setCursor(Qt.OpenHandCursor)
+        return super().eventFilter(obj, ev)
+
+    def paintEvent(self, ev):
+        if not self._moved:
+            return super().paintEvent(ev)
+        # 移开设置看解析结果时，浅遮罩下仍能读清卡片。
+        QPainter(self).fillRect(self.rect(), theme.c('scrim', .12))
+
     def open_at(self, page=None):
+        if not self.isVisible():
+            self._moved = False
         # 有的设置在别处也能改（输入框下面的「弹幕」「字幕」开关、保存位置，下载卡片上的提示）：换成现在的
         for key, t in self._toggles.items():
             if t.isChecked() != bool(getattr(self.s, key)):

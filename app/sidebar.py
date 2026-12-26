@@ -5,7 +5,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout
 from . import APP_NAME, avatar, icons, ui
-from .history import PAN, VIDEO
+from .history import BUILTIN_SECTIONS, PAN, VIDEO
 from .theme import c
 from .titlebar import TITLE_H
 from .ui import IconButton, NavItem, Spark, sync_layout
@@ -13,6 +13,9 @@ from .widgets import ElidedLabel
 from .fmt import fmt_ago
 from .ui_kit import label, clear_widget, scroll_area
 from .sidebar_widgets import AccountButton
+
+
+_PLATFORM_BY_ICON = {icon: name for _, name, icon, _ in BUILTIN_SECTIONS}
 
 
 class SidebarMixin:
@@ -147,6 +150,7 @@ class SidebarMixin:
         self.account.set_collapsed(on)
         self.update_hint.set_collapsed(on)
         self.collapse_btn.setToolTip('展开侧边栏' if on else '收起侧边栏')
+        self.collapse_btn.setProperty('sidebarCollapsed', on)
         if save:
             self._save_settings()
 
@@ -155,11 +159,15 @@ class SidebarMixin:
         self._save_settings()
         self._refresh_sidebar()
 
-    def _record_row(self, h, height=32):
-        n = NavItem(h['title'] or h['url'], height=height, font_px=13)
+    def _record_row(self, h, recent=False):
+        if recent:
+            from .recent_ui import RecentItem
+            n = RecentItem(self, h)
+        else:
+            n = NavItem(h['title'] or h['url'], height=30, font_px=13)
+            n.clicked.connect(lambda _=False, rec=h: self._open_recent(rec))
         n.setCheckable(False)
         n.setToolTip(ui.plain_tip(f'{h["title"]}\n{(h["quality"] or "").replace("] [", " · ")} · {fmt_ago(h["ts"])}'))
-        n.clicked.connect(lambda _=False, rec=h: self._open_recent(rec))
         n.setContextMenuPolicy(Qt.CustomContextMenu)
         n.customContextMenuRequested.connect(lambda pos, rec=h, w=n: self._item_menu(rec, w.mapToGlobal(pos)))
         self.cloud_watch_record(h['id'], n, n.set_badge)       # 上传到谷歌云盘时显示进度
@@ -191,6 +199,11 @@ class SidebarMixin:
                     trees[sec['id']] = (h.recent('', limit=5, section=sec['id']) if sec['kind'] == VIDEO
                                         else h.parses('', limit=8, section=sec['id']))
             recents = h.recent('', limit=16, kind=VIDEO) if recents_open else []
+            if recents:
+                metas = h.details(r['id'] for r in recents)
+                for r in recents:  # 侧栏不保留长简介、图集内每张图的文件信息等。
+                    meta = metas.get(r['id'], {})
+                    r['recent_meta'] = {k: meta[k] for k in ('thumb', 'author', 'dur', 'vc', 'ac') if k in meta}
             more = recents_open and h.count(kind=VIDEO) > len(recents)
             return secs, trees, recents, more
 
@@ -217,7 +230,8 @@ class SidebarMixin:
                                     lambda kids=kids: self._tree_box(kids),
                                     lambda w, kids=kids: sync_layout(w.layout(), kids)))
             sync_layout(box, desired)
-        desired = [(('rec', h['id']), self._rec_sig(h), lambda h=h: self._record_row(h), None) for h in recents]
+        desired = [(('rec', h['id']), (self._rec_sig(h), h['size'], h['ts'], h.get('recent_meta')),
+                    lambda h=h: self._record_row(h, recent=True), None) for h in recents]
         if recents_open and not recents:
             if ui.tips_on():
                 desired.append((('empty',), 0, self._recent_empty, None))
@@ -234,6 +248,7 @@ class SidebarMixin:
     def _section_item(self, s):
         unit = '个下载好的视频' if s['kind'] == VIDEO else '个网盘分享（点开后点一下就重新解析）'
         n = NavItem(s['name'], s['icon'], height=34, font_px=14)
+        n.platform = _PLATFORM_BY_ICON.get(s['icon'], '')
         n.setCheckable(False)
         n.set_trailing(str(s['count']) if s['count'] else '')
         n.setToolTip(ui.plain_tip(f'{s["name"]}：{s["count"]} {unit}\n点击展开 / 收起，右键可以' +
@@ -246,7 +261,7 @@ class SidebarMixin:
     def _tree_items(self, s, recs):
         """展开的分区里的条目（最近几条 + 「查看全部」），格式同 sync_layout 的 desired。"""
         if s['kind'] == VIDEO:
-            kids = [(('rec', h['id']), self._rec_sig(h), lambda h=h: self._record_row(h, 30), None) for h in recs]
+            kids = [(('rec', h['id']), self._rec_sig(h), lambda h=h: self._record_row(h), None) for h in recs]
         else:
             kids = [(('parse', r['id']), (r['title'], r['url']), lambda r=r: self._parse_side_row(r, 30), None)
                     for r in recs]

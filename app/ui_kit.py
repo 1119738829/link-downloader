@@ -6,7 +6,7 @@ import weakref
 import shiboken6
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
-from . import icons, ui
+from . import icon_motion, icons, ui
 from .config import ROOT
 from .theme import c
 
@@ -52,7 +52,7 @@ def _refresh_btn_icons():
 
 
 def button(text, slot=None, name='', tip='', icon=None, icon_role='text2'):
-    b = QPushButton(text)
+    b = icon_motion.MotionButton(text) if icon else QPushButton(text)
     if name:
         b.setObjectName(name)
     b.setCursor(Qt.PointingHandCursor)

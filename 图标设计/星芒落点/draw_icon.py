@@ -1,11 +1,11 @@
 """「星芒落点」图标：向 Claude 致敬的原创图标（不是 Anthropic 官方标志）。
 
 十道长短不一的陶土橙星芒，正下方那一道长成下载箭头，落到一条「落点」横线上。
-配色取自 Anthropic 品牌色：橙 #d97757、象牙白 #faf9f5、浅灰 #e8e6dc。
+桌面版用暖白 A「轻调」，星芒宽约占底板的 64%。安卓沿用象牙白底。
 
 运行（项目根目录）：.venv\\Scripts\\python.exe 图标设计\\星芒落点\\draw_icon.py
 输出：app/icon.ico、安卓自适应图标（5 档密度 × 背景/前景/单色）、通知栏小图标、预览图。
-每个尺寸都按目标像素直接绘制（不是缩放大图），32 像素及以下自动加粗简化。
+--windows-only 只导出 Windows 图标和预览图，--preview 只更新预览图。
 """
 import math
 import os
@@ -199,7 +199,7 @@ def paint_glyph(p, tile, small, flat_color=None):
 
 
 def render_tile(size, inset_ratio=0.035):
-    """电脑版 / 旧版安卓启动器：圆角方块图标。"""
+    """旧版安卓启动器的圆角方块图标。"""
     img = new_image(size)
     p = painter(img)
     small = size <= 32
@@ -220,6 +220,60 @@ def render_tile(size, inset_ratio=0.035):
     paint_glyph(p, tile, small)
     p.end()
     return img
+
+
+def render_desktop(size):
+    """Windows 暖白 A。大图沿用已确认的原稿，小图按预览的三档参数直接绘制。"""
+    if size > 48:
+        source = QImage(os.path.join(HERE, '图标_1024.png'))
+        if source.isNull():
+            raise ValueError('无法读取桌面图标原稿')
+        return source.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+    # 以 1000 为底板边长。小尺寸收短箭头、加粗线条，避免和底线连在一起。
+    if size <= 20:
+        base, tip, stem = 102, 92, 105
+        top, point, half, corner, end = 652, 794, 143, 20, 13
+        tray_w, tray_h = 315, 65
+    elif size <= 32:
+        base, tip, stem = 97, 82, 94
+        top, point, half, corner, end = 662, 803, 138, 25, 21
+        tray_w, tray_h = 303, 55
+    else:
+        base, tip, stem = 90, 71, 82
+        top, point, half, corner, end = 672, 810, 129, 30, 26
+        tray_w, tray_h = 303, 43
+
+    img = new_image(size * 4)
+    margin = 0 if size <= 24 else 37.8
+    tile = QRectF(0, 0, 1000, 1000)
+    with painter(img) as p:
+        factor = img.width() / (1000 + 2 * margin)
+        p.scale(factor, factor)
+        p.translate(margin, margin)
+        bg = QRadialGradient(tile.center(), 690)
+        bg.setColorAt(0, QColor('#fefcfb'))
+        bg.setColorAt(0.55, QColor('#fdf9f7'))
+        bg.setColorAt(1, QColor('#fcf5f3'))
+        p.setPen(Qt.NoPen if size <= 32 else QPen(QColor('#e6deda'), 6))
+        p.setBrush(bg)
+        p.drawPath(squircle(tile, steps=256))
+
+        spark = QPainterPath()
+        spark.setFillRule(Qt.WindingFill)
+        lengths = (337, 255, 334, 251, 212, None, 208, 340, 247, 327)
+        for i, length in enumerate(lengths):
+            if length:
+                transform = QTransform().translate(500, 427).rotate(i * 36 - 90)
+                spark.addPath(transform.map(tapered_ray(length, base, tip)))
+        spark.addRect(QRectF(500 - stem / 2, 427, stem, top + 9 - 427))
+        spark.addPath(rounded_poly([(500 - half, top), (500 + half, top), (500, point)],
+                                   [corner, corner, end]))
+        p.fillPath(spark, spark_brush(tile))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor('#5b5955'))
+        p.drawRoundedRect(QRectF(500 - tray_w / 2, 856, tray_w, tray_h), tray_h / 2, tray_h / 2)
+    return img.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
 ADAPT_VISIBLE = 72 / 108          # 安卓自适应图标：108dp 画布，遮罩后可见约中间 72dp
@@ -256,7 +310,7 @@ def png_bytes(img):
 
 
 def write_ico(path, sizes):
-    blobs = [(s, png_bytes(render_tile(s))) for s in sizes]
+    blobs = [(s, png_bytes(render_desktop(s))) for s in sizes]
     head = struct.pack('<HHH', 0, 1, len(blobs))
     offset = 6 + 16 * len(blobs)
     entries, data = b'', b''
@@ -307,21 +361,21 @@ def preview(path):
     p.fillRect(0, 0, W, H, IVORY)
     p.fillRect(0, 760, W, 340, DARK)
     ink, soft = DARK, QColor('#87857d')
-    p.drawImage(110, 120, render_tile(512))
+    p.drawImage(110, 120, render_desktop(512))
     p.setFont(font(30)); p.setPen(ink)
     p.drawText(QPointF(110, 82), 'SPARK DROP')
     p.setFont(font(15, True)); p.setPen(soft)
-    p.drawText(QPointF(330, 82), '— 星芒落点 · 视频解析下载器 · 向 Claude 致敬的原创图标（非 Anthropic 官方）')
+    p.drawText(QPointF(330, 82), '星芒落点 · 链接解析下载器 · 暖白 A「轻调」')
     x = 760
     for s in (256, 128, 64, 48, 32, 24, 16):
-        p.drawImage(x, 120 + (256 - s), render_tile(s))
+        p.drawImage(x, 120 + (256 - s), render_desktop(s))
         p.setFont(font(14)); p.setPen(soft)
         p.drawText(QRectF(x - 20, 392, s + 40, 24), Qt.AlignHCenter, f'{s}')
         x += s + (44 if s > 32 else 30)
     p.setPen(QPen(LIGHT_GRAY, 1))
     p.drawLine(760, 430, 1700, 430)
     p.setFont(font(13, True)); p.setPen(soft)
-    p.drawText(QPointF(760, 462), 'WINDOWS · ICO 16–256 PX · 每个尺寸独立绘制，≤32 PX 自动加粗')
+    p.drawText(QPointF(760, 462), 'WINDOWS · ICO 16–256 PX · 图形宽度 64% · 32 PX 及以下加粗')
     # 安卓：不同桌面的遮罩
     x = 110
     bg, fg = render_adaptive(432, 'background'), render_adaptive(432, 'foreground')
@@ -371,13 +425,13 @@ def preview(path):
 
 
 def main():
-    only_preview = '--preview' in sys.argv
-    render_tile(1024).save(os.path.join(HERE, '图标_1024.png'))
     preview(os.path.join(HERE, '图标预览.png'))
-    if only_preview:
+    if '--preview' in sys.argv:
         print('preview only')
         return
     write_ico(os.path.join(ROOT, 'app', 'icon.ico'), [16, 20, 24, 32, 40, 48, 64, 96, 128, 256])
+    if '--windows-only' in sys.argv:
+        return
     for d, k in {'mdpi': 1, 'hdpi': 1.5, 'xhdpi': 2, 'xxhdpi': 3, 'xxxhdpi': 4}.items():
         folder = os.path.join(RES, f'mipmap-{d}')
         os.makedirs(folder, exist_ok=True)

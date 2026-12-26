@@ -36,7 +36,7 @@ LIGHT = {
     # Claude 款滚动条（ui.FluentBar / ui.FluentStyle，侧边栏和各页面都用）：官方 App 样式表里的
     # scrollbar-color = hsla(--border-300 / 35%)，--border-300 浅色是 #1e1e1d、深色是 #e0e0e0（在 #1f1f1f 的侧边栏上正好是截图里的 #626262）
     'side_scroll': _a('#1e1e1d', 0.35), 'side_scroll_hover': _a('#1e1e1d', 0.47), 'side_scroll_press': _a('#1e1e1d', 0.58),
-    'scrim': _a('#131313', 0.32), 'shadow': _a('#20201f', 0.10), 'selection': _a('#d97757', 0.28),
+    'scrim': _a('#131313', 0.32), 'composer_ring': _a('#000000', 0.12), 'selection': _a('#d97757', 0.28),
     'tooltip': '#131313', 'on_tooltip': '#f9f9f7', 'avatar': '#c6613f',
 }
 
@@ -55,7 +55,7 @@ DARK = {
     'warn': '#dcaa4f', 'info': '#5598e7', 'tint_info': _a('#2370cd', 0.24),
     'track': '#2c2c2c', 'scroll': _a('#ffffff', 0.16), 'scroll_hover': _a('#ffffff', 0.30),
     'side_scroll': _a('#e0e0e0', 0.35), 'side_scroll_hover': _a('#e0e0e0', 0.47), 'side_scroll_press': _a('#e0e0e0', 0.58),
-    'scrim': _a('#000000', 0.55), 'shadow': _a('#000000', 0.45), 'selection': _a('#d97757', 0.38),
+    'scrim': _a('#000000', 0.55), 'composer_ring': _a('#ffffff', 0.08), 'selection': _a('#d97757', 0.38),
     'tooltip': '#f9f9f7', 'on_tooltip': '#131313', 'avatar': '#c6613f',
 }
 
@@ -79,7 +79,7 @@ OLED = {
     'warn': '#d6ad62', 'info': '#86aee0', 'tint_info': _a('#2370cd', 0.20),
     'track': '#242424', 'scroll': _a('#ffffff', 0.14), 'scroll_hover': _a('#ffffff', 0.26),
     'side_scroll': _a('#e0e0e0', 0.35), 'side_scroll_hover': _a('#e0e0e0', 0.47), 'side_scroll_press': _a('#e0e0e0', 0.58),
-    'scrim': _a('#000000', 0.72), 'shadow': _a('#000000', 0.60), 'selection': _a('#d97757', 0.34),
+    'scrim': _a('#000000', 0.72), 'composer_ring': _a('#ffffff', 0.12), 'selection': _a('#d97757', 0.34),
     'tooltip': '#e2e1dc', 'on_tooltip': '#121212', 'avatar': '#c6613f',
 }
 
