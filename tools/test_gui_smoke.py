@@ -159,7 +159,7 @@ def open_comment():
                     d.login_btn.click()
                     assert (d.status.text() == '登录好了，再抓一次') == need
             saved = WIN.settings.extra
-            assert saved['comments_douyin']['sub_mode'] == 'none' != saved['comments']['sub_mode'], '抖音的选择单独记，不盖掉 B站的'
+            assert saved['comments_dy']['sub_mode'] == 'all' and saved['comments_dy']['max_main'] == 200 != saved['comments']['max_main'], '抖音的选择单独记，不盖掉 B站的'
             took = []
             d.sub_n.setValue(1)
             for i in range(3):                  # 要楼中楼的要一层一层点开：预计的时间也要跟着长

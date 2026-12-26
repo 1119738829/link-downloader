@@ -134,6 +134,15 @@ class Options:
                 setattr(o, k, tuple(v) if k == 'formats' else v)
         return o
 
+    @classmethod
+    def for_douyin(cls, saved, old=None):
+        """抖音上次选的。old：2.9.8 以前存的。那时「楼中楼」默认不要，开始抓时没动过的选项也一起存了下来，不能当成是用户不要"""
+        if saved:
+            return cls.from_dict(saved)
+        o = cls.from_dict({'max_main': 200, **(old or {})})
+        o.sub_mode = 'all' if o.sub_mode == 'none' else o.sub_mode
+        return o
+
 
 @dataclass
 class Result:

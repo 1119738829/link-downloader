@@ -74,14 +74,15 @@ class CommentDialog(QDialog):
         who = comments.platform_of(url)
         self.yt, self.dy = who == 'youtube', who == 'douyin'
         self.pf = {'youtube': 'YouTube', 'douyin': '抖音'}.get(who, 'B站')
-        self.saved_as = 'comments_douyin' if self.dy else 'comments'      # 抖音能选的少，单独记，不盖掉 B站的选择
+        self.saved_as = 'comments_dy' if self.dy else 'comments'          # 抖音能选的少，单独记，不盖掉 B站的选择
         self.done_info = None             # 抓完 / 上次抓的结果：{files, out_dir, title}
         self.cancel = threading.Event()
         self.running, self.job = False, None
         self.short = False                # 上次没抓到，或者没登录、没抓全
         self.setWindowTitle('抓取评论')
         self.setMinimumWidth(600)
-        saved = comments.Options.from_dict(win.settings.extra.get(self.saved_as) or ({'sub_mode': 'none', 'max_main': 200} if self.dy else None))
+        saved = win.settings.extra.get(self.saved_as)
+        saved = comments.Options.for_douyin(saved, win.settings.extra.get('comments_douyin')) if self.dy else comments.Options.from_dict(saved)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)

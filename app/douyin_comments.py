@@ -140,12 +140,16 @@ def _unfold(tab, cid, sleep):
     """在网页里点一下这条主评论下面的「展开 N 条回复」「展开更多」。
     没有要点的（都展开了、网页里没有这条）返回 None，一直点不了（被弹窗挡着）返回 False"""
     rested = False
-    for _ in range(6):
-        at = tab.readPosts('', UNFOLD % json.dumps(cid))        # 看不见的，这一下先滚过去
+    for n in range(6):
+        if n == 4 and tab.readPosts('', CAPTCHA):
+            raise Blocked('verify')
+        at = tab.readPosts('', UNFOLD % (json.dumps(cid), int(n >= 4)))     # 看不见的，这一下先滚过去；等了几次还被别的盖着，把那一层藏起来
         if at == 'null':
             return None
         if at:                                                  # 空的：手机的网页一时没有回话，再问
-            *spot, ready = json.loads(at)
+            *spot, ready, login = json.loads(at)
+            if login:
+                raise Blocked('login')
             if rested and ready:
                 tab.press(*spot)
                 return True
@@ -399,6 +403,8 @@ def _fetch(f, url):
         if result.stopped:
             raise comments.CommentError('已停止，还没抓到评论' if result.stopped == '已停止' else result.stopped, need_login=result.need_login)
         raise comments.CommentError(f'抖音显示有 {total:,} 条评论，但网页没有给出来' if total else '这个作品没有能看的评论')
+    if most == 0 and replies:
+        result.notes.append(f'这些评论下面还有 {replies:,} 条回复，这次没有抓：「楼中楼」选的是不要')
     if got < due and not result.stopped:
         result.need_login = not login
         result.notes.append(f'这些评论下面标着 {replies:,} 条回复，抖音' + (f'的网页给了 {got:,} 条：少的那些多半是被删掉、折叠的' if login else '要登录才给看'))
@@ -428,16 +434,30 @@ SCROLL = r"""(back => {
   setTimeout(() => at.scrollTo({top: at.scrollHeight, behavior: '%s'}), 60);
 })(%d)"""
 
-# 楼中楼：这条主评论下面的「展开 N 条回复」「展开更多」在窗口的什么位置，[左, 上, 窗口宽, 窗口高, 能不能点了]。看不见的先滚过去。没有要点的是 null。
-# %s：主评论的编号。网页给每条评论的「…」都标着它的编号，楼里的回复也是一条评论，自己有自己的编号
-UNFOLD = r"""(id => {
+# 楼中楼：这条主评论下面的「展开 N 条回复」「展开更多」在看得见的那一块的什么位置，[左, 上, 宽, 高, 能不能点了, 是不是被登录窗口盖着]。
+# 看不见的先滚过去。没有要点的是 null。
+# %s：主评论的编号。网页给每条评论的「…」都标着它的编号，楼里的回复也是一条评论，自己有自己的编号。%d：盖着它的别的弹窗要不要藏起来（只藏，不替用户点）
+# 手机的网页组件里，网页比窗口宽时 innerWidth、innerHeight 比看得见的大，看得见的也不一定从左上角开始：照它们算，会点到别处去（X-190）
+UNFOLD = r"""((id, hide) => {
   const mark = document.getElementById('tooltip_' + id), item = mark && mark.closest('[data-e2e="comment-item"]');
   const b = item && [...item.querySelectorAll('button')].find(n => /^\s*展开\s*(更多|\d.*回复)/.test(n.textContent) && n.getClientRects().length);
   if (!b) return 'null';
-  const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, ready = b.contains(document.elementFromPoint(x, y));
-  if (!ready) b.scrollIntoView({block: 'center', behavior: 'instant'});
-  return JSON.stringify([x, y, innerWidth, innerHeight, ready]);
-})(%s)"""
+  const v = window.visualViewport || {offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight};
+  const middle = n => { const r = n.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+  const seen = ([x, y]) => x > v.offsetLeft && y > v.offsetTop && x < v.offsetLeft + v.width && y < v.offsetTop + v.height;
+  const spots = [b, ...b.querySelectorAll('*')].map(middle).filter(seen);       // 按钮和评论一样宽，正中间看不见时点它的字
+  const spot = spots.find(([x, y]) => b.contains(document.elementFromPoint(x, y)));
+  let login = false;
+  if (!spot) {
+    let over = null;
+    for (let n = spots.length ? document.elementFromPoint(...spots[0]) : null; n && !n.contains(b); n = n.parentElement) over = n;
+    login = !!over && [over, ...over.querySelectorAll('[id*="login" i]')].some(n => /login/i.test(n.id) && n.getClientRects().length > 0);
+    if (over && hide && !login) over.style.setProperty('display', 'none', 'important');
+    b.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  }
+  const [x, y] = spot || middle(b);
+  return JSON.stringify([x - v.offsetLeft, y - v.offsetTop, v.width, v.height, !!spot, login]);
+})(%s, %d)"""
 
 # 手机上用，网页打开前先放进去：想看的那几种（__WATCH__），网页自己请求到了就抄一份放在 __ldSeen 里，等外面来取。不改请求，也不自己发请求
 OBSERVE = r"""(() => {

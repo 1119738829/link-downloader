@@ -69,6 +69,12 @@ data class CommentOpts(
                 j.optInt("sub_limit", 20), j.optBoolean("images", true), j.optString("image_quality", "compressed"),
                 j.optBoolean("avatars", true), "html" in f, "xlsx" in f, "csv" in f)
         }.getOrDefault(usual)
+
+        /** 抖音上次选的。[old]：2.9.8 以前存的。那时「楼中楼」默认不要，开始抓时没动过的选项也一起存了下来，不能当成是用户不要 */
+        fun forDouyin(saved: String?, old: String?): CommentOpts {
+            if (saved != null) return fromJson(saved, CommentOpts(maxMain = 200))
+            return fromJson(old, CommentOpts(maxMain = 200)).let { if (it.subMode == "none") it.copy(subMode = "all") else it }
+        }
     }
 }
 
@@ -102,7 +108,7 @@ class CommentJob(val url: String, val title: String, val count: Int) {
     val youtube = site == "youtube"
     val douyin = site == "douyin"
     val pf = if (youtube) "YouTube" else if (douyin) "抖音" else "B站"
-    val optsKey = if (douyin) "comment_opts_douyin" else "comment_opts"
+    val optsKey = if (douyin) "comment_opts_dy" else "comment_opts"
     val starting = if (douyin) "正在打开抖音网页…" else "正在获取视频信息…"
     var running by mutableStateOf(false)
     var status by mutableStateOf("")

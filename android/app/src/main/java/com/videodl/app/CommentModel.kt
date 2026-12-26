@@ -23,8 +23,9 @@ internal class CommentModel(private val vm: MainViewModel) {
     }
 
     /** 上次选的。抖音能选的少，单独记，不盖掉 B站的选择 */
-    fun optsFor(job: CommentJob) = CommentOpts.fromJson(vm.prefs.getString(job.optsKey, null),
-        if (job.douyin) CommentOpts(maxMain = 200, subMode = "none") else CommentOpts())
+    fun optsFor(job: CommentJob) = vm.prefs.getString(job.optsKey, null).let {
+        if (job.douyin) CommentOpts.forDouyin(it, vm.prefs.getString("comment_opts_douyin", null)) else CommentOpts.fromJson(it)
+    }
 
     /** 每个视频上次抓的评论（重新打开「抓取评论」时直接显示）：{视频键: 结果} */
     private fun savedComments(): JSONObject = runCatching { JSONObject(vm.prefs.getString("comment_exports", "{}") ?: "{}") }

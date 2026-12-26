@@ -584,9 +584,11 @@ class _Tab:
         if 'captcha' in js:
             return 'yes' if self.captcha else ''
         if 'tooltip_' in js:                    # 要点哪一层：先滚过去，下一次看才停稳了能点
-            cid = json.loads(js.rpartition('(')[2].rstrip(')'))
+            cid, hide = json.loads('[' + js.rpartition('(')[2].rstrip(')') + ']')
             self.looks += 1
-            return json.dumps([int(cid), 5, 750, 485, self.looks % 2 == 0 and not self.covered] if self.under.get(cid) else None)
+            if hide and self.covered == 'box':  # 「保存登录信息」之类的弹窗，藏起来就露出来了
+                self.covered = False
+            return json.dumps([int(cid), 5, 750, 485, self.looks % 2 == 0 and not self.covered, self.covered == 'login'] if self.under.get(cid) else None)
         self.scrolled += 1
 
     def closePosts(self, _key):
@@ -628,8 +630,9 @@ class DouyinCommentTest(unittest.TestCase):
         r = self.run_tab(tab)
         self.assertEqual([c['id'] for c in r.comments], ['1', '2', '3', '4'])
         self.assertEqual((r.stopped, tab.scrolled, tab.closed, tab.pressed), ('', 1, 1, []))       # 选了不要楼中楼：一层都不点
-        self.assertEqual(len(r.notes), 1)
-        self.assertIn('100 条评论', r.notes[0])              # 抖音说有 100 条，实际只给了这些
+        self.assertEqual(len(r.notes), 2)
+        self.assertIn('还有 7 条回复，这次没有抓', r.notes[0])
+        self.assertIn('100 条评论', r.notes[1])              # 抖音说有 100 条，实际只给了这些
         with open(r.files['csv'], encoding='utf-8-sig', newline='') as f:
             head, first = list(csv.reader(f))[:2]
         self.assertIn('作者赞过', head)
@@ -724,7 +727,8 @@ class DouyinCommentTest(unittest.TestCase):
         """一共就十来条、都拿到了，网页却还说有：不是没给全，别叫人去登录"""
         for login in (True, False):
             r = self.run_tab(_Tab(_Tab.page(*map(_dy, range(9)), _dy(9, reply_comment_total=2), total=12)), login=login, total=12)
-            self.assertEqual((r.n_main, r.stopped, r.need_login, r.notes), (10, '', False, []))
+            self.assertEqual((r.n_main, r.stopped, r.need_login, len(r.notes)), (10, '', False, 1))
+            self.assertIn('还有 2 条回复，这次没有抓', r.notes[0])
 
     def test_replies(self):
         """一层一层点开，点到这一层没有更多了再点下一层。回复从早到晚排，写明回复的是谁，来回的串成一段对话"""
@@ -790,6 +794,24 @@ class DouyinCommentTest(unittest.TestCase):
             self.assertEqual((r.n_main, r.n_sub, tab.pressed, r.need_login), (12, 0, list(map(str, deaf)), True))
             self.assertIn('重新登录', r.stopped)
 
+    def test_replies_not_asked_for(self):
+        """选了「不要」：不去点，但要说一声下面还有多少，不然像是抓不到（X-190）"""
+        page = _Tab.page(_dy(1, reply_comment_total=4), _dy(2), more=0, total=6)
+        r = self.run_tab(_Tab(page, under={1: []}), sub_mode='none', total=6)
+        self.assertEqual((r.n_sub, r.stopped, r.notes), (0, '', ['这些评论下面还有 4 条回复，这次没有抓：「楼中楼」选的是不要']))
+        self.assertEqual(self.run_tab(_Tab(_Tab.page(_dy(1), more=0, total=1)), sub_mode='none', total=1).notes, [])
+
+    def test_choices(self):
+        """默认每层的回复都要。2.9.8 以前默认不要、没动过的也存了下来：那个「不要」不算，别的选择都留着"""
+        def got(*a):
+            o = comments.Options.for_douyin(*a)
+            return o.sub_mode, o.max_main, o.formats
+        self.assertEqual(got(None), ('all', 200, ('html',)))
+        old = {**comments.Options(max_main=50, sub_mode='none', formats=('csv',)).to_dict()}
+        self.assertEqual(got(None, old), ('all', 50, ('csv',)))
+        self.assertEqual(got(None, {**old, 'sub_mode': 'limit'}), ('limit', 50, ('csv',)))
+        self.assertEqual(got(old, None), ('none', 50, ('csv',)))         # 这一版里自己选的「不要」照旧
+
     def test_gaps_in_replies(self):
         """一层里有一批没留住、是空的，网页却说还有：只少那几条，后面的接着点。连着几批都是空的才算到底。
         批与批之间有重复的，按去掉重复以后的条数算够没够"""
@@ -815,6 +837,20 @@ class DouyinCommentTest(unittest.TestCase):
             r = self.run_tab(tab, sub_mode='all', total=600)
             self.assertEqual((r.n_main, tab.pressed, r.stopped, r.need_login), (100, [], self.dc._WHY['replies'], False))
             self.assertLess(tab.now, 40)
+        # 挡着的是登录窗口：登录过期了，不用再等。弹出了人机验证：马上停，不能去藏它
+        for covered, captcha, why in (('login', False, 'stale'), (True, True, 'verify')):
+            tab = _Tab(page, under={i: [_Tab.under_page(_dy(i * 1000))] for i in range(1, 101)}, captcha=captcha)
+            tab.covered = covered
+            r = self.run_tab(tab, sub_mode='all', total=600)
+            self.assertEqual((r.n_main, tab.pressed, r.need_login), (100, [], covered == 'login'))
+            self.assertRegex(r.stopped, {'stale': '重新登录', 'verify': '人机验证'}[why])
+            self.assertLess(tab.now, 15)
+        self.pace.blocked = 0
+        # 别的弹窗一直盖着：藏起来接着点，后面的不用再等
+        tab = _Tab(_Tab.page(*[_dy(i, reply_comment_total=1) for i in (1, 2, 3)], more=0, total=6), under={i: [_Tab.under_page(_dy(i * 1000))] for i in (1, 2, 3)})
+        tab.covered = 'box'
+        r = self.run_tab(tab, sub_mode='all', total=6)
+        self.assertEqual((r.n_sub, tab.pressed, r.stopped, r.notes), (3, ['1', '2', '3'], '', []))
         # 就一两条没有「展开」的，多半是那几条回复被删了
         r = self.run_tab(_Tab(_Tab.page(_dy(1, reply_comment_total=1), _dy(2), more=0, total=3)), sub_mode='all', total=3)
         self.assertEqual((r.stopped, r.need_login), ('', False))
@@ -928,8 +964,8 @@ class _Phone:
             return 'yes' if self.captcha else ''
         if 'tooltip_' in js:
             self.mute -= 1
-            self.spot = json.loads(js.rpartition('(')[2].rstrip(')'))
-            return '' if self.mute >= 0 else json.dumps([320, 400, 1280, 800, True] if self.spot in self.under else None)
+            self.spot = json.loads('[' + js.rpartition('(')[2].rstrip(')') + ']')[0]
+            return '' if self.mute >= 0 else json.dumps([320, 400, 1280, 800, True, False] if self.spot in self.under else None)
         if '__ldSeen' not in js:
             self.scrolls.append(js)
             return ''

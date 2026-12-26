@@ -189,6 +189,18 @@ class CommentJobTest {
         ("https://youtu.be/abcdefghi_1" to true) to false,
     ) { (url, images) -> job(url).hasPics(CommentOpts(images = images)) }
 
+    /** 抖音默认每层的回复都要。以前默认不要、又把没动过的也存了下来：那个「不要」不算，别的选择都留着 */
+    @Test
+    fun douyinReplies() {
+        val usual = CommentOpts(maxMain = 200)
+        assertEquals("all", usual.subMode)
+        assertEquals(usual, CommentOpts.forDouyin(null, null))
+        val old = CommentOpts(maxMain = 50, subMode = "none", images = false, xlsx = true)
+        assertEquals(old.copy(subMode = "all"), CommentOpts.forDouyin(null, old.toJson()))
+        assertEquals("limit", CommentOpts.forDouyin(null, old.copy(subMode = "limit").toJson()).subMode)
+        assertEquals(old, CommentOpts.forDouyin(old.toJson(), null))                 // 这一版里自己选的「不要」照旧
+    }
+
     /** 存储满了要直说，和 Python 那边写网页时满了说的一样（tools/offline/comments.py 的 test_phone_is_full） */
     @Test
     fun saving() = table(
