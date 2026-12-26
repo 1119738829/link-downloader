@@ -212,6 +212,7 @@ internal class XunleiExchange(private val request: XunleiRequest) {
     private var frame: Any? = null
     private var closed = false
     private var sent = false
+    private var stopped = false
 
     fun pageStarted(url: String?): JSONObject? {
         if (closed) return null
@@ -245,6 +246,13 @@ internal class XunleiExchange(private val request: XunleiRequest) {
         if (frame !== from) return null
         close()
         return request.result(message)
+    }
+
+    /** 引擎叫停这件事，返回要回给它的话。返回 null：正在往云盘上写，先别关网页，等它回话；引擎不再等时会再叫停一次（X-192） */
+    fun cancel(): JSONObject? {
+        val wait = sent && !stopped && request.op in setOf("stage", "magnetSave")
+        stopped = true
+        return if (wait) null else xunleiError("timeout")
     }
 
     /** 出错时请求还没交给网页，云盘上就什么都没动过：照实告诉引擎，可以放心重来（X-192） */

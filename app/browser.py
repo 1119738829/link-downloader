@@ -221,9 +221,9 @@ class Browser:
     profile：用别的配置目录（不写用登录的那个）；extra：另外加的启动参数。
 
     系统给 Edge 加了兼容性设置时（本软件自己的那份也会传给它），它会自己重开一次：最初那个进程（proc）马上退出，
-    真的浏览器是另一个（pid）。所以启动、关闭都看配置目录有没有人在用，不看 proc 在不在（X-192）"""
+    真的浏览器是另一个。所以启动、关闭都看配置目录有没有人在用，不看 proc 在不在（X-192）"""
     WAIT = 5            # 配置目录正被用着时，启动前最多等几秒
-    pid, _folder = 0, ''
+    proc, _folder = None, ''
 
     def __init__(self, headless=False, url='about:blank', name='', profile='', extra=()):
         exe, self.name = find_browser(name)
@@ -251,14 +251,15 @@ class Browser:
         args += [*extra, url]
         # 这个进程在软件的 Job 里：软件退出（包括崩溃）时它跟着结束，不会留下开着调试端口的浏览器
         from .stdio import quiet_popen
-        self.proc = quiet_popen(args, env=clean_env(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
+            self.proc = quiet_popen(args, env=clean_env(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.cdp = Cdp(self._wait_ws())
-            self.pid = self._main_pid()
         except Exception as fallback:
             logging.getLogger(__name__).info('内置浏览器没有启动成功：%s', type(fallback).__name__)
             self.kill()
-            raise
+            if isinstance(fallback, BrowserError):
+                raise
+            raise BrowserError('内置浏览器没有启动成功，请重试') from fallback      # 被安全软件拦着、连不上：用它的地方都只认 BrowserError
 
     def _wait_ws(self, timeout=20):
         t0 = time.monotonic()
@@ -274,13 +275,6 @@ class Browser:
                 raise BrowserError(_BUSY)       # 进程退出了，也没有重开
             time.sleep(0.1)
         raise BrowserError('内置浏览器启动超时')
-
-    def _main_pid(self):
-        try:
-            info = self.cdp.call('SystemInfo.getProcessInfo', timeout=5).get('processInfo') or []
-            return next((int(p['id']) for p in info if p.get('type') == 'browser'), self.proc.pid)
-        except BrowserError:
-            return self.proc.pid
 
     def _in_use(self):
         """有没有浏览器在用这个配置目录：开着时里面有一个删不掉的 lockfile，完全退出了才没有"""
@@ -342,11 +336,11 @@ class Browser:
             self.cdp.close()
         except AttributeError:
             pass
-        if self.proc.poll() is None:
+        if self.proc and self.proc.poll() is None:
             # 浏览器是多进程的：连它启动的子进程一起结束
             _kill_pid(self.proc.pid, force=True)
-        if self._folder and not self._free(.5):         # 自己重开过的：最初那个早就退出了，真的那个还在
-            pid = self.pid or next((p for p, main in profile_processes(self._folder) if main), 0)
+        if self._folder and not self._free(.5):         # 自己重开过的：最初那个早就退出了，真的那个还在。当场去认，不能照以前记的进程号去结束
+            pid = next((p for p, main in profile_processes(self._folder) if main), 0)
             if pid:
                 _kill_pid(pid, force=True)
                 self._free(3)

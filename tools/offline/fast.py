@@ -1,4 +1,5 @@
 """多连接直链和下载器接入。"""
+import contextlib
 import errno
 import hashlib
 import io
@@ -11,6 +12,7 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from testkit import needs
 from app import core, fastdl, fragfix
@@ -1827,12 +1829,40 @@ class FastDownloadTest(unittest.TestCase):
         self.assertEqual(sorted(set(asked)), [300 * 1024] + [i * 256 * 1024 for i in range(2, 12)])
         self.assertLess(max(asked[:3]), 5 * 256 * 1024)
 
-    def test_disk_too_small_is_said_so(self):
-        """撑不到那么大：说磁盘空间不足，不能说成网络问题"""
+    @unittest.skipUnless(os.name == 'nt', '只有 Windows 换了撑大文件的办法')
+    def test_disk_too_small_is_said_at_once(self):
+        """盘里放不下：一开始就说磁盘空间不足，不等下到一半写满了才发现。网络盘报的剩余空间不一定准，不拿它来拦"""
+        data = os.urandom(3 << 20)
+        srv = self._range_server(data)
+        self.addCleanup(srv.close)
+        with tempfile.TemporaryDirectory(dir=_TMP) as td, \
+                mock.patch.object(fastdl.shutil, 'disk_usage', lambda folder: SimpleNamespace(free=1 << 20)):
+            path = os.path.join(td, 'x.part')
+            for local in (True, False):
+                with mock.patch.object(fastdl, '_local_disk', lambda p: local), \
+                        self.assertRaises(OSError) if local else contextlib.nullcontext() as got:
+                    fastdl.download([f'http://127.0.0.1:{srv.port}/x'], {}, path, _urlopen, connections=3)
+                self.assertEqual(os.path.exists(path), not local)
+                if local:
+                    self.assertEqual(got.exception.errno, errno.ENOSPC)
+        self.assertTrue(fastdl._local_disk(_TMP))
+        self.assertFalse(fastdl._local_disk(r'\\127.0.0.1\share\x'))
+
+    @unittest.skipUnless(os.name == 'nt', '只有 Windows 换了撑大文件的办法')
+    def test_growing_when_the_share_refuses(self):
+        """有的 NAS 不认新办法：退回原来的（慢，但是能下）。说放不下、文件太大的不能再硬写"""
+        import ctypes
+        for code, falls_back in ((5, True), (50, True), (112, False), (223, False)):
+            with tempfile.TemporaryDirectory(dir=_TMP) as td, open(os.path.join(td, 'x'), 'wb') as f, \
+                    mock.patch.object(ctypes, 'WinDLL', lambda *a, **kw: mock.Mock(SetFileInformationByHandle=mock.Mock(return_value=0))), \
+                    mock.patch.object(ctypes, 'get_last_error', lambda: code), \
+                    contextlib.nullcontext() if falls_back else self.assertRaises(OSError):
+                fastdl._grow(f, 5)
+                self.assertEqual(os.fstat(f.fileno()).st_size, 5)
+
+    def test_grow_keeps_the_place(self):
+        """撑大以后，写到哪了没有变，后面都是零"""
         with tempfile.TemporaryDirectory(dir=_TMP) as td, open(os.path.join(td, 'x'), 'wb') as f:
-            with self.assertRaises(OSError) as got:
-                fastdl._grow(f, 1 << 62)
-            self.assertIn(got.exception.errno, (errno.ENOSPC, errno.EFBIG, errno.EINVAL))
             f.write(b'ab')
             fastdl._grow(f, 5)
             f.write(b'cd')                  # 写到哪了没有变

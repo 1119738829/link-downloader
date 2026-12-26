@@ -1,10 +1,13 @@
 """损坏文件、B站翻页、引擎管道和云盘传输的边界情况。全部使用临时文件或内存替身。"""
+import contextlib
 import importlib.util
 import io
 import json
 import queue
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -548,6 +551,86 @@ class EnginePipeTest(unittest.TestCase):
             opened.assert_called_once_with({'sessionId': 'other'}, '')
             e._dispatch({'id': current, 'result': 'PENDING'})
             live.assert_called_once_with('PENDING', '')
+
+
+FAKE_ENGINE = """
+import json, sys
+def say(m):
+    sys.stdout.write(json.dumps(m) + chr(10))
+    sys.stdout.flush()
+say({'event': 'xunleiWeb', 'data': {'id': 'a', 'op': 'stage', 'profile': 'c' * 32, 'shareId': 'SampleShare'}})
+rid = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    if m['method'] in ('ping', 'shutdown'):
+        rid = m['id']
+        say({'event': 'xunleiWeb', 'data': {'id': 'a', 'op': 'cancel'}})
+    elif m['method'] == 'xunleiWebReply':
+        say({'id': rid, 'result': m['params']})
+        rid = 0
+        break
+"""
+
+
+@needs('PySide6')
+class ExitWhileStagingTest(unittest.TestCase):
+    """迅雷正在转存一个文件时退出、暂停：界面线程在等引擎收尾，引擎叫停、网页回话都要走得通（X-192）"""
+
+    def test_reply_reaches_the_engine(self):
+        from PySide6.QtWidgets import QApplication
+        from app import pan, xunlei
+        app = QApplication.instance() or QApplication([])
+        opening, go, ok = threading.Event(), threading.Event(), {'status': 'OK', 'dir': 'd', 'backup': 'b', 'owned': True}
+
+        class Page:
+            closed = False
+
+            def call(self, method, params=None, session=None, timeout=15):
+                if 'awaitPromise' in (params or {}):
+                    opening.set()
+                    go.wait(5)
+                    return {'result': {'value': ok}}
+                return {'targetId': 't', 'sessionId': 's', 'result': {'value': True}}
+
+        class Slow:
+            cdp = Page()
+
+            def __init__(self, **kw):
+                if not handed:
+                    opening.set()
+                    go.wait(5)              # 浏览器还在启动
+
+            def close(self):
+                pass
+        real = pan.subprocess.Popen
+        with tempfile.TemporaryDirectory(dir=_TMP) as td, patch.object(xunlei.browser, 'Browser', Slow), \
+                patch.object(xunlei, '_managed', lambda profile: Path(td)), patch.object(pan, 'engine_path', lambda: sys.executable), \
+                patch.object(pan, 'migrate_pandl_accounts'), \
+                patch.object(pan.subprocess, 'Popen', lambda args, **kw: real([sys.executable, '-c', FAKE_ENGINE], **kw)):
+            for handed in (False, True):
+                for method in ('ping', 'shutdown'):
+                    with self.subTest(handed=handed, method=method):
+                        opening.clear()
+                        go.clear()
+                        eng, box = pan.Engine(), []
+                        eng.start(td)
+                        self.addCleanup(eng.proc.kill)
+                        end = time.monotonic() + 5
+                        while not opening.is_set() and time.monotonic() < end:
+                            app.processEvents()
+                            time.sleep(.01)
+                        self.assertTrue(opening.is_set())
+                        if handed:
+                            threading.Timer(.3, go.set).start()
+                        call = eng.call_sync
+                        eng.call_sync = lambda *a, **kw: box.append(call(*a, **kw))         # 引擎把收到的话原样带回来
+                        began = time.monotonic()
+                        with contextlib.suppress(RuntimeError):
+                            eng.stop() if method == 'shutdown' else eng.call_sync('ping', timeout=3)
+                        self.assertEqual(box, [{'id': 'a', 'webResult': ok if handed else {'error': 'unsent'}}])
+                        self.assertLess(time.monotonic() - began, 2.5)
+                        go.set()
+                        eng._stopping = True
 
 
 class UploadBoundaryTest(unittest.TestCase):

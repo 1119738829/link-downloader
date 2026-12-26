@@ -111,6 +111,23 @@ class XunleiTest {
         assertEquals("origin", away.pageStarted("https://i.xunlei.com/login")?.optString("error"))
     }
 
+    /** 暂停时引擎叫停：还没交给网页的马上回「没有发出去」；正在往云盘上写的先不关，等它回话，再叫停一次才关（X-192） */
+    @Test fun stoppingAWriteWaitsForItsAnswer() {
+        for (raw in listOf(magnet("magnetSave"), transfer("stage"), transfer("saved"), link())) {
+            val req = XunleiRequest.parse(raw)!!
+            val early = XunleiExchange(req)
+            assertEquals(req.op, "unsent", early.outcome(early.cancel()!!).getString("error"))
+            val exchange = XunleiExchange(req)
+            val page = Any()
+            exchange.receive(page, true, origin, req.url, "ready") {}
+            val writes = req.op == "stage" || req.op == "magnetSave"
+            assertEquals(req.op, writes, exchange.cancel() == null)
+            if (!writes) continue
+            assertEquals("space", exchange.receive(page, true, origin, req.url, """{"error":"space"}""") {}?.optString("error"))
+            assertEquals("timeout", exchange.outcome(exchange.cancel()!!).getString("error"))
+        }
+    }
+
     @Test fun readCanReconnectAfterNavigationButOnlyTheNewDocumentCanReply() {
         val req = XunleiRequest.parse(magnet("magnetFile"))!!
         val exchange = XunleiExchange(req)

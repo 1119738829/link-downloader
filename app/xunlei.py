@@ -22,6 +22,33 @@ _OPEN = 30                  # 启动浏览器、打开网页最多这么久。�
 _AGAIN = (0, .7, 1.5)       # 浏览器没启动成时，隔多久再试
 
 
+class Ask:
+    """引擎要网页办的一件事，tell(结果) 只回一次话。交给网页之前随时能收回来，照实说「没有发出去」，引擎可以重来；
+    交出去以后云盘可能已经动过了，不管出什么错都只能等网页回话（X-192）"""
+
+    def __init__(self, tell=lambda result: None):
+        self.stop, self.sent, self._tell = threading.Event(), False, tell
+        self._lock, self._told = threading.Lock(), False
+
+    def hand_over(self):
+        """要交给网页了。已经收回来的返回 False，不能再交"""
+        with self._lock:
+            self.sent = not self.stop.is_set()
+        return self.sent
+
+    def cancel(self):
+        with self._lock:
+            self.stop.set()
+        if not self.sent:
+            self.tell({'error': 'unsent'})
+
+    def tell(self, result):
+        with self._lock:
+            told, self._told = self._told, True
+        if not told:
+            self._tell(result)
+
+
 def _path(profile):
     if not isinstance(profile, str) or not re.fullmatch('[0-9a-f]{32}', profile):
         raise ValueError('无效的迅雷登录目录')
@@ -69,7 +96,7 @@ def _ready(cdp, url, stop, end):
     return ''
 
 
-def _read(profile, request, stop):
+def _read(profile, request, ask):
     share = request.get('shareId', '')
     url = ORIGIN + '/'
     if request.get('op') in _READ_SHARE:
@@ -80,56 +107,61 @@ def _read(profile, request, stop):
     end = time.monotonic() + _OPEN
     b = sid = None
     try:
-        # 交给网页之前，云盘上什么都没有动过：可以再试，还不行就照实说「没有发出去」，引擎会重来（X-192）
+        # 交给网页之前，云盘上什么都没有动过：可以再试
         for wait in _AGAIN:
-            if stop.wait(wait) or time.monotonic() > end:
+            if ask.stop.wait(wait) or time.monotonic() > end:
                 break
             try:
                 b = browser.Browser(headless=True, profile=str(profile), extra=_FLAGS)
-                sid = _ready(b.cdp, url, stop, end)
+                sid = _ready(b.cdp, url, ask.stop, end)
                 break
             except browser.BrowserError:
                 if b:
                     b.close()
                     b = None
-        if not sid or stop.is_set():
+        if not sid or not ask.hand_over():
             return {'error': 'unsent'}
-        # 从这里开始不管出什么错都不能再来一次：可能已经转存好了，只是没听到回话
         reply = b.cdp.call('Runtime.evaluate', {'expression': script, 'awaitPromise': True, 'returnByValue': True}, sid, timeout=40)
-        return reply['result'].get('value') or {'error': 'network'}
+        result = reply['result'].get('value') or {'error': 'network'}
+        ask.tell(result)            # 关浏览器还要一会儿，软件正在退出时等不及
+        return result
     finally:
         if b:
             b.close()
 
 
-def execute(request, stop=None):
+def execute(request, ask=None):
     """只接受迅雷云盘指定操作，结果通过引擎管道原路返回，不写日志。"""
+    ask = ask or Ask()
     try:
-        stop = stop or threading.Event()
-        with _lock:
-            if stop.is_set():
-                return {'error': 'cancelled'}
-            profile = request.get('profile')
-            if request.get('op') == 'forget':
-                path = _managed(profile)
-                if path.is_dir():
-                    shutil.rmtree(path)
-                return {'status': 'OK'}
-            if request.get('op') not in _READ_SHARE + _READ_DRIVE:
-                return {'error': 'operation'}
-            if profile:
-                path = _managed(profile)
-                if not path.is_dir():
-                    return {'error': 'login'}
-                return _read(path, request, stop)
-            if request.get('op') != 'list':
-                return {'error': 'login'}
-            with tempfile.TemporaryDirectory(prefix='vd-xl-', ignore_cleanup_errors=True) as td:
-                return _read(td, request, stop)
-    except browser.BrowserError:
-        return {'error': 'browser'}
+        result = _execute(request, ask)
     except Exception:
-        return {'error': 'network'}
+        result = {'error': 'network' if ask.sent else 'unsent'}
+    ask.tell(result)
+    return result
+
+
+def _execute(request, ask):
+    with _lock:
+        if ask.stop.is_set():
+            return {'error': 'unsent'}
+        profile = request.get('profile')
+        if request.get('op') == 'forget':
+            path = _managed(profile)
+            if path.is_dir():
+                shutil.rmtree(path)
+            return {'status': 'OK'}
+        if request.get('op') not in _READ_SHARE + _READ_DRIVE:
+            return {'error': 'operation'}
+        if profile:
+            path = _managed(profile)
+            if not path.is_dir():
+                return {'error': 'login'}
+            return _read(path, request, ask)
+        if request.get('op') != 'list':
+            return {'error': 'login'}
+        with tempfile.TemporaryDirectory(prefix='vd-xl-', ignore_cleanup_errors=True) as td:
+            return _read(td, request, ask)
 
 
 def login(stop):

@@ -29,8 +29,7 @@ from websockets.sync.server import serve  # noqa: E402 - 先占住目录，再�
 def talk(ws):
     for raw in ws:
         m = json.loads(raw)
-        out = {'processInfo': [{'type': 'GPU', 'id': 1}, {'type': 'browser', 'id': os.getpid()}]} if m['method'] == 'SystemInfo.getProcessInfo' else {}
-        ws.send(json.dumps({'id': m['id'], 'result': out}))
+        ws.send(json.dumps({'id': m['id'], 'result': {}}))
         if m['method'] == 'Browser.close' and 'fake-deaf' not in args:
             time.sleep(float(args.get('fake-linger') or 0))
             os._exit(0)

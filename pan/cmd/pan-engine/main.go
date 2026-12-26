@@ -92,7 +92,12 @@ func main() {
 	s.base, s.stop = context.WithCancel(context.Background())
 	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings(), "loginWarning": c.LoginWarning}})
 
-	in := bufio.NewReaderSize(os.Stdin, 1<<20)
+	s.serve(os.Stdin, bridge)
+}
+
+// serve 一行一行地处理请求，直到界面要求退出，或者界面已经不在了。
+func (s *server) serve(input io.Reader, b *bridge) {
+	in := bufio.NewReaderSize(input, 1<<20)
 	for {
 		line, err := in.ReadBytes('\n')
 		if len(line) > 0 {
@@ -100,8 +105,9 @@ func main() {
 			if jerr := json.Unmarshal(line, &req); jerr != nil {
 				log.Printf("无法识别的请求：%v", jerr)
 			} else if req.Method == "shutdown" {
-				s.shutdown(bridge)
-				out.send(reply{ID: req.ID, Result: true})
+				go s.hear(in)
+				s.shutdown(b)
+				s.out.send(reply{ID: req.ID, Result: true})
 				return
 			} else {
 				s.handle(req)
@@ -111,7 +117,22 @@ func main() {
 			if !errors.Is(err, io.EOF) {
 				log.Printf("读取请求失败：%v", err)
 			}
-			s.shutdown(bridge) // 界面已经退出：保存进度
+			s.shutdown(b) // 界面已经退出：保存进度
+			return
+		}
+	}
+}
+
+// hear 收尾时别的请求都不办了，只听迅雷网页的回话：正在转存的那个文件到底转存了没有，要知道了才能记下来（X-192）。
+func (s *server) hear(in *bufio.Reader) {
+	for {
+		line, err := in.ReadBytes('\n')
+		var req request
+		var p params
+		if json.Unmarshal(line, &req) == nil && req.Method == "xunleiWebReply" && json.Unmarshal(req.Params, &p) == nil {
+			s.core.Xunlei.Reply(p.ID, p.WebResult)
+		}
+		if err != nil {
 			return
 		}
 	}

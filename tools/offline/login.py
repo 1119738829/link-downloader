@@ -1096,7 +1096,9 @@ class XunleiWebLoginTest(unittest.TestCase):
             stop = threading.Event()
             stop.set()
             self.assertFalse(xunlei.login(stop))
-            self.assertIn('error', xunlei.execute({'op': 'list', 'shareId': 'sample'}, stop))
+            ask = xunlei.Ask()
+            ask.cancel()
+            self.assertIn('error', xunlei.execute({'op': 'list', 'shareId': 'sample'}, ask))
             launch.assert_not_called()
             stop.clear()
             for bad in ('../abc123', 'file?test', '', 'a' * 129):
@@ -1128,9 +1130,11 @@ class XunleiWebLoginTest(unittest.TestCase):
                     return {'targetId': 't', 'sessionId': 's'}
                 if 'awaitPromise' not in params:
                     if self.step == 'cancel':
-                        stop.set()
+                        request.cancel()
                     return {'result': {'value': self.step != 'loading'}}
                 seen.append('发出去')
+                if self.step == 'late':
+                    request.cancel()        # 已经交出去了才叫停：等它回话
                 if self.step == 'lost':
                     raise lost
                 return {'result': {'value': {'status': 'OK'}}}
@@ -1141,6 +1145,8 @@ class XunleiWebLoginTest(unittest.TestCase):
                 step = steps.pop(0)
                 if step == 'busy':
                     raise lost
+                if step == 'odd':
+                    raise OSError('测试')
                 self.cdp = Tab(step)
 
             def close(self):
@@ -1152,16 +1158,19 @@ class XunleiWebLoginTest(unittest.TestCase):
                 mock.patch.object(xunlei, '_managed', lambda profile: Path(td)), mock.patch.object(xunlei, '_OPEN', .6), \
                 mock.patch.object(xunlei, '_AGAIN', (0, .01, .02)):
             for steps, want, done in (
-                    (['ok'], ok, '启动 发出去 关闭'),
-                    (['busy', 'crash', 'ok'], ok, '启动 启动 关闭 启动 发出去 关闭'),
-                    (['busy'] * 3, unsent, '启动 启动 启动'),
-                    (['loading'], unsent, '启动 关闭'),
-                    (['cancel'], unsent, '启动 关闭'),
-                    (['lost', 'ok'], {'error': 'browser'}, '启动 发出去 关闭')):
-                stop = threading.Event()
+                    (['ok'], ok, '启动 发出去 回话 关闭'),
+                    (['busy', 'crash', 'ok'], ok, '启动 启动 关闭 启动 发出去 回话 关闭'),
+                    (['busy'] * 3, unsent, '启动 启动 启动 回话'),
+                    (['loading'], unsent, '启动 关闭 回话'),
+                    (['cancel'], unsent, '启动 回话 关闭'),
+                    (['odd'], unsent, '启动 回话'),
+                    (['late'], ok, '启动 发出去 回话 关闭'),
+                    (['lost', 'ok'], {'error': 'network'}, '启动 发出去 关闭 回话')):
+                told = []
+                request = xunlei.Ask(lambda result: (told.append(result), seen.append('回话')))
                 seen.clear()
                 with self.subTest(steps=list(steps)):
-                    self.assertEqual((xunlei.execute(ask, stop), ' '.join(seen)), (want, done))
+                    self.assertEqual((xunlei.execute(ask, request), told, ' '.join(seen)), (want, [want], done))
 
     def test_profile_and_script_stay_local(self):
         from app import xunlei

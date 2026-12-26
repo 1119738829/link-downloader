@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"pandl/internal/account"
 	"pandl/internal/engine"
@@ -227,5 +228,85 @@ func TestStageMustHaveDurableIntent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 正在转存时点了暂停。还没交给网页的，界面马上回「没有发出去」，继续时重新转存；交出去的等到回执，继续时不重复转存（X-192）
+func TestPausedWhileStaging(t *testing.T) {
+	const name = "test.bin"
+	raw, _ := json.Marshal(task{Share: "ShareTest", ID: "source", Name: name, Size: 3})
+	for _, handed := range []bool{false, true} {
+		ctx, pause := context.WithCancel(context.Background())
+		defer pause()
+		var last json.RawMessage
+		var calls []string
+		p := testProvider(t, nil)
+		p.web = sink(func(q Request) {
+			calls = append(calls, q.Op)
+			switch q.Op {
+			case "link":
+				p.Reply(q.ID, Result{Status: "OK", File: File{ID: "source", Name: name, Kind: "drive#file", Size: "3"}, Digest: strings.Repeat("a", 40)})
+			case "stage":
+				if ctx.Err() == nil {
+					pause()
+					return
+				}
+				p.Reply(q.ID, Result{Status: "OK", Dir: "trialdir", Backup: "copy1", Owned: true})
+			case "cancel":
+				if handed {
+					time.AfterFunc(50*time.Millisecond, func() { p.Reply(q.ID, Result{Status: "OK", Dir: "trialdir", Backup: "copy1", Owned: true}) })
+				} else {
+					p.Reply(q.ID, Result{Error: "unsent"})
+				}
+			case "saved":
+				p.Reply(q.ID, Result{Status: "OK", URL: "https://dl.xunlei.com/copy"})
+			}
+		})
+		if err := p.accounts.Put(account.Account{Provider: share.Xunlei, UID: "8", Token: strings.Repeat("d", 32)}); err != nil {
+			t.Fatal(err)
+		}
+		save := func(b json.RawMessage) error { last = append(json.RawMessage(nil), b...); return nil }
+		begun := time.Now()
+		if _, err := p.Resolve(engine.WithSourcePersister(ctx, save), raw, false); err == nil || time.Since(begun) > 3*time.Second {
+			t.Error("暂停要马上停下", handed, err, time.Since(begun))
+		}
+		var kept task
+		if json.Unmarshal(last, &kept) != nil || kept.Pending || (len(kept.Receipt) > 0) != handed {
+			t.Errorf("交出去=%v：暂停后留下的记录不对 %s", handed, last)
+		}
+		want := []string{"link", "stage", "cancel"}
+		if !handed {
+			want = append(want, "link", "stage")
+		}
+		if src, err := p.Resolve(engine.WithSourcePersister(context.Background(), save), last, false); err != nil || src.URL == "" ||
+			!reflect.DeepEqual(calls, append(want, "saved")) {
+			t.Error("继续时接不上", handed, err, calls)
+		}
+	}
+}
+
+// 云添加还没交给网页就取消了：可以再点一次，不用先去云盘核对
+func TestMagnetCancelledBeforeHandover(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	p := testProvider(t, func(Request) Result {
+		return Result{Status: "OK", Title: "a", Files: []File{{Path: "a/b", Size: "1", Digest: strings.Repeat("d1", 20)}}}
+	})
+	if err := p.accounts.Put(account.Account{Provider: share.Xunlei, UID: "88", Token: strings.Repeat("c", 32)}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Open(ctx, testMagnetLink(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.web = sink(func(q Request) {
+		if q.Op == "cancel" {
+			p.Reply(q.ID, Result{Error: "unsent"})
+		} else {
+			stop()
+		}
+	})
+	m := s.(*Magnet)
+	if _, err := m.Save(ctx); err == nil || errors.Is(err, errMagnetPending) || m.DownloadNote() == errMagnetPending.Error() {
+		t.Error("没有发出去，不应说成未能确认", err)
 	}
 }

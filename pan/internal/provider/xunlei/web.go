@@ -156,22 +156,28 @@ func (p *Provider) send(ctx context.Context, q Request, beforeSend func() error)
 	defer func() { p.mu.Lock(); delete(p.waiting, q.ID); p.mu.Unlock() }()
 	p.web.XunleiWeb(q)
 	var res Result
+	var stopped error
 	select {
+	case res = <-ch:
 	case <-ctx.Done():
-		// 已提交的写操作即使关闭网页也可能在服务器上完成。短暂等待回执，便于续传或清理。
+		stopped = ctx.Err()
+	case <-time.After(75 * time.Second):
+		stopped = errWeb
+	}
+	if stopped != nil {
+		stop := Request{Op: "cancel", ID: q.ID}
+		p.web.XunleiWeb(stop)
+		// 还没交给网页的，界面马上回「没有发出去」。已经交出去的写操作，关了网页也可能在服务器上完成：
+		// 短暂等待回执，便于续传或清理。再叫停一次就是不等了（X-192）。
 		if q.Op == "stage" || q.Op == "magnetSave" {
 			select {
 			case res = <-ch:
 				return webReply(res)
 			case <-time.After(12 * time.Second):
+				p.web.XunleiWeb(stop)
 			}
 		}
-		p.web.XunleiWeb(Request{Op: "cancel", ID: q.ID})
-		return Result{}, ctx.Err()
-	case <-time.After(75 * time.Second):
-		p.web.XunleiWeb(Request{Op: "cancel", ID: q.ID})
-		return Result{}, errWeb
-	case res = <-ch:
+		return Result{}, stopped
 	}
 	if q.Op == "magnetFile" && res.Error == "" {
 		if res.Status == "PENDING" {

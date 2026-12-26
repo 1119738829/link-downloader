@@ -129,13 +129,13 @@ internal object XunleiWeb {
         val query = XunleiRequest.parse(request) ?: return done(xunleiError("operation"))
         val current = active.get()
         if (current?.query?.id == query.id) return
-        if (current != null) return done(xunleiError("browser"))
+        if (current != null) return done(xunleiError("unsent"))
         val job = Job(query, done)
         active = WeakReference(job)
         runCatching { job.start(app) }.onFailure { job.finish(xunleiError("browser")) }
     }
 
-    @MainThread fun cancel(id: String) { active.get()?.takeIf { it.query.id == id }?.finish(null) }
+    @MainThread fun cancel(id: String) { active.get()?.takeIf { it.query.id == id }?.cancel() }
     @MainThread fun cancelAll() { active.get()?.finish(null) }
 
     private class Job(val query: XunleiRequest, private val done: (JSONObject) -> Unit) : WebViewClient() {
@@ -204,6 +204,8 @@ internal object XunleiWeb {
             finish(xunleiError("browser"))
             return true
         }
+
+        fun cancel() { exchange.cancel()?.let(::finish) }
 
         fun finish(result: JSONObject?) {
             if (active.get() !== this) return

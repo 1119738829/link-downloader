@@ -477,7 +477,7 @@ class EngineTest(unittest.TestCase):
     def test_both_sides_know_every_event(self):
         self.assertIn('tasks', self.events)
         pan = read(APP, 'pan.py')
-        self.assertEqual(self.events, {x for x in re.findall(r"if ev == '(\w+)'", pan) if x[0] != '_'}, 'app/pan.py 的 _dispatch')
+        self.assertEqual(self.events, {x for x in re.findall(r"if (?:ev|msg\.get\('event'\)) == '(\w+)'", pan) if x[0] != '_'}, 'app/pan.py 的 _read_stdout、_dispatch')
         kt = Kt(read(KOTLIN, 'PanEngine.kt'))
         i = kt.code.index('{', kt.text.index('when (msg.optString("event"))'))
         self.assertEqual(self.events, set(re.findall(r'^\s*"(\w+)" ->', kt.text[i:kt.close(i)], re.M)), 'PanEngine.kt 的 dispatch')

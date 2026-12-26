@@ -27,7 +27,11 @@ func testProvider(t *testing.T, respond func(Request) Result) *Provider {
 		t.Fatal(err)
 	}
 	var p *Provider
-	p = New(store, sink(func(q Request) { p.Reply(q.ID, respond(q)) }), key)
+	p = New(store, sink(func(q Request) {
+		if q.Op != "cancel" { // 叫停时没有另外的回话
+			p.Reply(q.ID, respond(q))
+		}
+	}), key)
 	return p
 }
 

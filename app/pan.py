@@ -230,12 +230,13 @@ class Engine(QObject):
         self.start(download_dir)
 
     def stop(self, timeout=7.5):
-        """引擎约 6 秒收尾。发命令、等进程和回收都共用同一个时限。"""
+        """引擎约 6 秒收尾。发命令、等进程和回收都共用同一个时限。
+        迅雷的网页由引擎来叫停：正在转存的那个文件到底发出去没有，它要听到了才能记下来。"""
         self._stopping = True
-        self._cancel_web_reads()
         self.alive = False
         p = self.proc
         if p is None or p.poll() is not None:
+            self._cancel_web_reads()
             return
         end = time.monotonic() + timeout
         try:
@@ -248,6 +249,8 @@ class Engine(QObject):
             log.warning('网盘解析组件未及时退出')
             p.kill()
             p.wait(timeout=max(0, end - time.monotonic()))
+        finally:
+            self._cancel_web_reads()
 
     def _clear_progress(self):
         self.alive = self.tasks_loaded = False
@@ -400,6 +403,9 @@ class Engine(QObject):
                             waiter[1].update(msg)
                             waiter[0].set()
                             continue
+                if msg.get('event') == 'xunleiWeb':
+                    self._web(proc, msg.get('data'))
+                    continue
                 msg['_proc'] = proc
                 self._message.emit(msg)
         except (OSError, ValueError):
@@ -418,6 +424,24 @@ class Engine(QObject):
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         log.warning('关闭失去联系的网盘解析组件失败: %s', exc)
                 self._message.emit({'event': '_exit', 'data': proc.poll(), '_proc': proc})
+
+    def _web(self, proc, data):
+        """迅雷的网页操作。在读线程里直接办，不经过界面线程：退出时界面在等引擎收尾，这时叫停、回话也要走得通，
+        不然正在转存的那个文件下次永远停在「结果未确认」（X-192）"""
+        if not isinstance(data, dict) or not data.get('id'):
+            return
+        from . import xunlei
+        key = data['id']
+
+        def tell(result):
+            if proc is self.proc:
+                self.call('xunleiWebReply', {'id': key, 'webResult': result})
+            self._web_reads.pop(key, None)      # 先回话再摘掉：反过来的话，正好这时来叫停，会抢在前面说「没有发出去」
+        if data.get('op') == 'cancel':
+            (self._web_reads.get(key) or xunlei.Ask(tell)).cancel()
+        elif not self._stopping:                # 正在退出就不开始了，引擎马上会来叫停
+            ask = self._web_reads[key] = xunlei.Ask(tell)
+            threading.Thread(target=xunlei.execute, args=(data, ask), name='xunlei-web', daemon=True).start()
 
     def _read_stderr(self, proc):
         for line in proc.stderr:
@@ -479,29 +503,6 @@ class Engine(QObject):
             self.tg_scan_progress.emit(data)
         elif ev == 'tgAuthLost':
             self.tg_auth_lost.emit()
-        elif ev == 'xunleiWeb' and isinstance(data, dict) and data.get('id'):
-            from . import xunlei
-            if data.get('op') == 'cancel':
-                stop = self._web_reads.pop(data['id'], None)
-                if stop:
-                    stop.set()
-                return
-            if self._stopping:
-                return
-            stop = self._web_reads[data['id']] = threading.Event()
-            proc = self.proc
-
-            def read():
-                result = xunlei.execute(data, stop)
-                try:
-                    self._message.emit({'_proc': proc, 'event': '_xunleiReply',
-                                        'data': {'id': data['id'], 'webResult': result}})
-                except RuntimeError:     # 退出时窗口已销毁
-                    pass
-            threading.Thread(target=read, name='xunlei-web', daemon=True).start()
-        elif ev == '_xunleiReply':
-            if self._web_reads.pop(data['id'], None) is not None:
-                self.call('xunleiWebReply', {'id': data['id'], 'webResult': data['webResult']})
         elif ev == 'cleanupWarning' and isinstance(data, dict):
             self.cleanup_warning.emit(data)
         elif ev == 'captcha':
@@ -537,9 +538,8 @@ class Engine(QObject):
         self.tasks_changed.emit(list(self.tasks.values()), [])
 
     def _cancel_web_reads(self):
-        for stop in self._web_reads.values():
-            stop.set()
-        self._web_reads.clear()
+        for ask in list(self._web_reads.values()):
+            ask.cancel()
 
     def _on_exit(self, code):
         self._cancel_web_reads()
