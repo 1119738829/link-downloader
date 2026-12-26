@@ -12,6 +12,7 @@ from unittest import mock
 
 from app import core, human_check
 from testkit import PROGRAMS, needs, needs_program, BRIDGE
+from . import _TMP
 from .sites import _gear
 from .support import _cookie
 
@@ -160,7 +161,7 @@ class HumanCheckTest(_Clean):
     def test_my_own_cookie_file(self):
         """用户自己选的 cookies.txt，关掉会话时 yt-dlp 会写回去：网站换了新的照旧写；软件里的登录、网页里验证来的不能抄进去，
         这一次特意不带的登录也不能弄丢"""
-        path = os.path.join(tempfile.mkdtemp(), '我的 cookies.txt')
+        path = os.path.join(tempfile.mkdtemp(dir=_TMP), '我的 cookies.txt')
 
         def rows():
             with open(path, encoding='utf-8') as f:

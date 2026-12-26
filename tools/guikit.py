@@ -1517,8 +1517,9 @@ def main():
     if SAVE_LIST and not code:
         save_list()
     if APP is not None and sys.platform == 'win32':
-        for w in (*_closed, WIN):
-            w.history.conn.close()                  # 开着的文件删不掉
+        for w in (*_closed, WIN):                   # 开着的文件删不掉
+            w.history.conn.close()
+            w._kept_stop()
         shutil.rmtree(BOX, True)
         for f in (sys.stdout, sys.stderr):
             f.flush()
