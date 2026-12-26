@@ -707,6 +707,22 @@ def _set_sparse(f):
     return bool(k32.DeviceIoControl(msvcrt.get_osfhandle(f.fileno()), 0x900C4, None, 0, None, 0, ctypes.byref(n), None))
 
 
+def _grow(f, size):
+    """把文件撑到 size 这么大，后面先不写。Windows 上 Python 的 truncate 是一块一块地写零，标成稀疏的也照样写：
+    1 GB 要写二十几万次，保存在 NAS 上时几个 GB 要在 0% 停几十分钟，点取消也要等它写完（DL-97）"""
+    if sys.platform != 'win32':
+        f.truncate(size)
+        return
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    f.flush()
+    if not k32.SetFileInformationByHandle(msvcrt.get_osfhandle(f.fileno()), 6, ctypes.byref(ctypes.c_longlong(size)), 8):     # FileEndOfFileInfo
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _strong_tag(resp):
     tag = _header(resp, 'ETag').strip()
     return tag if len(tag) >= 2 and tag.startswith('"') and tag.endswith('"') else ''
@@ -961,7 +977,12 @@ class FastDownloader:
             # 单连接留下的前缀没有进度文件，先对过内容才能补齐。
             segs = [_Seg(0, self.total, size)]
             if self.adopt_partial and 0 < size < self.total and self._matches(segs):
-                os.truncate(self.path, self.total)
+                with open(self.path, 'r+b') as f:
+                    sparse = _set_sparse(f)
+                    _grow(f, self.total)
+                if not sparse:              # 和从头下的一样：从前往后一小段一小段地下
+                    cut = min((size // FRONT_CHUNK + 1) * FRONT_CHUNK, self.total)
+                    segs = [_Seg(0, cut, size)] + [_Seg(a, min(a + FRONT_CHUNK, self.total)) for a in range(cut, self.total, FRONT_CHUNK)]
                 return segs
             return None
         try:
@@ -1096,7 +1117,7 @@ class FastDownloader:
             with open(self.path, 'xb' if self.bind_part else 'wb') as f:
                 self.check_part(f, create=True)
                 sparse = _set_sparse(f)
-                f.truncate(total)
+                _grow(f, total)
             n = max(1, min(self.connections, total // self.min_split or 1))
             part = total // n
             if not sparse and part > FRONT_CHUNK:       # 往后面写之前系统要把中间全填上零：从前往后一小段一小段地下，就不用填
