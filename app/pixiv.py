@@ -27,6 +27,10 @@ class PixivLoginRequired(PixivError):
     pass
 
 
+class PixivUnavailable(PixivError):
+    """这一篇当前账号看不了：没有公开、只给好友看或已经删除。断网、限速、被网站拦下都不算。"""
+
+
 def match(url):
     """只认作品、单篇和系列的网页地址。作者及收藏列表另由 pixiv_lists 识别。"""
     try:
@@ -93,7 +97,9 @@ def _read(ydl, path, params=None):
         if status == 429:
             raise PixivError('Pixiv 请求过于频繁，请稍后再试') from None
         if status in (403, 404):
-            raise PixivError('当前账号无法查看，作品可能已删除或限制访问') from None
+            # 看不了的作品，网站回的是 404。403 也可能是整个网站拦下了请求，首页打不开更不是某一篇的事
+            kind = PixivUnavailable if status == 404 and path != '/' else PixivError
+            raise kind('当前账号无法查看，作品可能已删除或限制访问') from None
         raise PixivError(f'Pixiv 请求失败（HTTP {status}），请稍后再试') from None
     except PixivError:
         raise
@@ -214,6 +220,11 @@ class PixivClient:
     def __exit__(self, *exc):
         return self._stack.__exit__(*exc)
 
+    def check_login(self):
+        """不用前面记住的结果，重新向网站核对现在登录的还是不是同一个账号。"""
+        if verify_login(self.ydl) != self.uid:
+            raise PixivLoginRequired(_CHANGED)
+
     def get(self, path, params=None):
         if not _PAGES.fullmatch(path) or '//' in path:
             raise PixivError('无法识别 Pixiv 请求地址')
@@ -226,8 +237,7 @@ class PixivClient:
             if visibility == ['hide']:
                 if path not in (f'/ajax/user/{self.uid}/illusts/bookmarks', f'/ajax/user/{self.uid}/novels/bookmarks'):
                     raise PixivError('只能访问当前登录账号自己的私密收藏')
-                if verify_login(self.ydl) != self.uid:
-                    raise PixivLoginRequired(_CHANGED)
+                self.check_login()
         try:
             response = json.loads(_read(self.ydl, path, params))
         except json.JSONDecodeError:

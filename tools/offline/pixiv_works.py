@@ -142,6 +142,35 @@ class PixivWebTest(unittest.TestCase):
                 pixiv._read(self.ydl, '/')
             self.assertNotIn('sensitive', str(caught.exception))
             self.assertTrue(response.closed)
+            self.assertNotIsInstance(caught.exception, pixiv.PixivUnavailable)      # 首页打不开，不是哪一篇看不了
+
+    @needs('yt_dlp')
+    def test_only_a_missing_work_counts_as_unavailable(self):
+        # 小说系列遇到「看不了」会跳过那一章：被拦下、限速、网站出错都不能算进来
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError, TransportError
+        client = self.client()
+        for code, skip in ((404, True), (401, False), (403, False), (429, False), (500, False), (503, False)):
+            self.ydl.urlopen.side_effect = HTTPError(Response(io.BytesIO(b'{"error":true,"body":[]}'), pixiv.REFERER, {}, status=code))
+            with self.subTest(code=code), self.assertRaises(pixiv.PixivError) as caught:
+                client.get('/ajax/novel/7')
+            self.assertEqual(skip, isinstance(caught.exception, pixiv.PixivUnavailable))
+        self.ydl.urlopen.side_effect = TransportError('offline')
+        with self.assertRaises(pixiv.PixivError) as caught:
+            client.get('/ajax/novel/7')
+        self.assertNotIsInstance(caught.exception, pixiv.PixivUnavailable)
+        with patch.object(pixiv, '_read', return_value='{"error":true,"message":""}'), self.assertRaises(pixiv.PixivError) as caught:
+            client.get('/ajax/novel/7')
+        self.assertNotIsInstance(caught.exception, pixiv.PixivUnavailable)
+
+    def test_login_check_never_uses_the_remembered_result(self):
+        client = self.client()
+        with patch.object(pixiv, '_read', side_effect=[_login(), _login(), _login('456'), _login()]) as read:
+            self.assertEqual('789', pixiv._current_user(self.ydl))
+            client.check_login()
+            with self.assertRaises(pixiv.PixivLoginRequired):
+                client.check_login()
+            self.assertEqual(3, read.call_count)
 
 
 @needs('yt_dlp')

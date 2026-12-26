@@ -38,12 +38,13 @@ if kit.HAVE_QT:
     from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QGuiApplication, QImage
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QSystemTrayIcon
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QSystemTrayIcon, QWidget
 
     from app import (
         ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
         episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, library_ui, login_check, login_ui,
-        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, ui, update_ui, widgets,
+        pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
+        widgets,
     )
     from link_agent import workspace
     from link_agent.runtime import execution_lock
@@ -147,8 +148,8 @@ def open_comment():
         kit.look(d, 'comment-failed')
         if d.yt:
             kit.step(d._edit_key, (folder_dialog.TextDialog, lambda t: (t.edit.setText('AIza'), t.accept())))
-        if d.dy:                        # 抖音：没有排序、楼中楼可选；没登录的先登录，登录好了提示就收起来
-            assert [w.isVisibleTo(d) for w in (d.sort, d.subm, d.images, d.login)] == [False, False, True, True]
+        if d.dy:                        # 抖音：没有排序可选；没登录的先登录，登录好了提示就收起来
+            assert [w.isVisibleTo(d) for w in (d.sort, d.subm, d.images, d.login)] == [False, True, True, True]
             with mock.patch.object(login_ui, 'login', lambda *_: True):
                 d.login_btn.click()
                 assert not d.login.isVisibleTo(d) and not d.login_btn.isVisibleTo(d)
@@ -159,6 +160,12 @@ def open_comment():
                     assert (d.status.text() == '登录好了，再抓一次') == need
             saved = WIN.settings.extra
             assert saved['comments_douyin']['sub_mode'] == 'none' != saved['comments']['sub_mode'], '抖音的选择单独记，不盖掉 B站的'
+            took = []
+            d.sub_n.setValue(1)
+            for i in range(3):                  # 要楼中楼的要一层一层点开：预计的时间也要跟着长
+                d.subm.setCurrentIndex(i)
+                took.append(int(''.join(filter(str.isdigit, d.est.text())) or 1))
+            assert took[0] > took[1] > took[2], took
         d._show_done({'files': {}, 'out_dir': ''}, '上次抓过')
         d.running = True
         d._left()                       # 停止
@@ -170,7 +177,7 @@ def open_comment():
         kit.clean(url)
     row, = kit.parse('douyin')          # 抖音的卡片和 B站一样有「评论」，点了打开的是抖音的窗口
     chip = next(b for b in row.card.findChildren(ui.Chip) if b.text() == '评论 1165')
-    assert '楼中楼' not in chip.toolTip()
+    assert '楼中楼' in chip.toolTip()
 
     def douyin(d):
         assert d.dy and d.count == 1165
@@ -1316,6 +1323,35 @@ class CardTest(kit.Smoke):
         task, = WIN.manager.tasks
         self.assertEqual(('text', 'txt', False), (task.option.kind, task.option.format, task.save_cover))
 
+    def test_pixiv_chapter_locked_before_download(self):
+        """下载前又锁了一章：卡片、任务和记录都写实际存下的，「全部下载」不会每次再下一份"""
+        book = self._pixiv_book(3)
+        token = WIN._new_row(book.url)
+        WIN._on_parsed(token, book)
+        kit.parsed()
+        row = WIN.rows[token]
+        self.assertTrue(WIN._download_row(token))
+        task, = WIN.manager.tasks
+        kit.spin(lambda: task.id in WIN.task_lines and task.id in WIN.task_views, why='任务显示出来')
+        tag = 'TXT · 2 章（共 3 章）'
+        # manager._download_novel 下完以后换的就是这三样
+        info = core.novel_saved(book.info, [2])
+        book.info, book.options = info, core.build_options(info)
+        task.option, = book.options
+        task.filepath, task.status = os.path.join(kit.SAVE, '山中游记.txt'), core.DONE
+        pathlib.Path(task.filepath).write_text('正文', encoding='utf-8')
+        with mock.patch.object(WIN, '_history_of', return_value=[dict(quality=tag, exists=True, ts=time.time(), filepath=task.filepath)]):
+            WIN._on_task_updated(task)
+            kit.spin(lambda: row.combo.currentText() == '能看的 2 章 TXT', why='卡片跟着改')
+            kit.spin(lambda: bool(row.hist), why='查到刚下的这一份')
+            for view in (WIN.task_lines[task.id], WIN.task_views[task.id]):
+                view.refresh()
+                self.assertEqual(tag, view.tag._full)
+            WIN._remove_task(task)
+            WIN._download_all()
+            kit.settle()
+        self.assertFalse(WIN.manager.tasks)
+
     def test_pixiv_early_parse_and_late_history_autodownload_once(self):
         book = self._pixiv_book(6)
         token = WIN._new_row(book.url)
@@ -2200,12 +2236,22 @@ class CardTest(kit.Smoke):
                 card.result['downloadNote'] = note
                 WIN._do_update_res_label()
                 self.assertEqual(WIN.download_all_btn.isEnabled(), not note)
-            with mock.patch.object(WIN.notice, 'show_notice') as show:
+            with mock.patch.object(WIN.notice, 'show_notice') as show, mock.patch.object(WIN, '_pan_kept_told', set()):
                 ENGINE.event('cleanupWarning', {'provider': 'xunlei', 'retained': 1, 'pending': 2})
                 kit.spin(lambda: show.called, why='收到转存清理提醒')
                 message = show.call_args.args[0]
-                for text in ('迅雷云盘', '1 项', '保留', '2 项', '重试'):
+                for text in ('迅雷云盘有 2 份', '再试', '留在迅雷云盘', 'PanDL临时转存（可删除）', '不用管'):
                     self.assertIn(text, message)
+                show.reset_mock()
+                ENGINE.event('cleanupWarning', {'provider': 'xunlei', 'retained': 1, 'pending': 0})     # 同一批的下一个文件：不再说
+                ENGINE.event('cleanupWarning', {'provider': 'baidu', 'retained': 1, 'pending': 0})
+                kit.spin(lambda: show.called, why='别的网盘另外说一次')
+                self.assertEqual([c.args[0].count('百度网盘') for c in show.call_args_list], [1])
+                self.assertNotIn('默认', show.call_args.args[0])
+                show.reset_mock()
+                ENGINE.event('cleanupWarning', {'provider': 'pikpak', 'retained': 1, 'pending': 0})
+                kit.spin(lambda: show.called, why='PikPak 没转存完就移除的在另一个文件夹')
+                self.assertIn('默认', show.call_args.args[0])
             kit.reset()
         with self.subTest('要提取码'):
             card = kit.pan_card(locked=True)
@@ -2791,6 +2837,35 @@ class WindowTest(kit.Smoke):
         with kit.expect('更新解析内核失败'):
             WIN._on_core_retry('没有网络')
         WIN._core_new, WIN._core_pending, WIN._core_latest = '', False, False
+
+    def test_notice_fits(self):
+        """话再长、字再大，窗口缩到最窄，底部提示的按钮也都在窗口里面。放得下的还是一行"""
+        long = '迅雷云盘有 2 份临时文件还没清理掉，稍后会自动再试。' + '下载时用到的临时文件留在迅雷云盘的「PanDL临时转存（可删除）」文件夹里。' * 5
+        for scale in (1.0, 1.6):
+            with self.subTest(scale), mock.patch.dict(theme.FONT, scale=scale):
+                host = QWidget()
+                host.resize(WIN.minimumWidth(), 640)
+                host.show()
+                bar = ui.NoticeBar(host)
+                sizes = []
+                for text, button in (('一句话', ''), (long, ''), (long, '立即重启'), ('一句话', '')):
+                    bar.show_notice(text, button)
+                    kit.spin(least=2)
+                    self.assertGreaterEqual(bar.x(), 0)
+                    self.assertLessEqual(bar.x() + bar.width(), host.width())
+                    for w in [w for w in bar.findChildren(QWidget) if not w.isHidden()]:
+                        self.assertTrue(bar.rect().contains(w.geometry()), (text, type(w).__name__))
+                    need = bar.label.heightForWidth(bar.label.width()) if bar.label.wordWrap() else bar.label.sizeHint().height()
+                    self.assertGreaterEqual(bar.label.height(), need, '字被切掉了')
+                    sizes.append(bar.size())
+                host.resize(2600, 640)                              # 拉宽以后又放得下了
+                bar.show_notice(long)
+                bar.place()
+                kit.spin(least=2)
+                self.assertEqual(bar.height(), sizes[0].height())
+                self.assertEqual(sizes[0], sizes[3], '长的说完换成短的，要缩回来')
+                self.assertGreater(sizes[1].height(), sizes[0].height())
+                host.close()
 
     def test_bili_check(self):
         """启动后查 B站登录：有效、失效、没连上"""

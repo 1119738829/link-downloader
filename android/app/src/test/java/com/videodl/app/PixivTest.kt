@@ -180,4 +180,46 @@ class PixivTest {
         first.status = TaskStatus.DONE
         assertFalse(first.coversBatch(item))
     }
+
+    @Test fun chapterLockedBeforeDownloadUpdatesTheCard() {
+        fun book() = VideoItem(1, "https://www.pixiv.net/novel/series/456", 0).apply {
+            state = "ok"
+            platform = "Pixiv"
+            key = "parse:1"
+            novel = "小说系列 · 3 章"
+            options = listOf(QualityOpt("整本 TXT", "TXT · 3 章", "text", 0, 0, 1, choice = "txt"))
+        }
+        val saved = JSONObject("""{"tag":"TXT · 2 章（共 3 章）","label":"能看的 2 章 TXT","novel":"能看 2 章，共 3 章","notice":"有 1 章看不了"}""")
+        val item = book()
+        val task = DownloadTask(1, item, 0, false, false)
+        task.savedAs(saved)
+        task.status = TaskStatus.DONE
+        assertEquals("TXT · 2 章（共 3 章）", task.tag)
+        assertEquals(task.tag, task.savedTag)
+        assertFalse("还没告诉卡片", task.coversBatch(item))
+        item.follow(task)
+        assertTrue("不然每点一次「全部下载」都再下一份", task.coversBatch(item))
+        assertEquals(listOf("能看的 2 章 TXT", "能看 2 章，共 3 章", "有 1 章看不了"), listOf(item.options.single().label, item.novel, item.notice))
+        val again = book().apply { key = "parse:2" }
+        again.follow(task)
+        assertEquals("这期间重新解析过的，以新的为准", "TXT · 3 章", again.options.single().tag)
+    }
+
+    @Test fun otherDownloadsKeepTheirOwnTag() {
+        val item = VideoItem(1, "https://example.com/1", 0).apply {
+            key = "parse:1"
+            options = listOf(QualityOpt("1080P", "1080P", "video", 0, 1080, 2, choice = "a"), QualityOpt("720P", "720P", "video", 0, 720, 2, choice = "b"))
+        }
+        val task = DownloadTask(1, item, 0, false, false)
+        task.savedAs(JSONObject("""{"tag":"720P"}"""))          // 换了格式：说明里写着，选项还是原来那个
+        item.follow(task)
+        assertEquals(listOf("1080P", "720P"), listOf(task.tag, task.savedTag))
+        assertEquals(listOf("1080P", "720P"), item.options.map { it.tag })
+    }
+
+    @Test fun wholeSeriesIsTextToo() {
+        fun record(quality: String) = HistoryRecord(1, "书", "Pixiv", quality, "content://media/1", 9, 1.0, "", true)
+        assertTrue(listOf("TXT", "TXT · 6 章", "TXT · 2 章（共 3 章）").all { record(it).isText })
+        assertFalse(listOf("1080P", "原图 · 3 张", "").any { record(it).isText })
+    }
 }

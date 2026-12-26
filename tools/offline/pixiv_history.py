@@ -19,9 +19,9 @@ def _art(count=3):
             'vd_gallery': [{'url': f'mock-{i}', 'ext': 'jpg'} for i in range(count)]}
 
 
-def _book(count):
+def _book(count, total=None):
     return {'extractor_key': 'PixivNovel', 'id': 'series-83', 'title': '来信', 'thumbnail': 'mock',
-            'vd_novel': {'id': '83', 'kind': 'series', 'count': count}}
+            'vd_novel': {'id': '83', 'kind': 'series', 'count': count, 'total': total or count}}
 
 
 class PixivHistoryTest(unittest.TestCase):
@@ -199,6 +199,8 @@ class PixivHistoryTest(unittest.TestCase):
             self.history.add(task)
             self.assertEqual([f'TXT · {n} 章'], [r['quality'] for r in self.history.lookup(_book(n)) if r['exists']])
             self.assertFalse(any(r['exists'] for r in self.history.lookup(_book(n + 1))))
+            # 放出新的一章、同时收起一章旧的：能看的还是这么多，内容不一样了
+            self.assertFalse(any(r['exists'] for r in self.history.lookup(_book(n, n + 1))))
         self.assertEqual(2, len(self.history.recent()))
 
     @needs('PySide6')

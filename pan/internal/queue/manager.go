@@ -376,6 +376,7 @@ func (m *Manager) addLocked(req AddRequest) error {
 		Status:    StatusQueued,
 		Conns:     req.Conns,
 		Files:     req.Files,
+		Due:       req.Due,
 		CreatedAt: time.Now().UnixMilli(),
 		State:     engine.State{Size: -1},
 	}
@@ -707,6 +708,18 @@ func (m *Manager) scheduleLocked() {
 			pending[t.BatchID] = true
 		}
 	}
+	// 会自己消失的先下，最快消失的最先，但给别的任务留一个名额。其中有刚失败、正等着重试的，就都照加入的顺序：
+	// 多半是 Telegram 断了，再插队只会把先加的百度、夸克一直堵在后面。
+	urgent, room := 0, max(1, m.settings.MaxConcurrent-1)
+	for _, t := range m.tasks {
+		switch {
+		case t.Due == 0:
+		case t.AutoRetries+t.NetworkWaits > 0 && (t.Status == StatusQueued || t.Status == StatusRunning || t.RetryAt != 0):
+			room = 0
+		case t.Status == StatusRunning:
+			urgent++
+		}
+	}
 	for len(m.jobs) < m.settings.MaxConcurrent {
 		var next *Task
 		for _, id := range m.order {
@@ -714,14 +727,18 @@ func (m *Manager) scheduleLocked() {
 				if t.NetworkWaits == 0 && waiting >= 2 && !m.allowFresh {
 					continue
 				}
-				next = t
-				break
+				if next == nil || t.Due != 0 && urgent < room && (next.Due == 0 || t.Due < next.Due) {
+					next = t
+				}
 			}
 		}
 		if next == nil {
 			return
 		}
 		m.startLocked(next)
+		if next.Due != 0 {
+			urgent++
+		}
 		if next.NetworkWaits == 0 {
 			m.allowFresh = false
 		}
@@ -1059,8 +1076,8 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 	}
 	now := time.Now().Unix()
 	due := func(c Cleanup) bool {
-		return c.Retained == 0 && (c.Tries == 0 || trigger == cleanupOnStart ||
-			trigger == cleanupPeriodic && c.RetryAfter <= now)
+		return c.Tries == 0 || trigger == cleanupOnStart ||
+			trigger == cleanupPeriodic && c.RetryAfter <= now
 	}
 	if !slices.ContainsFunc(m.cleanups, due) {
 		return
@@ -1078,15 +1095,10 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 			return
 		}
 		var waiting, failed []Cleanup
-		retained := make(map[string]int)
-		warnings := make(map[string]CleanupCounts)
+		warnings := make(map[string]CleanupWarning)
 		// 首次清理不受旧记录限额影响。未轮到的排到下轮最前，避免长期失败的任务堵住后面的。
 		retries := 20
 		for i, c := range pending {
-			if c.Retained > 0 {
-				retained[c.Provider] += c.Retained
-				continue
-			}
 			if !due(c) || (c.Tries > 0 && retries == 0) || m.bgCtx.Err() != nil {
 				waiting = append(waiting, c)
 				continue
@@ -1114,8 +1126,7 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 			})
 			err := engine.Guard("清理临时文件", func() error { return f.Finish(ctx, c.Source) })
 			cancel()
-			if errors.Is(err, staging.ErrRetained) {
-				retained[c.Provider]++
+			if errors.Is(err, staging.ErrRetained) { // 不确定归属的副本不再尝试删除，说一次就不再记着
 				w := warnings[c.Provider]
 				w.Retained++
 				warnings[c.Provider] = w
@@ -1142,10 +1153,6 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 				failed = append(failed, c)
 			}
 		}
-		// 不确定归属的副本不再尝试删除，也不保留原始链接、提取码或账号标记。
-		for provider, count := range retained {
-			failed = append(failed, Cleanup{Provider: provider, Source: json.RawMessage("{}"), Retained: count, LastErr: staging.ErrRetained.Error()})
-		}
 		m.mu.Lock()
 		added := len(m.cleanups) > len(pending) && m.cleanups[len(pending)].Tries == 0
 		m.cleanups = append(append(waiting, failed...), m.cleanups[len(pending):]...)
@@ -1156,8 +1163,9 @@ func (m *Manager) startCleanupsLocked(trigger cleanupTrigger) {
 		}
 		m.mu.Unlock()
 		if sink, ok := m.events.(interface{ CleanupWarning(CleanupWarning) }); ok {
-			for provider, counts := range warnings {
-				sink.CleanupWarning(CleanupWarning{Provider: provider, CleanupCounts: counts})
+			for provider, w := range warnings {
+				w.Provider = provider
+				sink.CleanupWarning(w)
 			}
 		}
 	}()
@@ -1198,24 +1206,11 @@ func (m *Manager) noteExpired(provider string, err error) {
 	}
 }
 
-// PendingCleanups 返回还没完成的善后工作数量（给界面提示用）。
+// PendingCleanups 返回还没完成的善后工作数量。
 func (m *Manager) PendingCleanups() int {
-	return m.CleanupCounts().Pending
-}
-
-// CleanupCounts 将仍会重试的记录与仅提示、不会再尝试删除的累计记录分开。
-func (m *Manager) CleanupCounts() CleanupCounts {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var counts CleanupCounts
-	for _, c := range m.cleanups {
-		if c.Retained > 0 {
-			counts.Retained += c.Retained
-		} else {
-			counts.Pending++
-		}
-	}
-	return counts
+	return len(m.cleanups)
 }
 
 // 同一任务只有一个下载协程修改路径。锁住路径分配，不妨碍查询任务和接收暂停请求。

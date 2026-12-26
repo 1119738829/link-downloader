@@ -91,7 +91,7 @@ func TestShrinkOn503(t *testing.T) {
 						t.Fatalf("暂停时连接未收回：%v，活动 %d，拒绝 %d", err, srv.active.Load(), srv.rejected.Load())
 					}
 					st := d.State()
-					if !st.Started || len(st.Segments) != tc.segments || d.Downloaded() <= 0 {
+					if !st.Started || len(st.Segments) != min(tc.segments, 5) || d.Downloaded() <= 0 {
 						t.Fatalf("缺少续传进度：%+v", st)
 					}
 					srv.rejected.Store(0)

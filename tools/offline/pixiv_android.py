@@ -346,6 +346,7 @@ class PixivAndroidTest(unittest.TestCase):
             self.assertFalse(should_stop())
             file.write('第一章\n正文'.encode())
             progress(1, 1)
+            return []
 
         with mock.patch.object(self.novel, 'write_txt', side_effect=write):
             result = self.download(parsed)
@@ -356,25 +357,44 @@ class PixivAndroidTest(unittest.TestCase):
         self.assertEqual(Path(result['files'][0]).read_text(encoding='utf8'), '第一章\n正文')
         self.assertEqual(self.b.video_resume_token(parsed['key'], parsed['options'][0]['choice']), '')
 
-    def test_whole_series_uses_published_order_and_refuses_a_later_restriction(self):
-        self.responses['/ajax/novel/series/456'] = dict(title='一部小说', id='456', publishedContentCount=2)
-        self.responses['/ajax/novel/series/456/content_titles'] = [dict(id='7', order=2), dict(id='9', order=1)]
+    def test_whole_series_uses_published_order_and_skips_locked_chapters(self):
+        self.responses['/ajax/novel/series/456'] = dict(title='一部小说', id='456', publishedContentCount=3)
+        self.responses['/ajax/novel/series/456/content_titles'] = [
+            dict(id='7', order=2), dict(id='8', order=3, title='-----', available=False), dict(id='9', order=1)]
         for number, content in (('7', '第二段正文'), ('9', '第一段正文')):
             self.responses[f'/ajax/novel/{number}'] = dict(title='章节', id=number, content=content,
                                                             seriesNavData={'seriesId': '456'})
         parsed = self.parse('https://www.pixiv.net/novel/series/456')
         self.assertNotIn('series_url', parsed)
-        self.assertIn('2 章', parsed['novel'])
+        self.assertIn('能看 2 章，共 3 章', parsed['novel'])
+        self.assertIn('1 章当前账号看不了', parsed['notice'])
         self.assertNotIn('正文', str(parsed))
         result = self.download(parsed)
         self.assertEqual(len(result['files']), 1)
+        self.assertEqual((result['tag'], result['note']), ('TXT · 2 章（共 3 章）', '第 3 章当前账号看不了，已跳过'))
+        self.assertEqual(self.saved(parsed), 'TXT · 2 章（共 3 章）')
         file = Path(result['files'][0])
         text = file.read_text(encoding='utf-8')
         self.assertLess(text.index('第一段正文'), text.index('第二段正文'))
-        self.responses['/ajax/novel/7']['isPaid'] = True
-        self.assertIn('error', self.download(parsed))
+        self.responses['/ajax/novel/7']['userId'] = self.responses['/ajax/novel/series/456']['userId'] = '1'
+        self.assertIn('error', self.download(parsed))       # 第一章不是这位作者的：不能交付，也不留半本
         self.assertEqual(os.listdir(self.folder), [file.name])
         self.assertEqual(file.read_text(encoding='utf-8'), text)
+        self.responses['/ajax/novel/9']['userId'] = '1'
+        self.responses['/ajax/novel/7']['isPaid'] = True
+        result = self.download(parsed)
+        self.assertEqual((result['tag'], result['note']), ('TXT · 1 章（共 3 章）', '第 2～3 章当前账号看不了，已跳过'))
+        self.assertNotIn('第二段正文', Path(result['files'][0]).read_text(encoding='utf-8'))
+        # 记录和卡片都按这一次存下来的写，不然下次「全部下载」又当成没下过
+        self.assertEqual(self.saved(parsed), 'TXT · 1 章（共 3 章）')
+        self.assertEqual(result['label'], '能看的 1 章 TXT')
+        self.assertIn('能看 1 章，共 3 章', result['novel'])
+        self.assertIn('2 章当前账号看不了', result['notice'])
+
+    def saved(self, parsed):
+        """存进手机以后，下载记录里写的清晰度"""
+        self.b.history_add(parsed['key'], parsed['options'][0]['choice'], 'content://media/7', 9)
+        return self.history.add_record.call_args.args[5]
 
     def test_new_chapter_is_not_covered_by_an_older_download(self):
         for n in (6, 7):

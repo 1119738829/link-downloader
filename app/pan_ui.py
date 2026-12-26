@@ -1978,6 +1978,7 @@ class PanMixin:
         self.pan_views = {}          # 批次 ID → 下载页卡片
         self.pan_lines = {}          # 批次 ID → 解析页卡片里的进度行
         self._pan_captchas = set()
+        self._pan_kept_told = set()  # 已经说过「临时文件留在网盘里」的平台，每次打开软件最多各说一次
         self._pan_captcha_open = False
         self.pan.tasks_changed.connect(self._pan_on_tasks)
         self.pan.progress.connect(lambda _: self._pan_refresh_views())
@@ -2001,26 +2002,24 @@ class PanMixin:
         self._pan_refresh_views()
 
     def _pan_cleanup_warning(self, data):
-        name = PROVIDERS.get(data.get('provider'), '网盘')
-        pending, kept = data.get('pending', 0), data.get('retained', 0)
-        hints = []
-        if pending:
-            hints.append(f'{pending} 项暂未清理，稍后自动重试')
-        if kept:
-            hints.append(f'有 {kept} 项无法确认归属，已保留，请在网盘核对')
+        """临时转存的副本这次没清理掉、或者留在了用户的网盘里。发生时说一次，以后不再翻出来：用户自己删了没有，软件不去查"""
+        key = data.get('provider')
+        name, hints = PROVIDERS.get(key, '网盘'), []
+        if data.get('pending'):
+            hints.append(f'{name}有 {data["pending"]} 份临时文件还没清理掉，稍后会自动再试。')
+        if data.get('retained') and key not in self._pan_kept_told:       # 一批文件一个一个下完，每个都会报一次
+            self._pan_kept_told.add(key)
+            other = '或者它默认的保存文件夹' if key == 'pikpak' else ''        # 没转存完就移除的，还没挪过去
+            hints.append(f'下载时用到的临时文件留在{name}的「PanDL临时转存（可删除）」文件夹{other}里，软件不会自动删。不要了可以自己去删，已经删了就不用管。')
         if hints:
-            self.notice.show_notice(f'{name}临时转存' + '。'.join(hints) + '。')
+            self.notice.show_notice(''.join(hints))
 
     def _pan_on_ready(self, data):
         self._pan_receipts.clear()
         if self.notice._on_click == self._pan_retry_engine:
             self.notice.hide()
-        warnings = [data.get('loginWarning')]
-        cleanup = data.get('cleanup') or {}
-        if cleanup.get('pending') or cleanup.get('retained'):
-            warnings.append(f'网盘临时转存待清理 {cleanup.get("pending", 0)} 项，累计保留 {cleanup.get("retained", 0)} 项。请在网盘核对。')
-        if any(warnings):
-            self.notice.show_notice('  '.join(filter(None, warnings)))
+        if data.get('loginWarning'):
+            self.notice.show_notice(data['loginWarning'])
         self._pan_apply_proxy()
         for b in sorted(self.pan_batches.values(), key=lambda x: x.ts):
             if b.state == 'done' and not getattr(self, '_pan_started', False) and str(b.id) not in self._cloud_flags:

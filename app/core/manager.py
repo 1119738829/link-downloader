@@ -430,7 +430,7 @@ class DownloadManager:
             'concurrent_fragment_downloads': s.fragment_threads,
             'vd_connections': s.connections,                # 直链格式多连接下载（见 fastfd.py）
             'vd_should_stop': lambda: bool(task._stop),     # 多连接下载时暂停 / 取消马上生效
-            'vd_on_stall': lambda: self._stalled(task),
+            'vd_on_stall': lambda *text: self._stalled(task, *text),
             'continuedl': True,
             'progress_hooks': [lambda d: self._on_progress(task, d)],
             'postprocessor_hooks': [lambda d: self._on_postprocess(task, d)],
@@ -470,6 +470,10 @@ class DownloadManager:
         if task.section or task.live:
             from .. import ffdl
             ffdl.install()              # 这两种由 ffmpeg 直接下载：有进度，随时能停
+            if task.section:
+                by_id = {f.get('format_id'): f for f in task.video.info.get('formats') or []}
+                opts['external_downloader_args'].update(ffdl.input_args(
+                    [by_id.get(fid) or task.video.info for fid, _ in task.option.streams or [(None, 0)]], task._frag.cut.get('crashed')))
         if task.live:
             opts.update(external_downloader={'http': 'ffmpeg'}, nopart=True, merge_output_format='ts',
                         vd_finish=lambda: self._finishing(task))
@@ -511,6 +515,7 @@ class DownloadManager:
     # YouTube 的地址几个小时就失效，一次下载里会遇到好几回：中间下到了新数据就不算次数；
     # 一直下不动的话最多连着重新解析 2 次，一个任务总共最多 20 次
     REPARSE_IDLE, REPARSE_MAX = 2, 20
+    CUT_GAP = 3         # 剪一段没有下全：隔几秒从头再剪，第二次再多隔这么久
     _EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|Requested format|'
                              + re.escape(fastdl.PAGE_TEXT) + '|' + re.escape(fragfix.CHANGED), re.I)
     # 最后一种是 ffmpeg 碰上了：它不说是被占用，只说没有权限
@@ -624,13 +629,14 @@ class DownloadManager:
                     self._cleanup_partial(task)
                 return
             task.refresh_source = False
-        reparsed = idle = locked = 0
+        reparsed = idle = locked = stuck = 0
         mark = -1
         first_name = remux = ''
         # 「已存在」只认第一次尝试、而且之前没下过：接着下 / 重试时 yt-dlp 说「已经下载过」的，是这个任务自己
         # 刚下好的部分（比如 .part 下完了、改名时被占用，重试时 yt-dlp 发现它是完整的）
         resumed = bool(task.downloaded)
         task.retry = task.note = ''
+        task._frag.cut = {}
 
         said = ['']
 
@@ -710,8 +716,8 @@ class DownloadManager:
                 else:
                     task.note = task._frag.note(task.video.duration or info.get('duration'))
                 if task.note and not task.live:
-                    self.log('warning', f'[任务{task.id}] {task.note}（跳过的分片：'
-                                        f'{"、".join(str(n) for _s, n in sorted(task._frag.missing))}）')
+                    skipped = '、'.join(str(n) for _s, n in sorted(task._frag.missing))
+                    self.log('warning', f'[任务{task.id}] {task.note}' + (f'（跳过的分片：{skipped}）' if skipped else ''))
                 if no_cover and task.save_cover:
                     task.note = '；'.join(x for x in (task.note, '封面没有存下来：图片下载不了，或者打不开') if x)
                 self._drop_old_partials(task, first_name)
@@ -768,7 +774,16 @@ class DownloadManager:
                 if self._wait(task, 3 * locked):
                     break
                 continue
-            if task.downloaded > mark:
+            again = 'read operation timed out' in text or 'section cut short' in text
+            if task.section and stuck < 2 and (again or stuck and core.worth_retry(*core.friendly_error(error))):   # 后一种：从头再剪时网还没好
+                stuck += 1          # HLS 有一片连着却不给数据、断了一下少了几片：ffmpeg 不会自己换一条连接，也不会回头补，只能从头再剪（见 ffdl.py）
+                self.log('warning', f'[任务{task.id}] 这一段停住了或者没有下全，从头再剪（第 {stuck} 次）：{text[:160]}')
+                task.retry, task.speed, task.eta = '这一段没有下全，正在从头再剪', 0, None
+                self.on_update(task)
+                if 'operation timed out' not in text and self._wait(task, self.CUT_GAP * stuck):        # 刚断开的，网络可能还没好
+                    break
+                continue
+            if task.downloaded > mark and not task.section:     # 剪一段每次都从头来，多下了一点不算有进展
                 idle = 0
             mark = task.downloaded
             expired = isinstance(error, fastdl.ChangedStream) or (
@@ -844,14 +859,17 @@ class DownloadManager:
                     raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新解析')
                 if task._stop:
                     raise InterruptedError
-                name = client.ydl.prepare_filename({**info, 'ext': 'txt'}, outtmpl=self._outtmpl(task, settings))
-                target = os.path.splitext(name)[0] + '.txt'
-                temp = task.files.temp(target)
+
+                def stem():
+                    name = client.ydl.prepare_filename({**info, 'ext': 'txt'}, outtmpl=self._outtmpl(task, settings))
+                    return os.path.splitext(name)[0]
+                temp = task.files.temp(stem() + '.txt')
                 stamp = None
                 try:
                     with open(temp, 'xb') as stream:
                         stamp = os.fstat(stream.fileno())
-                        pixiv_novel.write_txt(client, info, stream, progress=progress, should_stop=lambda: bool(task._stop))
+                        skipped = pixiv_novel.write_txt(client, info, stream, progress=progress,
+                                                        should_stop=lambda: bool(task._stop))
                         stream.flush()
                         os.fsync(stream.fileno())
                 finally:
@@ -860,10 +878,17 @@ class DownloadManager:
                         if not os.path.samestat(stamp, os.stat(temp, follow_symlinks=False)):
                             raise OSError('小说临时文件已变化，请重新下载')
                         task.files.finished(temp, changed=True)
+                # 和解析时看到的可能差几章：文件名、卡片和记录都按这一次实际存下的写
+                info = core.novel_saved(info, skipped)
+                task.option, = options = core.build_options(info)
+                if info is not task.video.info:
+                    task.video.info, task.video.options = info, options
+                name = os.path.basename(stem())
             if task._stop:
                 raise InterruptedError
+            task.note = pixiv_novel.skip_note(skipped)
             task.filepath = temp
-            task.files.publish(task, temp)
+            task.files.publish(task, temp, name)
         except Exception as exc:
             task.progress, task.downloaded, task.total = 0.0, 0, 0
             if temp:
@@ -1062,7 +1087,7 @@ class DownloadManager:
             core.ensure_js_runtime(url, settings, None, self.log)
             # 不能沿用下载器的 on_retry，迟到的提示会改动下一次尝试的进度。
             opts = core.base_options(settings, core._Logger(self.log, getattr(logger, 'prefix', '')))
-            opts.update(writesubtitles=True, vd_reparse_stop=stopped)
+            opts.update(writesubtitles=True, vd_reparse_stop=stopped, vd_want=[fid for fid, _ in task.option.streams])
             if stopped():
                 raise fastdl.Cancelled()
             return core.extract(opts, url, log=self.log, again=again)
@@ -1555,9 +1580,9 @@ class DownloadManager:
         task.filepath = out
         self.log('info', f'[任务{task.id}] 已删除原视频，只保留弹幕版（原始弹幕数据在「{self.DANMAKU_DIR}」文件夹）')
 
-    def _stalled(self, task):
+    def _stalled(self, task, text='网络没有反应，正在重新连接'):
         """一点数据都没有了，正在重新连接：在卡片上说一声，不然像是软件卡住了。来了数据 _on_progress 会去掉"""
-        task.retry, task.speed, task.eta = '网络没有反应，正在重新连接', 0, None
+        task.retry, task.speed, task.eta = text, 0, None
         self.on_update(task)
 
     def _on_progress(self, task, d):

@@ -63,7 +63,10 @@ data class Episode(val index: Int, val url: String, val title: String, val durat
 data class EpisodeSource(val key: String, val label: String, val count: Int)
 data class HistoryRecord(val id: Long, val title: String, val platform: String, val quality: String, val uri: String,
                          val size: Long, val ts: Double, val url: String, val exists: Boolean,
-                         val sectionId: Long = -1, val origTitle: String = "")
+                         val sectionId: Long = -1, val origTitle: String = "") {
+    /** 小说：单篇是「TXT」，整本是「TXT · 6 章」 */
+    val isText get() = quality.startsWith("TXT")
+}
 
 /** 分区（和电脑版共用 app/history.py）：icon 是图标名，如 "star"、"brand_bilibili"。
  *  kind：video 视频分区（放下载好的视频）/ pan 网盘分区（放网盘分享的解析记录） */
@@ -138,6 +141,15 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var listInfo by mutableStateOf("")      // 投稿视频 305 个 · 共 19 个列表
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
     var autoRes: Int? = null          // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
+    /** 小说下载时能看的章数和解析时不一样：卡片跟着改，不然和下载记录对不上，「全部下载」每次都再下一份。这期间重新解析过的不动 */
+    internal fun follow(task: DownloadTask) {
+        val r = task.novel ?: return
+        if (key != task.parseKey) return
+        options = listOf(task.option)
+        novel = r.getString("novel")
+        notice = r.getString("notice")
+    }
+
     // 同一篇漫画可能只保存了选页，连载小说的章数也可能增加。再次勾选或重新提交小说时重新解析。
     internal fun canReloadPixiv(fromList: Boolean) = platform == "Pixiv" && state == "ok" && (fromList || isText)
 

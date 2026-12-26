@@ -44,9 +44,22 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     val duration = item.duration
     var imageCount = item.images.size
         internal set
-    val tag = if (platform == "Pixiv" && option.kind == "gallery" && item.pick != null) "选页"
-              else option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: "")
+    var tag by mutableStateOf(if (platform == "Pixiv" && option.kind == "gallery" && item.pick != null) "选页"
+              else option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: ""))
+        private set
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
+        private set
+    internal var novel: org.json.JSONObject? = null // 小说：按这一次存下来的，卡片上该怎么写（见 [VideoItem.follow]）
+        private set
+
+    /** 下好了，r 是 bridge_download 给的结果。小说下载时能看的章数可能和解析时不一样，名字也按实际存下的写 */
+    internal fun savedAs(r: org.json.JSONObject) {
+        savedTag = r.getString("tag")
+        if (option.kind != "text") return
+        option = option.copy(label = r.getString("label"), tag = savedTag)
+        tag = savedTag
+        novel = r
+    }
     val title = item.title
     // queued / running / merging / converting / burning / saving / finishing / done / failed / cancelled / paused
     // finishing：主文件已存好，允许跳过剩余附件，不能取消已发布的文件或历史登记。
@@ -683,7 +696,7 @@ object DownloadRepo {
                     finishAttempt(task)
                     withContext(Dispatchers.Main) {
                         task.savedWhere = where
-                        task.savedTag = r.getString("tag")
+                        task.savedAs(r)
                         // 完成后显示存下来的文件真正的大小：下载时的是音视频两路加起来的（有的还是估计的），弹幕版更是重新编码过
                         task.done = output.length()
                         task.total = output.length()
@@ -797,7 +810,7 @@ object DownloadRepo {
         withContext(Dispatchers.Main) {
             task.savedUri = first
             task.savedWhere = where
-            task.savedTag = r.getString("tag")
+            task.savedAs(r)
             task.done = total
             task.total = total
             task.progress = 1f

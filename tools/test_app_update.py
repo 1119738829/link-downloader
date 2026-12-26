@@ -487,6 +487,18 @@ class DownloadPackage(unittest.TestCase):
             app_update.download_package(self.rel(digest='00' * 32), self.dir.name, note=notes.append)
         self.assertEqual(notes.count('网络断了，等一下接着下'), 2 + 3)
 
+    def test_server_holds_back_the_rest(self):
+        """连得上，就是一直不给剩下的数据：也等一下再试，但是不说「网络断了」"""
+        run, fails, notes = fastdl.FastDownloader.run, [fastdl.Starved('不给'), urllib.error.URLError('断了')], []
+
+        def broken(dl):
+            if fails:
+                raise fails.pop(0)
+            return run(dl)
+        with mock.patch.object(app_update, 'RETRY_WAITS', (0.01, 0.01)), mock.patch.object(fastdl.FastDownloader, 'run', broken):
+            self.ok(app_update.download_package(self.rel(mirror=''), self.dir.name, note=notes.append))
+        self.assertEqual([x for x in notes if x.endswith('接着下')], ['服务器没有给数据，等一下接着下', '网络断了，等一下接着下'])
+
     def test_keeps_going_while_it_gets_something(self):
         """一路上断断续续的：只要两次之间下到了东西，等待的次数就重新算；一直没有进展才报错"""
         got = iter([1, 2, 3, 4, 4, 4])          # 每次断的时候一共下了多少 MB

@@ -289,8 +289,8 @@ class TaskFiles:
             os.mkdir(folder)
             self._subdirs[folder] = signature(folder, True)
 
-    def publish(self, task, original):
-        """在同盘一次移出成品。同组视频、字幕、弹幕和封面共用一个空闲名字。"""
+    def publish(self, task, original, rename=''):
+        """在同盘一次移出成品。同组视频、字幕、弹幕和封面共用一个空闲名字。rename：成品换成这个名字（不带扩展名）"""
         folder, name = os.path.split(original)
         stem = os.path.splitext(name)[0]
         root = os.path.dirname(folder)
@@ -309,7 +309,7 @@ class TaskFiles:
             if dest != root:
                 os.makedirs(dest, exist_ok=True)
             self.check(p)
-            parts[p] = (os.path.join(dest, stem), leaf[len(stem):], self._files[p])
+            parts[p] = (os.path.join(dest, rename or stem), leaf[len(stem):], self._files[p])
         if task.filepath not in parts:
             raise OSError('没有找到本次下载的成品')
         with _publish_lock:

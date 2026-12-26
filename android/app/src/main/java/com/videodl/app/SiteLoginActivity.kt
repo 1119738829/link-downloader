@@ -28,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withResumed
@@ -123,7 +122,7 @@ open class PageClient(private val why: String) : WebViewClient() {
  * 登录页用的 WebViewClient：网页链接都在本页打开；「打开 App」一类的 intent:// / snssdk:// 等链接 WebView 打不开
  * （会变成一个错误页），直接忽略，用户留在登录页上。
  */
-open class InAppClient : PageClient("登录的网页中途关了（手机内存不够），请再打开一次") {
+open class InAppClient : LoginPageClient("登录的网页中途关了（手机内存不够），请再打开一次") {
     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
         val scheme = request.url.scheme?.lowercase() ?: return false
         return scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob"
@@ -174,10 +173,10 @@ class SiteLoginActivity : ComponentActivity() {
 
     private lateinit var site: LoginSite
     private var saving = false
-    private var web: WebView? = null
+    private var web: LoginWebView? = null
     private var canGoBack by mutableStateOf(false)
 
-    private class Popup(val web: WebView) { var host by mutableStateOf("") }
+    private class Popup(val web: LoginWebView) { var host by mutableStateOf("") }
     private val popups = mutableStateListOf<Popup>()
 
     private class CameraRequest(val view: WebView, val request: PermissionRequest, val url: String, val sites: LoginCameraSites)
@@ -261,7 +260,7 @@ class SiteLoginActivity : ComponentActivity() {
                     TopBar("登录 ${site.name}", { finish() }) {
                         TextButton(onClick = { save(manual = true) { status = it } }) { Text("完成", color = P.accent, fontSize = 15.sp) }
                     }
-                    Text(status, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp))
+                    Text(status, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp).reloadAction { web })
                     Box(Modifier.fillMaxSize()) {
                         WebPage()
                         popups.forEach { p -> key(p) { PopupPage(p) } }
@@ -292,11 +291,13 @@ class SiteLoginActivity : ComponentActivity() {
 
     private inner class LoginClient(private val popup: Popup? = null) : InAppClient() {
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            super.onPageStarted(view, url, favicon)
             dismissCamera(view)
             popup?.host = url?.let { android.net.Uri.parse(it).host } ?: ""
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            super.doUpdateVisitedHistory(view, url, isReload)
             if (popup == null) canGoBack = view.canGoBack()
             camera.pending?.takeIf { it.view === view && it.url != url }?.let { camera.dismiss(it) }
         }
@@ -309,7 +310,7 @@ class SiteLoginActivity : ComponentActivity() {
 
     /** 登录页和小窗口共用的设置 */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setup(w: WebView): WebView = w.apply {
+    private fun setup(w: LoginWebView): LoginWebView = w.apply {
         fillParent()
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -341,7 +342,7 @@ class SiteLoginActivity : ComponentActivity() {
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 if (popups.size >= 3) return false
                 dismissCamera()
-                val p = Popup(WebView(this@SiteLoginActivity))
+                val p = Popup(LoginWebView(this@SiteLoginActivity))
                 setup(p.web).webViewClient = LoginClient(p)
                 popups.add(p)
                 transport.webView = p.web
@@ -362,26 +363,26 @@ class SiteLoginActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().background(P.bg)) {
             Row(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 4.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(p.host.ifEmpty { "正在打开…" }, fontSize = 13.sp, color = P.text2, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f))
+                    modifier = Modifier.weight(1f).reloadAction { p.web })
                 TextButton(onClick = { popups.remove(p) }) { Text("关闭小窗口", color = P.accent, fontSize = 14.sp) }
             }
-            AndroidView(modifier = Modifier.fillMaxSize(), factory = { p.web }, onRelease = { dismissCamera(it); it.destroy() })
+            LoginPage(needsVpn(site.key), onRelease = { dismissCamera(it); it.destroy() }) { p.web }
         }
     }
 
     @Composable
     private fun WebPage() {
-        AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
-            setup(WebView(ctx)).apply {
-                webViewClient = LoginClient()
-                web = this
-                loadUrl(site.url)
-            }
-        }, onRelease = {                                // 不关的话，登录完了网页还在后台放视频、跑流量
+        LoginPage(needsVpn(site.key), onRelease = {     // 不关的话，登录完了网页还在后台放视频、跑流量
             dismissCamera(it)
             web = null
             it.destroy()
-        })
+        }) { ctx ->
+            setup(LoginWebView(ctx, site.url)).apply {
+                webViewClient = LoginClient()
+                web = this
+                open()
+            }
+        }
     }
 
     /** 这个网站每个域名下的 Cookie：{域名: {名字: 值}}（CookieManager 只给名字和值，不给过期时间） */

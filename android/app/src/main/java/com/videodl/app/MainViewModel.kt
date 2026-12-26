@@ -1088,6 +1088,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (task.videoKey.isNotEmpty()) it.videoKey == task.videoKey
             else task.source.isNotEmpty() && VideoJob.source(it.videoKey, task.option.choice) == task.source
         }.forEach { item ->
+            item.follow(task)
             val hit = HistoryHit(q, uri, System.currentTimeMillis() / 1000.0, task.historyId)
             item.history = listOf(hit) + item.history.filter { it.quality != q }
         }

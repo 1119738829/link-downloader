@@ -214,7 +214,7 @@ class AndroidLayoutTest(unittest.TestCase):
     def test_turning_the_phone(self):
         """看得见网页的界面，转屏时不能重来：网页会从头加载，看到哪、填到一半的都没了"""
         manifest = read(ROOT, 'android', 'app', 'src', 'main', 'AndroidManifest.xml')
-        screens = [name for s in sources(KOTLIN, '.kt').values() if re.search(r'\bWebView\(|\bXunleiWeb\.', s)
+        screens = [name for s in sources(KOTLIN, '.kt').values() if re.search(r'\b(?:Login)?WebView\(|\bXunleiWeb\.', s)
                    for name in re.findall(r'class (\w+) : ComponentActivity\(', s)]
         self.assertEqual(sorted(screens), ['BiliLoginActivity', 'CommentViewerActivity', 'SiteLoginActivity',
                                            'UcLoginActivity', 'XunleiLoginActivity'])
@@ -260,7 +260,7 @@ class BridgeTest(unittest.TestCase):
                     n += 1
                     self.assertIn(x.func.attr, methods, file)
                     self.assertIn(len(x.args), methods[x.func.attr], f'{file} 里的 {ast.unparse(x)[:80]}')
-        self.assertEqual(n, 7, '叫它的写法变了，上面的查法要跟着改')
+        self.assertEqual(n, 8, '叫它的写法变了，上面的查法要跟着改')
 
     def test_catches_a_deleted_bridge_function(self):
         """真的查得出来：桥里少一个函数、多一个必填的参数、Kotlin 少给一个参数"""
@@ -489,7 +489,7 @@ class EngineTest(unittest.TestCase):
 PC_ONLY = {
     ('douyin_posts._Page.__init__', 'webpage'),  # 手机上的同一页由 PageFetcher 管理
     ('douyin_comments.fetch', 'webpage'),        # 作品网页也是
-    ('douyin_comments._open', 'webpage'),
+    ('douyin_comments.open_tab', 'webpage'),
     ('douyin_comments._ffmpeg_jpg', 'ffmpeg_runner'),    # 手机用系统自带的解码（PageFetcher.toJpeg）
     ('browser.Browser.__init__', 'stdio'),   # 安卓用系统 WebView，不启动电脑版浏览器
     ('browser.open_plain', 'stdio'),

@@ -445,7 +445,11 @@ func (d *Download) prepare(size int64, ranges bool, stopIO context.CancelFunc) e
 
 	if !d.started {
 		d.started = true
-		d.segs = initialSegments(size, d.ranges, d.opts.Conns, d.opts.MinSplit, front)
+		conns := d.opts.Conns
+		if d.src.MaxConns > 0 { // 和 runWorkers 用同样的上限。多切出来的段要等前面的连接下完才有人接，收尾会变慢
+			conns = min(conns, d.src.MaxConns)
+		}
+		d.segs = initialSegments(size, d.ranges, conns, d.opts.MinSplit, front)
 	}
 	d.downloaded.Store(d.countDownloaded())
 	return nil

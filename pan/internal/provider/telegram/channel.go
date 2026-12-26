@@ -151,61 +151,57 @@ type OpenResult struct {
 // Open 打开一个频道链接：查出频道、各类文件的数量，链接指向某条消息时顺便读出这条消息里的文件。
 func (m *Manager) Open(ctx context.Context, l Link) (*OpenResult, error) {
 	var res *OpenResult
-	err := m.call(ctx, func(api *tg.Client) error {
-		t, err := m.resolve(ctx, api, l)
-		if err != nil {
-			return err
-		}
-		p := t.Peer
-		if p.private() {
-			l.Post = 0 // 私聊里的消息没有链接；消息号又是所有私聊共用的，照着读会读到别的对话里去
-		}
-		res = &OpenResult{PeerID: p.ID, URL: p.url(), Kind: p.Kind, Title: p.Title, Username: p.Username,
-			Counts: map[string]int{}, Post: l.Post}
-		var photo tg.ChatPhotoClass
-		switch c := t.chat.(type) {
-		case *tg.Channel:
-			res.Noforwards = c.Noforwards
-			if v, ok := c.GetParticipantsCount(); ok {
-				res.Members = v
-			}
-			photo = c.Photo
-		case *tg.Chat:
-			res.Noforwards = c.Noforwards
-			res.Members = c.ParticipantsCount
-			photo = c.Photo
-		}
-		if res.Noforwards {
-			return errProtected
-		}
-		m.fullInfo(ctx, api, p, res)
-		if res.Noforwards {
-			return errProtected
-		}
-		if ph, ok := photo.(*tg.ChatPhoto); ok {
-			res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
-		} else if t.user != nil {
-			if ph, ok := t.user.Photo.(*tg.UserProfilePhoto); ok {
-				res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
-			}
-		}
-		if err := m.counts(ctx, api, p, res); err != nil {
-			return err
-		}
-		res.Note = openNote(p, l, res.Counts)
-		sess := m.newSession(p, res.URL)
-		res.SessionID = sess.id
-		if l.Post > 0 {
-			items, err := m.postItems(ctx, api, sess, l.Post)
-			if err != nil {
-				res.PostError = friendly(err).Error()
-			}
-			res.PostItems = items
-		}
-		return nil
+	err := m.call(ctx, func(api *tg.Client) (err error) {
+		res, err = m.open(ctx, api, l)
+		return err
 	})
+	return res, err
+}
+
+func (m *Manager) open(ctx context.Context, api *tg.Client, l Link) (*OpenResult, error) {
+	t, err := m.resolve(ctx, api, l)
 	if err != nil {
 		return nil, err
+	}
+	p := t.Peer
+	if p.private() {
+		l.Post = 0 // 私聊里的消息没有链接；消息号又是所有私聊共用的，照着读会读到别的对话里去
+	}
+	res := &OpenResult{PeerID: p.ID, URL: p.url(), Kind: p.Kind, Title: p.Title, Username: p.Username,
+		Counts: map[string]int{}, Post: l.Post}
+	var photo tg.ChatPhotoClass
+	switch c := t.chat.(type) {
+	case *tg.Channel:
+		res.Noforwards = c.Noforwards
+		if v, ok := c.GetParticipantsCount(); ok {
+			res.Members = v
+		}
+		photo = c.Photo
+	case *tg.Chat:
+		res.Noforwards = c.Noforwards
+		res.Members = c.ParticipantsCount
+		photo = c.Photo
+	}
+	m.fullInfo(ctx, api, p, res)
+	if ph, ok := photo.(*tg.ChatPhoto); ok {
+		res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
+	} else if t.user != nil {
+		if ph, ok := t.user.Photo.(*tg.UserProfilePhoto); ok {
+			res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
+		}
+	}
+	if err := m.counts(ctx, api, p, res); err != nil {
+		return nil, err
+	}
+	res.Note = openNote(p, l, res.Counts)
+	sess := m.newSession(p, res.URL)
+	res.SessionID = sess.id
+	if l.Post > 0 {
+		items, err := m.postItems(ctx, api, sess, l.Post)
+		if err != nil {
+			res.PostError = friendly(err).Error()
+		}
+		res.PostItems = items
 	}
 	return res, nil
 }
@@ -571,8 +567,8 @@ func (m *Manager) postItems(ctx context.Context, api *tg.Client, sess *chanSessi
 	if !ok {
 		return nil, errors.New("这条消息不存在（可能已被删除）")
 	}
-	if protected(tm) {
-		return nil, errors.New("这条消息受保护或会自动销毁，不能保存附件")
+	if err := protected(sess.peer, tm); err != nil {
+		return nil, err
 	}
 	group, grouped := tm.GetGroupedID()
 	var out []*Item
@@ -586,7 +582,7 @@ func (m *Manager) postItems(ctx context.Context, api *tg.Client, sess *chanSessi
 				continue
 			}
 		}
-		if it := itemFromMessage(msg); it != nil {
+		if it := itemFromMessage(sess.peer, msg); it != nil {
 			out = append(out, it)
 		}
 	}
@@ -744,7 +740,7 @@ func (s *chanSession) collectPage(pos *scanPos, res *ScanResult, r tg.MessagesMe
 		if !ok || !s.peer.owns(msg) {
 			continue
 		}
-		if it := scanItem(msg); it != nil {
+		if it := scanItem(s.peer, msg); it != nil {
 			items = append(items, it)
 		} else {
 			unavailable = append(unavailable, msg.ID)
@@ -1144,7 +1140,7 @@ func (m *Manager) Thumbs(ctx context.Context, sessionID string, ids []string) (m
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 	for _, mc := range msgs {
-		it := itemFromMessage(mc)
+		it := itemFromMessage(sess.peer, mc)
 		if it == nil || !selected[it.MsgID].sameAttachment(it.source(sess.peer, sess.login.user)) {
 			continue
 		}

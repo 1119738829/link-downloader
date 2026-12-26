@@ -35,7 +35,7 @@ _INFO = _MEDIA | set(core._IDENTITY_KEYS) | set("""
     season_number episode_number track artist album chapter_number section_start section_end
 """.split())
 _HEADERS = {'user-agent', 'referer', 'origin', 'accept', 'accept-language', 'accept-encoding', 'range', 'connection'}
-_BOOK = {'kind', 'id', 'count', 'series_id', 'series_title', 'is_concluded'}
+_BOOK = {'kind', 'id', 'count', 'total', 'series_id', 'series_title', 'is_concluded'}
 
 
 def _clean(value, allowed=_MEDIA):

@@ -140,7 +140,7 @@ MainWindow	输入	搜索标题、作者或平台
 CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 取消 ¦ 开始抓取
 CommentDialog	文字	乙
 CommentDialog	文字	抓取抖音评论
-CommentDialog	文字	按抖音网页的顺序抓，热门的在前。楼中楼抖音的网页不给看，只会记下每条有几条回复。
+CommentDialog	文字	按抖音网页的顺序抓，热门的在前。楼中楼要在网页里一层一层点开，比较慢。
 CommentDialog	文字	甲
 CommentDialog	文字	还没有登录抖音：抖音只给没登录的人看最前面的十来条评论。
 
@@ -962,13 +962,13 @@ SettingsPanel	文字	同一清晰度有多种编码时优先选哪种（YouTube�
 SettingsPanel	文字	同时下载的任务数
 SettingsPanel	文字	同时下载的文件数
 SettingsPanel	文字	同时保存封面
-SettingsPanel	文字	图文帖里会动的图（实况），下载时每张另存一段同名的短视频。抖音只在网页版给这一部分，所以解析抖音图文时会在后台用 Edg…
 SettingsPanel	文字	多个视频同时下载；网速一般时 N～N 个最合适
 SettingsPanel	文字	多条连接一起下，能跑满带宽（百度网盘非会员会自动只用 N 条，避免被限速）
 SettingsPanel	文字	失败后自动重试
 SettingsPanel	文字	打开后，清晰度列表里会多出 HDR、杜比视界版本（任何电脑都能下载；在支持 HDR 的屏幕上看颜色更鲜艳，普通屏幕上可能…
 SettingsPanel	文字	把封面写进视频文件
-SettingsPanel	文字	抖音实况图
+SettingsPanel	文字	抖音的分享页最高只给 Np。作者传的更清楚时，会在后台用 Edge / Chrome 打开一下作品的网页（没有窗口，不用…
+SettingsPanel	文字	抖音高清和实况图
 SettingsPanel	文字	文件名格式
 SettingsPanel	文字	显示 HDR / 杜比视界版本
 SettingsPanel	文字	格式与封面

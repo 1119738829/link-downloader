@@ -62,7 +62,7 @@ object VideoDetails {
 
     fun load(ctx: Context, h: HistoryRecord): Got {
         val uri = Uri.parse(h.uri)
-        val media = if (h.exists && h.quality != "TXT") runCatching { probe(ctx, uri) }.getOrDefault(JSONObject()) else JSONObject()
+        val media = if (h.exists && !h.isText) runCatching { probe(ctx, uri) }.getOrDefault(JSONObject()) else JSONObject()
         val where = if (h.exists) runCatching { where(ctx, uri) }.getOrDefault("") else "文件已被删除"
         return read(PyBridge.historyDetails(h.id, media.toString(), where))
     }

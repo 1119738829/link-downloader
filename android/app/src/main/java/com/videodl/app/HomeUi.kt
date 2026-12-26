@@ -178,7 +178,7 @@ private fun RecentRow(h: HistoryRecord, vm: MainViewModel, goHome: () -> Unit) {
 }
 
 internal fun openRecord(ctx: Context, h: HistoryRecord, vm: MainViewModel) {
-    if (h.exists) openSaved(ctx, h.uri, vm, h.quality == "TXT")
+    if (h.exists) openSaved(ctx, h.uri, vm, h.isText)
     else vm.toast("文件已被删除，可以长按选「重新解析」再下载一次")
 }
 
@@ -193,7 +193,7 @@ internal fun openSaved(ctx: Context, uri: String, vm: MainViewModel, text: Boole
 internal fun RecordMenu(h: HistoryRecord, vm: MainViewModel, expanded: Boolean, onDismiss: () -> Unit, goHome: () -> Unit) {
     val ctx = LocalContext.current
     DropdownMenu(expanded, onDismiss, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
-        if (h.exists) MenuItem(if (h.quality == "TXT") LineIcons.Book else LineIcons.PlayCircle, "打开") {
+        if (h.exists) MenuItem(if (h.isText) LineIcons.Book else LineIcons.PlayCircle, "打开") {
             onDismiss(); openRecord(ctx, h, vm)
         }
         MenuItem(LineIcons.Info, "详细信息") { onDismiss(); vm.detailsOf = h }

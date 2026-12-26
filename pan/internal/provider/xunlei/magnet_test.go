@@ -144,7 +144,7 @@ func TestMagnetPreviewSaveAndResolve(t *testing.T) {
 		t.Fatal("回执未保护", err)
 	}
 	got, err := p.Resolve(ctx, src, false)
-	if err != nil || got.URL != result.URL || got.Size != 31 || got.Verify == nil || !got.NoRedirect || got.MaxConns != 5 {
+	if err != nil || got.URL != result.URL || got.Size != 31 || got.Verify == nil || !got.NoRedirect || got.MaxConns != 5 || !got.ShrinkOn503 {
 		t.Fatal("未用云盘校验过的文件下载", err)
 	}
 	if err = p.Finish(ctx, src); err != nil || len(calls) != 3 {

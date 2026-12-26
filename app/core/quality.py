@@ -207,11 +207,34 @@ def is_novel(info):
     return (info or {}).get('extractor_key') == 'PixivNovel' and bool(info.get('vd_novel'))
 
 
+def _locked_chapters(novel):
+    """系列里当前账号看不了的有几章（作者没有公开的，下载时跳过）"""
+    return novel.get('total', novel['count']) - novel['count']
+
+
+def novel_tag(novel):
+    """「TXT · 4 章」。有看不了的写明一共几章：放出新的一章、又收起一章旧的，能看的还是这么多，不能当成下载过"""
+    if novel['kind'] != 'series':
+        return 'TXT'
+    total = f'（共 {novel["total"]} 章）' if _locked_chapters(novel) else ''
+    return f'TXT · {novel["count"]} 章{total}'
+
+
+def novel_saved(info, skipped):
+    """下载时是按那一刻能看的下的，和解析时看到的可能差几章。skipped：实际跳过了哪几章。
+    返回章数改对了的信息，没有变化就原样返回"""
+    book = info['vd_novel']
+    total = book.get('total', book['count'])
+    count = total - len(skipped)
+    return info if count == book['count'] else {**info, 'vd_novel': {**book, 'count': count, 'total': total}}
+
+
 def novel_summary(info):
     novel = info['vd_novel']
     if novel['kind'] == 'series':
         state = '已完结' if novel.get('is_concluded') else '连载中'
-        return f'小说系列 · {novel["count"]} 章 · {state}'
+        part = f'能看 {novel["count"]} 章，共 {novel["total"]} 章' if _locked_chapters(novel) else f'{novel["count"]} 章'
+        return f'小说系列 · {part} · {state}'
     return '小说 · 单章' if novel.get('series_id') else '小说 · 单篇'
 
 
@@ -237,7 +260,10 @@ def short_summary(info, options, length=''):
 
 
 def preview_note(info):
-    """要会员的歌，网页只给一段试听：下载前就说清楚。别的是空的"""
+    """要会员的歌，网页只给一段试听；小说系列里有几章看不了：下载前就说清楚。别的是空的"""
+    if is_novel(info):
+        n = _locked_chapters(info['vd_novel'])
+        return f'有 {n} 章当前账号看不了（作者没有公开，或者账号没打开 R-18 显示），下载时跳过' if n else ''
     text = next((f['vd_preview'] for f in (info or {}).get('formats') or [] if f.get('vd_preview')), '')
     part, _, full = text.removeprefix('试听 ').partition(' / 整首 ')
     return f'这首歌要会员才能听整首，下载下来只有一段试听：{part}（整首 {full}）' if full else ''
@@ -292,9 +318,10 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     hdr=False：不列 HDR / 杜比视界版本（设置里关掉「解析 HDR 版本」）。"""
     if is_novel(info):
         book = info['vd_novel']
-        scope = '整本' if book['kind'] == 'series' else '单章' if book.get('series_id') else '单篇'
-        tag = f"TXT · {book['count']} 章" if book['kind'] == 'series' else 'TXT'
-        return [QualityOption(label=scope + ' TXT', tag=tag, format='txt', kind='text')]
+        scope = '单章' if book.get('series_id') else '单篇'
+        if book['kind'] == 'series':
+            scope = f'能看的 {book["count"]} 章' if _locked_chapters(book) else '整本'
+        return [QualityOption(label=scope + ' TXT', tag=novel_tag(book), format='txt', kind='text')]
     if info.get('vd_gallery'):
         return gallery_options(info, codec_pref, merge_audio, hdr)
     if info.get('vd_gif'):

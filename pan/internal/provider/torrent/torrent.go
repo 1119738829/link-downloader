@@ -473,7 +473,7 @@ func (p *Provider) Open(ctx context.Context, link share.Link, _ string) (share.S
 	if err != nil {
 		return nil, fmt.Errorf("种子信息损坏：%w", err)
 	}
-	s := &session{ih: infoKey(mi, &info), info: &info, files: info.UpvertedFiles()}
+	s := &session{ih: infoKey(mi, &info), info: &info, files: named(&info).UpvertedFiles()}
 	s.build()
 	return s, nil
 }
@@ -492,19 +492,18 @@ func single(info *metainfo.Info) bool {
 	if info.HasV1() {
 		return len(info.Files) == 0
 	}
-	fs := info.UpvertedFiles()
+	fs := named(info).UpvertedFiles()
 	if len(fs) != 1 {
 		return false
 	}
 	p := fs[0].BestPath()
-	return len(p) == 0 || len(p) == 1 && p[0] == info.BestName()
+	return len(p) == 0 || len(p) == 1 && p[0] == named(info).BestName()
 }
 
 func (s *session) build() {
 	s.tree = map[string][]share.Entry{"": {}}
 	if single(s.info) {
-		s.tree[""] = append(s.tree[""], share.Entry{ID: fileID(0), Name: s.info.BestName(), Size: s.info.TotalLength(),
-			Path: s.info.BestName()})
+		s.tree[""] = append(s.tree[""], share.Entry{ID: fileID(0), Name: s.Title(), Size: s.info.TotalLength(), Path: s.Title()})
 		return
 	}
 	dirs := map[string]bool{}
@@ -551,7 +550,7 @@ func dirKey(parent, name string) string {
 	return parent + "/" + name
 }
 
-func (s *session) Title() string { return s.info.BestName() }
+func (s *session) Title() string { return named(s.info).BestName() }
 
 func (s *session) List(_ context.Context, dirID string) ([]share.Entry, error) {
 	list, ok := s.tree[dirID]
@@ -606,7 +605,7 @@ func (s *session) Bundle(files []share.Entry) (string, int64, json.RawMessage, e
 	}
 	sort.Ints(src.Files)
 	raw, err := json.Marshal(src)
-	return s.info.BestName(), size, raw, err
+	return s.Title(), size, raw, err
 }
 
 // ---------------------------------------------------------------- 下载
@@ -655,7 +654,7 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 			return nil, err
 		}
 	}
-	files := info.UpvertedFiles()
+	files := named(&info).UpvertedFiles()
 	// 旧任务的选择清单也要核对。空列表不能当成单文件，重复编号不能占用两份输出。
 	if len(src.Files) == 0 || len(src.Files) > len(files) {
 		return nil, engine.Permanent(errors.New("任务里的文件列表不对，请重新选择种子文件"))
@@ -693,7 +692,7 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 		RelativeFiles: selected,
 		AllFiles:      all,
 		Size:          size,
-		FileName:      info.BestName(),
+		FileName:      named(&info).BestName(),
 		Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {
 			return r.m.fetch(ctx, mi, &info, src.Files, size, path, report)
 		},
@@ -708,7 +707,7 @@ func layout(info *metainfo.Info, path string) (baseDir string, rel func(i int) s
 	if single(info) {
 		return filepath.Dir(path), func(int) string { return filepath.Base(path) }
 	}
-	paths := mappedPaths(info.UpvertedFiles())
+	paths := mappedPaths(named(info).UpvertedFiles())
 	return path, func(i int) string { return paths[i] }
 }
 
@@ -728,7 +727,7 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		m.mu.Unlock()
 	}()
 
-	index, err := indexFiles(info.UpvertedFiles())
+	index, err := indexFiles(info.UpvertedFiles()) // 按库给的认文件：来问存在哪里的是它
 	if err != nil {
 		return err
 	}

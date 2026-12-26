@@ -261,9 +261,7 @@ func (p *Provider) resolveMagnet(ctx context.Context, t task) (*engine.Source, e
 	}
 	src, err := source(res.URL, t, res.Digest, nil)
 	if err == nil {
-		// 实测第六条并行 Range 起返回 503。可用连接更少时让正常的连接接手剩余分段。
-		src.MaxConns = 5
-		src.ShrinkOn503 = true
+		src.MaxConns = 5 // 实测第六条并行 Range 起返回 503
 	}
 	return src, err
 }

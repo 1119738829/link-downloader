@@ -4,9 +4,7 @@
 
 免费、开源，有 Windows 电脑版和安卓版。使用前请先看 [使用条款与免责声明](#使用条款与免责声明)。
 
-**[下载最新正式版](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest)** · [选安装包](#下载) · [三步上手](#三步上手) · [English](使用文档/English.md) · QQ 交流群 **1139904997**
-
-想试用 Pixiv、B 站图文投稿、Telegram 受保护附件列表和磁链云盘下载，请先看 [2.9.8 预览版说明](发布说明/2.9.8-preview.1.md)，再到 [GitHub 发布列表](https://github.com/MoyerZhang-Claude/link-downloader/releases) 选择 `v2.9.8-preview.1`。预览版不会自动推送，磁链速度仍待改善。
+**[下载最新版](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest)** · [选安装包](#下载) · [三步上手](#三步上手) · [English](使用文档/English.md) · QQ 交流群 **1139904997**
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
@@ -70,7 +68,7 @@
 | Telegram | 频道、群组、私聊、机器人和收藏夹里的图片、动图、音视频及文件 | 要。一对一私聊从「+ → 我的 Telegram 对话 → 私聊」打开 |
 | 其它网站 | 把播放视频的那一页的网址粘贴进来，软件自己从网页里找视频 | 大多不用，有的网站要 |
 
-[2.9.7 更新说明](发布说明/2.9.7.md) · [网盘登录与临时转存](使用文档/功能说明.md#网盘分享) · [Telegram 私聊与附件](使用文档/功能说明.md#telegram) · [历史记录多选](使用文档/功能说明.md#历史记录分区搜索) · [默认清晰度](使用文档/功能说明.md#清晰度和编码)
+[2.9.8 更新说明](发布说明/2.9.8.md) · [Pixiv](使用文档/功能说明.md#pixiv) · [磁链用迅雷云盘](使用文档/功能说明.md#磁力链接和种子) · [网盘登录与临时转存](使用文档/功能说明.md#网盘分享) · [Telegram 私聊与附件](使用文档/功能说明.md#telegram) · [评论区和楼中楼](使用文档/功能说明.md#评论区)
 
 - YouTube、X、TikTok、Instagram、Telegram、Mega、PikPak 在国内要开代理（VPN）才能用。
 - **下不了的**：加了版权保护（DRM）的内容，比如 Netflix、爱奇艺、腾讯视频、优酷的会员片；还有你的账号本来就看不了的内容。

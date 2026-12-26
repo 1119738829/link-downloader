@@ -157,7 +157,7 @@ class Engine(QObject):
     tg_scan_progress = Signal(dict)  # Telegram 频道「全部扫描」的进度：{sessionId, kind, loaded, total}
     tg_auth_lost = Signal()
     captcha = Signal()               # 有验证码等待输入
-    cleanup_warning = Signal(dict)   # 本批转存清理出现异常，仅含网盘和数量
+    cleanup_warning = Signal(dict)   # 临时转存的副本没清理掉、留在了网盘里：{provider, pending, retained}，只在发生时来一次
     failed = Signal(str)             # 引擎没能启动或意外退出
     _message = Signal(object)        # 读线程 → 界面线程
 

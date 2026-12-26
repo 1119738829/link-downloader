@@ -277,7 +277,8 @@ def download_package(rel, folder, progress=None, cancelled=None, note=None, mirr
             # 下到了东西以后才说 403、404：多半是 GitHub 跳转过去的临时地址过期了，重新要一个就能接着下
             if not waits or not (_offline(e) or moved and isinstance(e, urllib.error.HTTPError)):
                 raise
-        say('网络断了，等一下接着下')
+            why = '服务器没有给数据' if isinstance(e, fastdl.Starved) else '网络断了'
+        say(f'{why}，等一下接着下')
         until = time.monotonic() + waits.pop(0)
         while time.monotonic() < until:
             if stop():

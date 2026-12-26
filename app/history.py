@@ -361,8 +361,9 @@ class History:
                     r['partial'] = pixiv_gallery_tag(len(present), total)
         elif info.get('extractor_key') == 'PixivNovel' and (info.get('vd_novel') or {}).get('kind') == 'series':
             # 连载增加章节后仍可在历史中打开旧版，不能据此跳过新版。
+            from .core import novel_tag
             for r in recs:
-                r['exists'] = r['exists'] and r['quality'] == f"TXT · {info['vd_novel']['count']} 章"
+                r['exists'] = r['exists'] and r['quality'] == novel_tag(info['vd_novel'])
         return recs
 
     @staticmethod

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from app import core, pixiv, pixiv_novel
-from app.pixiv import PixivError, PixivLoginRequired
+from app.pixiv import PixivError, PixivLoginRequired, PixivUnavailable
 from testkit import needs
 from . import _TMP
 from .support import core_settings
@@ -19,9 +19,10 @@ class _Reader:
 
     def __init__(self, ids=('30', '11', '28')):
         self.calls = []
+        self.logins = 0
         self.series = {'id': '30', 'title': '山间\n来信', 'userName': '小林', 'userId': '87',
                        'publishedContentCount': len(ids), 'isConcluded': False,
-                       'caption': '<p>散记<br />四季</p><p>茶 &amp; 风</p>', 'firstNovelId': ids[0],
+                       'caption': '<p>散记<br />四季</p><p>茶 &amp; 风</p>', 'firstNovelId': ids[0], 'latestNovelId': ids[-1],
                        'tags': ['四季', '原创', '四季', '']}
         self.titles = [{'id': n, 'title': f'卷{i}', 'available': True} for i, n in enumerate(ids, 1)]
         self.pages = {}
@@ -33,17 +34,34 @@ class _Reader:
                           'bookmarkData': {'id': '私人收藏编号'}}
                       for i, n in enumerate(ids, 1)}
 
+    def lock(self, *numbers):
+        """网站对看不了的章节的真实写法：目录和前后章的导航照样列出来，只是没有标题，打开是 404。"""
+        gone = {'title': '-----', 'available': False}
+        for n in numbers:
+            self.titles[n - 1].update(gone)
+            self.books.pop(self.titles[n - 1]['id'], None)
+        for i, row in enumerate(self.titles):
+            if row['id'] in self.books:
+                nav = self.books[row['id']]['seriesNavData']
+                for key, at in (('prev', i - 1), ('next', i + 1)):
+                    nav[key] = dict(self.titles[at], order=at + 1) if 0 <= at < len(self.titles) else None
+
+    def check_login(self):
+        self.logins += 1
+
     def get(self, path, params=None):
         self.calls.append(path)
         if path == '/ajax/novel/series/30':
-            return self.series
+            return dict(self.series)            # 每问一次都是新的一份，后来改了不会影响已经拿到的
         if path == '/ajax/novel/series/30/content_titles':
-            return self.titles
+            return [dict(row) for row in self.titles]
         if path == '/ajax/novel/series_content/30':
             assert params['order_by'] == 'asc' and 0 < params['limit'] <= 30
             return self.pages[params['last_order']]
         if path.startswith('/ajax/novel/') and path.split('/')[-1] in self.books:
             return self.books[path.split('/')[-1]]
+        if path.split('/')[-1] in {row['id'] for row in self.titles}:
+            raise PixivUnavailable('当前账号无法查看，作品可能已删除或限制访问')
         raise AssertionError(path)
 
 
@@ -202,9 +220,13 @@ class PixivNovelTest(unittest.TestCase):
         file = io.BytesIO()
         pixiv_novel.write_txt(c, info, file)
         self.assertEqual(35, file.getvalue().decode().count('本章正文'))
+        # 分页接口里锁着的章节只有编号和看不了的原因。有的标记放在缩略信息里
+        for row, kind in ((c.pages[0]['page']['seriesContents'][20], 2), (c.pages[30]['page']['seriesContents'][0], 3)):
+            row['series']['viewableType'] = kind
         c.pages[30]['thumbnails'] = {'novel': [{'id': ids[-1], 'isMasked': True}]}
-        with self.assertRaises(PixivError):
-            pixiv_novel.resolve(c, ('series', '30'))
+        info = pixiv_novel.resolve(c, ('series', '30'))
+        self.assertEqual((32, 35), (info['vd_novel']['count'], info['vd_novel']['total']))
+        self.assertEqual([21, 31, 35], pixiv_novel.write_txt(c, info, io.BytesIO()))
         c.pages[30]['thumbnails'] = {'novel': {'id': ids[-1], 'isMasked': True}}
         with self.assertRaises(PixivError):
             pixiv_novel.resolve(c, ('series', '30'))
@@ -213,21 +235,171 @@ class PixivNovelTest(unittest.TestCase):
             pixiv_novel.resolve(c, ('series', '30'))
 
     def test_restricted_titles_are_not_fetched(self):
-        for bad in ({'available': False}, {'isMasked': True}, {'isPaid': True}, {'id': '30'}, {'id': ''}):
+        for bad in ({'available': False}, {'isMasked': True}, {'isPaid': True}):
             with self.subTest(bad=bad):
                 c = _Reader()
                 c.titles[1].update(bad)
-                with self.assertRaises(PixivError):
-                    pixiv_novel.resolve(c, ('series', '30'))
+                info = pixiv_novel.resolve(c, ('series', '30'))
+                self.assertEqual((2, 3), (info['vd_novel']['count'], info['vd_novel']['total']))
+                self.assertEqual([2], pixiv_novel.write_txt(c, info, io.BytesIO()))
                 self.assertNotIn('/ajax/novel/11', c.calls)
+        for bad in ({'id': '30'}, {'id': ''}):
+            with self.subTest(bad=bad), self.assertRaises(PixivError):
+                c = _Reader()
+                c.titles[1].update(bad)
+                pixiv_novel.resolve(c, ('series', '30'))
+
+    def test_locked_chapters_are_skipped_and_named(self):
+        c = _Reader([str(n) for n in range(41, 51)])
+        c.lock(5, 6, 8, 9, 10)
+        info = pixiv_novel.resolve(c, ('series', '30'))
+        self.assertEqual((5, 10), (info['vd_novel']['count'], info['vd_novel']['total']))
+        self.assertEqual('小说系列 · 能看 5 章，共 10 章 · 连载中', core.novel_summary(info))
+        self.assertIn('5 章当前账号看不了', core.preview_note(info))
+        option, = core.build_options(info)
+        self.assertEqual(('能看的 5 章 TXT', 'TXT · 5 章（共 10 章）'), (option.label, option.tag))
+        file, progress = io.BytesIO(), []
+        skipped = pixiv_novel.write_txt(c, info, file, progress=lambda i, n: progress.append((i, n)))
+        self.assertEqual([5, 6, 8, 9, 10], skipped)
+        self.assertEqual('第 5～6、8～10 章当前账号看不了，已跳过', pixiv_novel.skip_note(skipped))
+        self.assertEqual([(i, 5) for i in range(1, 6)], progress)
+        head, _, body = file.getvalue().decode().partition('series/30\n')
+        self.assertIn('共 10 章，当前账号看不了的没有保存', head)
+        self.assertEqual(5, body.count('本章正文'))
+        marks = [body.index(s) for s in ('第 4 章  卷4', '第 5～6 章  当前账号看不了', '第 7 章  卷7', '第 8～10 章  当前账号看不了')]
+        self.assertEqual(sorted(marks), marks)
+        self.assertNotIn('-----', body)
+        # 目录已经写明看不了的，一章也不去打开
+        self.assertFalse({f'/ajax/novel/{n}' for n in (45, 46, 48, 49, 50)} & set(c.calls))
+        self.assertEqual(0, c.logins)
+
+    def test_whole_series_without_locked_chapters_says_nothing_extra(self):
+        c = _Reader()
+        info = pixiv_novel.resolve(c, ('series', '30'))
+        self.assertEqual('小说系列 · 3 章 · 连载中', core.novel_summary(info))
+        self.assertEqual('', core.preview_note(info))
+        self.assertEqual('整本 TXT', core.build_options(info)[0].label)
+        file = io.BytesIO()
+        self.assertEqual([], pixiv_novel.write_txt(c, info, file))
+        self.assertIn('共 3 章\n', file.getvalue().decode())
+        self.assertNotIn('看不了', file.getvalue().decode())
+
+    def test_private_chapters_are_listed_but_not_counted(self):
+        # 照真实系列的样子：作者藏起来的 8 章还在目录里，总数却只写 2，「第一章」记的是目录里的第 9 行
+        for turned in (False, True):
+            with self.subTest(turned=turned):
+                c = _Reader([str(n) for n in range(61, 71)])
+                c.lock(*range(1, 9))
+                c.series.update(publishedContentCount=2, total=2, firstNovelId='69')
+                if turned:
+                    c.titles.reverse()
+                info = pixiv_novel.resolve(c, ('series', '30'))
+                self.assertEqual((2, 10), (info['vd_novel']['count'], info['vd_novel']['total']))
+                file = io.BytesIO()
+                self.assertEqual(list(range(1, 9)), pixiv_novel.write_txt(c, info, file))
+                txt = file.getvalue().decode()
+                self.assertLess(txt.index('第 1～8 章  当前账号看不了'), txt.index('第 9 章  卷9'))
+                self.assertLess(txt.index('第 9 章  卷9'), txt.index('第 10 章  卷10'))
+
+    def test_count_must_still_match_what_can_be_read(self):
+        # 能看的比总数还多、第一章不在该在的位置：目录本身不对，不能当成有几章锁着
+        for change in ({'publishedContentCount': 1}, {'firstNovelId': '11'}, {'firstNovelId': '99'}, {'latestNovelId': '99'}):
+            with self.subTest(change=change):
+                c = _Reader(('30', '11', '28', '45'))
+                c.lock(4)
+                c.series.update(change)
+                with self.assertRaises(PixivError) as caught:
+                    pixiv_novel.resolve(c, ('series', '30'))
+                self.assertNotIsInstance(caught.exception, PixivUnavailable)
+
+    def test_fully_locked_series_says_why(self):
+        c = _Reader()
+        c.lock(1, 2, 3)
+        with self.assertRaisesRegex(PixivUnavailable, '3 章.*一章也看不了'):
+            pixiv_novel.resolve(c, ('series', '30'))
+        self.assertEqual(2, len(c.calls))
+
+    def test_chapter_closed_after_the_directory_was_read(self):
+        # 目录写着能看、打开却看不了：核对登录还在，再读一次，还是不行才跳过
+        for bad in (None, {'isUnlisted': True}, {'isMasked': True}, {'isUnavailable': True}, {'isVisible': False},
+                    {'restrict': 1}, {'isPaid': True}, {'isFree': False}, {'title': '-----'}, {'isPreview': True},
+                    {'available': False}, {'content': ''}, {'content': None}):
+            with self.subTest(bad=bad):
+                c = _Reader()
+                info = pixiv_novel.resolve(c, ('series', '30'))
+                if bad:
+                    c.books['11'].update(bad)
+                else:
+                    c.books.pop('11')
+                file, progress = io.BytesIO(), []
+                self.assertEqual([2], pixiv_novel.write_txt(c, info, file, progress=lambda i, n: progress.append((i, n))))
+                self.assertEqual((1, 2), (c.logins, c.calls.count('/ajax/novel/11')))
+                txt = file.getvalue().decode()
+                self.assertNotIn('本章正文11', txt)
+                self.assertIn('共 3 章\n', txt)           # 开头先写，那时还不知道会少哪几章，不能写成只少目录里标着的
+                self.assertLess(txt.index('本章正文30'), txt.index('第 2 章  当前账号看不了'))
+                self.assertLess(txt.index('第 2 章  当前账号看不了'), txt.index('本章正文28'))
+                self.assertEqual((2, 2), progress[-1])
+
+    def test_locks_changed_while_queued(self):
+        # 解析以后作者又锁了一章、放开了一章：按现在能看的下，不用重新解析
+        c = _Reader(('30', '11', '28', '45'))
+        book = dict(c.books['45'])
+        c.lock(4)
+        info = pixiv_novel.resolve(c, ('series', '30'))
+        self.assertEqual((3, 4), (info['vd_novel']['count'], info['vd_novel']['total']))
+        c.lock(2)
+        file = io.BytesIO()
+        self.assertEqual([2, 4], pixiv_novel.write_txt(c, info, file))
+        self.assertIn('共 4 章，当前账号看不了的没有保存', file.getvalue().decode())
+        self.assertNotIn('/ajax/novel/11', c.calls)
+        c.books['45'] = book
+        c.titles[3].update(title='卷4', available=True)
+        self.assertEqual([2], pixiv_novel.write_txt(c, info, io.BytesIO()))
+
+    def test_refusal_that_goes_away_is_not_a_skip(self):
+        c = _Reader()
+        info = pixiv_novel.resolve(c, ('series', '30'))
+        book = c.books.pop('11')
+        c.check_login = lambda: c.books.setdefault('11', book)
+        file = io.BytesIO()
+        self.assertEqual([], pixiv_novel.write_txt(c, info, file))
+        self.assertEqual(3, file.getvalue().decode().count('本章正文'))
+
+    def test_other_failures_are_never_reported_as_locked(self):
+        # 登录失效、被网站拦下、断网都不是「看不了」：照旧整本停下，不能少几章还说下好了
+        for where, error in (('login', PixivLoginRequired('登录状态已改变')), ('login', PixivError('网站拒绝了访问')),
+                             ('chapter', PixivError('未能连接 Pixiv')), ('directory', PixivError('未能连接 Pixiv'))):
+            with self.subTest(where=where, error=error):
+                c = _Reader()
+                info = pixiv_novel.resolve(c, ('series', '30'))
+                if where == 'login':
+                    c.books.pop('11')
+                    c.check_login = mock.Mock(side_effect=error)
+                else:
+                    path = '/ajax/novel/11' if where == 'chapter' else '/ajax/novel/series/30/content_titles'
+                    get = c.get
+                    c.get = lambda p, params=None: (_ for _ in ()).throw(error) if p == path else get(p, params)
+                with self.assertRaises(type(error)):
+                    pixiv_novel.write_txt(c, info, io.BytesIO())
+                self.assertNotIn('/ajax/novel/28', c.calls)
+
+    def test_nothing_left_to_save_is_a_failure(self):
+        c = _Reader()
+        info = pixiv_novel.resolve(c, ('series', '30'))
+        c.books.clear()
+        with self.assertRaisesRegex(PixivUnavailable, '一章也看不了'):
+            pixiv_novel.write_txt(c, info, io.BytesIO())
+
+    def test_long_skip_note_is_shortened(self):
+        self.assertEqual('', pixiv_novel.skip_note([]))
+        self.assertEqual('第 1、3、5、7、9 章等 7 章当前账号看不了，已跳过', pixiv_novel.skip_note([1, 3, 5, 7, 9, 11, 13]))
 
     def test_recheck_access_and_identity(self):
-        for bad in ({'isUnlisted': True}, {'isMasked': True}, {'isUnavailable': True}, {'isVisible': False},
-                    {'restrict': 1}, {'isPaid': True}, {'isFree': False}, {'title': '-----'},
-                    {'isPreview': True}, {'available': False}, {'id': '55'}, {'content': ''}, {'pageCount': 3},
+        for bad in ({'id': '55'}, {'pageCount': 3},
                     {'userId': '88'}, {'seriesNavData': {'seriesId': 30, 'order': 2, 'next': {'id': '99'}}},
                     {'seriesNavData': {'seriesId': 30, 'isMasked': True}},
-                    {'seriesNavData': {'seriesId': 30, 'order': 2, 'prev': {'id': '30', 'available': False}}},
+                    {'seriesNavData': {'seriesId': 30, 'order': 2, 'prev': {'id': '11', 'available': False}}},
                     {'seriesNavData': {'seriesId': 31}}, {'seriesNavData': {'seriesId': 30, 'prev': {'id': '11'}}}):
             with self.subTest(bad=bad):
                 c = _Reader()
@@ -239,6 +411,13 @@ class PixivNovelTest(unittest.TestCase):
                 self.assertNotIn('本章正文11', file.getvalue().decode())
                 self.assertNotIn('/ajax/novel/28', c.calls)
 
+    def test_locked_neighbour_missing_from_the_directory(self):
+        # 分页接口不列作者藏起来的章节，前后章的导航里却有
+        c = _Reader()
+        c.books['11']['seriesNavData']['prev'] = {'id': '77', 'title': '-----', 'available': False}
+        info = pixiv_novel.resolve(c, ('series', '30'))
+        self.assertEqual([], pixiv_novel.write_txt(c, info, io.BytesIO()))
+
     def test_cancel_and_changed_series(self):
         c = _Reader()
         info = pixiv_novel.resolve(c, ('series', '30'))
@@ -247,7 +426,7 @@ class PixivNovelTest(unittest.TestCase):
             pixiv_novel.write_txt(c, info, io.BytesIO(), progress=lambda i, n: done.append(i), should_stop=lambda: bool(done))
         self.assertEqual([1], done)
         self.assertNotIn('/ajax/novel/11', c.calls)
-        c.series['publishedContentCount'] = 2
+        c.series.update(publishedContentCount=2, latestNovelId='11')
         c.titles.pop()
         with self.assertRaises(PixivError):
             pixiv_novel.write_txt(c, info, io.BytesIO())
@@ -265,6 +444,22 @@ class PixivNovelTest(unittest.TestCase):
         with self.assertRaises(PixivError):
             pixiv_novel.write_txt(c, info, io.BytesIO(), progress=changed)
         self.assertEqual([1, 2], done)
+
+    def test_chapter_opened_while_reading(self):
+        # 作者设成私密的不算进总数。读到一半又公开了，目录和总数都多一章：前面读到的照样交付，这一章仍然写明没有保存
+        c = _Reader(('30', '11', '28', '45'))
+        c.lock(2)
+        c.series.update(publishedContentCount=3, total=3)
+        info = pixiv_novel.resolve(c, ('series', '30'))
+
+        def opened(i, n):
+            if i == 2:
+                c.titles[1].update(title='卷2', available=True)
+                c.series.update(publishedContentCount=4, total=4)
+
+        file = io.BytesIO()
+        self.assertEqual([2], pixiv_novel.write_txt(c, info, file, progress=opened))
+        self.assertEqual(3, file.getvalue().decode().count('本章正文'))
 
     def test_restricted_catalog_does_not_retry_another_route(self):
         c = _Reader()
@@ -394,9 +589,44 @@ class PixivNovelDesktopTest(unittest.TestCase):
         self.assertEqual(3, path.read_text(encoding='utf-8').count('本章正文'))
         self.assertEqual({path}, self.files())
 
-    def test_second_chapter_restricted_does_not_leave_buffered_first_chapter(self):
+    def test_locked_chapters_finish_with_a_note(self):
+        from app import task_store
+        self.reader.lock(3)
         task = self.task()
-        self.reader.books['11']['isUnavailable'] = True
+        snapshot = json.loads(json.dumps(task_store._snapshot([task])))
+        with mock.patch.object(task_store.config, 'read_json', return_value=snapshot):
+            restored, = task_store.load()       # 退出再打开，也认得目录里共有几章
+        restored.status = core.RUNNING
+        for t in (task, restored):
+            path = self.download(t)
+            self.assertEqual(('TXT · 2 章（共 3 章）', '第 3 章当前账号看不了，已跳过'), (t.tag, t.note))
+            self.assertEqual(2, path.read_text(encoding='utf-8').count('本章正文'))
+
+    def test_chapter_closed_while_queued_is_recorded_as_saved(self):
+        task = self.task()
+        video, first = task.video, task.option
+        later = core.DownloadTask(video, first, str(self.folder))        # 同一张卡片又点了一次，还在排队
+        book, row = self.reader.books['11'], dict(self.reader.titles[1])
+        lock = lambda: self.reader.books.pop('11')      # noqa: E731 - 目录写着能看，打开才知道
+        for t, change in ((task, lock), (later, lambda: None), (task, lambda: self.reader.lock(2))):
+            change()
+            t.status = core.RUNNING
+            path = self.download(t)
+            self.assertEqual(('TXT · 2 章（共 3 章）', '第 2 章当前账号看不了，已跳过'), (t.tag, t.note))
+            self.assertIn('[TXT · 2 章（共 3 章）]', path.name)
+            # 卡片拿的是同一份：不跟着变的话，下载记录和卡片永远对不上，每点一次「全部下载」都再下一份
+            self.assertEqual([t.option], video.options)
+            self.assertIn('能看 2 章，共 3 章', core.novel_summary(video.info))
+        self.assertEqual('TXT · 3 章', first.tag)
+        self.reader.books['11'], self.reader.titles[1], task.status = book, row, core.RUNNING
+        path = self.download(task)
+        self.assertEqual(('TXT · 3 章', ''), (task.tag, task.note))
+        self.assertIn('[TXT · 3 章]', path.name)
+        self.assertEqual(4, len(self.files()))
+
+    def test_wrong_second_chapter_does_not_leave_buffered_first_chapter(self):
+        task = self.task()
+        self.reader.books['11']['userId'] = '88'
         self.manager._download(task)
         self.assertEqual(core.FAILED, task.status)
         self.assertIn('第 2 章', task.error)
