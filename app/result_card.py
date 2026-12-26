@@ -53,6 +53,7 @@ class ResultRow:
         self.picked = None           # 用户在下拉框里手动选的清晰度（格式）：卡片重画后选回去
         self.pick = None             # 图文帖：只下其中几张（第几张的元组）；None = 全部
         self.auto_download = False   # 从选集加入：解析完自动下载
+        self.before = None           # 「再查一次」之前的结果（ParsedVideo）：这次没查成就用回它
         self.from_collection = False
         self.private_pick = False    # 从 Pixiv 私密收藏加入，不记录解析历史，不缓存封面到磁盘
         self.private_account = ''    # 勾选时核实的账号，解析完成后再比对

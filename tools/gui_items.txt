@@ -248,6 +248,7 @@ SettingsPanel	文字	未登录
 SettingsPanel	文字	未登录。使用独立的迅雷官网窗口，登录状态保存在本机。
 SettingsPanel	文字	未登录。登录信息加密保存在本机（只有当前 Windows 用户能解开）
 SettingsPanel	文字	点下面的「登录」时打开哪个浏览器。支持 Edge、Chrome、Brave；软件用的是单独的配置，和你平时用的互不影响。…
+SettingsPanel	文字	版本 {APP_VERSION}
 SettingsPanel	文字	登录后解锁 NP 高码率 / NK 等大会员画质。长效登录约 N 天，网页登录约 N 天 未登录。登录信息加密保存在本机
 SettingsPanel	文字	登录有效：小明 · SVIP
 SettingsPanel	文字	登录检查
@@ -365,37 +366,58 @@ MainWindow	文字	https://example.com/goneN
 MainWindow	文字	没有找到这个页面（N）
 MainWindow	文字	链接可能复制得不完整，或者视频已经删了。在浏览器里打开这个链接看看；能看到视频的话，点「分享」重新复制一次。
 
-[CardTest.test_result_cards]
-CommentDialog	文字	B站 显示 N,N 条评论（包括楼中楼）
-CommentDialog	文字	抖音显示 N,N 条评论（包括楼中楼）
+[CardTest.test_quality_not_seen]
+CommentDialog	文字	抖音显示 N 条评论（包括楼中楼）
 CommentDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
-CommentDialog	文字	预计大约 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。
-CommentDialog	文字	预计大约 N 分钟（只是估计）。每页之间会停半秒左右，免得被 B站限流。
+CommentDialog	文字	预计不到 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。
 CoverDialog	按钮	复制图片 ¦ 保存封面 ¦ 关闭
 CoverDialog	文字	N × N · PNG · N KB
 DetailsDialog	按钮	复制全部 ¦ 复制标题 ¦ 关闭
-DetailsDialog	文字	B站
-DetailsDialog	文字	N 张
-DetailsDialog	文字	N:N
 DetailsDialog	文字	N:N:N
-DetailsDialog	文字	TwitterPhoto
-DetailsDialog	文字	https:/​/​abc.com/​v/​N
-DetailsDialog	文字	https:/​/​music.douyin.com/​qishui/​share/​track?​track_​id=…
-DetailsDialog	文字	https:/​/​www.bilibili.com/​video/​BVNxxNcNmD
 DetailsDialog	文字	https:/​/​www.douyin.com/​video/​N
-DetailsDialog	文字	https:/​/​x.com/​a/​status/​N
 DetailsDialog	文字	作者
 DetailsDialog	文字	原链接
-DetailsDialog	文字	图片
 DetailsDialog	文字	平台
 DetailsDialog	文字	抖音
 DetailsDialog	文字	数据
 DetailsDialog	文字	时长
 DetailsDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
+DetailsDialog	文字	评论 N
+MainWindow	下拉	Np · 原画未确认 · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
+MainWindow	按钮	再查一次
+MainWindow	按钮	再查一次画质（N 个）
+MainWindow	按钮	评论 N
+MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查
+MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查。先不自动下载，查到了再下；就要现…
+QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 抓取评论… ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
+SectionDialog	下拉	Np · 原画未确认 · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
+SectionDialog	按钮	精确剪切（重新编码切点附近，起止时间精确到帧；稍慢） ¦ 取消 ¦ 下载这一段
+SectionDialog	文字	将下载 N:N ～ N:N:N，共 N:N:N
+SectionDialog	文字	开始时间
+SectionDialog	文字	总长 N:N:N。时间可以写成 N:N、N（秒）、N:N:N 或 N分N秒。
+SectionDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
+SectionDialog	文字	清晰度
+SectionDialog	文字	结束时间
+SectionDialog	输入	例如 N:N
+TaskView	文字	Np
+
+[CardTest.test_result_cards]
+CommentDialog	文字	B站 显示 N,N 条评论（包括楼中楼）
+CommentDialog	文字	抖音显示 N,N 条评论（包括楼中楼）
+CommentDialog	文字	预计大约 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。
+CommentDialog	文字	预计大约 N 分钟（只是估计）。每页之间会停半秒左右，免得被 B站限流。
+DetailsDialog	文字	B站
+DetailsDialog	文字	N 张
+DetailsDialog	文字	N:N
+DetailsDialog	文字	TwitterPhoto
+DetailsDialog	文字	https:/​/​abc.com/​v/​N
+DetailsDialog	文字	https:/​/​music.douyin.com/​qishui/​share/​track?​track_​id=…
+DetailsDialog	文字	https:/​/​www.bilibili.com/​video/​BVNxxNcNmD
+DetailsDialog	文字	https:/​/​x.com/​a/​status/​N
+DetailsDialog	文字	图片
 DetailsDialog	文字	汽水音乐
 DetailsDialog	文字	网页
 DetailsDialog	文字	自制歌曲 - 测试（试听片段）
-DetailsDialog	文字	评论 N
 DetailsDialog	文字	评论 N.N 万
 EpisodeDialog	下拉	投稿（N） ¦ 收藏（N）
 EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
@@ -415,7 +437,6 @@ MainWindow	按钮	合集 N/N · 选集
 MainWindow	按钮	合集 · 选集
 MainWindow	按钮	录制
 MainWindow	按钮	找网页里的其它视频
-MainWindow	按钮	评论 N
 MainWindow	按钮	选择视频…
 MainWindow	文字	N / N 篇图文
 MainWindow	文字	主页
@@ -427,26 +448,16 @@ MainWindow	文字	歌词
 MainWindow	文字	正在重试
 MainWindow	文字	自制歌曲 - 测试（试听片段）
 MainWindow	文字	这首歌要会员才能听整首，下载下来只有一段试听：N:N（整首 N:N）
-QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 抓取评论… ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	下载 ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 QMenu	菜单	录制 ¦ 保存封面 ¦ 预览封面 ¦ 抓取评论… ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 SectionDialog	下拉	Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
 SectionDialog	下拉	仅音频 · 试听 N:N / 整首 N:N · AAC · N kbps · MNA · 约 N KB ¦ 仅音频 · 试听 N:N / 整首 N:N · 转为 MPN
-SectionDialog	按钮	精确剪切（重新编码切点附近，起止时间精确到帧；稍慢） ¦ 取消 ¦ 下载这一段
-SectionDialog	文字	将下载 N:N ～ N:N:N，共 N:N:N
 SectionDialog	文字	将下载 N:N ～ N:N，共 N:N
-SectionDialog	文字	开始时间
-SectionDialog	文字	总长 N:N:N。时间可以写成 N:N、N（秒）、N:N:N 或 N分N秒。
 SectionDialog	文字	总长 N:N。时间可以写成 N:N、N（秒）、N:N:N 或 N分N秒。
-SectionDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
-SectionDialog	文字	清晰度
-SectionDialog	文字	结束时间
 SectionDialog	文字	自制歌曲 - 测试（试听片段）
-SectionDialog	输入	例如 N:N
 TaskView	按钮	结束录制（录到的存成 MPN） ¦ 不要了（已经录到的会删掉） ¦ 打开所在文件夹
 TaskView	文字	N MB / N KB
-TaskView	文字	Np
 TaskView	文字	正在连接直播…
 TaskView	文字	试听 + 歌词
 
@@ -953,6 +964,7 @@ SettingsPanel	下拉	兼容优先（H.N，任何播放器都能放） ¦ 体积�
 SettingsPanel	下拉	标题 [清晰度] ¦ 标题 ¦ 标题 [视频ID] ¦ 作者 - 标题
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 打开 ¦ 更改…
 SettingsPanel	文字	<路径>
+SettingsPanel	文字	一次解析很多个链接时，同一个网站平均隔几秒解析一个。实际有长有短，隔十几个再多停一会儿，免得被网站当成机器挡住。自动 =…
 SettingsPanel	文字	下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）
 SettingsPanel	文字	保存
 SettingsPanel	文字	保存位置
@@ -966,6 +978,7 @@ SettingsPanel	文字	多个视频同时下载；网速一般时 N～N 个最合�
 SettingsPanel	文字	多条连接一起下，能跑满带宽（百度网盘非会员会自动只用 N 条，避免被限速）
 SettingsPanel	文字	失败后自动重试
 SettingsPanel	文字	打开后，清晰度列表里会多出 HDR、杜比视界版本（任何电脑都能下载；在支持 HDR 的屏幕上看颜色更鲜艳，普通屏幕上可能…
+SettingsPanel	文字	批量解析间隔
 SettingsPanel	文字	把封面写进视频文件
 SettingsPanel	文字	抖音的分享页最高只给 Np。作者传的更清楚时，会在后台用 Edge / Chrome 打开一下作品的网页（没有窗口，不用…
 SettingsPanel	文字	抖音高清和实况图

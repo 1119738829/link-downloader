@@ -1,4 +1,5 @@
-"""抖音作者主页。只读网页自己显示的作品，每次用户要下一页才滚动一次。"""
+"""抖音作者主页。只读网页自己显示的作品，每次用户要下一页才滚动一次。
+网页的列表里本来就有每个视频的全部信息和各档清晰度：顺手记下来，勾选以后一个一个解析时，不用再去问分享页、打开作品的网页（X-193）。"""
 import datetime
 import json
 import logging
@@ -141,6 +142,8 @@ def _rows(uid, data, seen):
         title = ' '.join(str(row.get('title') or '').split()) or ('图文' if image else '视频') + ' ' + aid
         cover = str(row.get('cover') or '')
         stamp, duration = row.get('time'), row.get('duration')
+        if isinstance(row.get('raw'), dict) and str(row['raw'].get('aweme_id')) == aid:
+            _keep(row['raw'])
         date = ''
         if type(stamp) is int and 0 < stamp < 10**10:
             cn = datetime.timezone(datetime.timedelta(hours=8))
@@ -149,6 +152,15 @@ def _rows(uid, data, seen):
                         thumbnail=cover if cover.startswith('https://') else '',
                         duration=duration / 1000 if not image and type(duration) is int and duration > 0 else None))
     return out
+
+
+def _keep(raw):
+    from . import douyin_detail, extractors
+    try:
+        if extractors._keep_douyin_item(raw):
+            douyin_detail.keep(raw)
+    except Exception as exc:  # noqa: BLE001 - 网页换了写法：照旧一个一个去问分享页
+        logging.getLogger(__name__).info('抖音主页列表里的作品没有记下来：%s', type(exc).__name__)
 
 
 def _parse(uid, key, pn, data, seen, total=0):
@@ -204,12 +216,24 @@ OBSERVE = r"""
   const uid = location.pathname.match(/^\/user\/([\w-]+)/)?.[1];
   if (!uid) return;
   const state = window.__ldPosts = {pages: [], name: '', total: 0, moved: 1};
+  // 原样一个作品上百 KB，只带回解析时用得到的。图文不带：实况图的动态部分列表里不全，照旧去问分享页
+  const cut = (o, ...keys) => o && Object.fromEntries(keys.filter(k => o[k] != null).map(k => [k, o[k]]));
+  const raw = a => a.images?.length || !a.video?.bit_rate?.length ? undefined : {
+    ...cut(a, 'aweme_id', 'desc', 'create_time', 'status', 'is_charge_series', 'is_preview', 'series_paid_info', 'entertainment_video_paid_way'),
+    author: cut(a.author, 'nickname', 'unique_id', 'short_id'), statistics: cut(a.statistics, 'digg_count', 'comment_count'),
+    mix_info: cut(a.mix_info, 'mix_id', 'mix_name', 'statis'), playlet_info: cut(a.playlet_info, 'total_episode', 'statis'),
+    video: {...cut(a.video, 'width', 'height', 'duration', 'cover', 'dynamic_cover', 'origin_cover', 'is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'),
+      play_addr: cut(a.video.play_addr, 'uri', 'url_list'),
+      bit_rate: a.video.bit_rate.filter(g => g?.format === 'mp4').map(g => ({
+        ...cut(g, 'format', 'bit_rate', 'FPS', 'is_bytevc1', 'is_h265', 'HDR_type', 'HDR_bit'),
+        play_addr: cut(g.play_addr, 'width', 'height', 'data_size', 'url_list')}))}
+  };
   state.accept = data => {
     const items = data.aweme_list.filter(a => a?.author?.sec_uid === uid && !a.status?.is_delete &&
       !a.status?.is_prohibited && !a.status?.private_status && !a.is_ads).map(a => ({
         author: uid, id: a.aweme_id, title: a.desc, time: a.create_time,
         image: !!a.images?.length, duration: a.video?.duration || a.duration,
-        cover: a.video?.cover?.url_list?.[0] || a.images?.[0]?.url_list?.[0]
+        cover: a.video?.cover?.url_list?.[0] || a.images?.[0]?.url_list?.[0], raw: raw(a)
       }));
     if (!state.name) state.name = data.aweme_list.find(a => a?.author?.sec_uid === uid)?.author?.nickname;
     state.pages.push({items, more: !!data.has_more, at: Date.now(),

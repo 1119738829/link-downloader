@@ -143,6 +143,9 @@ class SettingsPanel(ui.Overlay):
             nav.addWidget(n)
             self.navs[key] = n
         nav.addStretch(1)
+        ver = _label(f'版本 {APP_VERSION}', 'meta')         # 哪一页都看得到，反馈问题时不用再去「关于」里找
+        ver.setContentsMargins(12, 0, 0, 0)
+        nav.addWidget(ver)
         navw = _clear()
         navw.setLayout(nav)
         navw.setFixedWidth(210)
@@ -271,9 +274,12 @@ class SettingsPanel(ui.Overlay):
         cb.currentIndexChanged.connect(changed)
         return cb
 
-    def _spin(self, key, lo, hi):
+    def _spin(self, key, lo, hi, suffix='', zero=''):
+        """zero：最小的那个数显示成什么字"""
         sp = QSpinBox()
         sp.setRange(lo, hi)
+        sp.setSuffix(suffix)
+        sp.setSpecialValueText(zero)
         sp.setValue(getattr(self.s, key))
         sp.setFixedWidth(90)
         sp.setAlignment(Qt.AlignCenter)
@@ -449,6 +455,8 @@ class SettingsPanel(ui.Overlay):
                   self._spin('connections', 1, 32))
         self._row(lay, '分片下载线程', '分片格式（HLS / DASH：很多小网站、网页里嗅探到的视频）每个任务同时下几片',
                   self._spin('fragment_threads', 1, 16))
+        self._row(lay, '批量解析间隔', '一次解析很多个链接时，同一个网站平均隔几秒解析一个。实际有长有短，隔十几个再多停一会儿，免得被网站当成机器挡住。'
+                  '自动 = 抖音超过 5 个时慢一点（越多越慢），别的网站不等。只解析一个时不用等', self._spin('parse_gap', 0, 60, ' 秒', '自动'))
         self._section(lay, '格式与封面')
         self._row(lay, '编码偏好', '同一清晰度有多种编码时优先选哪种（YouTube、B站常见）。编码、码率、大小都写在清晰度选项里。\n'
                   '· 画质优先：只比码率，选最高的，不管是什么编码\n'

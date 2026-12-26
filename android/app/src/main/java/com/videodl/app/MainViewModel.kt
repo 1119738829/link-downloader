@@ -163,6 +163,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var connections by settingsModel::connections
         private set
+    val parseGap get() = settingsModel.parseGap
     fun changeShowTips(on: Boolean) = settingsModel.changeShowTips(on)
     fun chooseMeteredMode(m: String) = settingsModel.chooseMeteredMode(m)
     fun changeTheme(mode: String) = settingsModel.changeTheme(mode)
@@ -190,6 +191,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSaveHide(on: Boolean) = settingsModel.toggleSaveHide(on)
     fun toggleShowHdr(on: Boolean) = settingsModel.toggleShowHdr(on)
     fun chooseConnections(n: Int) = settingsModel.chooseConnections(n)
+    fun chooseParseGap(seconds: Int) = settingsModel.chooseParseGap(seconds)
     fun chooseCodecPref(pref: String) = settingsModel.chooseCodecPref(pref)
     fun chooseDanmakuFps(fps: Int) = settingsModel.chooseDanmakuFps(fps)
     fun chooseDanmakuArea(area: Int) = settingsModel.chooseDanmakuArea(area)
@@ -344,6 +346,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { PyBridge.setCodecPref(codecPref) }
             runCatching { PyBridge.setShowHdr(showHdr) }
             runCatching { PyBridge.setConnections(connections) }
+            runCatching { PyBridge.setParseGap(parseGap) }
             DownloadRepo.restore()
             cloud.start()
             withContext(Dispatchers.Main) { ready = true }
@@ -640,19 +643,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.privatePick = privatePick
             it.autoRes = autoRes
             playlets[it.url]?.let { hint -> it.playlet = hint }
-            parse(it)
         }
         // 新解析的放在最上面；一次加入多个时保持原来的先后顺序
-        fresh.forEachIndexed { i, url ->
+        val added = fresh.mapIndexed { i, url ->
             VideoItem(ids.getAndIncrement(), url, batch).also {
                 it.fromCollection = fromCollection
                 it.privatePick = privatePick
                 it.playlet = playlets[url].orEmpty()
                 it.autoRes = autoRes
                 items.add(i, it)
-                parse(it)
             }
         }
+        parseAll(again + added)
         showBatch(batch) { it is VideoItem && it.url in asked }
         val n = submittedUrls(fresh, again.map { it.url })
         if (!quiet) toast(when {
@@ -663,10 +665,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return n
     }
 
-    fun parse(item: VideoItem) {
-        val generation = ++item.generation
-        val privatePick = item.privatePick
-        releaseCard(item)
+    private val lines = ParseLines(viewModelScope) { url, site, many, busy ->
+        withContext(Dispatchers.IO) { runCatching { PyBridge.turn(url, site, many, busy) }.getOrDefault(0.0) }
+    }
+
+    /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines） */
+    fun parseAll(list: List<VideoItem>, again: Boolean = false) {
+        val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (again) runCatching { PyBridge.tryNow() }
+            val plan = if (list.size < 2) emptyList() else runCatching { PyBridge.planBatch(list.map { it.url }) }.getOrDefault(emptyList())
+            runs.forEachIndexed { i, (item, generation, privatePick) ->
+                val (site, many) = plan.getOrNull(i) ?: ("" to 0)
+                if (site.isEmpty()) launch {
+                    val slow = runCatching { PyBridge.needsQueue(item.url) }.getOrDefault(false)
+                    item.waiting = slow
+                    (if (slow) slowSlots else parseSlots).withPermit { parseNow(item, generation, privatePick, false) }
+                } else withContext(Dispatchers.Main) {
+                    lines.add(site, ParseLines.Job(item.url, many, { item in items && generation == item.generation },
+                        { item.note = it }) { parseNow(item, generation, privatePick, true) })
+                }
+            }
+        }
+    }
+
+    fun parse(item: VideoItem) = parseAll(listOf(item))
+
+    /** 用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的，这次没查成就留着原来的 */
+    fun lookAgain(list: List<VideoItem>) {
+        list.forEach { if (it.state == "ok") it.keepOld = it.unseen.isNotEmpty() }
+        parseAll(list, again = true)
+    }
+
+    /** 卡片回到「正在解析」，返回这是第几次解析 */
+    private fun startParsing(item: VideoItem): Int {
+        if (!item.keepOld) releaseCard(item)
         item.removedDuringParse = emptySet()
         item.state = "parsing"
         item.error = ""
@@ -675,31 +708,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.act = ""
         item.dead = false
         item.note = ""
-        viewModelScope.launch(Dispatchers.IO) {
-            val slow = runCatching { PyBridge.needsQueue(item.url) }.getOrDefault(false)
-            item.waiting = slow
-            val r: JSONObject = (if (slow) slowSlots else parseSlots).withPermit {
-                if (item !in items) return@launch           // 排队时卡片已经被移除了
-                item.waiting = false
-                runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet, privatePick) {
-                    if (item !in items || generation != item.generation) false else {
-                        item.note = it
-                        true
-                    }
-                } }
-                    .getOrElse { JSONObject().put("error", it.message ?: "解析出错") }
+        item.waiting = false
+        return ++item.generation
+    }
+
+    private suspend fun parseNow(item: VideoItem, generation: Int, privatePick: String, more: Boolean) = withContext(Dispatchers.IO) {
+        if (item !in items || generation != item.generation) return@withContext         // 排队时卡片已经移除、又重新解析了
+        item.waiting = false
+        val r = runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet, privatePick, more) {
+            if (item !in items || generation != item.generation) false else {
+                item.note = it
+                true
             }
-            try {
-                withContext(Dispatchers.Main) {
-                    if (item !in items || generation != item.generation) return@withContext
-                    if (privatePick.isNotEmpty() && r.optBoolean("login_changed")) {
-                        clearPixivResults()
-                        toast(r.optString("error"))
-                    } else applyParse(item, r)
-                }
-            } finally {
-                PyBridge.releaseParsed(r)
+        } }.getOrElse { JSONObject().put("error", it.message ?: "解析出错") }
+        try {
+            withContext(Dispatchers.Main) {
+                if (item !in items || generation != item.generation) return@withContext
+                if (privatePick.isNotEmpty() && r.optBoolean("login_changed")) {
+                    clearPixivResults()
+                    toast(r.optString("error"))
+                } else applyParse(item, r)
             }
+        } finally {
+            PyBridge.releaseParsed(r)
         }
     }
 
@@ -707,15 +738,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val failedCount get() = items.count { it.state == "error" && !it.dead } + pan.shares.count { it.state == "error" } +
         tg.shares.count { it.state == "error" }
 
-    /** 没解析成功的全部重新解析一遍（忘了开 VPN、断网、被网站限制时，不用一张张点） */
+    /** 抖音的原片更清楚、这次没查到的有几张 */
+    val unseenCount get() = items.count { it.state == "ok" && it.unseen.isNotEmpty() }
+
+    /** 没解析成功的、没查全清晰度的，全部重新解析一遍（忘了开 VPN、断网、被网站限制时，不用一张张点） */
     fun retryFailed() {
-        items.filter { it.state == "error" && !it.dead }.forEach { parse(it) }
+        lookAgain(items.filter { it.state == "error" && !it.dead || it.state == "ok" && it.unseen.isNotEmpty() })
         pan.shares.filter { it.state == "error" }.forEach { pan.open(it) }
         tg.shares.filter { it.state == "error" }.forEach { tg.open(it) }
     }
 
     private fun applyParse(item: VideoItem, r: JSONObject, removed: Set<Long> = item.removedDuringParse) {
         item.removedDuringParse = emptySet()
+        if (item.keepOld) {
+            item.keepOld = false
+            if (r.has("error")) {
+                item.state = "ok"
+                toast("这次没查成：${r.getString("error")}")
+                return
+            }
+            releaseCard(item)
+        }
         if (r.has("videos")) {
             // 一个链接里有好几个视频（一条推文里的几个视频 / 动图等）：和电脑版一样，第一个填进这张卡片，
             // 其余的各一张卡片接在它后面。已经在列表里的（比如这张卡片之后又重新解析）不重复加
@@ -788,6 +831,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.thumbnail = r.optString("thumbnail")
         item.locked = r.optString("locked")
         item.notice = r.optString("notice")
+        item.unseen = r.optString("unseen")
         item.options = qualityOptions(r)
 
         item.danmaku = r.optBoolean("danmaku")
@@ -806,7 +850,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.selected = pickDefaultQuality(item.options, defaultRes, wantAudioOnly, item.autoRes)
         item.state = "ok"
         if (item.privatePick.isEmpty()) afterParseRecorded()
-        if (item.autoRes != null) {
+        item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true
+        if (item.autoRes != null && !item.held) {
             item.autoRes = null
             if (item.history.none { it.quality == effectiveTag(item) }) startDownload(item)
         }
@@ -1070,7 +1115,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun effectiveTag(item: VideoItem): String =
         item.options[item.selected].tag + if (DownloadRepo.willBurn(item, item.selected)) DownloadTask.DANMAKU_SUFFIX else ""
 
-    fun startDownload(item: VideoItem) = DownloadRepo.enqueue(item, item.selected)
+    fun startDownload(item: VideoItem): Boolean {
+        item.autoRes = null         // 等着查更清楚的，用户说就下现在这个：查到了也不再自动下
+        item.held = false
+        return DownloadRepo.enqueue(item, item.selected)
+    }
 
     fun retry(task: DownloadTask) = DownloadRepo.retry(task)
     fun cancel(task: DownloadTask) = DownloadRepo.cancel(task)

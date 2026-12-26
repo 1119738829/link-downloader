@@ -79,6 +79,10 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         subtitleIsTip = true) {
         Choice(listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"), vm.connections) { vm.chooseConnections(it) }
     }
+    SettingsRow(LineIcons.Clock, "批量解析间隔", "一次解析很多个链接时，同一个网站平均隔几秒解析一个（实际有长有短），免得被网站当成机器挡住。" +
+            "自动：抖音超过 5 个时慢一点，别的网站不等。只解析一个时不用等", subtitleIsTip = true) {
+        Choice(PARSE_GAPS.map { it to if (it == 0) "自动" else "$it 秒" }, vm.parseGap) { vm.chooseParseGap(it) }
+    }
     SettingsRow(LineIcons.Subtitles, "同时下载字幕", "视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里", subtitleIsTip = true) {
         Switch(vm.wantSubs, { vm.toggleSubs(it) })
     }
@@ -322,7 +326,7 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
             }
             // 这句是声明（不是官方作品），不属于功能说明，一直显示
             Text("这个软件的代码几乎全部由 Claude 编写。图标「星芒落点」和界面风格是向 Claude 应用致敬的原创设计，" +
-                "不是 Anthropic 的官方作品，本项目与 Anthropic 没有任何官方关系。",
+                "不是 Anthropic 的官方作品，本项目与 Anthropic 没有任何官方关系。\n\n版本 ${vm.appVersion}",
                 fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 6.dp))
             }
             if (section == "personal") {

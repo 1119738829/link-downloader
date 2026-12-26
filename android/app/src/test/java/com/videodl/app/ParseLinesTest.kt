@@ -1,0 +1,83 @@
+package com.videodl.app
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ParseLinesTest {
+    @Test fun oneAtATimeAndSaysWhereItIs() = runBlocking {
+        val waits = ArrayDeque(listOf(0.0, 0.02, 0.0, 0.0, 0.0))
+        var most = 0
+        val done = mutableListOf<String>()
+        val texts = HashMap<String, MutableList<String>>()
+        val gone = mutableSetOf("3")
+        var running = 0
+        val lines = ParseLines(this) { _, site, many, busy ->
+            assertEquals("a.com" to 5, site to many)
+            most = maxOf(most, busy)
+            if (busy > 0) 1.0 else waits.removeFirst()
+        }
+        for (i in 1..5) lines.add("a.com", ParseLines.Job("$i", 5, { "$i" !in gone }, { texts.getOrPut("$i") { mutableListOf() }.add(it) }) {
+            assertEquals("同时解析了两个", 0, running++)
+            yield()
+            running--
+            done.add("$i")
+        })
+        assertFalse(lines.idle)
+        withTimeout(5000) { while (!lines.idle) yield() }
+        assertEquals(listOf("1", "2", "4", "5"), done)          // 3 移除了：不解析，也不占时间
+        assertTrue(waits.isEmpty())
+        assertEquals(1, most)
+        assertEquals("排队中，前面还有 5 个", texts["5"]!!.first())
+        assertTrue("1 秒后开始解析" in texts["2"]!!)
+        for (i in listOf("1", "2", "4", "5")) assertEquals("", texts[i]!!.last())
+    }
+
+    @Test fun anotherSiteDoesNotWait() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val done = mutableListOf<String>()
+        val lines = ParseLines(this) { _, _, _, busy -> if (busy > 0) 1.0 else 0.0 }
+        fun job(name: String, run: suspend () -> Unit = {}) = ParseLines.Job(name, 2, { true }, {}) { run(); done.add(name) }
+        lines.add("a.com", job("a1") { hold.await() })
+        lines.add("a.com", job("a2"))
+        lines.add("b.com", job("b1"))
+        repeat(20) { yield() }
+        assertEquals(listOf("b1"), done)
+        hold.complete(Unit)
+        withTimeout(5000) { while (!lines.idle) yield() }
+        assertEquals(listOf("b1", "a1", "a2"), done)
+        lines.add("a.com", job("a3"))               // 排完了再来的，照样有人管
+        withTimeout(5000) { while (!lines.idle) yield() }
+        assertEquals("a3", done.last())
+    }
+
+    @Test fun startsTheNextWhileOthersRun() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val texts = HashMap<String, String>()
+        val started = mutableListOf<String>()
+        val lines = ParseLines(this) { _, _, _, busy -> if (busy >= 2) 1.0 else 0.0 }
+        for (i in 1..4) lines.add("a.com", ParseLines.Job("$i", 4, { true }, { texts["$i"] = it }) { started.add("$i"); hold.await() })
+        withTimeout(5000) { while (started.size < 2 || texts["4"] != "排队中，前面还有 3 个") yield() }
+        assertEquals(listOf("1", "2"), started)
+        assertEquals("排队中，前面还有 2 个", texts["3"])
+        hold.complete(Unit)                         // 有一个完了马上轮到下一个，不用等满一秒
+        withTimeout(900) { while (started.size < 4) yield() }
+        assertEquals(listOf("", "", "", ""), texts.toSortedMap().values.toList())
+    }
+
+    @Test fun automaticDownloadWaitsForTheQualityAskedFor() {
+        val opts = listOf(1080, 720).map { QualityOpt("${it}p", "${it}p", "video", 0, it, 1) } + QualityOpt("仅音频", "音频", "audio", 0, 0, 1)
+        for (why in listOf("verify", "timeout")) {
+            assertTrue(holdDownload(opts, why, 0))
+            assertFalse(holdDownload(opts, why, 1080))
+            assertFalse(holdDownload(opts, why, 720))
+            assertTrue(holdDownload(opts.drop(1), why, 1080))
+        }
+        assertFalse(holdDownload(opts, "", 0))
+    }
+}

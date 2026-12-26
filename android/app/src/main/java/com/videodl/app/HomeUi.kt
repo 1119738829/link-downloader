@@ -292,6 +292,7 @@ private fun ResultList(vm: MainViewModel) {
                 val busy = vm.items.count { it.state == "parsing" } + shares.count { it.state == "opening" } +
                     channels.count { it.state == "opening" }
                 val failed = vm.failedCount
+                val unseen = vm.unseenCount
                 Column(Modifier.weight(1f)) {
                     Text("解析结果", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = P.text)
                     val lists = vm.items.count { it.state == "list" }
@@ -308,10 +309,11 @@ private fun ResultList(vm: MainViewModel) {
                         shares.count { it.originalProvider != "torrent" }.let { n -> if (n > 0) "$n 个网盘分享" else null },
                         shares.count { it.originalProvider == "torrent" }.let { n -> if (n > 0) "$n 个种子" else null },
                         if (channels.isNotEmpty()) "${channels.size} 个 Telegram 对话" else null).joinToString(" · ") +
-                        (if (busy > 0) " · 正在解析 $busy 个" else "") + if (failed > 1) " · $failed 个没成功" else "",
+                        (if (busy > 0) " · 正在解析 $busy 个" else "") + (if (failed > 0 && failed + unseen > 1) " · $failed 个没成功" else "") +
+                        if (unseen > 0 && failed + unseen > 1) " · $unseen 个没查全画质" else "",
                         fontSize = 12.sp, color = P.text3)
                 }
-                if (failed > 1) RoundIcon(LineIcons.Refresh, { vm.retryFailed() }, size = 38.dp, iconSize = 19.dp)
+                if (failed + unseen > 1) RoundIcon(LineIcons.Refresh, { vm.retryFailed() }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.Trash, { vm.clearItems() }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.width(4.dp))
                 PrimaryButton("全部下载", icon = LineIcons.Download, enabled = ok > 0 || shares.any { it.readyForBatch } ||

@@ -238,6 +238,7 @@ class Settings:
     max_concurrent: int = 3
     fragment_threads: int = 8     # 分片格式（HLS / DASH）同时下几片
     connections: int = 8          # 直链格式每个文件同时用几条连接（多连接下载，1 = 不用）
+    parse_gap: int = 0            # 一次解析很多个时，同一个网站平均隔几秒解析一个（pacing.py）。0 = 自动
     filename_template: str = 'title_quality'
     codec_preference: str = 'compat'
     proxy: str = ''               # 空 = 跟随系统代理
@@ -350,6 +351,7 @@ class Settings:
                 logging.getLogger(__name__).warning('网络设置未能加密，保留原文件：%s', e)         # 以后用户自己改成 4 的不再动
         s.fragment_threads = min(max(int(s.fragment_threads or 8), 1), 16)
         s.connections = min(max(int(s.connections or 8), 1), 32)
+        s.parse_gap = min(max(int(s.parse_gap or 0), 0), 60)
         return s
 
     def save(self):

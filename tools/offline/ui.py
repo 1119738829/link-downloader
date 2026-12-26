@@ -266,7 +266,7 @@ class RecentDirsTest(unittest.TestCase):
             if i == 2:
                 acts[1].trigger()
             video = types.SimpleNamespace(info={'id': str(i), 'extractor': 'demo'})
-            win.rows[i] = types.SimpleNamespace(video=video, state='ok', hist=[],
+            win.rows[i] = types.SimpleNamespace(video=video, state='ok', hist=[], auto_download=False,
                                                 combo=types.SimpleNamespace(currentData=lambda: opt))
             self.assertTrue(ResultsPage._download_row(win, i, quiet=True))
             if i == 0:

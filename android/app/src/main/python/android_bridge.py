@@ -159,6 +159,7 @@ _show_hdr = True                     # 列出 HDR / 杜比视界版本
 _codec_pref = 'compat'               # 编码偏好：compat 兼容优先 / quality 体积优先 / best 画质优先 / 指定编码 h264…，和电脑版同名
 _CONTAINER = '_vd_container'         # 写在格式信息里：这条视频流合并成 mp4 还是 webm
 _connections = 8                     # 直链多连接下载：每个文件同时用几条连接（设置里改，和电脑版同一个意思）
+_parse_gap = 0                       # 一次解析很多个时，同一个网站平均隔几秒解析一个（app/pacing.py），0 = 自动
 
 
 def set_media_caps(caps):
@@ -193,6 +194,12 @@ def set_connections(n):
         _connections = 8
 
 
+def set_parse_gap(n):
+    """设置里改了「批量解析间隔」（0–60 秒）"""
+    global _parse_gap
+    _parse_gap = min(max(int(n), 0), 60)
+
+
 def set_codec_pref(pref):
     """设置里改了编码偏好（之后新解析的视频生效）。"""
     global _codec_pref
@@ -212,6 +219,9 @@ _merged_ext = _part_formats._merged_ext
 
 _col_summary = _part_parse._col_summary
 needs_queue = _part_parse.needs_queue
+plan_batch = _part_parse.plan_batch
+turn = _part_parse.turn
+try_now = _part_parse.try_now
 parse = _part_parse.parse
 _failed = _part_parse._failed
 _bili_error = _part_parse._bili_error

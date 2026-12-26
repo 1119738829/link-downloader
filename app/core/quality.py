@@ -259,11 +259,28 @@ def short_summary(info, options, length=''):
     return ' · '.join(x for x in (length, f'最高 {best}' if best else '') if x)
 
 
+def unseen(info):
+    """抖音的原片比列出来的清楚，这次却没有查成：为什么（verify 要人机验证，timeout 一时没拿到）。再查一次可能就有了。别的是空的"""
+    why = next((f['vd_unconfirmed'] for f in (info or {}).get('formats') or [] if f.get('vd_unconfirmed')), '')
+    return why if isinstance(why, str) else ''
+
+
+def wants_more(info, options, preset):
+    """没查到的更高画质，是不是正好是用户要的：设的清晰度比列出来的最高一档还高（preset 是几 P，别的都算要最高的；只要音频的不算）"""
+    if not unseen(info) or preset in ('audio', 'mp3'):
+        return False
+    have = max((o.res for o in options if o.kind == 'video' and o.res), default=0)
+    return not isinstance(preset, int) or not preset or preset > have
+
+
 def preview_note(info):
-    """要会员的歌，网页只给一段试听；小说系列里有几章看不了：下载前就说清楚。别的是空的"""
+    """下载前就要说清楚的：要会员的歌，网页只给一段试听；小说系列里有几章看不了；抖音的原片更清楚，这次没查到。别的是空的"""
     if is_novel(info):
         n = _locked_chapters(info['vd_novel'])
         return f'有 {n} 章当前账号看不了（作者没有公开，或者账号没打开 R-18 显示），下载时跳过' if n else ''
+    if why := unseen(info):
+        return f'作者传的是 {_res_name(info.get("vd_source_side") or 0)}，' + (
+            '抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查' if why == 'verify' else '抖音的网页这次没有给，可以再查一次')
     text = next((f['vd_preview'] for f in (info or {}).get('formats') or [] if f.get('vd_preview')), '')
     part, _, full = text.removeprefix('试听 ').partition(' / 整首 ')
     return f'这首歌要会员才能听整首，下载下来只有一段试听：{part}（整首 {full}）' if full else ''

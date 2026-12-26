@@ -15,6 +15,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 「批量解析间隔」能选的几档（秒），0 = 自动 */
+internal val PARSE_GAPS = listOf(0, 3, 5, 10, 20)
+
 internal class SettingsModel(private val vm: MainViewModel) {
     var wantSubs by mutableStateOf(true)
     var wantCover by mutableStateOf(false)
@@ -53,6 +56,8 @@ internal class SettingsModel(private val vm: MainViewModel) {
     var codecPref by mutableStateOf("compat")
     var showHdr by mutableStateOf(true)                        // 列出 HDR / 杜比视界版本
     var connections by mutableStateOf(8)                       // 直链多连接下载：每个文件的连接数
+    var parseGap by mutableIntStateOf(vm.prefs.getInt("parse_gap", 0).takeIf { it in PARSE_GAPS } ?: 0)     // 一次解析很多个时平均隔几秒一个，0 = 自动
+        private set
 
     fun changeShowTips(on: Boolean) {
         showTips = on
@@ -257,6 +262,12 @@ internal class SettingsModel(private val vm: MainViewModel) {
         vm.prefs.edit().putBoolean("show_hdr", on).apply()
         vm.viewModelScope.launch(Dispatchers.IO) { if (vm.awaitReady()) runCatching { PyBridge.setShowHdr(on) } }
         vm.toast(if (on) "之后解析的视频会列出 HDR / 杜比视界版本" else "之后解析的视频只列出普通（SDR）版本")
+    }
+
+    fun chooseParseGap(seconds: Int) {
+        parseGap = seconds
+        vm.prefs.edit { putInt("parse_gap", seconds) }
+        vm.viewModelScope.launch(Dispatchers.IO) { if (vm.awaitReady()) runCatching { PyBridge.setParseGap(seconds) } }
     }
 
     fun chooseConnections(n: Int) {

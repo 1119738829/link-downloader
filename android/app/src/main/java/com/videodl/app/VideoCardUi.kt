@@ -141,8 +141,12 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 }
             }
             if (item.images.size > 1) GalleryStrip(item) { vm.galleryItem = item }     // 图文帖：选择要哪几张
-            if (item.notice.isNotEmpty()) Text(item.notice, color = P.warn, fontSize = 12.sp, lineHeight = 17.sp,
-                modifier = Modifier.padding(top = 8.dp))
+            if (item.notice.isNotEmpty()) Text(item.notice + if (item.held) "。先不自动下载，查到了再下；就要现在这个清晰度的，点「下载」" else "",
+                color = P.warn, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
+            if (item.unseen.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                OutlineButton("再查一次", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
+            }
             Spacer(Modifier.height(10.dp))
             if (item.isText) Text(item.novel.ifEmpty { item.options[item.selected].label }, color = P.text2, fontSize = 14.sp)
             else QualitySelector(item, vm)
@@ -180,7 +184,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { vm.remove(item) }) { Text("移除", color = P.text3) }
-                if (item.state == "error" && !item.dead) OutlineButton("重试", icon = LineIcons.Refresh) { vm.parse(item) }
+                if (item.state == "error" && !item.dead) OutlineButton("重试", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
                 // 要登录才能看：直接去登录这个网站，登录好以后自动重新解析
                 val act = if (item.state == "error") item.act else ""
                 if (act == "import") PrimaryButton("怎么导入", icon = LineIcons.User) { vm.showCookieHelp = true }       // YouTube：谷歌不让在 App 里登录

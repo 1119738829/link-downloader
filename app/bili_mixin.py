@@ -132,10 +132,7 @@ class BiliMixin:
         self.notify('已退出 B站登录')
 
     def _reparse_bilibili(self):
-        n = 0
-        for token, row in list(self.rows.items()):
-            platform = row.video.platform if row.video else ''
-            if platform.startswith('B站') or 'bilibili.com' in row.url or 'b23.tv' in row.url:
-                self._start_parse(token)
-                n += 1
-        return n
+        tokens = [token for token, row in self.rows.items() if (row.video and row.video.platform.startswith('B站'))
+                  or 'bilibili.com' in row.url or 'b23.tv' in row.url]
+        self._start_many(tokens)
+        return len(tokens)

@@ -1503,6 +1503,79 @@ class CardTest(kit.Smoke):
         kit.parsed()
         self.assertEqual(row.state, 'ok')
 
+    def test_quality_not_seen(self):
+        """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""
+        url, full = 'https://example.com/unseen', {**kit.VIDEO, 'id': 'u', 'formats': [kit._format(720), kit._format(2160)]}
+        hint = lambda row: next(x.text() for x in row.card.body.findChildren(QLabel) if x.text().startswith('作者传的是 4K'))        # noqa: E731
+        with mock.patch.dict(kit.INFOS):
+            self.check('unseen', lambda: kit.parse('unseen')[0].card)
+            kit.reset()
+            for preset, wait in (('pick', True), ('best', True), ('1080', False), ('720', False), ('mp3', False)):
+                with self.subTest(preset), mock.patch.object(WIN.settings, 'preset', preset):
+                    kit.reset()
+                    WIN._submit_urls([url], auto_download=True)
+                    kit.parsed()
+                    self.assertEqual(len(WIN.manager.tasks), 0 if wait else 1)
+                    self.assertEqual('先不自动下载' in hint(*WIN.rows.values()), wait)
+            kit.reset()
+            WIN._submit_urls([url], auto_download=True)         # 一：换了网络再查，查到了接着下
+            kit.parsed()
+            row, = WIN.rows.values()
+            kit.look(WIN, 'quality-held')
+            kit.INFOS['unseen'] = full
+            WIN._look_again(row.token)
+            kit.parsed()
+            self.assertEqual([t.option.res for t in WIN.manager.tasks], [2160])
+            kit.INFOS['unseen'] = kit.fresh_info('unseen')
+            kit.reset()
+            WIN._submit_urls([url], auto_download=True)         # 二：不等了，就下现在这个。以后查到了也不再自动下
+            kit.parsed()
+            row, = WIN.rows.values()
+            WIN._download_all()
+            self.assertEqual([t.option.res for t in WIN.manager.tasks], [1080])
+            self.assertNotIn('先不自动下载', hint(row))
+            kit.INFOS['unseen'] = full
+            WIN._look_again(row.token)
+            kit.parsed()
+            self.assertEqual((len(WIN.manager.tasks), row.combo.currentData().res), (1, 2160))
+            kit.INFOS['unseen'] = kit.fresh_info('unseen')
+            kit.reset()
+            with kit.expect('解析失败'):
+                row, other, _bad = kit.parse('unseen', 'video', 'gone1')
+            self.assertEqual(WIN.retry_btn.text(), '重试 2 个')
+            before = row.video
+            del kit.INFOS['unseen']                             # 三：再查没成，原来的还能用
+            with kit.expect('解析失败'):
+                WIN._look_again(row.token)
+                kit.parsed()
+            self.assertEqual((row.state, row.video is before, row.combo.currentData().res), ('ok', True, 1080))
+            kit.INFOS.update(unseen=kit.fresh_info('unseen'), unseen2={**kit.fresh_info('unseen'), 'id': 'u2'})
+            kit.reset()
+            kit.parse('unseen', 'unseen2', 'video')
+            self.assertEqual((WIN.retry_btn.text(), WIN.retry_btn.isVisibleTo(WIN)), ('再查一次画质（2 个）', True))
+            kit.look(WIN, 'quality-not-seen')
+            kit.INFOS.update(unseen=full, unseen2={**full, 'id': 'u2'})
+            with mock.patch.object(WIN.parser, 'submit', wraps=WIN.parser.submit) as submit:
+                WIN._retry_failed()
+                kit.parsed()
+            self.assertEqual((submit.call_count, WIN.retry_btn.isVisibleTo(WIN)), (2, False))
+
+    def test_many_from_one_site(self):
+        """一次加进来很多个：同一个网站的排队，卡片上写着前面还有几个；单个的不排"""
+        with mock.patch.object(WIN.settings, 'parse_gap', 30), mock.patch.object(WIN.parser, 'submit') as submit:
+            WIN._submit_urls(['https://example.com/video'])
+            WIN._submit_urls([f'https://a.example.com/{i}' for i in range(3)] + ['https://other.net/1'])
+            self.assertEqual([c.kwargs['line'] for c in submit.call_args_list], [('', 0)] + [('example.com', 3)] * 3 + [('', 0)])
+        kit.reset()
+        with mock.patch.object(WIN.settings, 'parse_gap', 30):
+            WIN._submit_urls([f'https://example.com/{i}/video' for i in range(3)])
+            kit.spin(lambda: any('秒后' in r.status_text for r in WIN.rows.values()), why='排上队')
+            texts = [r.status_text for r in WIN.rows.values()]
+            self.assertRegex(texts[1], '^[0-9]+ 秒后开始解析$')
+            self.assertEqual(texts[2], '排队中，前面还有 1 个')
+            WIN._clear_results()                                # 清空：排着的也不解析了
+            kit.spin(lambda: not WIN.parser._lines, why='队伍散了')
+
     def test_parse_failure(self):
         """真的走一遍「解析失败」：卡片上说清楚，日志里有原文；再「重试失败的」"""
         with mock.patch.object(explain, 'SNIFF', '不转去网页里找'):

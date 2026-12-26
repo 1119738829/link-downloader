@@ -148,7 +148,7 @@ internal class LoginModel(private val vm: MainViewModel) {
     /** 登录 / 导入好了：之前失败的链接（多半就是因为没登录）自动重新解析 */
     private fun retryAfterLogin(said: String) {
         val failed = vm.items.filter { it.state == "error" && !it.dead }
-        failed.forEach { vm.parse(it) }
+        vm.lookAgain(failed)
         val text = said + if (failed.isNotEmpty()) "，正在重新解析 ${failed.size} 个失败的链接" else ""
         if (showCookieManager) loginNote = text else vm.toast(text)
     }
@@ -174,7 +174,7 @@ internal class LoginModel(private val vm: MainViewModel) {
     fun onBiliLoggedIn() {
         refreshBili()
         val biliItems = vm.items.filter { it.platform.startsWith("B站") || "bilibili.com" in it.url || "b23.tv" in it.url }
-        biliItems.forEach { vm.parse(it) }
+        vm.parseAll(biliItems)
         vm.toast("✓ B站登录成功" + if (biliItems.isNotEmpty()) "，已重新解析 ${biliItems.size} 个 B站视频" else "")
     }
 

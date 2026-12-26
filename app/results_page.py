@@ -7,7 +7,7 @@ import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
-from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, icons, pan, ui
+from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, icons, pacing, pan, ui
 from .core import direct_media
 from .episode_dialog import EpisodeDialog
 from .history import VIDEO, video_key
@@ -71,10 +71,10 @@ class ResultsPage:
         self.parse_status = label('', 'meta')
         hh.addWidget(self.parse_status)
         hh.addSpacing(4)
-        self.retry_btn = button('', self._retry_failed, tip='没解析成功的链接全部重新解析一遍（比如忘了开代理、断网、被网站限制）', icon='refresh')
+        self.retry_btn = button('', self._retry_failed, tip='没解析成功的、没查全清晰度的，全部重新解析一遍（比如忘了开代理、断网、被网站限制）', icon='refresh')
         self.retry_btn.setProperty('compact', True)
         self.retry_btn.setFixedHeight(30)
-        self.retry_btn.hide()           # 失败两个以上才出现（见 _do_update_res_label）
+        self.retry_btn.hide()           # 两个以上才出现（见 _do_update_res_label）
         hh.addWidget(self.retry_btn)
         clear_btn = IconButton('trash', '清空解析结果', size=30, icon_size=17)
         clear_btn.clicked.connect(self._clear_results)
@@ -475,7 +475,7 @@ class ResultsPage:
             self._clear_results()
             self.fresh = False
         existing = {(r.url, r.private_pick): r for r in self.rows.values() if r.state != 'error'}
-        added = 0
+        tokens = []
         for url in urls:
             private = url in private_urls
             row = existing.get((url, private))
@@ -489,19 +489,19 @@ class ResultsPage:
                 row.hist = []
             else:
                 # 新解析的放在最上面；一次加入多个时保持原来的先后顺序
-                token = self._new_row(url, at=added)
+                token = self._new_row(url, at=len(tokens))
                 row = self.rows[token]
                 existing[url, private] = row
             row.auto_download, row.from_collection = auto_download, from_collection
             row.private_pick = private
             row.private_account = private_urls.get(url, '')
             row.playlet = playlets.get(url) if playlets else None
-            self._start_parse(token)
-            added += 1
-        if added:
+            tokens.append(token)
+        self._start_many(tokens)
+        if tokens:
             self._go('parse')
             QTimer.singleShot(0, lambda: self.res_scroll.verticalScrollBar().setValue(0))
-        return added
+        return len(tokens)
 
     def _new_row(self, url, after_token=None, at=None):
         token = self._next_token
@@ -543,7 +543,20 @@ class ResultsPage:
         if self._render_queue:
             self._render_timer.start(0)
 
-    def _start_parse(self, token):
+    def _start_many(self, tokens):
+        """一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 pacing.py）"""
+        for token, line in zip(tokens, pacing.plan([self.rows[t].url for t in tokens], self.settings.parse_gap)):
+            self._start_parse(token, line)
+
+    def _look_again(self, *tokens):
+        """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的，这次没成就留着原来的"""
+        core.try_now()
+        for token in tokens:
+            row = self.rows[token]
+            row.before = row.video if row.state == 'ok' and row.video and core.unseen(row.video.info) else None
+        self._start_many(tokens)
+
+    def _start_parse(self, token, line=None):
         row = self.rows[token]
         row.state, row.error, row.status_text, row.outdated, row.why = 'parsing', '', '', False, None
         self._render_result(row)
@@ -555,7 +568,7 @@ class ResultsPage:
             lambda url, col, t=token: self.bridge.expanded.emit(t, col),
             probe=not row.from_collection,
             on_status=lambda url, text, t=token: self.bridge.parse_status.emit(t, text),
-            extra=row.extra, wanted=lambda t=token: t in self.rows,
+            extra=row.extra, wanted=lambda t=token: t in self.rows, line=line,
         )
 
     def _on_parse_status(self, token, text):
@@ -584,7 +597,7 @@ class ResultsPage:
                 self._on_parse_failed(token, explain.Why(msg), msg)
                 return
             video.title = video.info['title']
-        row.state, row.video = 'ok', video
+        row.state, row.video, row.before = 'ok', video, None
         self._render_result(row)
         self._update_res_label()
         self._bili_recheck_soon()           # 能解析说明网络通了：左下角还显示「连不上 B站」的话马上重查
@@ -594,13 +607,17 @@ class ResultsPage:
                                core.short_summary(video.info, video.options, fmt_duration(video.duration)))
         if row.cover_url and not row.private_pick:
             self.thumbs.request(row.cover_url, video.info.get('webpage_url') or row.url)
-        if row.auto_download and (video.platform != 'Pixiv' or not self.history):
+        if row.auto_download and (video.platform != 'Pixiv' or not self.history) and not self._held(row):
             row.auto_download = False
             self._download_row(token, quiet=True)
 
+    def _held(self, row):
+        """解析完本来要自动下载，可是用户要的清晰度这次没查到：先不下，等「再查一次」查到了再接着下。用户点了「全部下载」的不拦"""
+        return row.auto_download is True and core.wants_more(row.video.info, row.video.options, self._preset_value())
+
     def _autodownload_ready(self, row):
         """批量加入时，解析可能早于卡片绘制。等选项就绪后只消费一次自动下载。"""
-        if row.auto_download and row.combo is not None and row.state == 'ok':
+        if row.auto_download and row.combo is not None and row.state == 'ok' and not self._held(row):
             row.auto_download = False
             self._download_row(row.token, quiet=True)
 
@@ -617,8 +634,13 @@ class ResultsPage:
             return
         why = replace(why, head=logsafe.redact(why.head), body=logsafe.redact(why.body))
         raw = logsafe.redact(raw)
-        row.state, row.why, row.error, row.error_raw = 'error', why, why.text, raw
-        row.outdated = explain.outdated(why, raw)
+        before, row.before = row.before, None
+        if before:                  # 「再查一次」没查成：原来的结果还能用
+            row.state, row.video = 'ok', before
+            self.notify(f'这次没查成：{why.head}', 'error')
+        else:
+            row.state, row.why, row.error, row.error_raw = 'error', why, why.text, raw
+            row.outdated = explain.outdated(why, raw)
         self._render_result(row)
         self._update_res_label()
         private = row.private_pick
@@ -850,7 +872,16 @@ class ResultsPage:
             strip.clicked.connect(lambda _=False: open_picker(self, token))
             col.addWidget(strip)
         if note := core.preview_note(v.info):
-            col.addWidget(label(note, 'st_warn', wrap=True))
+            held = self._held(row)
+            hint = label(note + ('。先不自动下载，查到了再下；就要现在这个清晰度的，点「下载」' if held else ''), 'st_warn', wrap=True)
+            if core.unseen(v.info):
+                more = QHBoxLayout()
+                more.setSpacing(8)
+                more.addWidget(hint, 1)
+                more.addWidget(button('再查一次', lambda: self._look_again(token), 'link', '再看一次抖音给不给更高的清晰度', 'refresh'), 0, Qt.AlignTop)
+                col.addLayout(more)
+            else:
+                col.addWidget(hint)
         col.addStretch(1)
 
         act = QHBoxLayout()
@@ -989,7 +1020,7 @@ class ResultsPage:
                 act.addWidget(button('看详细步骤', lambda: self._show_help(why.help), 'link', icon='help'))
             act.addWidget(button('移除', lambda: self._remove_result(token), 'ghost'))
             if not why.dead:
-                act.addWidget(button('重试', lambda: self._start_parse(token), icon='refresh'))
+                act.addWidget(button('重试', lambda: self._look_again(token), icon='refresh'))
             if why.act == explain.PROXY:
                 act.addWidget(button('代理设置', lambda: self._open_settings('network'), '',
                                      '确认代理软件开着；也可以在这里填代理地址', 'globe'))
@@ -1043,8 +1074,7 @@ class ResultsPage:
         from . import login_check
         again = [token for token, row in self.rows.items()
                  if row.state == 'error' and not row.why.dead and login_check.key_of(row.url) == site.key]
-        for token in again:
-            self._start_parse(token)
+        self._look_again(*again)
         if self.settings_panel is not None:
             self.settings_panel.refresh_sites()
 
@@ -1091,10 +1121,13 @@ class ResultsPage:
                  if shiboken6.isValid(card) and card.state == 'error']
         return [t for t, r in self.rows.items() if r.state == 'error' and not r.why.dead], cards       # 链接不对的，重试也没用
 
+    def _unseen_cards(self):
+        """抖音的原片更清楚、这次没查到的"""
+        return [t for t, r in self.rows.items() if r.state == 'ok' and r.video and core.unseen(r.video.info)]
+
     def _retry_failed(self):
         tokens, cards = self._failed_cards()
-        for token in tokens:
-            self._start_parse(token)
+        self._look_again(*tokens, *self._unseen_cards())
         for card in cards:
             card.open()
 
@@ -1124,9 +1157,9 @@ class ResultsPage:
         if busy:
             txt += f' · 正在解析 {busy} 个'
         self.res_label.set_full_text(txt)
-        failed = sum(map(len, self._failed_cards()))
-        self.retry_btn.setText(f'重试失败的 {failed} 个')
-        self.retry_btn.setVisible(failed > 1)
+        failed, unseen = sum(map(len, self._failed_cards())), len(self._unseen_cards())
+        self.retry_btn.setText(f'重试 {failed + unseen} 个' if failed and unseen else f'再查一次画质（{unseen} 个）' if unseen else f'重试失败的 {failed} 个')
+        self.retry_btn.setVisible(failed + unseen > 1)
         self.download_all_btn.setEnabled(bool(ok) or any(
             shiboken6.isValid(card) and card.can_download for card in self.pan_cards.values()) or any(
             shiboken6.isValid(card) and card.ready_for_batch for card in self.tg_cards.values()))
@@ -1230,7 +1263,7 @@ class ResultsPage:
             return False
         if row.combo is None:
             if quiet and row.pending_render:
-                row.auto_download = True
+                row.auto_download = '全部下载'        # 用户点的，不用等查到更高的（见 _held）
             return False
         option = row.combo.currentData()
         if option is None:
@@ -1271,6 +1304,9 @@ class ResultsPage:
         task.save_danmaku = self.settings.save_danmaku
         task.pick = pick
         self.task_row[task.id] = token
+        if row.auto_download:           # 等着查更高画质的，用户说就下现在这个：查到了也不再自动下
+            row.auto_download = False
+            self._render_result(row)
         self.manager.add(task)
         if not quiet:
             self._flash_download_button(token)
@@ -1470,7 +1506,7 @@ class ResultsPage:
             pick = '选择作品…' if (row.collection or {}).get('kind') in ('UP 主', 'Pixiv 主页') else '选择视频…'
             m.addAction(ic('list'), pick, lambda: self._open_list(token))
             m.addSeparator()
-        m.addAction(ic('refresh'), '重新解析', lambda: self._start_parse(token))
+        m.addAction(ic('refresh'), '重新解析', lambda: self._look_again(token))
         m.addAction(ic('copy'), '复制链接', lambda: QGuiApplication.clipboard().setText(row.url))
         for name, text in copies:
             m.addAction(ic('copy'), f'复制{name}', lambda name=name, text=text: (QGuiApplication.clipboard().setText(text), self.notify(f'已复制{name}')))

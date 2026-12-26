@@ -20,9 +20,27 @@ def needs_queue(url):
     return bool(bridge._core.needs_queue(url))
 
 
+def plan_batch(urls):
+    """一起加进来的链接（JSON 数组），各自排在哪个网站的队里、那一队有几个（app/pacing.py）→ [[网站, 几个], …]"""
+    from app import pacing
+    return json.dumps(pacing.plan(json.loads(urls), bridge._parse_gap))
+
+
+def turn(url, site, many, busy):
+    """队里轮到这个链接了：还要等几秒，0 = 现在就开始。busy：这一队里正在解析的有几个"""
+    from app import pacing
+    return float(pacing.turn(url, site, many, bridge._parse_gap, busy))
+
+
+def try_now():
+    """用户自己点了再试：前面碰到人机验证歇着的，不接着歇"""
+    bridge._core.try_now()
+
+
 @results.publishing
-def parse(url, probe=True, note=None, playlet='', private_pick=''):
+def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
     """解析链接，返回 JSON 字符串。note：Kotlin 的 ParseNote，要多等一会儿时在卡片上说一声；它返回 False 表示卡片已经移除了。
+    more：后面还有别的要解析（一次加进来很多个；从合集、主页里勾的 probe 是 False，也算）。
 
     单个视频：{key, title, platform, uploader, duration, thumbnail, options, subs, history, collection?}
     一个链接里有好几个视频（一条推文里的几个视频 / 动图等）：{videos: [单个视频, …]}，和电脑版一样一个视频一张卡片
@@ -42,7 +60,7 @@ def parse(url, probe=True, note=None, playlet='', private_pick=''):
     logger = core._Logger()
     opts = core.base_options(s, logger)
     opts['extract_flat'] = 'in_playlist'
-    opts['writesubtitles'] = True              # 只取字幕列表，不下载
+    opts.update(writesubtitles=True, vd_more=bool(more or not probe))      # 只取字幕列表，不下载
     again = None if note is None else lambda text: bool(note.show(text))
     try:
         try:
@@ -361,7 +379,7 @@ def _video_result(info, url, s, logger, probe=True, private=False):
         'duration': info.get('duration') or 0,
         'thumbnail': '' if private else _cover_url(info),
         'locked': logger.locked_formats,
-        'notice': core.preview_note(info),
+        'notice': core.preview_note(info), 'unseen': core.unseen(info),
         'subs': subs,
         'danmaku': core.has_danmaku(info),
         'comment_count': info.get('comment_count') or 0,

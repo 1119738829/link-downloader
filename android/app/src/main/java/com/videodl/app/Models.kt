@@ -51,6 +51,11 @@ internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boo
     return pickByRes(opts, res)
 }
 
+/** 解析完本来要自动下载，可是要的清晰度这次没查到（[unseen]：抖音的网页要人机验证，或者一时没给）：先不下。autoRes：0 = 最高。
+ *  和电脑版 core.wants_more 一致 */
+internal fun holdDownload(opts: List<QualityOpt>, unseen: String, autoRes: Int) =
+    unseen.isNotEmpty() && (autoRes == 0 || autoRes > (opts.filter { it.kind == "video" }.maxOfOrNull { it.res } ?: 0))
+
 data class HistoryHit(val quality: String, val uri: String, val ts: Double, val id: Long = 0)
 data class CollectionInfo(val kind: String, val title: String, val current: Int, val count: Int, val pos: String = "")
 /** invalid：B站 收藏夹里已经失效（被删 / 下架）的视频，灰着显示、不能勾 */
@@ -103,7 +108,9 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var thumbnail by mutableStateOf("")
     var error by mutableStateOf("")
     var locked by mutableStateOf("")
-    var notice by mutableStateOf("")               // 下载前要知道的：会员歌只有一段试听
+    var notice by mutableStateOf("")               // 下载前要知道的：会员歌只有一段试听、抖音的原片更清楚这次没查到
+    var unseen by mutableStateOf("")               // 抖音的原片更清楚、这次没查到的原因（core.unseen）：可以再查一次
+    var held by mutableStateOf(false)              // 本来要自动下载，等查到了更清楚的再下
     var options by mutableStateOf(listOf<QualityOpt>())
     var selected by mutableStateOf(0)
     var subs by mutableStateOf(listOf<String>())
@@ -132,6 +139,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var pageUrl = ""                // 作品自己的网址。贴的是短链时，看它才知道是视频还是图文
     var videoKey = ""               // 同一个视频，重新解析也不变
     var generation = 0
+    internal var keepOld = false     // 「再查一次」：原来的结果先留着，这次没查成还用它
     var fromCollection = false
     internal var privatePick = ""    // 本次私密收藏核验的临时标识，不写入历史或任务快照
     var playlet = ""

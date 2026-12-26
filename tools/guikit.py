@@ -358,10 +358,18 @@ INFOS = {           # https://example.com/<名字> 解析出来的样子
              'comment_count': None, 'subtitles': {}},
     'douyin': {**VIDEO, 'id': 'd', 'extractor_key': 'DouyinShare', 'webpage_url': 'https://www.douyin.com/video/812', 'comment_count': 1165,
                'subtitles': {}},
+    'unseen': {**VIDEO, 'id': 'u', 'extractor_key': 'DouyinShare', 'webpage_url': 'https://www.douyin.com/video/813', 'comment_count': 5, 'subtitles': {},
+               'vd_source_side': 2160, 'formats': [_format(720), {**_format(1080), 'vd_unconfirmed': 'verify'}]},       # 抖音的原片更清楚，这次没查到
     'live': {**VIDEO, 'id': 'l', 'is_live': True, 'live_status': 'is_live', 'duration': None, 'subtitles': {}},
 }
+_INFOS = json.dumps(INFOS)
 SNIFFED = {}            # 'static' / 'dynamic'：在网页里找到哪些视频
 MEDIA = {'dur': 60.0, 'rate': 5e6, 'vc': 'h264', 'ac': 'aac', 'w': 1920, 'h': 1080, 'fps': 30.0}       # 视频文件的参数
+
+
+def fresh_info(name):
+    """INFOS 里原来的那一个（测试改掉以后要还原时用）"""
+    return json.loads(_INFOS)[name]
 
 
 def resource(key, **k):
@@ -1103,7 +1111,7 @@ def tap(b):
     press(b)
 
 
-GONE = re.compile('移除|删除|清空|清除|重试|重新|取消|退出|再看一遍')       # 点了以后这一块可能就没了、重画了：留到最后点
+GONE = re.compile('移除|删除|清空|清除|重试|重新|再查|取消|退出|再看一遍')       # 点了以后这一块可能就没了、重画了：留到最后点
 
 
 def _next(root, done, skip):

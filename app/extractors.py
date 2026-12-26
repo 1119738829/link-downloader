@@ -7,6 +7,7 @@ import inspect
 import itertools
 import logging
 import json
+import random
 import re
 import struct
 import threading
@@ -220,7 +221,32 @@ def needs_queue(url):
     if not item:
         return True
     video = item.get('video') or {}
-    return bool(page_fetch) and not item.get('images') and min(int_or_none(video.get(k)) or 0 for k in ('width', 'height')) > 1080
+    if not page_fetch or item.get('images') or min(int_or_none(video.get(k)) or 0 for k in ('width', 'height')) <= 1080:
+        return False
+    from . import douyin_detail
+    return not (douyin_detail.known(aid) or douyin_detail.shut())
+
+
+def shut(url):
+    """抖音正要人机验证，这个链接又非去问它的分享页不可：现在解析一定失败"""
+    if time.monotonic() >= _douyin_pace.blocked:
+        return False
+    return DouyinUserIE.suitable(url) or DouyinShareIE.suitable(url) and not _known_douyin_item(DouyinShareIE.work_id(url))
+
+
+def resting(url):
+    """作品的网页刚才一时没给，歇着：要打开网页的，还要等几秒。要人机验证的不等，那要很久"""
+    from . import douyin_detail
+    return douyin_detail.resting() if needs_queue(url) else 0
+
+
+def try_now():
+    """用户自己点了再试（换了网络、过了一阵子）：前面碰到人机验证、没拿到时歇着的，都不接着歇"""
+    global _page_fails, _page_again
+    _douyin_pace.blocked = 0.0
+    _page_fails, _page_again = 0, 0.0
+    from . import douyin_detail
+    douyin_detail.wake()
 
 
 class _Verify(Exception):
@@ -242,7 +268,7 @@ class _Pace:
             now = time.monotonic()
             if now < self.blocked:
                 self.captcha()
-            self.next = max(self.next, now - self.burst * self.every) + self.every
+            self.next = max(self.next, now - self.burst * self.every) + self.every * random.uniform(.8, 1.5)      # 不一样长：和人手点的差不多
             delay = self.next - now
         if delay > 0:
             time.sleep(delay)
@@ -252,20 +278,20 @@ class _Pace:
     def captcha(self, found=False):
         if found:
             self.blocked = time.monotonic() + self.REST
-        raise ExtractorError('抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右再试', expected=True)
+        raise ExtractorError('抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试', expected=True)
 
 
 _douyin_pace = _Pace(6, 4)
 
 
 def _keep_douyin_item(a):
-    """只记免费、公开的：要付费的、作者设了权限的，照旧去问分享页。"""
+    """只记免费、公开的：要付费的、作者设了权限的，照旧去问分享页。记下了返回 True"""
     paid, status = a.get('series_paid_info') or {}, a.get('status') or {}
     if (a.get('is_charge_series') or a.get('is_preview') or any(paid.values())
             or traverse_obj(a, ('entertainment_video_paid_way', 'paid_type'))
             or any(status.get(k) for k in ('is_delete', 'is_prohibited', 'private_status', 'part_see'))
             or not (a.get('images') or traverse_obj(a, ('video', 'play_addr', 'uri')))):
-        return
+        return False
     def only(d, *keys):
         return {k: d[k] for k in keys if d.get(k) is not None} if isinstance(d, dict) else None
 
@@ -287,6 +313,7 @@ def _keep_douyin_item(a):
     while len(_douyin_items) >= 3000:
         _douyin_items.pop(next(iter(_douyin_items)), None)
     _douyin_items[str(a['aweme_id'])] = time.time(), item
+    return True
 
 
 def douyin_lives(html):
@@ -427,6 +454,7 @@ class DouyinShareIE(InfoExtractor):
 
         video = item.get('video') or {}
         info.update({
+            'vd_source_side': min(int_or_none(video.get(k)) or 0 for k in ('width', 'height')),
             'duration': (int_or_none(video.get('duration')) or 0) / 1000 or None,
             'thumbnail': self._cover(video),
             'formats': self._extract_formats(aweme_id, video),
@@ -619,16 +647,20 @@ class DouyinShareIE(InfoExtractor):
         return lower[1] if lower else (None, b'', None)
 
     def _page_formats(self, aweme_id, seconds, above, want):
-        """分享页给的没有原片清楚（above 是给到了多少）：看作品的网页给不给更高的，一档一档核实过才列。want：原来选的那几档，也要"""
+        """分享页给的没有原片清楚（above 是给到了多少）：看作品的网页给不给更高的，一档一档核实过才列。want：原来选的那几档，也要。
+        返回 (各档, 没查成的原因)：verify、timeout，查过了、没法查的是空的"""
         if not page_fetch:
-            return []
+            return [], ''
         from . import douyin_detail
         self.to_screen(f'{aweme_id}: 看看有没有更高的清晰度')
+        more = bool(self.get_param('vd_more'))
         shut = []                               # 播放入口也要人机验证了：不再问它，用直接的地址
 
         def check(g):
-            for url in g['urls'][:2]:
-                if shut and '/aweme/v1/play/' in url:
+            entry = next((u for u in g['urls'] if '/aweme/v1/play/' in u), '')
+            # 一口气解析很多个时先问直接的地址：播放入口在抖音官网上，问得多了会要人机验证。记下来的照样是入口，直接的地址过几个小时就失效
+            for url in sorted(g['urls'], key=lambda u: u == entry) if more else g['urls']:
+                if shut and url == entry:
                     continue
                 try:
                     size, head, verified = self._probe(aweme_id, url, g['format_id'], page=True)
@@ -637,10 +669,16 @@ class DouyinShareIE(InfoExtractor):
                     douyin_detail.rest()
                     continue
                 if head and (size, *probe_mp4_header(head)) == tuple(g[k] for k in ('filesize', 'width', 'height', 'vcodec')):
+                    if more and entry and not shut:
+                        url, verified = entry, verified or url
                     return {**{k: v for k, v in g.items() if k not in ('urls', 'rate')}, 'url': url, 'vd_verified_url': verified,
                             'format_note': None, 'ext': 'mp4', 'acodec': 'aac', 'http_headers': self._HEADERS}
-        with ThreadPoolExecutor(3) as pool:
-            return [f for f in pool.map(check, douyin_detail.higher(aweme_id, seconds, above, want)) if f]
+        while True:
+            gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more)
+            with ThreadPoolExecutor(3) as pool:
+                out = [f for f in pool.map(check, gears) if f]
+            if out or not gears or not douyin_detail.forget(aweme_id):
+                return out, why or ('timeout' if gears and not out else '')
 
     def _extract_formats(self, aweme_id, video):
         uri = traverse_obj(video, ('play_addr', 'uri'))
@@ -685,8 +723,10 @@ class DouyinShareIE(InfoExtractor):
         have = max((min(f['width'] or 0, f['height'] or 0) for f in formats), default=0)
         # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
         want = {i for i in self.get_param('vd_want') or () if re.search(r'-h26[45](-hdr)?$', i)}
+        why = ''
         if source_side > have or want:
-            formats += self._page_formats(aweme_id, (int_or_none(video.get('duration')) or 0) / 1000, have, want)
+            higher, why = self._page_formats(aweme_id, (int_or_none(video.get('duration')) or 0) / 1000, have, want)
+            formats += higher
         if not formats:
             raise ExtractorError('无法获取视频地址', expected=True)
         for f in formats:
@@ -696,7 +736,7 @@ class DouyinShareIE(InfoExtractor):
         best = max(map(rank, formats))
         for f in formats:
             if f['quality'] == best[0] and source_side > best[0]:
-                f['vd_unconfirmed'] = True
+                f['vd_unconfirmed'] = why or True       # 写着原因的，再查一次可能就有了（quality.unseen）
             if f['format_note'] and (rank(f) < best or f['quality'] < source_side):
                 f.update(format_note=None, format_id='default')
         return formats

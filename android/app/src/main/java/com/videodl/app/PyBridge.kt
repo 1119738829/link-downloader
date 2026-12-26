@@ -40,9 +40,21 @@ object PyBridge {
     /** 要单独排队慢慢解析的链接（抖音：请求得太快会被要求人机验证） */
     fun needsQueue(url: String): Boolean = module.callAttr("needs_queue", url).toBoolean()
 
-    /** probe=false：从选集加入的视频，不用再查一遍所属合集。 */
-    fun parse(url: String, probe: Boolean, playlet: String, privatePick: String, note: ParseNote): JSONObject =
-        JSONObject(module.callAttr("parse", url, probe, note, playlet, privatePick).toString())
+    /** 一起加进来的这些链接，各自排在哪个网站的队里、那一队有几个（app/pacing.py）。不用排的，网站是空的 */
+    fun planBatch(urls: List<String>): List<Pair<String, Int>> {
+        val rows = JSONArray(module.callAttr("plan_batch", JSONArray(urls).toString()).toString())
+        return List(rows.length()) { i -> rows.getJSONArray(i).let { it.getString(0) to it.getInt(1) } }
+    }
+
+    /** 队里轮到这个链接了：还要等几秒，0 = 现在就开始。busy：这一队里正在解析的有几个 */
+    fun turn(url: String, site: String, many: Int, busy: Int): Double = module.callAttr("turn", url, site, many, busy).toDouble()
+
+    /** 用户自己点了再试：前面碰到人机验证歇着的，不接着歇 */
+    fun tryNow() { module.callAttr("try_now") }
+
+    /** probe=false：从选集加入的视频，不用再查一遍所属合集。more：后面还有别的要解析 */
+    fun parse(url: String, probe: Boolean, playlet: String, privatePick: String, more: Boolean, note: ParseNote): JSONObject =
+        JSONObject(module.callAttr("parse", url, probe, note, playlet, privatePick, more).toString())
 
     fun directMedia(key: String, choice: String): String = module.callAttr("direct_media_url", key, choice).toString()
 
@@ -219,6 +231,7 @@ object PyBridge {
     fun setShowHdr(on: Boolean) { module.callAttr("set_show_hdr", on) }
     /** 直链多连接下载：每个文件同时用几条连接（1–32） */
     fun setConnections(n: Int) { module.callAttr("set_connections", n) }
+    fun setParseGap(seconds: Int) { module.callAttr("set_parse_gap", seconds) }
 
     /** 迅雷链接、只有特征码的磁力先还原成普通链接 */
     fun unwrapLinks(text: String): String = module.callAttr("unwrap_links", text).toString()

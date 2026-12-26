@@ -282,9 +282,11 @@ class DouyinEmptyPageTest(unittest.TestCase):
                     self.assertEqual(ie._real_extract(link)['ie_key'], 'DouyinMix')
 
     def test_pace(self):
-        """请求分享页：先放行一批，之后隔几秒一个；碰到验证页以后一阵子里不再请求"""
+        """请求分享页：先放行一批，之后隔几秒一个，每次不一样长；碰到验证页以后一阵子里不再请求"""
         ex = core.yt().extractors
-        now, slept = [1000.0], []
+        now, slept, vary = [1000.0], [], ex.random.uniform
+        self.assertTrue(all(3 < 4 * vary(.8, 1.5) < 6.1 for _ in range(50)))
+        self.enterContext(mock.patch.object(ex.random, 'uniform', lambda a, b: 1))
 
         def sleep(sec):
             slept.append(round(sec, 3))
@@ -349,6 +351,138 @@ class DouyinEmptyPageTest(unittest.TestCase):
         self.assertEqual([u for u in seen if 'douyin' in u], dy[:3])
         self.assertEqual([t for k, t in texts if k == '1' and t != ''], ['排队中（抖音不能解析得太快）'])
         self.assertEqual(texts[-1], ('3', ''))
+
+    def test_many_at_once(self):
+        """一次解析很多个：同一个网站的一个一个来，隔的时间有长有短，隔十几个多停一会儿；单个的、别的网站的不用等"""
+        from app import pacing
+        ex = core.yt().extractors
+        now = [1000.0]
+        self.enterContext(mock.patch.multiple(pacing, _lines={}, time=types.SimpleNamespace(monotonic=lambda: now[0])))
+        self.enterContext(mock.patch.object(ex, '_douyin_pace', ex._Pace(20, 4)))
+        dy = [f'https://www.douyin.com/video/{i}' for i in range(80)]
+        other = [f'https://www.bilibili.com/video/BV{i}' for i in range(30)]
+        self.assertEqual(pacing.plan([dy[0]], 9), [('', 0)])                        # 就一个：设置里写了间隔也不等
+        self.assertEqual(pacing.plan(['https://v.douyin.com/a/', other[0]], 9), [('', 0)] * 2)
+        self.assertEqual(set(pacing.plan(dy[:5] + other, 0)), {('', 0)})            # 抖音五个以内、别的网站：不写间隔就和以前一样
+        self.assertEqual(set(pacing.plan(dy[:6] + other, 0)), {('douyin.com', 6), ('', 0)})
+        self.assertEqual(set(pacing.plan(['https://v.douyin.com/a/', 'https://www.iesdouyin.com/share/video/1/', *other], 4)), {('douyin.com', 2), ('bilibili.com', 30)})
+        gaps = [pacing.gap('douyin.com', n, 0) for n in (5, 6, 20, 40, 80, 500)]
+        self.assertEqual((gaps, gaps[0], gaps[-1]), (sorted(gaps), 0, 10))          # 越多越慢，最多平均十秒一个
+
+        def starts(site, many, seconds, urls):
+            out = []
+            for u in urls:
+                while (left := pacing.turn(u, site, many, seconds)) > 0:
+                    now[0] += left
+                out.append(now[0])
+            return [b - a for a, b in zip(out, out[1:])]
+        for site, many, seconds, each in (('douyin.com', 80, 0, 10), ('bilibili.com', 30, 3, 3), ('douyin.com', 80, 20, 20)):
+            with self.subTest(site, seconds=seconds):
+                pacing._lines.clear()
+                got = starts(site, many, seconds, dy * 5)
+                usual, longer = [x for x in got if x <= each * 1.4], [x for x in got if x > each * 1.4]
+                self.assertTrue(all(x >= each * .6 - 1e-6 for x in got))
+                self.assertGreater(len({round(x, 2) for x in usual}), len(usual) // 4)
+                self.assertTrue(each * .9 < sum(usual) / len(usual) < each * 1.1)
+                self.assertTrue(len(got) / 20 - 2 <= len(longer) <= len(got) / 12 + 2)
+                self.assertLess(max(got), each * 5.5)
+        # 抖音正要人机验证：还要去问分享页的反正会失败，不让用户看着它们隔几秒失败一个；合集里已经有数据的照样慢慢来
+        pacing._lines.clear()
+        ex._douyin_pace.blocked = time.monotonic() + 60
+        with mock.patch.dict(ex._douyin_items, {'7': (time.time(), {'aweme_id': '7'})}, clear=True):
+            self.assertEqual([pacing.turn(u, 'douyin.com', 80, 0) for u in dy[1:5]], [0] * 4)
+            self.assertEqual([pacing.turn(dy[1], 'douyin.com', 80, 0, n) for n in (2, 3)], [0, 1])       # 可是也不能几十个一起冲上去
+            pacing.turn(dy[7], 'douyin.com', 80, 0)
+            self.assertGreater(pacing.turn(dy[7], 'douyin.com', 80, 0), 0)
+        ex._douyin_pace.blocked = 0
+        # 前一集带来了后面几集的数据：这几集不用打开网页，走快一点；设置里写了几秒的照写的来
+        sharp = {'aweme_id': '7', 'video': {'width': 2160, 'height': 3840}}
+        with mock.patch.dict(ex._douyin_items, {'7': (time.time(), sharp)}, clear=True), mock.patch.object(ex, 'page_fetch', lambda *a: None), \
+                mock.patch.multiple(ex.importlib.import_module('app.douyin_detail'), _seen={}, _again=0.0, _why='') as _:
+            dd = sys.modules['app.douyin_detail']
+
+            def each(seconds):
+                pacing._lines.clear()
+                got = sorted(starts('douyin.com', 80, seconds, [dy[7]] * 60))
+                return got[len(got) // 2]
+
+            def busy(seconds, site='douyin.com'):               # 前面正在解析的有这么多个时，能不能现在就开始
+                return [n for n in range(5) if not pacing._lines.clear() and pacing.turn(dy[7], site, 80, seconds, n) == 0]
+            self.assertTrue(8 < each(0) < 12)
+            self.assertEqual((busy(0), busy(9), busy(9, 'bilibili.com')), ([0], [0], [0]))      # 要打开网页的，等前一个完了再开始
+            dd._seen['7'] = time.time(), 82, []
+            self.assertEqual((busy(0), busy(9)), ([0, 1, 2], [0]))      # 要用的都有了：可以同时来三个，网络慢的时候不用一个等一个
+            self.assertTrue(2 < each(0) < 4)
+            self.assertTrue(16 < each(20) < 24)
+            dd._seen.clear()
+            dd.rest()                                       # 要人机验证了：不会再打开网页，也不用等那么久
+            self.assertTrue(2 < each(0) < 4)
+            pacing._lines.clear()
+            dd.rest('timeout', 45)                          # 一时没给的：等它歇完，后面的才有机会
+            self.assertTrue(40 < pacing.turn(dy[7], 'douyin.com', 80, 0) <= 45)
+
+    def test_line(self):
+        """电脑上一次加很多个：一个完了才轮下一个，卡片上写着前面还有几个；移除了的不占时间；没料到的错误不会卡住后面的"""
+        from app import pacing
+        seen, texts, got, lock, busy, gone = [], {}, threading.Semaphore(0), threading.Lock(), [], {'3'}
+
+        def run(_self, url, on_result, on_error, *a):
+            self.assertTrue(lock.acquire(blocking=False), '同时解析了两个')
+            time.sleep(.02)
+            lock.release()
+            if url == '4':
+                raise ValueError('没料到')
+            seen.append(url)
+            on_result(url, None)
+        parser = core.Parser(core_settings, lambda *a: None)
+        waits = iter([0, 0, .03, 0, 0, 0, 0, 0, 0])
+        with mock.patch.object(core.Parser, '_run', run), mock.patch.object(pacing, 'turn', lambda url, site, many, seconds, busy: 1 if busy else next(waits)):
+            for i in range(7):
+                parser.submit(str(i), lambda *a: got.release(), lambda u, *a: (busy.append(u), got.release()), on_status=lambda u, t: texts.setdefault(u, []).append(t),
+                              wanted=lambda u=str(i): u not in gone, line=('a.com', 7))
+            for _ in range(6):
+                self.assertTrue(got.acquire(timeout=5))
+            for _ in range(100):
+                if not parser._lines:
+                    break
+                time.sleep(.02)
+            self.assertEqual((seen, busy, parser._lines), (['0', '1', '2', '5', '6'], ['4'], {}))
+            self.assertTrue(texts['6'][0].startswith('排队中，前面还有 '), texts['6'])
+            self.assertIn('1 秒后开始解析', texts['2'] + texts['1'])
+            self.assertTrue(all(t[-1] == '' for u, t in texts.items() if u != '3'), texts)
+            waits = iter([0])
+            parser.submit('8', lambda *a: got.release(), None, line=('a.com', 7))       # 排完了再来的，照样有人管
+            self.assertTrue(got.acquire(timeout=5))
+
+    def test_line_together(self):
+        """不用打开网页的可以同时解析几个；有一个完了马上轮到下一个，不用等满一秒"""
+        from app import pacing
+        began, hold, got, texts = [], threading.Semaphore(0), threading.Semaphore(0), {}
+
+        def run(_self, url, on_result, *a):
+            began.append(url)
+            hold.acquire(timeout=5)
+            on_result(url, None)
+        parser = core.Parser(core_settings, lambda *a: None)
+
+        def until(done):
+            for _ in range(200):
+                if done():
+                    return True
+                time.sleep(.004)
+        with mock.patch.object(core.Parser, '_run', run), mock.patch.object(pacing, 'turn', lambda url, site, many, seconds, busy: int(busy > 2)):
+            for i in range(5):
+                parser.submit(str(i), lambda *a: got.release(), None, on_status=texts.__setitem__, line=('a.com', 5))
+            self.assertTrue(until(lambda: len(began) == 3 and texts.get('4') == '排队中，前面还有 4 个'), (began, texts))
+            self.assertEqual((sorted(began), texts['3']), (['0', '1', '2'], '排队中，前面还有 3 个'))
+            for n in (4, 5):
+                hold.release()
+                self.assertTrue(until(lambda: len(began) == n), began)          # noqa: B023
+            for _ in range(3):
+                hold.release()
+            for _ in range(5):
+                self.assertTrue(got.acquire(timeout=5))
+        self.assertEqual((began[3:], set(texts.values()), parser._lines), (['3', '4'], {''}, {}))
 
     def test_known_items(self):
         """合集列表里已经有视频的全部信息：公开免费的直接用，不再请求分享页"""
@@ -541,17 +675,24 @@ class DouyinDetailTest(unittest.TestCase):
         pace.wait = mock.Mock()
         for p in (mock.patch.object(douyin_comments, 'open_tab', Tab), mock.patch.object(self.ex, '_douyin_pace', pace),
                   mock.patch.object(self.ex, 'page_fetch', lambda *a: None),
-                  mock.patch.multiple(douyin_detail, _seen={}, _fails=0, _again=0.0, time=types.SimpleNamespace(monotonic=lambda: clock.now, time=lambda: clock.now))):
+                  mock.patch.multiple(douyin_detail, _seen={}, _fails=0, _again=0.0, _why='', time=types.SimpleNamespace(
+                      monotonic=lambda: clock.now, time=lambda: clock.now, sleep=lambda s: setattr(clock, 'now', clock.now + s)))):
             p.start()
             self.addCleanup(p.stop)
 
     @staticmethod
-    def detail(gears, aid='812', duration=82034, **video):
+    def detail(gears, aid='812', duration=82034, mix=None, **video):
         return (f'https://www-hj.douyin.com/aweme/v1/web/aweme/detail/?aweme_id={aid}', 200,
-                json.dumps({'status_code': 0, 'aweme_detail': {'aweme_id': aid, 'video': {'duration': duration, 'bit_rate': gears, **video}}}))
+                json.dumps({'status_code': 0, 'aweme_detail': {'aweme_id': aid, 'mix_info': mix, 'video': {'duration': duration, 'bit_rate': gears, **video}}}))
 
-    def parse(self, share=((720, 'h264', 1000),), source=(3840, 2160), real=None, dead=(), want=()):
-        """分享页给 share 这几档、作者传的是 source 时，解析出来的格式。real：某一档的地址里其实是什么；dead：打不开的域名；want：重新解析，原来选的是哪几档"""
+    @staticmethod
+    def list_of(gears, *aids, path='series', **video):
+        return (f'https://www-hj.douyin.com/aweme/v1/web/{path}/aweme/?cursor=39&count=6', 200, json.dumps({'status_code': 0, 'aweme_list': [
+            {'aweme_id': a, 'video': {'duration': 82034, 'bit_rate': gears, **video}} for a in aids]}))
+
+    def parse(self, share=((720, 'h264', 1000),), source=(3840, 2160), real=None, dead=(), want=(), aid='812', more=False):
+        """分享页给 share 这几档、作者传的是 source 时，解析出来的格式。real：某一档的地址里其实是什么；dead：打不开的域名；want：重新解析，原来选的是哪几档；
+        more：一口气解析很多个"""
         ex = self.ex
         rows, asked = dict(zip(('720p', '1080p', 'default'), share)), []
 
@@ -565,10 +706,10 @@ class DouyinDetailTest(unittest.TestCase):
             g = next(g for g in self.GEARS if g['gear_name'] in url)
             a = g['play_addr']
             return (real or {}).get(name) or (a['data_size'], (a['width'], a['height'], 'h265' if g['is_h265'] else 'h264'), 'https://cdn.example.invalid/x')
-        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'vd_want': want}) as ydl, mock.patch.object(ex.DouyinShareIE, '_probe', probe), \
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'vd_want': want, 'vd_more': more}) as ydl, mock.patch.object(ex.DouyinShareIE, '_probe', probe), \
                 mock.patch.object(ex, 'probe_mp4_header', lambda head: head), mock.patch.object(ex, 'page_fetch', lambda *a: None):
             self.asked = asked
-            return ex.DouyinShareIE(ydl)._extract_formats('812', {'width': source[0], 'height': source[1], 'duration': 82034, 'play_addr': {'uri': 'v'}})
+            return ex.DouyinShareIE(ydl)._extract_formats(aid, {'width': source[0], 'height': source[1], 'duration': 82034, 'play_addr': {'uri': 'v'}})
 
     def test_more_than_the_share_page(self):
         """只补比分享页更高的。没有声音的、H.266 的不要；同样大小、帧率、编码的留码率最高的。补上了就不再说「原画未确认」"""
@@ -608,7 +749,7 @@ class DouyinDetailTest(unittest.TestCase):
         self.assertLessEqual(len(self.asked), 4 + 3 * 2)
 
     def test_not_given(self):
-        """网页不给、是别的作品、加密的：照旧列分享页给的，不报错。连着两次没拿到，半小时里不再打开"""
+        """网页不给、是别的作品、加密的：照旧列分享页给的，不报错。连着没拿到的，歇一会儿再开网页，越歇越久"""
         def look(*got):
             self.got = list(got)
             return [f['format_id'] for f in self.parse()], len(self.tabs)
@@ -616,13 +757,116 @@ class DouyinDetailTest(unittest.TestCase):
         self.assertEqual(look((url, 200, '')), (['720p'], 1))
         self.assertEqual(look((url, 200, '{"status_code":8}')), (['720p'], 2))
         self.assertEqual(look(self.detail(self.GEARS)), (['720p'], 2))
-        self.clock.now += self.dd._REST + 1
+        self.clock.now += 61
         self.assertEqual(look((url, 200, None), self.detail(self.GEARS, aid='999')), (['720p'], 3))      # 一直没有等到这个作品的
+        self.clock.now += 61
+        self.assertEqual(look(self.detail(self.GEARS)), (['720p'], 3))
+        self.clock.now += 61
         self.assertEqual(look(self.detail(self.GEARS))[1], 4)                                       # 中间成功过一次，前面的不算了
         for i, row in enumerate((self.detail(self.GEARS, duration=80000), self.detail(self.GEARS, is_drm_source=True), self.detail([])), 5):
             self.dd._seen.clear()
             self.assertEqual(look(row), (['720p'], i))
         self.assertTrue(all(t.closed for t in self.tabs))
+
+    def test_neighbours(self):
+        """合集里的作品，网页还会自己去要从这一集起的几集，也带着完整的各档：一口气解析很多集时等它一下，记下来，后面几集不用再打开网页"""
+        ids = lambda aid, **kw: [f['format_id'] for f in self.parse(aid=aid, **kw)]         # noqa: E731
+        full = ['720p', '1080p-h265', '1440p60-h265', '2160p60-h265']
+        mine, rest = self.detail(self.GEARS, mix={'mix_id': '1'}), self.list_of(self.GEARS, '812', '813', '814', '815', '816', '817')
+        self.got = [mine, None, None, rest]
+        self.assertEqual([ids(str(n), more=True) for n in range(812, 818)], [full] * 6)
+        self.assertEqual(len(self.tabs), 1)
+        self.dd._seen.clear()                                       # 列表先到，里面就有这一集：不用再等
+        self.got, start = [rest], self.clock.now
+        self.assertEqual((ids('814', more=True), ids('817', more=True), len(self.tabs), self.clock.now - start < 1), (full, full, 2, True))
+        for path in ('mix', 'series'):
+            self.dd._seen.clear()
+            self.got = [mine, self.list_of(self.GEARS, '812', '813', path=path)]
+            ids('812', more=True)
+            self.assertEqual(sorted(self.dd._seen), ['812', '813'])
+        self.dd._seen.clear()                                       # 只解析一个的、不在合集里的：拿到就走，不多等
+        for more, first in ((False, mine), (True, self.detail(self.GEARS))):
+            self.dd._seen.clear()
+            self.got, start = [first, None, None, rest], self.clock.now
+            self.assertEqual((ids('812', more=more), self.clock.now - start < 1, len(self.dd._seen)), (full, True, 1))
+        self.dd._seen.clear()                                       # 列表一直不来：最多多等几秒，这一集的照样有
+        self.got, start = [mine], self.clock.now
+        self.assertEqual((ids('812', more=True), self.clock.now - start < 5), (full, True))
+        self.dd._seen.clear()                                       # 列表里没有写各档的、加密的不能当成「没有更高的」
+        self.got = [mine, self.list_of([], '813')]
+        ids('812', more=True)
+        self.assertEqual(list(self.dd._seen), ['812'])
+        self.assertTrue(all(t.closed for t in self.tabs))
+
+    def test_says_why(self):
+        """原片更清楚却没查到的，要说得出是为什么、能不能再查；网页说了就这么多的，再查也没用"""
+        def look(*got, **kw):
+            self.got, self.dd._again = list(got), 0
+            self.dd._seen.clear()
+            out = self.parse(**kw)
+            return out[-1].get('vd_unconfirmed'), core.unseen({'formats': out, 'vd_source_side': 2160})
+        url = self.detail([])[0]
+        self.assertEqual(look((url, 200, '')), ('timeout', 'timeout'))
+        self.assertEqual(look(self.detail([_gear(1280, 720, 30, 0, 900)])), (True, ''))
+        self.assertEqual(look(self.detail(self.GEARS)), (None, ''))
+        self.assertEqual(look(self.detail(self.GEARS), dead=['example.invalid', 'www.douyin.com']), ('timeout', 'timeout'))         # 给了，一个都打不开
+        self.captcha = 'yes'
+        self.assertEqual(look(), ('verify', 'verify'))
+        self.captcha, self.got = '', [self.detail(self.GEARS)]
+        self.assertEqual(self.parse()[-1]['vd_unconfirmed'], 'verify')                      # 歇着的时候也是这个原因
+        note = core.preview_note({'formats': self.parse(), 'vd_source_side': 2160})
+        self.assertIn('4K', note)
+        self.assertIn('人机验证', note)
+        self.assertEqual(core.preview_note({'formats': [{'vd_unconfirmed': True}], 'vd_source_side': 2160}), '')
+        # 用户自己点了再查（换了网络、过了一阵子）：不用等歇完
+        self.ex._douyin_pace.blocked = self.clock.now + 60
+        self.ex.try_now()
+        self.assertEqual((self.parse()[-1]['format_id'], self.ex._douyin_pace.blocked), ('2160p60-h265', 0))
+
+    def test_batch_tries_twice(self):
+        """一口气解析很多个：一时没拿到，隔几秒再开一次网页，不能就这么少了几档；单个的不让人多等。碰到人机验证绝不再试"""
+        blank = self.detail([])[0], 200, ''
+        opened = []
+
+        def tab(url, cookies, watch):
+            self.got = [blank] if not opened else [self.detail(self.GEARS)]
+            opened.append(url)
+            return real(url, cookies, watch)
+        real = self.dc.open_tab
+        with mock.patch.object(self.dc, 'open_tab', tab):
+            self.assertEqual((self.parse()[-1]['format_id'], len(opened)), ('720p', 1))
+            opened.clear()
+            self.dd._fails = 0
+            self.assertEqual((self.parse(more=True)[-1]['format_id'], len(opened)), ('2160p60-h265', 2))
+        self.dd._seen.clear()
+        self.captcha, self.got, n = 'yes', [], len(self.tabs)
+        self.assertEqual((self.parse(more=True)[-1]['format_id'], len(self.tabs) - n), ('720p', 1))
+
+    def test_batch_leaves_the_entry_alone(self):
+        """一口气解析很多个：核实各档用直接的地址，不去碰会要人机验证的播放入口；记下来的照样是入口（直接的地址过几个小时就失效）"""
+        self.got = [self.detail(self.GEARS)]
+        top = self.parse(more=True)[-1]
+        self.assertFalse([u for u in self.asked if '/aweme/v1/play/' in u and 'snssdk' not in u])
+        self.assertIn('/aweme/v1/play/', top['url'])
+        self.assertEqual(top['vd_verified_url'], 'https://cdn.example.invalid/x')
+        self.assertEqual(self.parse(more=True, dead=['v5.example.invalid'])[-1]['format_id'], '2160p60-h265')      # 直接的打不开，才去问入口
+        self.assertTrue([u for u in self.asked if 'www.douyin.com' in u])
+
+    def test_kept_too_long(self):
+        """早先记下的地址已经失效：忘掉它，重新打开一次网页，不能说成没有"""
+        self.got = [self.detail(self.GEARS)]
+        self.parse()
+        self.clock.now += 3000
+        self.assertEqual((self.parse()[-1]['format_id'], len(self.tabs)), ('2160p60-h265', 1))
+        with mock.patch.object(self.dd, '_KEEP', 9000):
+            real = self.dc.open_tab
+
+            def tab(*a):
+                dead.clear()
+                return real(*a)
+            dead = ['example.invalid', 'www.douyin.com']
+            with mock.patch.object(self.dc, 'open_tab', tab):
+                self.assertEqual((self.parse(dead=dead)[-1]['format_id'], len(self.tabs)), ('2160p60-h265', 2))
 
     def test_captcha_rests_at_once(self):
         """碰到人机验证：马上停下，半小时里不再打开；分享页那边照常解析"""
@@ -664,7 +908,7 @@ class DouyinDetailTest(unittest.TestCase):
         self.assertEqual(ex._douyin_pace.blocked, 0)
         entry = [u for u in asked if 'www.douyin.com' in u]
         self.assertEqual((len(entry), 1 <= len(entry) <= 2), (len(set(entry)), True))       # 要验证了就不再问同一个
-        self.assertEqual((self.dd.higher('999', 82, 720), len(self.tabs)), ([], 1))         # 半小时里不再打开网页
+        self.assertEqual((self.dd.higher('999', 82, 720), len(self.tabs)), (([], 'verify'), 1))         # 半小时里不再打开网页
 
     def test_gear_picked_before(self):
         """地址过期、重开软件后重新解析，分享页这次给得更清楚：原来选的那一档照样去网页拿，不然怎么重试都说没有"""
@@ -1583,6 +1827,60 @@ class DouyinPostsTest(unittest.TestCase):
         info = core.extract(opts, self.HOME)
         return collection.from_playlist(info)
 
+    @staticmethod
+    def full(aid, **kw):
+        """作者主页的列表里，一个视频原来的样子（只写用得到的，加上几个用不到的）"""
+        def addr(w, h, size, name):
+            return dict(uri='v' + aid, width=w, height=h, data_size=size, url_list=[
+                f'https://cdn.example.invalid/{name}', f'https://www.douyin.com/aweme/v1/play/?video_id=v{aid}&file_id={name}', 'https://b.example.invalid/' + name])
+        return dict(dict(aweme_id=aid, desc='作品 ' + aid, create_time=1704067200, author=dict(sec_uid='fake_writer', nickname='作者', signature='x' * 999),
+                         statistics=dict(digg_count=5, play_count=0), status=dict(is_delete=False, private_status=0), is_charge_series=False, text_extra=['x' * 999],
+                         mix_info=dict(mix_id='77', mix_name='合集', statis=dict(current_episode=3), extra='x' * 999),
+                         video=dict(width=3840, height=2160, duration=82034, play_addr=addr(1280, 720, 1000, 'd'), cover=dict(uri='c', url_list=['https://img.example.invalid/c']),
+                                    big_thumbs=['x' * 999], bit_rate=[
+                                        dict(format='mp4', FPS=60, bit_rate=9000, is_bytevc1=1, gear_name='x' * 99, play_addr=addr(3840, 2160, 9000, '4k')),
+                                        dict(format='dash', FPS=60, bit_rate=9100, is_bytevc1=1, play_addr=addr(3840, 2160, 9100, 'dash'))])), **kw)
+
+    @needs_program('node')
+    def test_list_has_everything(self):
+        """主页的列表里就有每个视频的全部信息和各档：记下来，解析时不用再问分享页、不用打开作品的网页。图文、要付费的、别人的不记"""
+        from app import douyin_detail, douyin_posts as posts
+        rows = [self.full('1'), self.full('2', images=[dict(url_list=['https://img.example.invalid/2'])]), self.full('3', is_charge_series=True),
+                self.full('4', author=dict(sec_uid='someone_else')), self.full('5', video=dict(width=1080, height=1920, duration=9000))]
+        js = r"""const data = DATA;
+          global.location = {hostname: 'www.douyin.com', pathname: '/user/fake_writer'};
+          global.self = global.top = global.window = global;
+          let sent;
+          global.XMLHttpRequest = function() {};
+          XMLHttpRequest.prototype.send = function() {};
+          XMLHttpRequest.prototype.addEventListener = function(name, fn) { sent = fn; };
+          OBSERVE;
+          const x = new XMLHttpRequest();
+          x.responseURL = 'https://www-hj.douyin.com/aweme/v1/web/aweme/post/?sec_user_id=fake_writer';
+          x.status = 200;
+          x.responseText = JSON.stringify({status_code: 0, has_more: 1, aweme_list: data});
+          x.send();
+          sent.call(x);
+          console.log(JSON.stringify(window.__ldPosts.pages[0]));""".replace('DATA', json.dumps(rows)).replace('OBSERVE', posts.OBSERVE)
+        out = subprocess.run([PROGRAMS['node'], '-e', js], capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('x' * 99, out.stdout)
+        with mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.dict(douyin_detail._seen, clear=True), \
+                mock.patch.object(posts, 'read', return_value=dict(json.loads(out.stdout), name='作者')):
+            self.assertEqual([e['id'] for e in self.home()['entries']], ['1', '2', '3', '5'])
+            self.assertEqual((sorted(self.ex._douyin_items), sorted(douyin_detail._seen)), (['1'], ['1']))
+            item = self.ex._known_douyin_item('1')
+            self.assertEqual((item['video']['play_addr']['uri'], item['mix_info']['mix_id'], item['author']['nickname']), ('v1', '77', '作者'))
+            self.assertEqual([g['format_id'] for g in douyin_detail.known('1')[2]], ['2160p60-h265'])
+            self.assertIn('/aweme/v1/play/', douyin_detail.known('1')[2][0]['urls'][0])
+            with mock.patch.object(self.ex, 'page_fetch', lambda *a: None):
+                self.assertFalse(core.needs_queue('https://www.douyin.com/video/1'))
+        # 网页换了写法：列表照样能用
+        with mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.object(posts, 'read', return_value=dict(
+                items=[dict(self.row(1), raw=dict(aweme_id='1', video=['x'])), dict(self.row(2), raw='x')], more=False)):
+            self.assertEqual([e['id'] for e in self.home()['entries']], ['1', '2'])
+            self.assertFalse(self.ex._douyin_items)
+
     def test_incomplete_empty_private_and_login(self):
         from app import douyin_posts as posts
         for payload, expected in [(dict(items=[], more=False), '没有公开作品'),
@@ -1821,6 +2119,7 @@ class DouyinMixTest(unittest.TestCase):
         for auto, indices in [(True, (2, 0)), (False, (1,))]:
             host = mock.Mock(rows={}, fresh=False)
             host._submit_urls = types.MethodType(page.ResultsPage._submit_urls, host)
+            host._held.return_value = False
             def new(url, at):
                 host.rows[at] = page.ResultRow(at, url)
                 return at

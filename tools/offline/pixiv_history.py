@@ -243,7 +243,7 @@ class PixivHistoryTest(unittest.TestCase):
 
         host = Host()
         host.history, host.task_row = self.history, {}
-        host.settings = SimpleNamespace(download_dir=str(self.root), save_cover=True, save_subs=False, save_danmaku=False)
+        host.settings = SimpleNamespace(download_dir=str(self.root), save_cover=True, save_subs=False, save_danmaku=False, preset='pick')
         host.cloud_wanted = lambda: False
         host._bg = lambda work, ready, _label: ready(work())
 

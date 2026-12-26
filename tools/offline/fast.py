@@ -1812,7 +1812,7 @@ class FastDownloadTest(unittest.TestCase):
     def test_no_sparse_file_goes_on_front_to_back(self):
         """不能用稀疏文件的盘上，单连接留下的一截接着下时也要从前往后，不能一上来就写到后半截去"""
         data, starts = os.urandom(3 * 1024 * 1024), []
-        srv = self._range_server(data, delay=lambda a: starts.append(a) or 0.0)
+        srv = self._range_server(data, delay=lambda a: starts.append(a) or 0.1)         # 几条连接的头一次请求都到了，才有哪一条先下完
         self.addCleanup(srv.close)
         with mock.patch.object(fastdl, '_set_sparse', lambda f: False), mock.patch.object(fastdl, 'FRONT_CHUNK', 256 * 1024), \
                 tempfile.TemporaryDirectory(dir=_TMP) as td:

@@ -1,9 +1,12 @@
 """解析"""
+import math
 import sys
+import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from .. import collection, explain, core
+from .. import collection, explain, core, pacing
 
 
 @dataclass
@@ -27,6 +30,29 @@ def needs_queue(url):
     return ex is None or ex.needs_queue(url)
 
 
+def try_now():
+    """用户自己点了再试：前面碰到人机验证、没拿到时歇着的，不接着歇（extractors.try_now）"""
+    if ex := sys.modules.get('app.extractors'):
+        ex.try_now()
+
+
+@dataclass
+class _Job:
+    """队里的一个链接（见 Parser._line）"""
+    url: str
+    many: int
+    run: object
+    wanted: object
+    on_status: object
+    text: str = ''
+
+    def say(self, text):
+        if text != self.text:
+            self.text = text
+            if self.on_status:
+                self.on_status(self.url, text)
+
+
 class Parser:
     """在线程池里解析链接；播放列表会展开成多个视频。"""
 
@@ -35,13 +61,49 @@ class Parser:
         self.log = log
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='parse')
         self.slow = ThreadPoolExecutor(max_workers=2, thread_name_prefix='parse-slow')
+        self._lines, self._lock = {}, threading.Lock()      # {网站: 排着的链接}，见 _line
 
-    def submit(self, url, on_result, on_error, on_expand=None, probe=True, on_status=None, extra=None, wanted=None):
+    def _line(self, site, jobs):
+        """一次加进来很多个时，一个网站一队，隔一会儿轮到一个（隔多久、要不要等前一个完，见 pacing.py）。排完了就没有这条线程了"""
+        busy, done = 0, threading.Event()
+
+        def run(job):
+            nonlocal busy
+            try:
+                job.run()
+            finally:
+                with self._lock:
+                    busy -= 1
+                done.set()
+        while True:
+            done.clear()
+            with self._lock:
+                for job in [j for j in jobs if j.wanted and not j.wanted()]:        # 卡片移除了的不占时间
+                    jobs.remove(job)
+                if not jobs:
+                    del self._lines[site]
+                    return
+                job = jobs[0]
+            left = pacing.turn(job.url, site, job.many, self.get_settings().parse_gap, busy)
+            with self._lock:
+                if not left:
+                    jobs.popleft().say('')
+                    busy += 1
+                for i, j in enumerate(jobs, busy):
+                    j.say(f'排队中，前面还有 {i} 个' if i else f'{math.ceil(left)} 秒后开始解析')
+            if left:
+                done.wait(min(left, 1))
+            else:
+                threading.Thread(target=run, args=(job,), name='parse-line', daemon=True).start()
+
+    def submit(self, url, on_result, on_error, on_expand=None, probe=True, on_status=None, extra=None, wanted=None, line=None):
         """on_status(url, 文字)：解析前要等一会儿的准备工作（如第一次解析 YouTube 时下载组件）显示在卡片上。
         wanted()：轮到它时还要不要（卡片可能已经被移除了）。on_error(链接, explain.Why, 原始报错)。
+        line：一次加进来很多个时，排在哪个网站的队里、那一队有几个（pacing.plan 给的）；('', 0) 或 None 是不用排。
         extra：网页嗅探到的资源地址，解析 / 下载时要带上浏览器里那个页面的东西：
                {'headers': 请求头, 'cookies': [Cookie], 'title': 页面标题, 'page': 页面地址, 'id': 稳定的 ID}"""
-        slow = needs_queue(url)
+        site, many = line or ('', 0)
+        slow = not site and needs_queue(url)
         if slow and on_status:
             on_status(url, '排队中（抖音不能解析得太快）')
 
@@ -63,12 +125,23 @@ class Parser:
             if slow and on_status:
                 on_status(url, '')
             try:
-                self._run(url, on_result, fail, on_expand, probe, on_status, extra, wanted)
+                self._run(url, on_result, fail, on_expand, probe, on_status, extra, wanted, bool(site) or not probe)
             except Exception as e:  # noqa: BLE001 - 没料到的错误也要告诉用户，不能让卡片一直停在「正在解析」
                 fail(url, *core.friendly_error(e, url))
-        (self.slow if slow else self.pool).submit(run)
+        if not site:
+            (self.slow if slow else self.pool).submit(run)
+            return
+        with self._lock:
+            jobs, job = self._lines.get(site), _Job(url, many, run, wanted, on_status)
+            if jobs is not None:
+                job.say(f'排队中，前面还有 {len(jobs) + 1} 个')
+                jobs.append(job)
+                return
+            self._lines[site] = jobs = deque([job])
+        threading.Thread(target=self._line, args=(site, jobs), name='parse-line', daemon=True).start()
 
-    def _run(self, url, on_result, on_error, on_expand, probe=True, on_status=None, extra=None, wanted=None):
+    def _run(self, url, on_result, on_error, on_expand, probe=True, on_status=None, extra=None, wanted=None, more=False):
+        """more：后面还有别的要解析（一次加进来很多个，或者从合集、主页里勾的）"""
         settings = self.get_settings()
         logger = core._Logger(self.log)
         extra = extra or {}
@@ -80,7 +153,7 @@ class Parser:
         core.site_cookies_fresh(url, self.log)       # 用内置浏览器登录过这个网站：Cookie 有一阵没读了就先刷新
         opts = core.base_options(settings, logger)
         opts['extract_flat'] = 'in_playlist'
-        opts['writesubtitles'] = True      # 只取字幕/弹幕列表，不会下载
+        opts.update(writesubtitles=True, vd_more=more)      # 只取字幕/弹幕列表，不会下载
         if extra.get('headers'):
             # 防盗链的网站要看 Referer / Origin：这些请求头会被 yt-dlp 记进每个格式里，下载时也带着
             opts['http_headers'] = dict(extra['headers'])
