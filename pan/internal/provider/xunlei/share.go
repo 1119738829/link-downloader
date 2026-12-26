@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -48,6 +49,8 @@ func (p *Provider) Open(ctx context.Context, link share.Link, pwd string) (share
 	s.root = entries
 	if len(entries) == 1 || s.title == "" && len(entries) > 0 {
 		s.title = entries[0].Name
+	} else if name, ok := strings.CutSuffix(s.title, "等"); ok && name != "" { // 网站起的名字是「第一个文件等」，写全
+		s.title = fmt.Sprintf("%s 等 %d 项", name, len(entries))
 	}
 	return s, nil
 }

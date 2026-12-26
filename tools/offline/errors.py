@@ -634,6 +634,12 @@ class CodeTest(unittest.TestCase):
                 self.assertEqual(getattr(seen[0], 'code', None), want)
 
     @needs('PySide6')
+    def test_batch_title(self):
+        from app.pan import batch_title
+        for title, want in (('相册 等 5 项', '相册 等 2 项'), ('相册', '相册 等 2 项'), ('', 'a 等 2 项'), (None, 'a 等 2 项'), ('何必等', '何必等 等 2 项')):
+            self.assertEqual(batch_title(title, ['a', 'b']), want)
+
+    @needs('PySide6')
     def test_task_code_wins(self):
         from app import pan
         self.assertTrue(pan.needs_login({'code': 'login_expired'}))

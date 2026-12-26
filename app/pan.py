@@ -118,6 +118,11 @@ def fmt_bytes(n):
     return ''
 
 
+def batch_title(title, names):
+    """一次加进去好几个的，写「名字 等 N 项」。分享的名字自己就是「名字 等 5 项」的，那一段换掉，不写两遍"""
+    return f'{re.sub(" 等 [0-9]+ 项$", "", title or "") or names[0]} 等 {len(names)} 项'
+
+
 def error_code(error):
     """仅兼容上一个版本的引擎和没有编号的旧回复。未知的新编号也不能按文字猜。"""
     if code := getattr(error, 'code', ''):

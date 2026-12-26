@@ -24,7 +24,7 @@ from .folder_dialog import TextDialog
 from .history import PAN
 from .pan import (
     BROWSER_LOGIN, COMPLETED, FAILED, LOGIN_PROVIDERS, PAUSED, PROVIDERS, QUEUED, RUNNING, Batch, Engine, fmt_bytes, human_eta,
-    error_code, needs_login, now,
+    batch_title, error_code, needs_login, now,
 )
 from .theme import c
 from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine, SelectButton, Spark
@@ -1175,8 +1175,7 @@ class PanCard(Card):
         elif len(picked) == 1:
             title = picked[0]['name']
         else:
-            first = res.get('title') or picked[0]['name']
-            title = f'{first} 等 {len(picked)} 项'
+            title = batch_title(res.get('title'), [e['name'] for e in picked])
         save_dir = self.save_dir
         owner = self.win.cloud_account() if self.win.cloud_wanted() else ''
         adding = self.win.pan_add_begin()

@@ -79,6 +79,10 @@ class PanNode(val entry: JSONObject, val depth: Int, val parent: PanNode?) {
     }
 }
 
+/** 一次加进去好几个的，写「名字 等 N 项」。分享的名字自己就是「名字 等 5 项」的，那一段换掉，不写两遍 */
+internal fun batchTitle(title: String, names: List<String>) =
+    "${title.replace(Regex(" 等 [0-9]+ 项$"), "").ifEmpty { names[0] }} 等 ${names.size} 项"
+
 /** 搜索或收起上级目录会隐藏预览，但不能绕过下载前检查。 */
 internal fun incompleteSelection(nodes: List<PanNode>): String? {
     for (n in nodes) {
@@ -807,7 +811,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         s.addNote = "正在添加…"
         // BT：一个种子一个任务，标题就是种子名（下下来就是这个名字的文件夹）
         val title = if (s.provider == "torrent") s.title.ifEmpty { picked[0].name }
-            else if (picked.size == 1) picked[0].name else "${s.title.ifEmpty { picked[0].name }} 等 ${picked.size} 项"
+            else if (picked.size == 1) picked[0].name else batchTitle(s.title, picked.map { it.name })
         val owner = vm.cloud.wantedAccount
         val entries = JSONArray(picked.map { it.entry })
         val addedBatch = transfers.Addition(s.provider, title, s.shareUrl(), dir.path, owner)

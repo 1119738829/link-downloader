@@ -37,6 +37,11 @@ class PanFilePageTest {
         }
     }
 
+    @Test fun batchIsNamedOnce() {
+        for ((title, want) in listOf("相册 等 5 项" to "相册 等 2 项", "相册" to "相册 等 2 项", "" to "a 等 2 项", "何必等" to "何必等 等 2 项"))
+            assertEquals(want, batchTitle(title, listOf("a", "b")))
+    }
+
     @Test fun laterPageFailureKeepsPreviewAndExclusions() {
         val folder = PanNode(JSONObject().put("id", "dir").put("isDir", true), 0, null)
         folder.expanded = true
