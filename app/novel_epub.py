@@ -18,6 +18,7 @@ _INLINE = re.compile(r'\[(b|i|jump):([^\[\]\n]+)\]')
 _BLOCK = re.compile(r'\[newpage\]|\[(chapter|uploadedimage|pixivimage):([^\[\]\n]+)\]')
 _WORK = re.compile(r'([1-9][0-9]{0,19})(?:-([1-9][0-9]{0,3}))?')
 _LANG = re.compile(r'[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*')
+_URL = re.compile(r'https?://[\w-]+(\.[\w-]+)*\.?(:([0-9]{1,4}|[1-5][0-9]{4}))?([/?#]|$)', re.I)     # 主机名、端口不对的，看书的软件会报错
 _MEDIA = {'jpg': 'image/jpeg', 'png': 'image/png', 'gif': 'image/gif', 'webp': 'image/webp'}
 _PAGE = '''<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
@@ -56,9 +57,10 @@ def _bare(html):
 def _link(url, label):
     """正文里的链接。不是网址的只写出来，不做成能点的"""
     url = unescape(url)
-    if not re.match(r'https?://[^\s/]', url, re.I):
+    if not _URL.match(url):
         return f'{label}（{_xml(url)}）'
-    return f'<a href="{_xml(quote(url, safe="%/:=&?~#+!$,;*()"))}">{label}</a>'
+    url, at, part = (quote(re.sub('%(?![0-9A-Fa-f]{2})', '%25', x), safe='%/:=&?~#+!$,;*()' if x == '#' else '%/:=&?~+!$,;*()') for x in url.partition('#'))
+    return f'<a href="{_xml(url + at + part)}">{label}</a>'
 
 
 def _paired(m):
@@ -75,9 +77,9 @@ class Epub:
 
     def __init__(self, file, client, should_stop=None):
         self.client, self.should_stop = client, should_stop
-        self.lost = 0                       # 几张插图没拿到
+        self._lost, self._no_cover = 0, False       # 几张插图没拿到；有封面，没拿到
         self._pics, self._works = {}, {}    # {图的名字: 书里的路径，空的 = 没拿到}；{作品编号: 各页的地址}
-        self._broken = 0                    # 连着几张连不上
+        self._got, self._broken, self._tries = False, 0, 3      # 取到过图没有；连着几张连不上；这一章里还让几张连不上
         self._items, self._spine, self._toc = [], [], []
         self.zip = zipfile.ZipFile(file, 'w', zipfile.ZIP_DEFLATED)
 
@@ -106,17 +108,19 @@ class Epub:
         self._toc.append((title, name, heads))
 
     # ------------------------------------------------------------ 一页一页写
-    def begin(self, title, lines, url, *, author, tags, description, covers, lang):
-        """第一页：封面、书名和网站上写的说明"""
+    def begin(self, title, lines, url, say, *, author, tags, description, covers, lang):
+        """第一页：封面、书名和网站上写的说明。say(在做什么, 这一章做了几分之几)：告诉界面"""
         self.title, self.author, self.tags, self.description, self.url = title, author, tags, description, url
         self.lang = _tag(lang) or 'ja'
+        self._tell = lambda why: say(f'封面 · {why}，过一会儿再试')
         cover = self._picture('cover', lambda: covers, ' properties="cover-image"')
+        self._no_cover = not cover and any(covers)
         body = f'<div class="pic"><img src="{cover}" alt="封面"/></div>\n' if cover else ''
         body += f'<h1>{_xml(title)}</h1>\n' + ''.join(f'<p>{_xml(x) or "<br/>"}</p>\n' for line in lines for x in line.split('\n'))
         self._page('info.xhtml', '作品信息', body + f'<p>{_link(url, _xml(url))}</p>')
 
     def chapter(self, title, row, say):
-        """一章：正文、目录里的小标题和插图。row 是网站给的这一章；say(第几张, 一共几张)：插图多的时候告诉界面下到哪了"""
+        """一章：正文、目录里的小标题和插图。row 是网站给的这一章"""
         name, content = f'c{len(self._spine):04}.xhtml', row['content'].replace('\r\n', '\n').replace('\r', '\n').strip('\n')
         pages = content.count('[newpage]') + 1
 
@@ -129,11 +133,13 @@ class Epub:
         while (done := _INLINE.sub(inline, text)) != text:      # [i:[b:字]] 这样一层套一层的
             text = done
         marks = {m[0]: m for m in _BLOCK.finditer(text) if m[1] in ('uploadedimage', 'pixivimage')}
-        shown, self._broken = {}, min(self._broken, 2)          # 上一章连着连不上的，这一章先试一张看看
+        # 上一章连着连不上的，这一章先试一张看看；好几章都这样，就不再试了
+        shown, self._tries = {}, 3 if self._broken < 3 else 1 if self._got and self._broken < 8 else 0
         for i, (mark, m) in enumerate(marks.items(), 1):
             _stop(self.should_stop)
-            if len(marks) > 1:
-                say(i, len(marks))
+            now, part = f'插图 {i}/{len(marks)}', i / (len(marks) + 1)
+            say(now, part)
+            self._tell = lambda why, now=now, part=part: say(f'{now} · {why}，过一会儿再试', part)
             shown[mark] = self._figure(m[1], m[2].strip(), row)
         title = title or self.title
         out, heads, page = [f'<h1>{_xml(title)}</h1>', '<div id="p1">'], [], 1
@@ -177,13 +183,13 @@ class Epub:
             return f'<p>[pixivimage:{value}]</p>'
         if src:
             return f'<div class="pic"><img src="{src}" alt="插图"/></div>'
-        self.lost += 1
+        self._lost += 1
         return '<p class="gap">【这里有一张插图没下载下来' + (where and f'：{_link(where, where)}') + '】</p>'
 
     def _artwork(self, work, page):
         if work not in self._works:
             try:
-                self._works[work] = patient(self.should_stop, self.client.get, f'/ajax/illust/{work}/pages')
+                self._works[work] = self._fetch(self.client.get, f'/ajax/illust/{work}/pages')
             except (PixivLoginRequired, PixivOffline):
                 raise
             except PixivError:                      # 画删了、没有公开：引用它的别的几页也不用再问
@@ -193,28 +199,40 @@ class Epub:
         urls = row.get('urls') if isinstance(row, dict) else None
         return [urls.get('original'), urls.get('regular')] if isinstance(urls, dict) else []
 
+    def _fetch(self, get, *args):
+        """断了一下的，等一会儿再试。前面都好好的、忽然连不上，多半是断了网，等到两分钟；
+        一张都还没取到过，多半是这台机器上就连不上图片服务器，不多等"""
+        return patient(self.should_stop, get, *args, waits=() if self._broken else (2, 5, 10, 20, 30, 60) if self._got else (2, 5), tell=self._tell)
+
     def _picture(self, name, find, extra=''):
         """一张图存进书里，返回它的路径，没拿到的是空的。同一张只存一份。find() 给出几个地址，先试前面的。
         连着 3 张连不上，这一章剩下的就不再一张张等了"""
-        if name in self._pics or self._broken >= 3:
+        if name in self._pics or not self._tries:
             return self._pics.get(name, '')
         self._pics[name] = ''
         try:
             for url in filter(None, find()):
                 try:
-                    data, ext = patient(self.should_stop, self.client.image, url)
+                    data, ext = self._fetch(self.client.image, url)
                 except (PixivLoginRequired, PixivOffline):
                     raise
                 except PixivError:                  # 这个尺寸拿不到，换下一个
                     continue
+                self._got, self._broken = True, 0
                 if ext in _MEDIA:
                     self._add(f'img/{name}.{ext}', data, _MEDIA[ext], extra)
                     self._pics[name] = f'img/{name}.{ext}'
                     break
-            self._broken = 0
         except PixivOffline:
             self._broken += 1
+            self._tries = self._tries - 1 if self._got or self._broken < 3 else 0
         return self._pics[name]
+
+    def missing(self):
+        """没拿到的，下完以后告诉用户"""
+        if not self._lost:
+            return '封面没下载下来' if self._no_cover else ''
+        return f'封面和 {self._lost} 张插图没下载下来，书里写明了插图的位置' if self._no_cover else f'{self._lost} 张插图没下载下来，书里写明了位置'
 
     # ------------------------------------------------------------ 目录和书目信息：都写完才知道有哪些
     def end(self):

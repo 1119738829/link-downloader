@@ -7,7 +7,7 @@ from unittest import mock
 from xml.etree import ElementTree
 
 from app import pixiv, pixiv_novel
-from app.pixiv import PixivError, PixivLoginRequired, PixivOffline, PixivUnavailable
+from app.pixiv import PixivBusy, PixivError, PixivLoginRequired, PixivOffline, PixivUnavailable
 from testkit import needs
 from .pixiv_novel import _Reader
 
@@ -72,7 +72,7 @@ class Book:
             for node in root.iter():
                 for key in ('href', 'src'):
                     link = node.get(key) or ''
-                    if link and not link.startswith('https://'):
+                    if link and not link.startswith(('https://', 'http://')):
                         name, _, at = link.partition('#')
                         test.assertIn('book/' + (name or page), names, link)
                         if at:
@@ -157,7 +157,10 @@ class PixivEpubTest(unittest.TestCase):
         bad = ('<script>alert(1)</script> & "引号" \x00\x0b\ud83d\ufffe\n[b:粗[i:斜]] [i:[b:又粗又斜]]\n'
                '[[jumpuri:网页 > https://example.org/a?x=1&y=二 三]] [[jumpuri:脚本 > javascript:alert(1)]]\n'
                '[[emphasismark:重点 > ﹅]] [[rb:没有注音]] [[rb: > 空]] [未知:照留] [b:没有完\n[pixivimage:../../x][uploadedimage:../../y]\n'
-               '[chapter:<b>&amp;]{大括号}')
+               '[chapter:<b>&amp;]{大括号}'
+               '[[jumpuri:坏的 > https://example.org/100%?a=%E4%BA%8C#x#y]][[jumpuri:空格 > https://exam ple.org/a]]'
+               '[[jumpuri:端口 > https://example.org:80a/]][[jumpuri:账号 > https://a:b@example.org/]]'
+               '[[jumpuri:两点 > https://example..org/]][[jumpuri:中文 > http://例え.example:8080]][[jumpuri:问号 > https://example.org?q=1]]')
         self.site.books['30'].update(title='<b>&"\x01标题', content=bad, language='"><x')
         book = self.save('novel')
         text = book.read('c0001.xhtml')
@@ -165,7 +168,10 @@ class PixivEpubTest(unittest.TestCase):
                       '[未知:照留]', '[b:没有完', '[pixivimage:../../x]', '{大括号}'):
             self.assertIn(words, text)
         links = re.findall(r'<a href="([^"]+)"', book.text['c0001.xhtml'])
-        self.assertEqual(['https://example.org/a?x=1&amp;y=%E4%BA%8C%20%E4%B8%89'], links)
+        self.assertEqual(['https://example.org/a?x=1&amp;y=%E4%BA%8C%20%E4%B8%89', 'https://example.org/100%25?a=%E4%BA%8C#x%23y',
+                          'http://%E4%BE%8B%E3%81%88.example:8080', 'https://example.org?q=1'], links)
+        for words in ('空格（https://exam ple.org/a）', '端口（https://example.org:80a/）', '账号（https://a:b@example.org/）', '两点（https://example..org/）'):
+            self.assertIn(words, text)
         self.assertEqual(['作品信息', '<b>&" 标题', '<b>&amp;'], [' '.join(x.split()) for x in book.toc()])
         self.assertIn('有一张插图没下载下来', text)
         self.assertEqual('1 张插图没下载下来，书里写明了位置', self.note)
@@ -185,18 +191,92 @@ class PixivEpubTest(unittest.TestCase):
         self.assertEqual('4 张插图没下载下来，书里写明了位置', self.note)
         self.rest.assert_not_called()
 
-    def test_offline_pictures_are_retried_then_given_up(self):
-        down = PixivOffline('未能连接')
-        for n in ('30', '11'):
+    def pictures_break(self, chapters, each, start, back):
+        """好几章都有插图。取到第 start 张以后图片服务器连不上，歇到第 back 秒才好；返回问过几次、一共歇了几秒"""
+        ids = [str(100 + i) for i in range(chapters)]
+        self.site = _Site(ids)
+        for n in ids:
+            self.site.books[n].update(content=''.join(f'[uploadedimage:{n}{i:02}]' for i in range(each)),
+                                      textEmbeddedImages={f'{n}{i:02}': _upload(f'{n}{i:02}') for i in range(each)})
+        image, got = self.site.image, []
+        self.rest.reset_mock()
+
+        def reach(url):
+            if len(got) >= start and self.rested() < back:
+                self.site.asked.append(url)
+                raise PixivOffline('未能连接')
+            got.append(url)
+            return image(url)
+        self.site.image = reach
+        info = pixiv_novel.resolve(self.site, ('series', '30'))
+        self.progress.clear()
+        file = io.BytesIO()
+        _, self.note = pixiv_novel.save(self.site, info, file, 'epub', progress=lambda *a: self.progress.append(a), should_stop=lambda: False)
+        Book(self, file.getvalue())
+        return len(self.site.asked), self.rested()
+
+    def rested(self):
+        return sum(c.args[0] for c in self.rest.call_args_list)
+
+    def test_pictures_wait_for_the_network_to_come_back(self):
+        """下到一半断了网：等它好了接着下，一张都不少；等的时候说一声在等什么"""
+        self.assertEqual((1 + 60 + 4, 37), self.pictures_break(1, 60, 8, 25))
+        self.assertEqual('', self.note)
+        self.assertIn('插图 8/60 · 连不上，过一会儿再试', [p[2] for p in self.progress if len(p) > 2])
+        asked, rested = self.pictures_break(3, 20, 8, 126)
+        self.assertEqual(('', 127), (self.note, rested))
+
+    def test_pictures_are_given_up_when_it_stays_broken(self):
+        """图片服务器一直连不上：正文照样存，不为了插图拖上几个小时"""
+        asked, rested = self.pictures_break(100, 5, 0, 1e9)             # 从来没连上过：多半是这台机器上就连不上
+        self.assertLessEqual((asked, rested), (6, 7))
+        self.assertEqual('封面和 500 张插图没下载下来，书里写明了插图的位置', self.note)
+        asked, rested = self.pictures_break(100, 5, 8, 1e9)             # 原来好好的，再也没好
+        self.assertLessEqual(asked, 8 + 7 + 12)
+        self.assertEqual(127, rested)
+        self.assertEqual('493 张插图没下载下来，书里写明了位置', self.note)
+
+    def test_later_chapters_get_pictures_again(self):
+        """等过了还没好，这一章剩下的先不要；后面的章节好了照样都下"""
+        ids = ('30', '11', '28')
+        for n in ids:
             self.site.books[n].update(content=''.join(f'[uploadedimage:{n}{i}]' for i in range(6)),
                                       textEmbeddedImages={f'{n}{i}': _upload(f'{n}{i}') for i in range(6)})
-        self.site.pictures = {_upload(f'30{i}')['urls']['original']: down if i else [down, down, (PNG, 'png')] for i in range(6)}
+        down = PixivOffline('未能连接')
+        self.site.pictures = {_upload(f'30{i}')['urls']['original']: down for i in range(1, 6)}
         self.save()
-        asked = [u.rsplit('/', 1)[-1] for u in self.site.asked if 'original/3' in u]
-        self.assertEqual(3, asked.count('300.png'), '断一下就好了的，再试就有')
-        self.assertEqual([3, 3, 3, 0, 0], [asked.count(f'30{i}.png') for i in range(1, 6)], '连着三张连不上，这一章剩下的不再等')
-        self.assertEqual(6, sum('original/11' in u for u in self.site.asked), '下一章网好了，照样都下')
+        asked = [u.rsplit('/', 1)[-1] for u in self.site.asked]
+        self.assertEqual([1, 7, 1, 1, 0, 0], [asked.count(f'30{i}.png') for i in range(6)])
+        self.assertEqual([1] * 12, [asked.count(f'{n}{i}.png') for n in ids[1:] for i in range(6)])
         self.assertEqual('5 张插图没下载下来，书里写明了位置', self.note)
+
+    def test_too_many_requests_wait_longer(self):
+        """网站说请求太频繁：多等一会儿再问，不能当成这张图、这一章没有了"""
+        self.site.books['30'].update(content='[pixivimage:321]')
+        self.site.pages_of['321'] = [{'urls': {'original': f'{IMG}img-original/321_p0.jpg'}}]
+        get, busy = self.site.get, ['/ajax/illust/321/pages', '/ajax/novel/11']
+
+        def once(path, params=None):
+            if path in busy:
+                busy.remove(path)
+                raise PixivBusy('Pixiv 请求过于频繁，请稍后再试')
+            return get(path, params)
+        info = pixiv_novel.resolve(self.site, ('series', '30'))
+        self.site.get = once
+        file = io.BytesIO()
+        self.assertEqual(([], ''), pixiv_novel.save(self.site, info, file, 'epub', progress=lambda *a: None, should_stop=lambda: False))
+        self.assertIn('img/a321-1.jpg', Book(self, file.getvalue()).text['c0001.xhtml'])
+        self.assertEqual([], busy)
+        self.assertEqual([15, 15], [c.args[0] for c in self.rest.call_args_list])
+
+    def test_missing_cover_is_said(self):
+        self.site.pictures[IMG + 'c/1200x1200/s.jpg'] = self.site.pictures[IMG + 'o.png'] = PixivError('Pixiv 没有给出这张图（HTTP 404）')
+        book = self.save()
+        self.assertEqual('封面没下载下来', self.note)
+        self.assertNotIn('img-cover', book.items)
+        self.site.series['cover'] = None                # 本来就没有封面的不说
+        self.save()
+        self.assertEqual('', self.note)
 
     def test_stop_and_lost_login_end_the_book_at_once(self):
         row = self.site.books['30']
@@ -225,6 +305,18 @@ class PixivEpubTest(unittest.TestCase):
         book = self.save()
         self.assertIn('本章正文11', book.read('c0002.xhtml'))
         self.assertEqual([2, 5], [c.args[0] for c in self.rest.call_args_list])
+        self.site.lock(2)                               # 打不开时先核对登录，核对的时候断一下也一样
+        self.site.titles[1].update(title='卷2', available=True)
+        logins = []
+
+        def check_login():
+            logins.append(1)
+            if len(logins) == 1:
+                raise PixivOffline('未能连接 Pixiv')
+        self.site.check_login = check_login
+        self.save()
+        self.assertEqual(([2], 2), (self.skipped, len(logins)))
+        self.site.books['11'] = {**self.site.books['30'], 'id': '11'}
         down.clear()
         with self.assertRaises(PixivOffline):           # 解析时马上说连不上，不让人干等
             pixiv_novel.resolve(self.site, ('novel', '11'))

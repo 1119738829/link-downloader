@@ -43,6 +43,7 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
     TaskStatus.PAUSED -> when {
         task.waitingForNetwork -> "等待确认网络 · 可点继续重试"
         task.heldByNet -> "已暂停 · 等连上 Wi-Fi"
+        task.option.kind == "text" -> "已暂停，继续时从头下"         // 小说每次都要重新核对目录、整本重写
         else -> "已暂停"
     } to P.warn
     else -> "下载失败" to P.err

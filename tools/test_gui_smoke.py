@@ -1333,6 +1333,10 @@ class CardTest(kit.Smoke):
         self.assertTrue(WIN._download_row(token))
         task, = WIN.manager.tasks
         kit.spin(lambda: task.id in WIN.task_lines and task.id in WIN.task_views, why='任务显示出来')
+        task.status = core.PAUSED                       # 每次都要核对目录、整本重写：先说清楚
+        for view in (WIN.task_lines[task.id], WIN.task_views[task.id]):
+            view.refresh()
+            self.assertEqual('已暂停，继续时从头下', view.status.text())
         tag = 'TXT · 2 章（共 3 章）'
         # manager._download_novel 下完以后换的就是这三样
         info = core.novel_saved(book.info, [2])

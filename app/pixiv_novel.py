@@ -7,7 +7,7 @@ import time
 import urllib.parse
 
 from . import pacing
-from .pixiv import (REFERER, SITE, PixivError, PixivLoginRequired, PixivOffline, PixivUnavailable, _description,
+from .pixiv import (REFERER, SITE, PixivBusy, PixivError, PixivLoginRequired, PixivOffline, PixivUnavailable, _description,
                     is_image_url)
 
 
@@ -111,16 +111,21 @@ def _stop(should_stop):
         raise InterruptedError('已停止下载 Pixiv 小说')
 
 
-def patient(should_stop, get, *args):
-    """下载时断了一下、网站一时忙不过来的，隔一会儿再试两次：不为这一下让整本重来。解析时（should_stop 是空的）马上说"""
-    for wait in (2, 5, 0) if should_stop else (0,):
+def patient(should_stop, get, *args, waits=(2, 5, 10, 20), tell=None):
+    """下载时断了一下、网站一时忙不过来的，隔一会儿再试几次：不为这一下让整本重来。解析时（should_stop 是空的）马上说。
+    tell(为什么)：要等的时候告诉界面"""
+    waits = list(waits) if should_stop else []
+    while True:
         _stop(should_stop)
         try:
             return get(*args)
-        except PixivOffline:
-            if not wait:
+        except PixivOffline as exc:
+            if not waits:
                 raise
-        _rest(wait, should_stop)
+            busy = isinstance(exc, PixivBusy)
+        if tell:
+            tell('Pixiv 说请求太频繁' if busy else '连不上')
+        _rest(max(waits.pop(0), 15 if busy else 0), should_stop)
 
 
 def _rest(seconds, should_stop):
@@ -296,7 +301,7 @@ def _chapter(client, number, should_stop=None):
     try:
         return _detail(client, 'novel', number, should_stop)
     except PixivUnavailable:
-        client.check_login()
+        patient(should_stop, client.check_login)
     try:
         return _detail(client, 'novel', number, should_stop)
     except PixivUnavailable:
@@ -348,7 +353,7 @@ class _Txt:
         if self.file.write(data) != len(data):
             raise OSError('小说文本未写完，请检查剩余空间和保存位置')
 
-    def begin(self, title, lines, url, **_):
+    def begin(self, title, lines, url, say, **_):
         self.write('\n'.join([title, *lines, url]) + '\n\n')
 
     def chapter(self, title, row, say):
@@ -367,21 +372,20 @@ def write_txt(client, info, file, *, progress=None, should_stop=None):
 
 
 def write_epub(client, info, file, *, progress=None, should_stop=None):
-    """存成带插图的 EPUB，返回（跳过的是第几章, 有几张插图没下载下来）"""
+    """存成带插图的 EPUB，返回（跳过的是第几章, 封面、插图没下载下来的话说一声）"""
     from .novel_epub import Epub
     with Epub(file, client, should_stop) as out:
-        return _save(client, info, out, progress, should_stop), out.lost
+        return _save(client, info, out, progress, should_stop), out.missing()
 
 
 def save(client, info, file, ext, *, progress, should_stop):
     """按选的格式（txt / epub）存一本，返回（跳过的是第几章, 下完以后的说明）"""
-    lost = 0
+    lost = ''
     if ext == 'epub':
         skipped, lost = write_epub(client, info, file, progress=progress, should_stop=should_stop)
     else:
         skipped = write_txt(client, info, file, progress=progress, should_stop=should_stop)
-    notes = skip_note(skipped), f'{lost} 张插图没下载下来，书里写明了位置' if lost else ''
-    return skipped, '；'.join(filter(None, notes))
+    return skipped, '；'.join(filter(None, (skip_note(skipped), lost)))
 
 
 def _covers(kind, root):
@@ -425,8 +429,6 @@ def _save(client, info, out, progress, should_stop):
     if series:
         # 有的打开时才知道看不了，开头还列不全是哪几章
         lines.append(f'共 {total} 章' + ('，当前账号看不了的没有保存，在原来的位置写明' if count < total else ''))
-    out.begin(title, lines, _url(kind, number), author=author, tags=tags, description=description,
-              covers=_covers(kind, root), lang=root.get('language'))
     saved, skipped, gap = 0, [], []
 
     def mark_gap():
@@ -435,10 +437,12 @@ def _save(client, info, out, progress, should_stop):
             skipped.extend(gap)
             gap.clear()
 
-    def say(done, pictures):            # 一章里插图多的时候，看得出来在下哪一张
+    def say(text, part=0):              # 一章里插图多的时候，看得出来在下哪一张、是不是在等网络。part：这一章做了几分之几
         if progress and saved < count:
-            progress(saved + done / (pictures + 1), count, f'插图 {done}/{pictures}')
+            progress(saved + part, count, text)
 
+    out.begin(title, lines, _url(kind, number), say, author=author, tags=tags, description=description,
+              covers=_covers(kind, root), lang=root.get('language'))
     for index, (chapter, ok) in enumerate(chapters):
         _stop(should_stop)
         if series:

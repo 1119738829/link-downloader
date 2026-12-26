@@ -273,7 +273,8 @@ object DownloadRepo {
                     val item = VideoItem(id, "", 0).apply {
                         title = record.optString("title")
                         platform = record.optString("platform")
-                        options = listOf(QualityOpt("", showTag(record.optString("quality")), "video", record.optLong("size"), 0, 0))
+                        val tag = showTag(record.optString("quality"))
+                        options = listOf(QualityOpt("", tag, if (bookMime(tag).isEmpty()) "video" else "text", record.optLong("size"), 0, 0))
                     }
                     DownloadTask(id, item, 0, false, false).apply {
                         job = row

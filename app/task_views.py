@@ -213,6 +213,8 @@ class TaskView(Card):
         elif s == core.RUNNING:
             stage = '正在停下来…' if task._stop else task.retry or task.stage
             status = f'{task.progress * 100:.0f}%' + (f' · {stage}' if stage else '')
+        elif s == core.PAUSED and task.option.kind == 'text':
+            status = '已暂停，继续时从头下'         # 小说每次都要重新核对目录、整本重写
         elif s == core.MERGING and task.stage:
             status = '正在停下来…' if task._stop else task.stage + (ffprog.post_text(post, task.post_eta) or '…')
         if s == core.FAILED and task.error:

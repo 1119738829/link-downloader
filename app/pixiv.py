@@ -32,6 +32,10 @@ class PixivOffline(PixivError):
     """没连上、传到一半断了，或者网站一时忙不过来：过一会儿再试可能就好了。"""
 
 
+class PixivBusy(PixivOffline):
+    """网站说请求太频繁：要等久一点再试。"""
+
+
 class PixivUnavailable(PixivError):
     """这一篇当前账号看不了：没有公开、只给好友看或已经删除。断网、限速、被网站拦下都不算。"""
 
@@ -105,7 +109,7 @@ def _read(ydl, path, params=None):
         if status == 401:
             raise PixivLoginRequired(_LOGIN) from None
         if status == 429:
-            raise PixivError('Pixiv 请求过于频繁，请稍后再试') from None
+            raise PixivBusy('Pixiv 请求过于频繁，请稍后再试') from None
         if status in (403, 404):
             # 看不了的作品，网站回的是 404。403 也可能是整个网站拦下了请求，首页打不开更不是某一篇的事
             kind = PixivUnavailable if status == 404 and path != '/' else PixivError
@@ -274,7 +278,8 @@ class PixivClient:
                 size, data = check_image_response(url, r), bytes(_body(r, _MAX_IMAGE))
         except HTTPError as e:
             e.response.close()
-            raise (PixivOffline if e.status == 429 or e.status >= 500 else PixivError)(f'Pixiv 没有给出这张图（HTTP {e.status}）') from None
+            kind = PixivBusy if e.status == 429 else PixivOffline if e.status >= 500 else PixivError
+            raise kind(f'Pixiv 没有给出这张图（HTTP {e.status}）') from None
         except PixivError:
             raise
         except Exception:
