@@ -260,7 +260,7 @@ class BridgeTest(unittest.TestCase):
                     n += 1
                     self.assertIn(x.func.attr, methods, file)
                     self.assertIn(len(x.args), methods[x.func.attr], f'{file} 里的 {ast.unparse(x)[:80]}')
-        self.assertEqual(n, 8, '叫它的写法变了，上面的查法要跟着改')
+        self.assertEqual(n, 9, '叫它的写法变了，上面的查法要跟着改')
 
     def test_catches_a_deleted_bridge_function(self):
         """真的查得出来：桥里少一个函数、多一个必填的参数、Kotlin 少给一个参数"""

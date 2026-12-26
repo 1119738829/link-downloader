@@ -1378,6 +1378,21 @@ class CardTest(kit.Smoke):
         first.option = book.options[0]
         WIN._download_recorded(first)
         self.assertEqual('EPUB · 2 章（共 3 章）', row.combo.currentData().tag)
+        WIN.settings.novel_epub = False
+        WIN.setting_changed('novel_epub')
+        self.assertEqual('TXT · 2 章（共 3 章）', row.combo.currentData().tag)
+        row.combo.setCurrentIndex(1)            # 自己在卡片上换成 EPUB：和视频的清晰度预设没有关系，再粘贴一次同一个链接也不变
+        row.combo.activated.emit(1)
+        with mock.patch.object(WIN.settings, 'preset', WIN.settings.preset):
+            for preset in ('1080', 'audio', 'mp3', 'best'):
+                WIN._set_preset(preset)
+                self.assertEqual((2, 'EPUB · 2 章（共 3 章）'), (row.combo.count(), row.combo.currentData().tag), preset)
+        WIN._update_preset_btn()
+        with mock.patch.object(WIN.parser, 'submit'):
+            WIN._submit_urls([book.url])
+        WIN._on_parsed(token, self._pixiv_book(4))
+        kit.parsed()
+        self.assertEqual('EPUB · 4 章', row.combo.currentData().tag)
 
     def test_pixiv_early_parse_and_late_history_autodownload_once(self):
         book = self._pixiv_book(6)
@@ -1398,13 +1413,19 @@ class CardTest(kit.Smoke):
     def test_pixiv_automatic_download_waits_for_existing_history(self):
         book = self._pixiv_book(6)
         record = dict(quality='TXT · 6 章', exists=True, ts=time.time(), filepath='book.txt')
-        with mock.patch.object(WIN, '_history_of', return_value=[record]):
+        found, said = threading.Event(), []
+        with (mock.patch.object(WIN, '_history_of', side_effect=lambda _v: [record] * found.wait(10)), mock.patch.object(WIN, '_batch_done', 1),
+              mock.patch.object(WIN, 'notify', side_effect=lambda text, *_a, **_k: said.append(text))):
             token = WIN._new_row(book.url)
             row = WIN.rows[token]
             row.auto_download = True
             WIN._on_parsed(token, book)
+            kit.spin(lambda: not row.pending_render and not WIN._res_label_timer.isActive(), why='画出来')
+            self.assertEqual([], said, '还在查这一本下没下过，不能算都下完了')
+            found.set()
             kit.spin(lambda: not row.auto_download, why='已有整本时跳过本次下载')
         self.assertFalse(WIN.manager.tasks)
+        self.assertEqual(['全部下载完成，共 1 个'], said)
         self.assertEqual([record], row.hist)
         with mock.patch.object(WIN, '_history_of', return_value=[dict(record, exists=False)]):
             WIN._download_all()
@@ -1493,7 +1514,7 @@ class CardTest(kit.Smoke):
             row, = kit.parse('video')
             row.state = 'parsing'
             WIN._render_result(row)
-            WIN.bridge.parse_status.emit(token_of(row), '正在重试')
+            WIN._on_parse_status(token_of(row), '正在重试')
             self.assertEqual(row.status_label.text(), '正在重试')
             return row.card
         for what, make in (('列表', lambda: kit.list_row().card), ('正在解析', parsing)):
@@ -1567,6 +1588,17 @@ class CardTest(kit.Smoke):
             self.assertEqual((len(WIN.manager.tasks), row.combo.currentData().res), (1, 2160))
             kit.INFOS['unseen'] = kit.fresh_info('unseen')
             kit.reset()
+            WIN._submit_urls([url], auto_download=True)         # 三：改成要 1080p，已经有了：接着下
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertFalse(WIN.manager.tasks)
+            with mock.patch.object(WIN.settings, 'preset', WIN.settings.preset):
+                WIN._set_preset('1080')
+                self.assertEqual([t.option.res for t in WIN.manager.tasks], [1080])
+                self.assertNotIn('先不自动下载', hint(row))
+            WIN._update_preset_btn()
+            kit.INFOS['unseen'] = kit.fresh_info('unseen')
+            kit.reset()
             with kit.expect('解析失败'):
                 row, other, _bad = kit.parse('unseen', 'video', 'gone1')
             self.assertEqual(WIN.retry_btn.text(), '重试 2 个')
@@ -1586,6 +1618,126 @@ class CardTest(kit.Smoke):
                 WIN._retry_failed()
                 kit.parsed()
             self.assertEqual((submit.call_count, WIN.retry_btn.isVisibleTo(WIN)), (2, False))
+
+    @contextlib.contextmanager
+    def held_back(self):
+        """解析先不出结果：交给解析器的回调一个一个记下来，由用例决定什么时候回话"""
+        calls = []
+
+        def submit(url, on_result, on_error, _on_expand=None, **kw):
+            calls.append(types.SimpleNamespace(url=url, ok=lambda video: on_result(url, video), wanted=kw['wanted'], say=lambda text: kw['on_status'](url, text),
+                                               bad=lambda: on_error(url, explain.Why('没有网络'), 'x')))
+        with mock.patch.object(WIN.parser, 'submit', submit):
+            yield calls
+
+    def test_parsed_again_meanwhile(self):
+        """还在排队、还没解析完时又点「重新解析」，或者登录好了自动重新解析：前面那一次作废，不多出卡片，也不拿它的结果；原来能用的不丢"""
+        row, = kit.parse('video')
+        video = row.video
+        kit.reset()
+        with self.held_back() as calls:
+            WIN._submit_urls(['https://example.com/video'])
+            row, = WIN.rows.values()
+            WIN._look_again(row.token)
+            WIN._start_many([row.token])
+            first, second, third = calls
+            self.assertEqual([c.wanted() for c in calls], [False, False, True])
+            first.say('排队中，前面还有 9 个')
+            first.ok(video)
+            second.bad()
+            kit.spin()
+            self.assertEqual((row.state, row.status_text, len(WIN.rows)), ('parsing', '', 1))
+            third.ok(video)
+            kit.spin(lambda: row.state == 'ok', why='最后一次的结果')
+            second.bad()
+            first.ok(video)
+            kit.spin()
+            self.assertEqual((row.state, len(WIN.rows)), ('ok', 1))
+            third.ok(video)                                     # 一条推文里有好几个视频：同一次给的，照样各一张卡片
+            kit.spin(lambda: len(WIN.rows) == 2, why='第二个视频')
+        kit.reset()
+        row, = kit.parse('unseen')
+        before = row.video
+        with self.held_back() as calls, kit.expect('解析失败'):
+            WIN._look_again(row.token)
+            WIN._look_again(row.token)
+            calls[1].bad()
+            kit.spin(lambda: row.state != 'parsing', why='没查成')
+        self.assertEqual((row.state, row.video is before), ('ok', True))
+
+    def test_looked_again_and_got_less(self):
+        """「再查一次」还是没查到，抖音这次给的又比原来少：留着原来的"""
+        url, less = 'https://example.com/unseen', {**kit.fresh_info('unseen'), 'formats': [{**kit._format(720), 'vd_unconfirmed': 'timeout'}]}
+        said = []
+        with mock.patch.dict(kit.INFOS), mock.patch.object(WIN, 'notify', side_effect=lambda text, *_a, **_k: said.append(text)):
+            row, = kit.parse('unseen')
+            before = row.video
+            kit.INFOS['unseen'] = less
+            WIN._look_again(row.token)
+            kit.parsed()
+            self.assertEqual((row.video is before, row.combo.currentData().res), (True, 1080))
+            self.assertIn('还是没查到', said[-1])
+            kit.INFOS['unseen'] = {**less, 'formats': [kit._format(720)]}        # 查成了，就这么多：照新的
+            WIN._look_again(row.token)
+            kit.parsed()
+            self.assertEqual(row.combo.currentData().res, 720)
+            kit.reset()
+            kit.INFOS['unseen'] = less                          # 头一次就这么少：有多少列多少
+            row, = kit.parse('unseen')
+            self.assertEqual((row.url, row.combo.currentData().res), (url, 720))
+
+    def test_all_done_only_once(self):
+        """排着队一个一个解析、一个一个下：都完了才说「全部下载完成」，不是每下好一个就说一次、响一声、打开一次文件夹"""
+        said = []
+        urls = [f'https://example.com/{i}/{k}' for i, k in enumerate(('video', 'gone', 'unseen'))]
+        video, unseen = (kit.parse(x)[0].video for x in ('video', 'unseen'))
+        kit.reset()
+        with (self.held_back() as calls, kit.expect('解析失败'), mock.patch.object(WIN, '_open_dir') as opened, mock.patch.object(WIN.settings, 'open_dir_when_done', True),
+              mock.patch.object(WIN, 'notify', side_effect=lambda text, *_a, **_k: said.append(text))):
+            def finish():
+                task = WIN.manager.tasks[-1]
+                task.status = core.RUNNING
+                WIN._on_task_updated(task)
+                task.status = core.DONE
+                WIN._on_task_updated(task)
+                kit.spin()
+
+            def done():
+                return [x for x in said if x.startswith('全部下载完成')], opened.call_count
+            WIN._submit_urls(urls, auto_download=True)
+            calls[0].ok(video)
+            kit.spin(lambda: WIN.manager.tasks, why='开始下第一个')
+            finish()
+            self.assertEqual(done(), ([], 0))                   # 还有两个在排队
+            calls[2].ok(unseen)                                 # 没查到更清楚的：先不下
+            kit.spin(lambda: [r.state for r in WIN.rows.values()].count('ok') == 2, why='第三个')
+            self.assertEqual(done(), ([], 0))
+            calls[1].bad()
+            kit.spin(lambda: done()[1], why='最后一个没解析成功，也算完了')
+            self.assertEqual(done(), (['全部下载完成，共 1 个，还有 1 个没查到更高的清晰度，先没下'], 1))
+            kit.reset()
+            said.clear()
+            WIN._submit_urls(urls[:1], auto_download=True)      # 没有别的了：照旧说一次
+            calls[-1].ok(video)
+            kit.spin(lambda: WIN.manager.tasks, why='开始下')
+            finish()
+            self.assertEqual(done(), (['全部下载完成，共 1 个'], 2))
+            for skip in (False, True):                          # 下一个解析好、正要开始下的那一下不算完。它下载过了，不用再下的话才算
+                kit.reset()
+                said.clear()
+                shown = opened.call_count
+                WIN._submit_urls(urls[::2], auto_download=True)
+                calls[-2].ok(video)
+                kit.spin(lambda: WIN.manager.tasks, why='开始下第一个')
+                finish()
+                with mock.patch.object(WIN, '_download_row', return_value=False) if skip else contextlib.nullcontext():
+                    calls[-1].ok(video)
+                    kit.spin(lambda: [r.state for r in WIN.rows.values()] == ['ok'] * 2, why='第二个')
+                    kit.spin()
+                if not skip:
+                    self.assertEqual(done(), ([], shown))
+                    finish()
+                self.assertEqual(done(), ([f'全部下载完成，共 {2 - skip} 个'], shown + 1))
 
     def test_many_from_one_site(self):
         """一次加进来很多个：同一个网站的排队，卡片上写着前面还有几个；单个的不排"""
@@ -1739,6 +1891,23 @@ class CardTest(kit.Smoke):
         row.auto_download, row.state, bad.auto_download = True, 'parsing', True
         kit.step(WIN._cancel_all, click('全部取消'))
         self.assertEqual((row.auto_download, bad.auto_download), (False, False))
+        kit.reset()                                             # 没查到更高的清晰度、先没下的：也管，卡片上那句话跟着变
+        said = []
+        with mock.patch.object(WIN.settings, 'preset', 'best'):
+            WIN._submit_urls(['https://example.com/unseen'], auto_download=True)
+            kit.parsed()
+            row, = WIN.rows.values()
+            hint = lambda: ' '.join(x.text() for x in row.card.body.findChildren(QLabel))        # noqa: E731
+            self.assertIn('先不自动下载', hint())
+
+            def act(d):
+                said.append(' '.join(x.text() for x in d.findChildren(QLabel)))
+                next(b for b in d.findChildren(QPushButton) if b.text() == '全部取消').click()
+            kit.step(WIN._cancel_all, (ui.Dialog, act))
+            kit.spin()
+            self.assertEqual((row.auto_download, '先不自动下载' in hint()), (False, False))
+        self.assertIn('没查到更高清晰度的 1 个', said[0])
+        self.assertNotIn('还在解析的', said[0])
         for text, stay in (('取消没下完的', ['completed', 'failed']), ('连失败的 3 个一起清掉', ['completed'])):
             kit.reset()
             batches = {s: kit.pan_batch(s) for s in ('running', 'paused', 'completed', 'failed')}
@@ -3321,6 +3490,15 @@ class QuitTest(kit.Smoke):
             kit.run_loop(lambda: kit.step(WIN._quit, (ui.Dialog, kit.agree)))
         self.assertTrue(os.path.exists(path))
         self.reopen()
+
+    def test_waiting_in_line(self):
+        """说好解析完自动下载的还排着队：退出前也问一声，这些下次打开不会接着来"""
+        said = []
+        with mock.patch.object(WIN.parser, 'submit'):
+            WIN._submit_urls(['https://example.com/1/video', 'https://example.com/2/video'], auto_download=True)
+            kit.step(WIN._quit, (ui.Dialog, lambda d: said.extend(x.text() for x in d.findChildren(QLabel))))         # 按 Esc：不退
+            self.assertTrue(WIN.isVisible())
+            self.assertRegex(' '.join(said), '还有 2 个任务没下完.*还在排队解析的 2 个')
 
     def test_comment_window_in_front(self):
         """评论窗口总在主窗口前面。开着它退出，「确定退出吗」会整个被盖住，看着像点了没反应：问的时候先收起来，不退再放回去"""

@@ -49,13 +49,13 @@ class PageFetcher(private val ctx: Context) {
     private val posts = mutableMapOf<String, WebView>()   // 只在主线程读写，Python 在末页或闲置后关闭
 
     /** 后台打开抖音的作者主页、作品（看评论）。要像「桌面版网站」那样打开：手机版网页只会叫人打开抖音，不给看。不点登录或验证弹窗。
-     *  [login]：软件里存着的登录，见 [lend]。网页组件太旧、看不到网页加载了什么的，返回 false */
+     *  [login]：软件里存着的登录，见 [lend]。没有打开的返回 false，是不是网页组件太旧见 [tooOld] */
     fun openPosts(key: String, url: String, observer: String, login: String): Boolean {
         val done = CountDownLatch(1)
         var opened = false
         main.post {
             runCatching {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return@runCatching
+                if (tooOld()) return@runCatching
                 val client = object : Client() {
                     override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean =
                         r.url.scheme != "https" || r.url.host !in setOf("www.douyin.com", "www.iesdouyin.com", "m.douyin.com")
@@ -81,6 +81,9 @@ class PageFetcher(private val ctx: Context) {
         closePosts(key)
         return false
     }
+
+    /** 系统的网页组件太旧（或者被停用了），看不到网页加载了什么：再试也一样，更新它才行 */
+    fun tooOld() = !runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
 
     fun readPosts(key: String, script: String): String {
         val done = CountDownLatch(1)

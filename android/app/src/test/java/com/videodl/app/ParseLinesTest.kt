@@ -80,5 +80,33 @@ class ParseLinesTest {
             assertTrue(holdDownload(opts.drop(1), why, 1080))
         }
         assertFalse(holdDownload(opts, "", 0))
+        // 「再查一次」：还是没查到，又比原来少的不要；查到了、一样多的照新的
+        assertTrue(gotLess(opts, opts.drop(1), "timeout"))
+        assertFalse(gotLess(opts, opts, "timeout"))
+        assertFalse(gotLess(opts, opts.drop(1), ""))
+    }
+
+    /** 自己挑过的，重新解析以后还在就还选它；换了默认的，按新的来 */
+    @Test fun keepsWhatWasPicked() {
+        fun opts(vararg res: Int) = res.map { QualityOpt("${it}p", "${it}p", "video", 0, it, 1, choice = "c$it") }
+        val item = VideoItem(1, "a", 1)
+        item.options = opts(1080, 720)
+        item.settle(0, keep = true)
+        assertEquals(0, item.selected)
+        item.choose(1)
+        item.options = opts(2160, 1080, 720)
+        item.settle(0, keep = true)
+        assertEquals(2, item.selected)
+        item.options = opts(2160, 1080)             // 没有了：按默认的，以后也不再找它
+        item.settle(0, keep = true)
+        assertEquals(0, item.selected)
+        item.options = opts(2160, 1080, 720)
+        item.settle(0, keep = true)
+        assertEquals(0, item.selected)
+        item.choose(1)
+        item.settle(2)                              // 换了默认清晰度
+        item.options = opts(720, 360)
+        item.settle(1, keep = true)
+        assertEquals(1, item.selected)
     }
 }

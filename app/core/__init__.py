@@ -194,6 +194,7 @@ gallery_summary = _quality.gallery_summary
 short_summary = _quality.short_summary
 preview_note = _quality.preview_note
 unseen = _quality.unseen
+best_res = _quality.best_res
 wants_more = _quality.wants_more
 gallery_options = _quality.gallery_options
 GIF_LIMIT = _quality.GIF_LIMIT
@@ -270,7 +271,7 @@ __all__ = (
     'name_hls_audio', 'one_list', 'past_bot_check', 'extract', 'QualityOption', 'CODEC_PREFS', 'codec_family',
     'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'GALLERY_TAG', 'is_gallery',
     'is_novel', 'novel_saved', 'novel_summary', 'novel_tag',
-    'gallery_summary', 'short_summary', 'preview_note', 'unseen', 'wants_more', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'SUB_ZH',
+    'gallery_summary', 'short_summary', 'preview_note', 'unseen', 'best_res', 'wants_more', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'SUB_ZH',
     'SUB_NAMES', 'LYRICS', 'sub_name', 'subs_label', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'ParsedVideo',
     'needs_queue', 'try_now', 'Parser', 'QUEUED', 'RUNNING', 'MERGING', 'PAUSED', 'DONE', 'EXISTS', 'FAILED', 'CANCELED',
     'STATUS_TEXT', 'DownloadTask', 'gallery_items', 'picked_label', 'gallery_files', 'gallery_paths', 'IMAGE_EXTS',

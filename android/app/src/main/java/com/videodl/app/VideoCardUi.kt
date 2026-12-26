@@ -246,7 +246,7 @@ private fun QualitySelector(item: VideoItem, vm: MainViewModel) {
                 // 字体调得很大时一项会折成两行：上下留一点空，看得出哪两行是一项（一行的高度不变，菜单项最矮 48.dp）
                 DropdownMenuItem(text = { Text(item.pickedLabel(o, o.label), Modifier.padding(vertical = 7.dp), fontSize = 14.sp, color = P.text) },
                     trailingIcon = { if (i == item.selected) LIcon(LineIcons.Check, P.accent, 18.dp) },
-                    onClick = { item.selected = i; open = false })
+                    onClick = { item.choose(i); open = false })
             }
         }
     }

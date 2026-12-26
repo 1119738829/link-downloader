@@ -386,6 +386,11 @@ class DouyinEmptyPageTest(unittest.TestCase):
                 self.assertTrue(each * .9 < sum(usual) / len(usual) < each * 1.1)
                 self.assertTrue(len(got) / 20 - 2 <= len(longer) <= len(got) / 12 + 2)
                 self.assertLess(max(got), each * 5.5)
+        pacing._lines.clear()                               # 排着队时把间隔改短：已经定好的那一次也照新的来
+        self.assertEqual(pacing.turn(dy[7], 'bilibili.com', 30, 60), 0)
+        self.assertGreater(pacing.turn(dy[7], 'bilibili.com', 30, 60), 30)
+        self.assertLess(pacing.turn(dy[7], 'bilibili.com', 30, 3), 3 * 5.5)
+        self.assertEqual(pacing.turn(dy[7], 'bilibili.com', 30, 0), 0)
         # 抖音正要人机验证：还要去问分享页的反正会失败，不让用户看着它们隔几秒失败一个；合集里已经有数据的照样慢慢来
         pacing._lines.clear()
         ex._douyin_pace.blocked = time.monotonic() + 60
@@ -398,7 +403,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
         # 前一集带来了后面几集的数据：这几集不用打开网页，走快一点；设置里写了几秒的照写的来
         sharp = {'aweme_id': '7', 'video': {'width': 2160, 'height': 3840}}
         with mock.patch.dict(ex._douyin_items, {'7': (time.time(), sharp)}, clear=True), mock.patch.object(ex, 'page_fetch', lambda *a: None), \
-                mock.patch.multiple(ex.importlib.import_module('app.douyin_detail'), _seen={}, _again=0.0, _why='') as _:
+                mock.patch.multiple(ex.importlib.import_module('app.douyin_detail'), _seen={}, _again=0.0, _why='', _fails=0, _none=False) as _:
             dd = sys.modules['app.douyin_detail']
 
             def each(seconds):
@@ -418,8 +423,13 @@ class DouyinEmptyPageTest(unittest.TestCase):
             dd.rest()                                       # 要人机验证了：不会再打开网页，也不用等那么久
             self.assertTrue(2 < each(0) < 4)
             pacing._lines.clear()
+            dd._fails = 2
             dd.rest('timeout', 45)                          # 一时没给的：等它歇完，后面的才有机会
             self.assertTrue(40 < pacing.turn(dy[7], 'douyin.com', 80, 0) <= 45)
+            dd._fails = 3                                   # 等过一次还是没有：不再陪着等
+            self.assertEqual(pacing.turn(dy[7], 'douyin.com', 80, 0), 0)
+            dd._fails, dd._again, dd._none = 0, 0.0, True   # 没有浏览器：不会打开网页
+            self.assertTrue(2 < each(0) < 4)
 
     def test_line(self):
         """电脑上一次加很多个：一个完了才轮下一个，卡片上写着前面还有几个；移除了的不占时间；没料到的错误不会卡住后面的"""
@@ -660,7 +670,7 @@ class DouyinDetailTest(unittest.TestCase):
     def setUp(self):
         from app import douyin_comments, douyin_detail
         self.ex, self.dd, self.dc = core.yt().extractors, douyin_detail, douyin_comments
-        self.tabs, self.got, self.captcha, self.away = [], [], '', 0
+        self.tabs, self.got, self.captcha, self.away, self.really_open = [], [], '', 0, douyin_comments.open_tab
         test, clock = self, types.SimpleNamespace(now=1000.0)
 
         class Tab:
@@ -683,7 +693,7 @@ class DouyinDetailTest(unittest.TestCase):
         pace.wait = mock.Mock()
         for p in (mock.patch.object(douyin_comments, 'open_tab', Tab), mock.patch.object(self.ex, '_douyin_pace', pace),
                   mock.patch.object(self.ex, 'page_fetch', lambda *a: None),
-                  mock.patch.multiple(douyin_detail, _seen={}, _fails=0, _again=0.0, _why='', time=types.SimpleNamespace(
+                  mock.patch.multiple(douyin_detail, _seen={}, _fails=0, _again=0.0, _why='', _none=False, _asked=0.0, time=types.SimpleNamespace(
                       monotonic=lambda: clock.now, time=lambda: clock.now, sleep=lambda s: setattr(clock, 'now', clock.now + s)))):
             p.start()
             self.addCleanup(p.stop)
@@ -830,6 +840,97 @@ class DouyinDetailTest(unittest.TestCase):
         self.ex._douyin_pace.blocked = self.clock.now + 60
         self.ex.try_now()
         self.assertEqual((self.parse()[-1]['format_id'], self.ex._douyin_pace.blocked), ('2160p60-h265', 0))
+
+    def test_some_not_reached(self):
+        """最清楚的那一档没连上、低一点的连上了：也是没查到，再查一次可能就有。连上了、内容和写的不一样的，再查也一样"""
+        def top(**kw):
+            self.dd._seen.clear()
+            self.got = [self.detail(self.GEARS)]
+            out = self.parse(**kw)[-1]
+            return out['format_id'], out.get('vd_unconfirmed')
+        self.assertEqual(top(dead=['2160-60-1-4000-']), ('1440p60-h265', 'timeout'))
+        self.assertEqual(top(dead=['1440-60-1-2600-']), ('2160p60-h265', None))
+        self.assertEqual(top(real={'2160p60-h265': (39999, (3840, 2160, 'h265'), None)}), ('1440p60-h265', True))
+
+    def test_a_few_lines_more(self):
+        """画面高 1088 的（编码要凑成 16 的倍数）就是 1080p：分享页给的已经是最清楚的，不用打开网页，也不能说没查到"""
+        out = self.parse(((720, 'h264', 1000), (1080, 'h264', 2000)), source=(1920, 1088))
+        self.assertEqual(([f['format_id'] for f in out], [f.get('vd_unconfirmed') for f in out], self.tabs), (['720p', '1080p'], [None] * 2, []))
+
+    def test_line_waits_once(self):
+        """一口气解析很多个，网页一直打不开（网站不给、网络不通）：排着的只陪着等一次，不能越等越久。先给分享页的，写明没查到；歇够了再试一次网页"""
+        self.got, waits = [(self.detail([])[0], 200, '')], []
+        for i in range(20):
+            waits.append(round(self.dd.resting()))
+            self.clock.now += self.dd.resting() + 5
+            self.assertEqual(self.parse(aid=str(812 + i), more=True)[-1]['vd_unconfirmed'], 'timeout')
+        self.assertEqual(waits, [0, 60] + [0] * 18)
+        self.assertEqual(len(self.tabs), 3)
+        self.clock.now += 120
+        self.got = [self.detail(self.GEARS, aid='900')]
+        self.assertEqual((self.parse(aid='900', more=True)[-1]['format_id'], self.dd._fails), ('2160p60-h265', 0))
+
+    def test_no_browser(self):
+        """没有浏览器、手机的网页组件太旧：查不了，再查也一样。不说「没查到」（不然要自动下载的一直等着），也不用陪着排队"""
+        known = {'812': (time.time(), {'aweme_id': '812', 'video': {'width': 2160, 'height': 3840}})}
+        link = 'https://www.douyin.com/video/812'
+        with mock.patch.dict(self.ex._douyin_items, known, clear=True), mock.patch('app.browser.find_browser', lambda *a: (None, '')), \
+                mock.patch.object(self.dc, 'open_tab', self.really_open):
+            self.assertTrue(self.ex.needs_queue(link))
+            for _ in range(3):
+                out = self.parse(more=True)
+                self.assertEqual((out[-1]['vd_unconfirmed'], core.unseen({'formats': out, 'vd_source_side': 2160})), (True, ''))
+            self.assertEqual((self.dd._fails, self.dd.resting(), self.ex.needs_queue(link)), (0, 0, False))
+            for old, why in ((True, True), (False, 'timeout')):     # 手机：网页组件太旧的才是查不了，一时打不开的不是
+                phone = mock.Mock(**{'openPosts.return_value': False, 'tooOld.return_value': old})
+                with mock.patch.object(self.dc.douyin_posts, 'phone', phone):
+                    self.assertEqual(self.parse()[-1]['vd_unconfirmed'], why)
+        self.got = [self.detail(self.GEARS)]                        # 后来装上了
+        self.assertEqual((self.parse()[-1]['format_id'], self.dd._none), ('2160p60-h265', False))
+
+    def test_share_page_wants_captcha(self):
+        """分享页正要人机验证：不去打开作品的网页，原因照实说，不算网页没给（算的话后面的要陪着歇）"""
+        self.ex._douyin_pace.blocked = self.clock.now + 60
+        self.ex._douyin_pace.wait.side_effect = self.ex.ExtractorError('抖音要求人机验证', expected=True)
+        self.got = [self.detail(self.GEARS)]
+        for _ in range(3):
+            self.assertEqual(self.parse(more=True)[-1]['vd_unconfirmed'], 'verify')
+        self.assertEqual((self.dd._fails, self.dd.resting(), self.tabs), (0, 0, []))
+
+    def test_asked_again(self):
+        """网页给了地址，却一个都打不开：用户点「再查一次」，还打不开就重新打开网页，不能一直拿着那几个旧的"""
+        self.got, dead = [self.detail(self.GEARS)], ['example.invalid', 'www.douyin.com']
+        self.assertEqual((self.parse(dead=dead)[-1]['vd_unconfirmed'], len(self.tabs)), ('timeout', 1))
+        self.clock.now += 20
+        real = self.dc.open_tab
+
+        def tab(*a):
+            dead.clear()
+            return real(*a)
+        with mock.patch.object(self.dc, 'open_tab', tab):
+            self.assertEqual((self.parse(dead=dead)[-1]['vd_unconfirmed'], len(self.tabs)), ('timeout', 1))      # 自己重试的，不反复开网页
+            self.ex.try_now()
+            self.assertEqual((self.parse(dead=dead)[-1]['format_id'], len(self.tabs)), ('2160p60-h265', 2))
+
+    def test_retry_elsewhere(self):
+        """重试别的网站的卡片：抖音正要人机验证的，照样歇着；里面有抖音的才不歇。两端一样"""
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as b
+        self.enterContext(mock.patch.object(b, '_core', core))
+        other, ours = ['https://www.youtube.com/watch?v=1'], ['https://www.youtube.com/watch?v=1', 'https://v.douyin.com/abc/']
+        for ask in (core.try_now, lambda urls: b.try_now(json.dumps(urls))):
+            self.dd.rest()
+            ask(other)
+            self.assertTrue(self.dd.shut())
+            ask(ours)
+            self.assertFalse(self.dd.shut())
+
+    def test_list_says_less(self):
+        """合集列表里写的各档比作品自己的详情少：留着详情的"""
+        few = [_gear(1280, 720, 30, 0, 900)]
+        self.got = [self.detail(self.GEARS, mix={'mix_id': '1'}), self.list_of(few, '812', '813')]
+        self.assertEqual(self.parse(more=True)[-1]['format_id'], '2160p60-h265')
+        self.assertEqual(sorted(self.dd._seen), ['812', '813'])
 
     def test_batch_tries_twice(self):
         """一口气解析很多个：一时没拿到，隔几秒再开一次网页，不能就这么少了几档；单个的不让人多等。碰到人机验证绝不再试"""

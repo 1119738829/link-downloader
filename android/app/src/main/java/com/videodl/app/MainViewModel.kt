@@ -323,6 +323,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cloud.onMessage = notifyUi
         DownloadRepo.onMessage = notifyUi
         DownloadRepo.onDone = { task -> onDownloaded(task) }
+        DownloadRepo.waiting = { if (lines.idle) waitingCount else items.count { it.state == "parsing" } }
         // 流量保护：换到移动数据时暂停下载（设置 → 后台与网站登录 →「用移动数据时」）
         NetGuard.changeMode(prefs.getString("metered_mode", "ask").let { if (it == "continue" || it == "wifi") it else "ask" })
         NetGuard.onMessage = notifyUi
@@ -382,10 +383,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 还在解析、说好解析完自动下载的有几个 */
     val waitingCount get() = items.count { it.autoRes != null && it.state == "parsing" }
 
+    /** 没查到更高的清晰度，先没自动下载的有几个 */
+    val heldCount get() = items.count { it.held }
+
     /** 「全部取消」。failed：失败的也一起清掉 */
     fun cancelVideos(failed: Boolean) {
-        val n = waitingCount
-        items.forEach { it.autoRes = null }         // 没解析成功的也算：以后点「重试」只解析，不下载
+        val n = waitingCount + heldCount
+        items.forEach { it.autoRes = null; it.held = false }        // 没解析成功的也算：以后点「重试」只解析，不下载
         toast("已取消 ${DownloadRepo.cancelAll(failed) + n} 个任务")
     }
 
@@ -398,6 +402,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (DownloadRepo.onMessage === notifyUi) {
             DownloadRepo.onMessage = null
             DownloadRepo.onDone = null
+            DownloadRepo.waiting = { 0 }
         }
         if (NetGuard.onMessage === notifyUi) NetGuard.onMessage = null
         if (AppUpdate.onMessage === notifyUi) {
@@ -675,7 +680,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun parseAll(list: List<VideoItem>, again: Boolean = false) {
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
         viewModelScope.launch(Dispatchers.IO) {
-            if (again) runCatching { PyBridge.tryNow() }
+            if (again) runCatching { PyBridge.tryNow(list.map { it.url }) }
             val plan = if (list.size < 2) emptyList() else runCatching { PyBridge.planBatch(list.map { it.url }) }.getOrDefault(emptyList())
             runs.forEachIndexed { i, (item, generation, privatePick) ->
                 val (site, many) = plan.getOrNull(i) ?: ("" to 0)
@@ -685,9 +690,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     (if (slow) slowSlots else parseSlots).withPermit { parseNow(item, generation, privatePick, false) }
                 } else withContext(Dispatchers.Main) {
                     lines.add(site, ParseLines.Job(item.url, many, { item in items && generation == item.generation },
-                        { item.note = it }) { parseNow(item, generation, privatePick, true) })
+                        { if (generation == item.generation) item.note = it }) { parseNow(item, generation, privatePick, true) })
                 }
             }
+            withContext(Dispatchers.Main) { DownloadService.keepRunning(getApplication()) }      // 排着队的，锁屏、切走以后也接着来
         }
     }
 
@@ -754,9 +760,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.removedDuringParse = emptySet()
         if (item.keepOld) {
             item.keepOld = false
-            if (r.has("error")) {
+            val less = !r.has("error") && gotLess(item.options, qualityOptions(r), r.optString("unseen"))
+            if (less || r.has("error")) {
                 item.state = "ok"
-                toast("这次没查成：${r.getString("error")}")
+                toast(if (less) "这次还是没查到更高的清晰度，原来的结果留着" else "这次没查成：${r.getString("error")}")
                 return
             }
             releaseCard(item)
@@ -849,7 +856,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         item.collection = collectionInfo(r)
 
-        item.selected = pickDefaultQuality(item.options, defaultRes, wantAudioOnly, item.autoRes, novelEpub)
+        item.settle(pickDefaultQuality(item.options, defaultRes, wantAudioOnly, item.autoRes, novelEpub), keep = true)
         item.state = "ok"
         if (item.privatePick.isEmpty()) afterParseRecorded()
         item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true

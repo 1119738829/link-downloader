@@ -33,6 +33,7 @@ class ResultRow:
         self.token = token
         self.url = url
         self.state = 'parsing'
+        self.run = 0                 # 第几次解析：又重新解析了，前一次的结果就不算数了
         self.video = None
         self.error = ''
         self.error_raw = ''

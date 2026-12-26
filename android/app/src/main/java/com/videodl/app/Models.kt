@@ -55,7 +55,12 @@ internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boo
 /** 解析完本来要自动下载，可是要的清晰度这次没查到（[unseen]：抖音的网页要人机验证，或者一时没给）：先不下。autoRes：0 = 最高。
  *  和电脑版 core.wants_more 一致 */
 internal fun holdDownload(opts: List<QualityOpt>, unseen: String, autoRes: Int) =
-    unseen.isNotEmpty() && (autoRes == 0 || autoRes > (opts.filter { it.kind == "video" }.maxOfOrNull { it.res } ?: 0))
+    unseen.isNotEmpty() && (autoRes == 0 || autoRes > bestRes(opts))
+
+internal fun bestRes(opts: List<QualityOpt>) = opts.filter { it.kind == "video" }.maxOfOrNull { it.res } ?: 0
+
+/** 「再查一次」还是没查到，给的又比原来少：留着原来的 */
+internal fun gotLess(old: List<QualityOpt>, new: List<QualityOpt>, unseen: String) = unseen.isNotEmpty() && bestRes(new) < bestRes(old)
 
 data class HistoryHit(val quality: String, val uri: String, val ts: Double, val id: Long = 0)
 data class CollectionInfo(val kind: String, val title: String, val current: Int, val count: Int, val pos: String = "")
@@ -120,6 +125,14 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var held by mutableStateOf(false)              // 本来要自动下载，等查到了更清楚的再下
     var options by mutableStateOf(listOf<QualityOpt>())
     var selected by mutableStateOf(0)
+    private var picked = ""                        // 自己挑的是哪一种
+    internal fun choose(i: Int) { selected = i; picked = options[i].choice }
+    /** 按设置选。[keep]：重新解析的，自己挑过的那一种还在就还选它，和电脑版一样 */
+    internal fun settle(default: Int, keep: Boolean = false) {
+        val mine = if (keep && picked.isNotEmpty()) options.indexOfFirst { it.choice == picked } else -1
+        if (mine < 0) picked = ""
+        selected = if (mine < 0) default else mine
+    }
     var subs by mutableStateOf(listOf<String>())
     var history by mutableStateOf(listOf<HistoryHit>())
     /** 后台开始解析以后删除的下载记录。结果可能早已读出，回到界面时不能又显示「已下载」。 */

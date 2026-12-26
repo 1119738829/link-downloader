@@ -76,9 +76,6 @@ greeting = greetings.greeting       # 首页问候语：按时间、星期、节
 
 class Bridge(QObject):
     """后台线程 → 界面线程。"""
-    parsed = Signal(int, object)
-    parse_failed = Signal(int, object, str)      # (卡片, explain.Why, 原始报错)
-    expanded = Signal(int, object)
     task_updated = Signal(object)
     log = Signal(str, str)
     collection_loaded = Signal(int, object, str)
@@ -86,7 +83,6 @@ class Bridge(QObject):
     core_ready = Signal(str)             # 新内核已经下载好，重启后生效
     core_latest = Signal()               # 查过了，内核已经是最新版本
     core_retry = Signal(str)             # 「更新内核后重试」下载完成（参数是错误信息，空 = 成功）
-    parse_status = Signal(int, str)      # 解析前的准备工作（如下载 YouTube 组件）显示在卡片上
     ui_call = Signal(object)             # 后台线程干完活，把一个函数交回界面线程执行
     app_update = Signal(object)
 
@@ -284,9 +280,6 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.history = None
             log.warning('打开下载历史失败: %s', e)
 
-        self.bridge.parsed.connect(self._on_parsed)
-        self.bridge.parse_failed.connect(self._on_parse_failed)
-        self.bridge.expanded.connect(self._on_expanded)
         self.bridge.task_updated.connect(self._on_task_updated)
         self.bridge.log.connect(self._append_log)
         self.bridge.collection_loaded.connect(self._on_collection_loaded)
@@ -294,7 +287,6 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.bridge.core_ready.connect(self._on_core_ready)
         self.bridge.core_latest.connect(self._on_core_latest)
         self.bridge.core_retry.connect(self._on_core_retry)
-        self.bridge.parse_status.connect(self._on_parse_status)
         self.bridge.ui_call.connect(lambda fn: fn())
         runtime_update.log = self.bridge.log.emit
         self.bridge.app_update.connect(self._on_app_update)
@@ -886,7 +878,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 todo.append(b)
             elif st['failed']:
                 failed.append(b)
-        return (todo, failed, [r for r in self.rows.values() if r.auto_download and r.state == 'parsing'],
+        return (todo, failed, [r for r in self.rows.values() if r.auto_download and r.state in ('parsing', 'ok')],      # ok：没查到更清楚的，先没下
                 [a for a in self.pan_adding if self.pan.waiting(a.req) and not a.drop])
 
     def _count_unfinished(self, items):
@@ -910,8 +902,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 text += '\n图文下到一半的，这次存下的几张也会删掉。'
             if adding:
                 text += f'\n正在添加的 {len(adding)} 批网盘文件不再添加。'
-            if waiting:
-                text += f'\n还在解析的 {len(waiting)} 个照常解析，解析完不再自动下载。'
+            parsing = sum(r.state == 'parsing' for r in waiting)
+            if parsing:
+                text += f'\n还在解析的 {parsing} 个照常解析，解析完不再自动下载。'
+            if len(waiting) > parsing:
+                text += f'\n没查到更高清晰度的 {len(waiting) - parsing} 个，以后查到了也不再自动下载。'
             if any(t.live and t.status == core.RUNNING for t in self.manager.tasks):
                 text += '\n正在录的直播不会停，要停就点它的「结束录制」。'
             if any(t.status == core.MERGING for t in self.manager.tasks):
@@ -925,7 +920,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             return
         todo, failed, waiting, adding = self._unfinished()  # 问的时候还在下：按现在的样子重新挑，刚下完的不算
         for row in self.rows.values():                      # 没解析成功的也算：以后点「重试」只解析，不下载
-            row.auto_download = False
+            if row.auto_download:
+                row.auto_download = False
+                if row.state == 'ok':                       # 卡片上写着「查到了再下」
+                    self._render_result(row)
         picked = todo + failed * (answer == 'both')
         n = sum(self._count_unfinished(picked)) + len(waiting) + len(adding)
         self._batch_done = whole = stuck = 0    # 剩下的不是下完的，别说「全部下载完成」
@@ -990,13 +988,15 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self._refresh_history()
 
     def _check_all_done(self):
-        if any(t.status in (core.QUEUED, core.RUNNING, core.MERGING) for t in self.manager.tasks):
+        if not self._batch_done or any(t.status in (core.QUEUED, core.RUNNING, core.MERGING) for t in self.manager.tasks):
             return
-        if not self._batch_done:
+        waiting = [r for r in self.rows.values() if r.auto_download and r.state in ('parsing', 'ok')]
+        if any(r.state == 'parsing' or not self._held(r) for r in waiting):     # 排着队一个一个解析、一个一个下：后面还有
             return
         n, self._batch_done = self._batch_done, 0
         failed = sum(1 for t in self.manager.tasks if t.status == core.FAILED)
-        msg = f'全部下载完成，共 {n} 个' + (f'，{failed} 个失败' if failed else '')
+        msg = f'全部下载完成，共 {n} 个' + (f'，{failed} 个失败' if failed else '') + (
+            f'，还有 {len(waiting)} 个没查到更高的清晰度，先没下' if waiting else '')
         self.notify(msg, 'ok')
         if self.settings.notify_done and not self.isActiveWindow() and n > 1:
             self._tray_message('全部下载完成', msg)
@@ -1442,12 +1442,15 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         active = [t for t in self.manager.tasks if t.status in (core.RUNNING, core.MERGING, core.QUEUED)]
         pc = self._pan_counts()
         n_own, n_ai, talks = len(active) + pc['running'] + pc['queued'], self.ai.pending(), self._talks()
-        if (n_own or n_ai or talks) and not self._force_quit:
+        waiting = sum(bool(r.auto_download) and r.state == 'parsing' for r in self.rows.values())
+        if (n_own or n_ai or talks or waiting) and not self._force_quit:
             what = '重启' if self._restart_pending else '退出'
             notes = (['已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。' + self._live_note(active)] * bool(n_own)
+                     + [f'还在排队解析的 {waiting} 个，本来要解析完自动下载：下次打开不会接着来，要重新加一次。'] * bool(waiting)
                      + ['AI 工具让下的会中断，要回到那边让它重试，从头下。'] * bool(n_ai)
                      + ['正在抓的评论会停下，已经抓到的先存好。'] * bool(talks))
-            head = f'还有 {n_own + n_ai} 个任务没下完' if n_own + n_ai else '评论还没抓完'
+            left = n_own + n_ai + waiting
+            head = f'还有 {left} 个任务没下完' if left else '评论还没抓完'
             front = [d for d in self._comment_dialogs if d.isVisible()]     # 总在主窗口前面，会把这一问盖住：先收起来
             for d in front:
                 d.hide()

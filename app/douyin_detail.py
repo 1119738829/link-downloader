@@ -4,7 +4,7 @@
 在后台打开作品的网页（电脑上是浏览器，手机上是系统的网页组件），看它请求到的那一份，挑出更高的。不拼请求、不算签名。
 作品在合集里时，网页还会自己去要从这一集起的几集，也带着完整的各档：一起记下来，一口气解析很多集时隔几集才开一次网页（X-193）。
 作者主页的列表也一样（douyin_posts.py）。碰到人机验证，半小时里不再打开；连着没拿到的歇一会儿，越歇越久。
-没查成的照旧只列分享页给的，但要说得出原因：不能让人以为就这么多。"""
+排着队的只陪着等第一次，再久就先给分享页的。没查成的要说得出原因：不能让人以为就这么多。"""
 import json
 import logging
 import random
@@ -21,6 +21,8 @@ _REST, _KEEP = 1800, 9000
 _lock = threading.Lock()        # 一次只开一个网页
 _seen = {}                      # {作品编号: (什么时候记下的, 长几秒, 各档)}：合集后面几集、重试、刷新下载地址时不用再打开
 _fails, _again, _why = 0, 0.0, ''       # 连着几次没拿到；到什么时候才再打开；为什么歇着
+_none = False                   # 打不开网页：没有浏览器，或者手机的网页组件太旧。查不了，不算没查到
+_asked = 0.0                    # 用户上一次点「再查一次」是什么时候
 
 
 def _gears(video):
@@ -44,13 +46,16 @@ def _gears(video):
     return [best[k] for k in sorted(best)]
 
 
+def _top(gears):
+    return min(gears[-1]['width'], gears[-1]['height']) if gears else 0
+
+
 def keep(item, own=False):
-    """记下网页给的一个作品的各档。own：这是它自己的详情，写着没有就是没有；列表里的没写各档，不能说明什么"""
+    """记下网页给的一个作品的各档。own：这是它自己的详情，写着没有就是没有；列表里的没写各档、写得比详情少，都不能说明什么"""
     video = item.get('video') or {}
     locked = any(video.get(k) for k in ('is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'))
-    gears = [] if locked else _gears(video)
-    if gears or own:
-        aid = str(item.get('aweme_id'))
+    gears, aid = [] if locked else _gears(video), str(item.get('aweme_id'))
+    if own or gears and _top(gears) >= _top((known(aid) or (0, 0, []))[2]):
         _seen.pop(aid, None)
         while len(_seen) >= 1000:
             _seen.pop(next(iter(_seen)))
@@ -64,9 +69,9 @@ def known(aweme_id):
 
 
 def forget(aweme_id):
-    """早先记下的地址都打不开了（会过期）：忘掉，让 higher 再打开一次网页。刚记下的不算，返回 False"""
+    """早先记下的地址打不开了（会过期）：忘掉，让 higher 再打开一次网页。刚记下的不算（除非用户点了「再查一次」），返回 False"""
     row = _seen.get(aweme_id)
-    return bool(row and time.time() - row[0] > 600 and _seen.pop(aweme_id, None))
+    return bool(row and (row[0] <= _asked or time.time() - row[0] > 600) and _seen.pop(aweme_id, None))
 
 
 def _look(aweme_id, more):
@@ -123,36 +128,41 @@ def rest(why='verify', seconds=_REST):
 
 def wake():
     """用户自己要再查一次（换了网络、过了一阵子）：不接着歇"""
-    global _fails, _again
-    _fails, _again = 0, 0.0
+    global _fails, _again, _asked
+    _fails, _again, _asked = 0, 0.0, time.time()
 
 
 def resting():
-    """因为一时没拿到而歇着的，还要歇几秒"""
-    return max(0.0, _again - time.monotonic()) if _why != 'verify' else 0.0
+    """因为一时没拿到而歇着的，还要歇几秒。排着的只陪着等第一次：等过还是没有，多半是这台机器上就打不开，不能越等越久"""
+    return max(0.0, _again - time.monotonic()) if _why != 'verify' and _fails <= 2 else 0.0
 
 
 def shut():
-    """要人机验证了，这阵子不会再打开网页"""
-    return _why == 'verify' and time.monotonic() < _again
+    """要人机验证了，或者没有浏览器：这阵子不会打开网页"""
+    return _none or _why == 'verify' and time.monotonic() < _again
 
 
 def _open(aweme_id, more):
-    """打开一次网页。返回没拿到的原因，拿到了是空的"""
-    global _fails
+    """打开一次网页。返回没拿到的原因：verify、timeout，none 是打不开网页。拿到了是空的"""
+    global _fails, _none
     from .extractors import _douyin_pace
     if time.monotonic() < _again:
         return _why
     try:
         _douyin_pace.wait()
         if _look(aweme_id, more):
-            _fails = 0
+            _fails, _none = 0, False
             return ''
     except douyin_comments.Blocked:
         _fails = 0
         rest()
         return 'verify'
-    except Exception as e:  # noqa: BLE001 - 浏览器用不了、打开不了：照旧列分享页给的
+    except douyin_comments.NoPage:
+        _none = True
+        return 'none'
+    except Exception as e:  # noqa: BLE001 - 打不开：照旧列分享页给的
+        if time.monotonic() < _douyin_pace.blocked:         # 分享页正要人机验证，这次没有去打开
+            return 'verify'
         log.info('后台打开抖音作品的网页失败：%s', type(e).__name__)
     _fails += 1
     if _fails > 1:
@@ -162,7 +172,7 @@ def _open(aweme_id, more):
 
 def higher(aweme_id, seconds, above, want=(), more=False):
     """比短边 above 更清楚的各档，还有 want 里的那几档，从低到高；以及没查成的原因：verify 要人机验证，timeout 一时没拿到，空的 = 查到了。
-    more：一口气解析很多个，一时没拿到的隔几秒再试一次"""
+    more：一口气解析很多个，一时没拿到的隔几秒再试一次。没有浏览器的查不了，再查也一样，不算没查成"""
     with _lock:
         row, why = known(aweme_id), ''
         if not row:
@@ -172,6 +182,6 @@ def higher(aweme_id, seconds, above, want=(), more=False):
                 why = _open(aweme_id, more)
             row = known(aweme_id)
         if why or not row:
-            return [], why or 'timeout'
+            return [], '' if why == 'none' else why or 'timeout'
     _at, length, gears = row
     return [g for g in gears if min(g['width'], g['height']) > above or g['format_id'] in want] if abs(length - seconds) <= 1 else [], ''

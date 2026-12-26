@@ -31,6 +31,7 @@ from yt_dlp.utils import (
     url_or_none,
 )
 
+from .core.quality import short_side
 from .song_tags import PREVIEW
 
 MOBILE_UA = ('Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 '
@@ -209,6 +210,12 @@ def _known_douyin_item(aweme_id):
     return item if item and time.time() - at < _DOUYIN_ITEM_AGE else None
 
 
+def _source_side(video):
+    """作者传的短边是多少。编码要凑成 16 的倍数：写着 1088 的就是 1080"""
+    w, h = (int_or_none(video.get(k)) for k in ('width', 'height'))
+    return short_side({'width': w, 'height': h}) if w and h else 0
+
+
 def needs_queue(url):
     """要去请求抖音分享页的链接：单独排队慢慢解析（见 _Pace），别的网站不用陪着等。
     合集里已经有数据的不用排，除非原片比分享页给的（最高 1080p）清楚：还要一个一个去看作品的网页（见 _page_formats）。"""
@@ -221,7 +228,7 @@ def needs_queue(url):
     if not item:
         return True
     video = item.get('video') or {}
-    if not page_fetch or item.get('images') or min(int_or_none(video.get(k)) or 0 for k in ('width', 'height')) <= 1080:
+    if not page_fetch or item.get('images') or _source_side(video) <= 1080:
         return False
     from . import douyin_detail
     return not (douyin_detail.known(aid) or douyin_detail.shut())
@@ -454,7 +461,7 @@ class DouyinShareIE(InfoExtractor):
 
         video = item.get('video') or {}
         info.update({
-            'vd_source_side': min(int_or_none(video.get(k)) or 0 for k in ('width', 'height')),
+            'vd_source_side': _source_side(video),
             'duration': (int_or_none(video.get('duration')) or 0) / 1000 or None,
             'thumbnail': self._cover(video),
             'formats': self._extract_formats(aweme_id, video),
@@ -655,9 +662,10 @@ class DouyinShareIE(InfoExtractor):
         self.to_screen(f'{aweme_id}: 看看有没有更高的清晰度')
         more = bool(self.get_param('vd_more'))
         shut = []                               # 播放入口也要人机验证了：不再问它，用直接的地址
+        lost = []                               # 哪几档一个地址都没连上（短边）。连上了、内容和写的不一样的不算：再查也一样
 
         def check(g):
-            entry = next((u for u in g['urls'] if '/aweme/v1/play/' in u), '')
+            entry, reached = next((u for u in g['urls'] if '/aweme/v1/play/' in u), ''), False
             # 一口气解析很多个时先问直接的地址：播放入口在抖音官网上，问得多了会要人机验证。记下来的照样是入口，直接的地址过几个小时就失效
             for url in sorted(g['urls'], key=lambda u: u == entry) if more else g['urls']:
                 if shut and url == entry:
@@ -673,12 +681,19 @@ class DouyinShareIE(InfoExtractor):
                         url, verified = entry, verified or url
                     return {**{k: v for k, v in g.items() if k not in ('urls', 'rate')}, 'url': url, 'vd_verified_url': verified,
                             'format_note': None, 'ext': 'mp4', 'acodec': 'aac', 'http_headers': self._HEADERS}
+                reached = reached or bool(head)
+            if not reached:
+                lost.append(min(g['width'], g['height']))
+        out = []
         while True:
             gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more)
+            lost.clear()
             with ThreadPoolExecutor(3) as pool:
-                out = [f for f in pool.map(check, gears) if f]
-            if out or not gears or not douyin_detail.forget(aweme_id):
-                return out, why or ('timeout' if gears and not out else '')
+                out = [f for f in pool.map(check, gears) if f] or out
+            if max(lost, default=0) > max((min(f['width'], f['height']) for f in out), default=0):      # 最清楚的没连上，也是没查到
+                why = 'verify' if shut else 'timeout'
+            if not why or not gears or not douyin_detail.forget(aweme_id):
+                return out, why
 
     def _extract_formats(self, aweme_id, video):
         uri = traverse_obj(video, ('play_addr', 'uri'))
@@ -691,7 +706,7 @@ class DouyinShareIE(InfoExtractor):
                      'width': src_w, 'height': src_h, 'http_headers': self._HEADERS}]
 
         formats, seen_sizes = [], {}
-        source_side = min(src_w or 0, src_h or 0)
+        source_side = _source_side(video)
         for ratio in self._RATIOS:
             play_url = f'https://aweme.snssdk.com/aweme/v1/play/?video_id={uri}&ratio={ratio}&line=0'
             size, head, verified = self._probe(aweme_id, play_url, ratio, source_side)

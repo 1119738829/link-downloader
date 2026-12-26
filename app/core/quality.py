@@ -265,12 +265,15 @@ def unseen(info):
     return why if isinstance(why, str) else ''
 
 
+def best_res(options):
+    return max((o.res for o in options if o.kind == 'video' and o.res), default=0)
+
+
 def wants_more(info, options, preset):
     """没查到的更高画质，是不是正好是用户要的：设的清晰度比列出来的最高一档还高（preset 是几 P，别的都算要最高的；只要音频的不算）"""
     if not unseen(info) or preset in ('audio', 'mp3'):
         return False
-    have = max((o.res for o in options if o.kind == 'video' and o.res), default=0)
-    return not isinstance(preset, int) or not preset or preset > have
+    return not isinstance(preset, int) or not preset or preset > best_res(options)
 
 
 def preview_note(info):

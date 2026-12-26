@@ -32,6 +32,7 @@ Dialog	文字	清掉失败的 N 个任务？
 
 [CardTest.test_cancel_all_elsewhere]
 Dialog	文字	下载中 N 个、已暂停 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
+Dialog	文字	没查到更高清晰度的 N 个，以后查到了也不再自动下载。
 Dialog	文字	等待中 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
 Dialog	文字	还在解析的 N 个照常解析，解析完不再自动下载。
 
@@ -1270,6 +1271,9 @@ Dialog	文字	评论还没抓完，确定退出吗？
 
 [QuitTest.test_quit_and_reopen]
 MainWindow	按钮	改过的名字 未登录 B站 · 设置与更多
+
+[QuitTest.test_waiting_in_line]
+Dialog	文字	还在排队解析的 N 个，本来要解析完自动下载：下次打开不会接着来，要重新加一次。
 
 [WindowTest.test_bili_check]
 MainWindow	按钮	B站 · 小明

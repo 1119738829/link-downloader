@@ -226,6 +226,8 @@ object DownloadRepo {
     var onMessage: ((String) -> Unit)? = null
     /** 下载完成：界面据此刷新「已下载」标记、历史记录。 */
     var onDone: ((DownloadTask) -> Unit)? = null
+    /** 界面上还排着队解析的有几个。两个之间隔好几秒，这时候服务停了的话，切到后台就再也开不起来 */
+    var waiting: () -> Int = { 0 }
     /** 界面上的开关（加入下载时读取） */
     @Volatile var wantSubs = true
     @Volatile var wantCover = false

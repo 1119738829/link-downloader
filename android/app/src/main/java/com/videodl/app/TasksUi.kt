@@ -142,7 +142,7 @@ internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
                 EmptyState("还没有下载任务", "在首页粘贴视频、网盘、磁力或 Telegram 链接，点「下载」；下载在后台进行，通知栏显示进度")
             }
             items(vm.pan.batches.reversed(), key = { "b${it.id}" }) { PanBatchCard(it, vm) }
-            if (vm.tasks.any { it.unfinished || it.status == TaskStatus.FAILED }) item(key = "videoActions") { VideoActions(vm) }
+            if (vm.waitingCount > 0 || vm.tasks.any { it.unfinished || it.status == TaskStatus.FAILED }) item(key = "videoActions") { VideoActions(vm) }
             items(vm.tasks.reversed(), key = { "t${it.id}" }) { TaskCard(it, vm) }
         }
     }
@@ -157,7 +157,7 @@ private fun VideoActions(vm: MainViewModel) {
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
             if (vm.tasks.any { it.pausable }) TextButton(onClick = { vm.pauseVideos() }) { Text("全部暂停", color = P.brand) }
             if (vm.tasks.any { it.canResume }) TextButton(onClick = { vm.resumeVideos() }) { Text("全部继续", color = P.brand) }
-            TextButton(onClick = { ask = CancelAsk(vm.tasks, vm.waitingCount) }) { Text("全部取消", color = P.text3) }
+            TextButton(onClick = { ask = CancelAsk(vm.tasks, vm.waitingCount, vm.heldCount) }) { Text("全部取消", color = P.text3) }
         }
     }
     ask?.let { a ->
@@ -175,9 +175,10 @@ private fun VideoActions(vm: MainViewModel) {
     }
 }
 
-/** 点「全部取消」时问的话，和电脑版 gui.py 的 _cancel_all 一样。[waiting]：还在解析、说好解析完自动下载的有几个 */
-internal class CancelAsk(tasks: List<DownloadTask>, waiting: Int) {
-    val todo = tasks.count { it.unfinished } + waiting
+/** 点「全部取消」时问的话，和电脑版 gui.py 的 _cancel_all 一样。[waiting]：还在解析、说好解析完自动下载的有几个；
+ *  [held]：没查到更高的清晰度、先没下的有几个 */
+internal class CancelAsk(tasks: List<DownloadTask>, waiting: Int, held: Int = 0) {
+    val todo = tasks.count { it.unfinished } + waiting + held
     val failed = tasks.count { it.status == TaskStatus.FAILED }
     val title = if (todo > 0) "取消没下完的 $todo 个任务？" else "清掉失败的 $failed 个任务？"
     val text: String = run {
@@ -188,6 +189,7 @@ internal class CancelAsk(tasks: List<DownloadTask>, waiting: Int) {
             if (todo == 0) "会从列表移除，$gone" else null,
             if (what.isNotEmpty()) what.joinToString("、") { "${it.first} ${it.second} 个" } + "，都会停下并从列表移除。$gone" else null,
             if (waiting > 0) "还在解析的 $waiting 个照常解析，解析完不再自动下载。" else null,
+            if (held > 0) "没查到更高清晰度的 $held 个，以后查到了也不再自动下载。" else null,
             if (todo > 0 && tasks.any { it.active && !it.unfinished }) "已经下完、正在合并处理的会做完。" else null).joinToString("\n")
     }
 }

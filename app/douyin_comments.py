@@ -37,13 +37,17 @@ class Blocked(Exception):
     """网页不给评论了：args[0] 是 _WHY 里的一个"""
 
 
+class NoPage(RuntimeError):
+    """打不开网页，再试也一样：电脑上没有浏览器，或者手机的网页组件太旧"""
+
+
 class _PhoneTab:
     """手机上的作品网页（PageFetcher.kt），用起来和电脑上的 webpage.PostsTab 一样。
     网页请求到了什么，手机的网页组件不往外说，由 OBSERVE 在网页里记着，这里一份一份取"""
     def __init__(self, url, cookies, watch):
         self.phone, self.id, self.got = douyin_posts.phone, uuid.uuid4().hex, ''
         if not self.phone.openPosts(self.id, url, OBSERVE.replace('__WATCH__', json.dumps(watch)), douyin_posts.login_lines(cookies)):
-            raise RuntimeError('抓抖音的评论要用手机系统的网页组件（Android System WebView），请更新它再试')
+            raise (NoPage if self.phone.tooOld() else RuntimeError)('抓抖音的评论要用手机系统的网页组件（Android System WebView），请更新它再试')
 
     def next(self, timeout):
         # 上一次取到的是哪一份也告诉网页，它才扔掉：网页一时没有回话，那一份下次还在
@@ -69,7 +73,9 @@ def open_tab(url, cookies, watch=_WATCH):
     """在后台打开抖音的一个网页。watch：想看它请求到的哪几种内容（网址里的路径）"""
     if douyin_posts.phone is not None:
         return _PhoneTab(url, cookies, watch)
-    from . import webpage
+    from . import browser, webpage
+    if not browser.find_browser()[0]:
+        raise NoPage(browser.NOT_FOUND)
     return webpage.PostsTab(url, cookies, watch=watch)
 
 

@@ -49,8 +49,8 @@ object PyBridge {
     /** 队里轮到这个链接了：还要等几秒，0 = 现在就开始。busy：这一队里正在解析的有几个 */
     fun turn(url: String, site: String, many: Int, busy: Int): Double = module.callAttr("turn", url, site, many, busy).toDouble()
 
-    /** 用户自己点了再试：前面碰到人机验证歇着的，不接着歇 */
-    fun tryNow() { module.callAttr("try_now") }
+    /** 用户自己点了再试这几个：里面有抖音的，前面碰到人机验证歇着的就不接着歇 */
+    fun tryNow(urls: List<String>) { module.callAttr("try_now", JSONArray(urls).toString()) }
 
     /** probe=false：从选集加入的视频，不用再查一遍所属合集。more：后面还有别的要解析 */
     fun parse(url: String, probe: Boolean, playlet: String, privatePick: String, more: Boolean, note: ParseNote): JSONObject =

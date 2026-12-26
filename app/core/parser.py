@@ -30,9 +30,10 @@ def needs_queue(url):
     return ex is None or ex.needs_queue(url)
 
 
-def try_now():
-    """用户自己点了再试：前面碰到人机验证、没拿到时歇着的，不接着歇（extractors.try_now）"""
-    if ex := sys.modules.get('app.extractors'):
+def try_now(urls):
+    """用户自己点了再试这几个：里面有抖音的，前面碰到人机验证、没拿到时歇着的就不接着歇（extractors.try_now）"""
+    ex = sys.modules.get('app.extractors')
+    if ex and any('douyin.com' in u for u in urls):
         ex.try_now()
 
 

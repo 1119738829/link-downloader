@@ -57,4 +57,18 @@ class ForegroundStartTest {
             DownloadRepo.tasks.remove(task)
         }
     }
+
+    /** 一个一个解析、一个一个下：两个之间没有下载任务，服务也不能停，停了锁着屏就再也开不起来 */
+    @Test fun parsingInLineKeepsTheServiceRunning() {
+        val ctx = Background()
+        try {
+            DownloadRepo.waiting = { 3 }
+            DownloadService.keepRunning(ctx)
+            assertEquals(1, ctx.attempts)
+        } finally {
+            DownloadRepo.waiting = { 0 }
+        }
+        DownloadService.keepRunning(ctx)
+        assertEquals(1, ctx.attempts)
+    }
 }

@@ -50,10 +50,10 @@ def turn(url, site, many, seconds, busy=0):
     if shut:
         return 0
     now, line = time.monotonic(), _lines.setdefault(site, [0.0, random.randint(12, 20)])
-    left = max(line[0] - now, ex.resting(url) if ex else 0)
+    every = gap(site, many, seconds)
+    left = max(min(line[0] - now, every * 5.4), ex.resting(url) if ex else 0)       # 排着时把间隔改短了：早先定好的不能再算数
     if left > .01:
         return left
-    every = gap(site, many, seconds)
     wait = every * random.uniform(.6, 1.4)
     if light:                           # 下一个可以早一点
         wait *= .3

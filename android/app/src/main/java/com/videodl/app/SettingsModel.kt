@@ -206,7 +206,7 @@ internal class SettingsModel(private val vm: MainViewModel) {
         vm.prefs.edit { putInt("default_resolution", res) }
         for (item in vm.items) {
             if (item.state == "ok" && item.options.firstOrNull()?.kind == "video" &&
-                    item.options.getOrNull(item.selected)?.kind == "video") item.selected = pickByRes(item.options, res)
+                    item.options.getOrNull(item.selected)?.kind == "video") item.settle(pickByRes(item.options, res))
         }
     }
 
@@ -216,7 +216,7 @@ internal class SettingsModel(private val vm: MainViewModel) {
     fun toggleNovelEpub(on: Boolean) {
         novelEpub = on
         vm.prefs.edit { putBoolean("novel_epub", on) }
-        for (item in vm.items) if (item.isText) item.selected = pickDefaultQuality(item.options, 0, false, epub = on)
+        for (item in vm.items) if (item.isText) item.settle(pickDefaultQuality(item.options, 0, false, epub = on))
     }
 
     /** 打开时选声音，关闭时选着声音的回到默认画质，手动挑过的视频不动。 */
@@ -227,8 +227,8 @@ internal class SettingsModel(private val vm: MainViewModel) {
             if (item.state != "ok") continue
             if (on) {
                 val index = pickAudio(item.options)
-                if (item.options.getOrNull(index)?.kind == "audio") item.selected = index
-            } else if (item.options.getOrNull(item.selected)?.kind == "audio") item.selected = pickByRes(item.options, defaultRes)
+                if (item.options.getOrNull(index)?.kind == "audio") item.settle(index)
+            } else if (item.options.getOrNull(item.selected)?.kind == "audio") item.settle(pickByRes(item.options, defaultRes))
         }
     }
 

@@ -148,7 +148,7 @@ fun GalleryPicker(item: VideoItem, vm: MainViewModel) {
                     PrimaryButton(if (chosen.isEmpty()) "先勾选图片" else "下载选中的 ${chosen.size} 张", Modifier.fillMaxWidth(),
                         icon = LineIcons.Download, enabled = chosen.isNotEmpty()) {
                         item.pick = if (chosen.size == imgs.size) null else chosen
-                        item.selected = save            // 卡片上选的是「仅音频」时，在这里也是下图片
+                        item.choose(save)               // 卡片上选的是「仅音频」时，在这里也是下图片
                         vm.galleryItem = null
                         vm.download(item)
                     }

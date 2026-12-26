@@ -283,6 +283,7 @@ class ResultsPage:
         m.exec(self.preset_btn.mapToGlobal(QPoint(0, self.preset_btn.height() + 4)))
 
     def _set_preset(self, key):
+        held = [r for r in self.rows.values() if r.state == 'ok' and self._held(r)]
         audio_changed = (key in AUDIO_PRESETS) != (self.settings.preset in AUDIO_PRESETS)
         self.settings.preset = key
         self._save_settings()
@@ -293,6 +294,10 @@ class ResultsPage:
                     self._render_result(row)
         else:
             self._apply_preset_all()
+        for row in held:
+            if not self._held(row):         # 等着查更高的，改成要的清晰度现在就有：接着下
+                self._render_result(row)
+                self._autodownload_ready(row)
 
     def _folder_menu(self):
         ui.folder_menu(self, self.folder_btn, self.settings.download_dir, self._open_dir, self._choose_dir, self._set_dir)
@@ -485,7 +490,7 @@ class ResultsPage:
                     continue
                 # 从主页再次勾选按整部重读，不能沿用单独选过的几页或上次的连载目录。
                 token = row.token
-                row.pick = row.picked = row.video = None
+                row.pick = row.video = None
                 row.hist = []
             else:
                 # 新解析的放在最上面；一次加入多个时保持原来的先后顺序
@@ -550,26 +555,28 @@ class ResultsPage:
 
     def _look_again(self, *tokens):
         """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的，这次没成就留着原来的"""
-        core.try_now()
+        core.try_now([self.rows[t].url for t in tokens])
         for token in tokens:
             row = self.rows[token]
-            row.before = row.video if row.state == 'ok' and row.video and core.unseen(row.video.info) else None
+            if row.state != 'parsing':          # 上一次「再查一次」还没回来又点的：要留的还是那一个
+                row.before = row.video if row.state == 'ok' and row.video and core.unseen(row.video.info) else None
         self._start_many(tokens)
 
     def _start_parse(self, token, line=None):
         row = self.rows[token]
         row.state, row.error, row.status_text, row.outdated, row.why = 'parsing', '', '', False, None
+        row.run += 1
+        run = row.run
         self._render_result(row)
         self._update_res_label()
-        self.parser.submit(
-            row.url,
-            lambda url, video, t=token: self.bridge.parsed.emit(t, video),
-            lambda url, msg, raw, t=token: self.bridge.parse_failed.emit(t, msg, raw),
-            lambda url, col, t=token: self.bridge.expanded.emit(t, col),
-            probe=not row.from_collection,
-            on_status=lambda url, text, t=token: self.bridge.parse_status.emit(t, text),
-            extra=row.extra, wanted=lambda t=token: t in self.rows, line=line,
-        )
+
+        def wanted():               # 卡片还在，也没有又重新解析
+            return self.rows.get(token) is row and row.run == run
+
+        def back(how):              # 回到界面线程时再看一次还算不算数
+            return lambda _url, *args: self.bridge.ui_call.emit(lambda: wanted() and how(token, *args))
+        self.parser.submit(row.url, back(self._on_parsed), back(self._on_parse_failed), back(self._on_expanded), probe=not row.from_collection,
+                           on_status=back(self._on_parse_status), extra=row.extra, wanted=wanted, line=line)
 
     def _on_parse_status(self, token, text):
         row = self.rows.get(token)
@@ -597,6 +604,9 @@ class ResultsPage:
                 self._on_parse_failed(token, explain.Why(msg), msg)
                 return
             video.title = video.info['title']
+        if row.before and core.unseen(video.info) and core.best_res(row.before.options) > core.best_res(video.options):
+            video = row.before              # 「再查一次」还是没查到，给的又比原来少
+            self.notify('这次还是没查到更高的清晰度，原来的结果留着')
         row.state, row.video, row.before = 'ok', video, None
         self._render_result(row)
         self._update_res_label()
@@ -619,7 +629,8 @@ class ResultsPage:
         """批量加入时，解析可能早于卡片绘制。等选项就绪后只消费一次自动下载。"""
         if row.auto_download and row.combo is not None and row.state == 'ok' and not self._held(row):
             row.auto_download = False
-            self._download_row(row.token, quiet=True)
+            if not self._download_row(row.token, quiet=True):
+                self._check_all_done()          # 下载过的不用再下。它是最后一个的话，前面的早就下完了
 
     def _on_parse_failed(self, token, why, raw):
         row = self.rows.get(token)
@@ -888,7 +899,7 @@ class ResultsPage:
         act.setSpacing(4)
         combo = Combo()
         shown = v.options
-        if self.settings.preset in AUDIO_PRESETS:      # 「全部仅音频」：列表里只放音频
+        if self.settings.preset in AUDIO_PRESETS and not novel:     # 「全部仅音频」：列表里只放音频
             shown = [o for o in v.options if o.kind == 'audio' or o.selection == row.picked]
             if not shown and any(o.kind == 'video' for o in v.options):
                 combo.addItem('没有可用的音轨，请切换清晰度预设')
@@ -1165,6 +1176,7 @@ class ResultsPage:
             shiboken6.isValid(card) and card.ready_for_batch for card in self.tg_cards.values()))
         self.side_spark.set_busy(busy > 0)
         self._update_parse_mode()
+        self._check_all_done()              # 最后一个没解析成功、先不下的：前面的早就下完了
 
     # ------------------------------------------------------------ 封面
     def _on_thumb_loaded(self, url):
@@ -1232,7 +1244,7 @@ class ResultsPage:
         if opts and opts[0].convert == 'gif':         # X 的动图：默认就是存成 GIF，和清晰度预设无关
             pass
         elif opts and opts[0].kind == 'text':
-            idx = int(self.settings.novel_epub)
+            idx = next((i for i, o in enumerate(opts) if (o.format == 'epub') == self.settings.novel_epub), 0)
         elif preset == 'mp3':
             idx = next((i for i, o in enumerate(opts) if o.convert == 'mp3'), 0)
         elif preset == 'audio':
@@ -1252,8 +1264,10 @@ class ResultsPage:
         combo.setCurrentIndex(idx)
 
     def _apply_preset_all(self):
-        """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。"""
+        """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。小说存成什么和它没有关系"""
         for row in self.rows.values():
+            if row.state == 'ok' and core.is_novel(row.video.info):
+                continue
             row.picked = None
             if row.state == 'ok':
                 self._apply_preset(row)

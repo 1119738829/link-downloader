@@ -31,9 +31,9 @@ def turn(url, site, many, busy):
     return float(pacing.turn(url, site, many, bridge._parse_gap, busy))
 
 
-def try_now():
-    """用户自己点了再试：前面碰到人机验证歇着的，不接着歇"""
-    bridge._core.try_now()
+def try_now(urls):
+    """用户自己点了再试这几个（JSON 数组）：里面有抖音的，前面碰到人机验证歇着的就不接着歇"""
+    bridge._core.try_now(json.loads(urls))
 
 
 @results.publishing

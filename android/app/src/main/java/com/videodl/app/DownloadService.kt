@@ -51,7 +51,7 @@ class DownloadService : Service() {
         }
 
         private fun working(video: Boolean) =
-            video || PanEngine.activeCount > 0 || PanEngine.retrying || CloudKeepAlive.active || AppUpdate.active
+            video || DownloadRepo.waiting() > 0 || PanEngine.activeCount > 0 || PanEngine.retrying || CloudKeepAlive.active || AppUpdate.active
 
         fun keepRunning(ctx: Context) {
             if (!running && (working(DownloadRepo.tasks.any { it.active }) || NetGuard.holding)) start(ctx)
@@ -162,7 +162,9 @@ object Notifier {
         if (active.isEmpty() && pan.isEmpty() && AppUpdate.active) return updateProgress(ctx)
         if (active.isEmpty() && pan.isEmpty() && CloudKeepAlive.active) return cloudProgress(ctx)
         if (active.isEmpty() && pan.isEmpty() && NetGuard.holding) return heldProgress(ctx)
+        val parsing = if (active.isEmpty() && pan.isEmpty() && !PanEngine.retrying) DownloadRepo.waiting() else 0
         val title = when {
+            parsing > 0 -> "正在解析，还有 $parsing 个"
             active.isEmpty() && pan.isEmpty() -> if (PanEngine.retrying) "下载断了，等一下自己再试" else "准备下载…"
             pan.isEmpty() && active.size == 1 -> active[0].title
             pan.isEmpty() -> "正在下载 ${active.size} 个视频"
@@ -173,6 +175,7 @@ object Notifier {
         val one = if (pan.isEmpty()) active.singleOrNull() else null
         val book = one?.takeIf { it.option.kind == "text" && it.status == TaskStatus.RUNNING }       // 小说没有大小，写读到第几章
         val text = when {
+            parsing > 0 -> "隔一会儿解析一个，免得被网站拦住"
             book != null -> book.stage.ifEmpty { "正在连接…" }
             one?.status == TaskStatus.MERGING -> "合并音视频" + postText(one.postProgress, one.postLeft).ifEmpty { "…" }
             one?.status == TaskStatus.CONVERTING -> (if (one.stage == "转成 GIF") "转成 GIF" else "转换为 MP4") +
