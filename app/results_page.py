@@ -7,7 +7,7 @@ import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
-from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, icons, pacing, pan, ui
+from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, human_check, icons, pacing, pan, ui
 from .core import direct_media
 from .episode_dialog import EpisodeDialog
 from .history import VIDEO, video_key
@@ -716,7 +716,7 @@ class ResultsPage:
         else:
             loader = post_loader = None
         existing = {r.url for r in self.rows.values() if not pixiv or r.state == 'parsing'}
-        extra = {'pixiv_settings': self.settings} if pixiv else {}
+        extra = {'pixiv_settings': self.settings} if pixiv else {'verify': self.verify_for_url}
         dlg = EpisodeDialog(col, existing, self, loader=loader, post_loader=post_loader, **extra)
         if not dlg.exec() or not dlg.selected:
             return
@@ -884,11 +884,13 @@ class ResultsPage:
             col.addWidget(strip)
         if note := core.preview_note(v.info):
             held = self._held(row)
-            hint = label(note + ('。先不自动下载，查到了再下；就要现在这个清晰度的，点「下载」' if held else ''), 'st_warn', wrap=True)
+            hint = label(explain.offer(note) + ('。先不自动下载，查到了再下；就要现在这个清晰度的，点「下载」' if held else ''), 'st_warn', wrap=True)
             if core.unseen(v.info):
                 more = QHBoxLayout()
                 more.setSpacing(8)
                 more.addWidget(hint, 1)
+                if core.unseen(v.info) == 'verify':
+                    more.addWidget(button('去验证', lambda: self.verify_for_url('https://www.douyin.com/'), 'link', explain.VERIFY_TIP, 'user'), 0, Qt.AlignTop)
                 more.addWidget(button('再查一次', lambda: self._look_again(token), 'link', '再看一次抖音给不给更高的清晰度', 'refresh'), 0, Qt.AlignTop)
                 col.addLayout(more)
             else:
@@ -1036,7 +1038,7 @@ class ResultsPage:
                 act.addWidget(button('代理设置', lambda: self._open_settings('network'), '',
                                      '确认代理软件开着；也可以在这里填代理地址', 'globe'))
             elif (row.extra is None and row.url.startswith(('http://', 'https://')) and not why.dead
-                  and why.act not in (explain.LOGIN, explain.AGAIN)):
+                  and why.act not in (explain.LOGIN, explain.AGAIN, explain.VERIFY)):
                 act.addWidget(button('从网页里找视频', lambda: self.sniff_start(row.url), '',
                                      '读这个网页的源码、必要时在后台打开网页播放一下，把里面的视频地址找出来（不会弹出窗口）',
                                      'globe'))
@@ -1048,6 +1050,8 @@ class ResultsPage:
                                      'B站用扫码登录（左下角头像菜单里也有）' if bili else
                                      '打开浏览器窗口登录腾讯元宝，登录好以后自动解析视频号' if yuanbao else
                                      '打开浏览器窗口登录这个网站，登录好以后自动重新解析', 'user'))
+            if why.act == explain.VERIFY:
+                act.addWidget(button('去验证', lambda: self.verify_for_url(row.url, why.page), 'primary', explain.VERIFY_TIP, 'user'))
             if row.outdated and self._core_new:
                 act.addWidget(button('更新内核后重试', self._update_core_and_retry, 'primary',
                                      f'解析内核有新版本 {self._core_new}：更新后自动重启软件，并重新解析这个链接', 'refresh'))
@@ -1079,6 +1083,29 @@ class ResultsPage:
                 then()
         elif self.settings_panel is not None:
             self.settings_panel.refresh_sites()
+
+    def verify_for_url(self, url, page='', then=None, host=None):
+        """网站要人机验证（page：是哪个网页要的）：把那个网页打开给用户自己做。做完了：停在验证上的卡片、下载都接着来，再做 then"""
+        from . import login_ui
+        if not login_ui.verify(self, url, page, host):
+            return
+        key = human_check.key_of(url)
+        if key:
+            self._look_again(*[token for token, row in self.rows.items() if self._at_gate(row, key)])
+            for t in list(self.manager.tasks):
+                if t.status == core.FAILED and human_check.asked(t.error, t.video.url) == key:
+                    self.manager.resume(t)
+        if self.settings_panel is not None:
+            self.settings_panel.refresh_sites()
+        if then:
+            then()
+
+    @staticmethod
+    def _at_gate(row, key):
+        """这张卡片没解析成、没查到更高的清晰度，是因为 key 这个网站要人机验证"""
+        if row.state == 'ok':
+            return key == 'douyin.com' and row.video and core.unseen(row.video.info) == 'verify'
+        return row.state == 'error' and row.why.act == explain.VERIFY and row.why.site == key
 
     def _after_site_login(self, site):
         """登录了一个网站：之前失败的、这个网站的卡片自动重新解析。"""

@@ -128,7 +128,7 @@ def _use_android_error_hints():
         elif msg == _core.NO_WRITE_ACCESS:        # 手机上不能换下载文件夹
             msg = '没有权限写入文件：在系统设置里检查本 App 的存储权限后重试'
         # 剩下的（403、私密视频…）写的是电脑版的位置
-        return msg.replace('设置 → 网络与登录', '设置 → 后台与网站登录 → 网站登录信息'), raw
+        return explain.offer(msg).replace('设置 → 网络与登录', '设置 → 后台与网站登录 → 网站登录信息'), raw
 
     friendly._android = True
     _core.friendly_error = friendly
@@ -338,6 +338,8 @@ cookies_import = _part_login.cookies_import
 cookies_preview = _part_login.cookies_preview
 cookies_accept = _part_login.cookies_accept
 site_cookies_save = _part_login.site_cookies_save
+verify_start = _part_login.verify_start
+verified = _part_login.verified
 _login_expires = _part_login._login_expires
 cookies_status = _part_login.cookies_status
 cookies_clear = _part_login.cookies_clear

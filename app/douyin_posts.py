@@ -8,6 +8,9 @@ import threading
 import time
 import uuid
 
+from . import human_check
+
+HOME = 'https://www.douyin.com/user/'
 # 安卓启动时交给系统 WebView。电脑由独立的浏览器标签页读取。
 phone = None
 _lock = threading.RLock()
@@ -15,7 +18,7 @@ _pages = {}
 _IDLE = 300
 _MESSAGES = {
     'login': '抖音主页需要登录才能查看更多，请在「网站登录」里登录抖音后重新解析',
-    'verify': '抖音主页要求人机验证，已停止读取，请在抖音完成验证后再试',
+    'verify': '抖音主页要求人机验证，已停止读取。点「去验证」，自己在网页里点一下再接着来',
     'limit': '抖音主页访问过于频繁，已停止读取，请稍后再试',
     'blank': '抖音主页返回空白或异常数据，可能触发了访问限制，已停止读取，请稍后再试',
     'private': '抖音主页是私密账号或作品不可见',
@@ -58,7 +61,7 @@ class _Page:
         self.key, self.uid = key, uid
         self.lock = threading.Lock()
         self.last, self.data = 0, {}
-        url = 'https://www.douyin.com/user/' + uid
+        url = HOME + uid
         if phone is None:
             from . import webpage
             self.tab = webpage.PostsTab(url, cookies, OBSERVE)
@@ -88,7 +91,7 @@ class _Page:
                 self.timer.cancel()
             if number > 1:
                 from .extractors import _douyin_pace
-                _douyin_pace.wait()
+                _douyin_pace.wait(page=True)
             js = POLL.replace('__PAGE__', str(number)).replace('__GLIDE__', glide())
             left, data = 22, {'block': 'timeout'}
             while left > 0:
@@ -124,7 +127,7 @@ def read(uid, key, number, cookies=None):
     except Exception as exc:  # noqa: BLE001 - 不把地址、网页回包和浏览器底层错误传给界面
         logging.getLogger(__name__).warning('抖音主页读取失败：%s', type(exc).__name__)
         _close(key)
-        return {'block': 'failed'}
+        return {'block': 'verify' if human_check.asked(str(exc), HOME) else 'failed'}          # 分享页正要验证，没有接着翻
 
 
 def _rows(uid, data, seen):
@@ -169,6 +172,8 @@ def _parse(uid, key, pn, data, seen, total=0):
         total = data['total']
     block = data.get('block')
     note = _MESSAGES.get(block, _MESSAGES['failed'] if block else '')
+    if block == 'verify':
+        human_check.refused(HOME + uid)
     if block in ('verify', 'limit', 'blank'):
         from .extractors import _douyin_pace
         _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
@@ -187,12 +192,13 @@ def _parse(uid, key, pn, data, seen, total=0):
                 page = _pages.get(key)
             if page:
                 page.release()
-    return rows, dict(session=key, next=pn + 1 if more else 0, total=total, note=note)
+    return rows, dict(session=key, next=pn + 1 if more else 0, total=total, note=note,
+                      verify=HOME + uid if block == 'verify' else '')
 
 
 def first(uid, cookies):
     from .extractors import _douyin_pace
-    _douyin_pace.wait()
+    _douyin_pace.wait(page=True)
     key = uuid.uuid4().hex
     data = read(uid, key, 1, cookies)
     rows, state = _parse(uid, key, 1, data, set())

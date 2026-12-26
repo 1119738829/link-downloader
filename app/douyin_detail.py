@@ -12,7 +12,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
-from . import douyin_comments, douyin_posts
+from . import douyin_comments, douyin_posts, human_check
 
 log = logging.getLogger(__name__)
 _DETAIL = '/aweme/v1/web/aweme/detail/'
@@ -75,9 +75,11 @@ def forget(aweme_id):
 
 
 def _look(aweme_id, more):
-    """打开作品的网页，等它请求到这个作品的详情，记下来。网页不给，返回 False。
+    """打开作品的网页，等它请求到这个作品的详情，记下来（作品本身的情况也记，分享页拦着时用得到）。网页不给，返回 False。
     more：后面还有别的要解析。作品在合集里的话多等几秒，后面几集的也记下来"""
-    tab = douyin_comments.open_tab('https://www.douyin.com/video/' + aweme_id, (), (_DETAIL, *_LISTS))
+    from .extractors import _keep_douyin_item
+    page = 'https://www.douyin.com/video/' + aweme_id
+    tab = douyin_comments.open_tab(page, human_check.cookies(human_check.DOUYIN), (_DETAIL, *_LISTS))
     found = False
     try:
         left = 15 if douyin_posts.phone is None else 20
@@ -105,11 +107,13 @@ def _look(aweme_id, more):
                         return bool(data.get('filter_detail'))
                     if str(item.get('aweme_id')) == aweme_id:
                         keep(item, own=True)
+                        _keep_douyin_item(item)
                         if not (more and (item.get('mix_info') or item.get('series_info'))):
                             return True
                         found, left = True, 4       # 网页拿到详情以后，约两秒才去要后面几集
                         continue
             elif not got and tab.readPosts('', douyin_comments.CAPTCHA):
+                human_check.refused(page)
                 if found:
                     rest()
                     return True
@@ -145,14 +149,16 @@ def shut():
 def _open(aweme_id, more):
     """打开一次网页。返回没拿到的原因：verify、timeout，none 是打不开网页。拿到了是空的"""
     global _fails, _none
-    from .extractors import _douyin_pace
+    from .extractors import _Captcha, _douyin_pace
     if time.monotonic() < _again:
         return _why
     try:
-        _douyin_pace.wait()
+        _douyin_pace.wait(page=True)
         if _look(aweme_id, more):
             _fails, _none = 0, False
             return ''
+    except _Captcha:                    # 分享页正要人机验证，这次没有去打开
+        return 'verify'
     except douyin_comments.Blocked:
         _fails = 0
         rest()
@@ -161,13 +167,17 @@ def _open(aweme_id, more):
         _none = True
         return 'none'
     except Exception as e:  # noqa: BLE001 - 打不开：照旧列分享页给的
-        if time.monotonic() < _douyin_pace.blocked:         # 分享页正要人机验证，这次没有去打开
-            return 'verify'
         log.info('后台打开抖音作品的网页失败：%s', type(e).__name__)
     _fails += 1
     if _fails > 1:
         rest('timeout', min(_REST, 30 * 2 ** (_fails - 1)))
     return 'timeout'
+
+
+def visit(aweme_id):
+    """打开一次作品的网页，把它给的记下来"""
+    with _lock:
+        _open(aweme_id, False)
 
 
 def higher(aweme_id, seconds, above, want=(), more=False):

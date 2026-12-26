@@ -621,7 +621,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
         pace = ex._Pace(1, 4)
         pace.wait()
         with self.assertRaises(ex.ExtractorError):
-            pace.captcha(found=True)
+            pace.captcha('https://www.iesdouyin.com/share/video/1/')
         with mock.patch.object(ex.time, 'sleep') as wait, self.assertRaises(ex.ExtractorError):
             pace.wait()
         wait.assert_not_called()
@@ -891,7 +891,7 @@ class DouyinDetailTest(unittest.TestCase):
     def test_share_page_wants_captcha(self):
         """分享页正要人机验证：不去打开作品的网页，原因照实说，不算网页没给（算的话后面的要陪着歇）"""
         self.ex._douyin_pace.blocked = self.clock.now + 60
-        self.ex._douyin_pace.wait.side_effect = self.ex.ExtractorError('抖音要求人机验证', expected=True)
+        self.ex._douyin_pace.wait.side_effect = self.ex._Captcha('抖音要求人机验证', expected=True)
         self.got = [self.detail(self.GEARS)]
         for _ in range(3):
             self.assertEqual(self.parse(more=True)[-1]['vd_unconfirmed'], 'verify')

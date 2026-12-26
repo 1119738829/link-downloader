@@ -34,8 +34,11 @@ import androidx.lifecycle.withResumed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import kotlin.coroutines.resume
 
 /**
  * 可以在 App 里直接登录的网站。[key] 主域名（也是保存登录信息的文件名）；[domains] 这些域名的 Cookie 都属于它；
@@ -96,6 +99,10 @@ private val SITE_ALIASES = mapOf(
 /** CookieManager 给的那一行 → 名字和值。有的 Cookie 没有名字，网站只写了内容：记成「内容 → null」，电脑版也这么存 */
 internal fun cookiePairs(line: String?): Map<String, String?> = line.orEmpty().split(';').map { it.trim() }.filter { it.isNotEmpty() && it[0] != '=' }
     .associate { if ('=' in it) it.substringBefore('=').trim() to it.substringAfter('=').trim() else it to null }
+
+/** 网址是不是这个域名的（也算它下面的） */
+internal fun underSite(url: String, domain: String): Boolean = url.substringAfter("://", "").substringBefore('/').substringBefore(':').lowercase()
+    .let { it == domain || it.endsWith(".$domain") }
 
 internal fun siteKey(host: String): String {
     val parts = host.lowercase().trim('.').split('.')
@@ -159,6 +166,8 @@ fun loginSiteFor(text: String): LoginSite? {
  * 「使用 Google 继续」这类第三方登录用 window.open 开一个小窗口，验证完通过 window.opener 把结果传回登录页、再自己关掉。
  * WebView 默认不支持小窗口：它会直接顶掉登录页，验证完没有「原来的页面」可传，就停在白屏（1-15）。
  * 所以打开多窗口，小窗口（[popups]）是另一个 WebView，盖在登录页上面。
+ *
+ * 网站要人机验证时也用它（[verify]）：打开拦人的那个网页，由用户自己做，见 Verify.kt。
  */
 class SiteLoginActivity : ComponentActivity() {
     companion object {
@@ -169,9 +178,15 @@ class SiteLoginActivity : ComponentActivity() {
             .putExtra("key", site.key).putExtra("name", site.name).putExtra("url", site.url)
             .putExtra("domains", site.domains.toTypedArray()).putExtra("names", site.names.toTypedArray())
             .putExtra("desktop", site.desktop).putExtra("again", again)
+
+        /** 「去验证」。[url] 是要解析的链接，拦人的是哪个网页由 Python 记着 */
+        fun verify(ctx: Context, site: LoginSite, url: String): Intent = intent(ctx, site).putExtra("verify", url)
     }
 
     private lateinit var site: LoginSite
+    private var look: String? = null            // 做人机验证时才有：在网页里跑一下，是 yes 就还停在验证上
+    private val gate = GateWatch()
+    private var asked = false                   // 看着还是验证那一页，问过「真的做完了吗」
     private var saving = false
     private var web: LoginWebView? = null
     private var canGoBack by mutableStateOf(false)
@@ -239,7 +254,33 @@ class SiteLoginActivity : ComponentActivity() {
             intent.getStringArrayExtra("names")?.toList() ?: emptyList(), desktop = intent.getBooleanExtra("desktop", false))
         if (site.key.isEmpty() || site.url.isEmpty()) { finish(); return }
         CookieManager.getInstance().setAcceptCookie(true)
-        if (intent.getBooleanExtra("again", false) && savedInstanceState == null) forget()
+        val stuck = intent.getStringExtra("verify")
+        if (stuck == null) {
+            if (intent.getBooleanExtra("again", false) && savedInstanceState == null) forget()
+            return show()
+        }
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { PyBridge.verifyStart(site.key, stuck) }.getOrDefault(JSONObject()) }
+            val page = r.optString("page").ifEmpty { stuck }
+            look = r.optString("look")
+            // 作品、主页的网页只有电脑版的给看，后台读的也是它；分享页、快手照手机的样子打开
+            site = site.copy(url = page, desktop = android.net.Uri.parse(page).host == "www.douyin.com")
+            show()
+        }
+    }
+
+    private fun tip() = when {
+        look != null -> (if (known) "${site.name}要看看是不是真人，软件不能代替：在下面自己点一下、拖一下，做完会接着往下走。"
+            else "网站要看看是不是真人，软件不能代替：在下面自己点一下、拖一下，看得到视频了会接着找。") +
+            "没有弹出验证、网页能正常看的，点右上角的「完成」" + if (site.desktop) "。字太小可以用两个手指放大" else ""
+        site.key == YUANBAO.key -> "微信不在网页上放视频号的视频，要借腾讯元宝的网页来解析。用手机号或 QQ 登录一次，登录好会自动保存"
+        site.key == DOUYIN.key -> "这是抖音的电脑版网页，可以用两个手指放大。点网页右上角的「登录」，用手机号登录，登录好会自动保存"
+        site.key == PIXIV.key -> "请在 Pixiv 网页登录，完成验证后点「完成」。核对账号后才会加密保存登录信息。"
+        else -> (if (site.names.isEmpty()) "登录好、看得到视频了，就点右上角的「完成」" else "登录好以后会自动保存；没有反应就点右上角的「完成」") +
+            "。用谷歌账号登录会弹出小窗口，停住不动的话关掉它，改用邮箱或手机号登录"
+    }
+
+    private fun show() {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val mode = prefs.getString("theme", "system") ?: "system"
         setContent {
@@ -250,15 +291,16 @@ class SiteLoginActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
             VdTheme(mode, prefs.getBoolean("dark_oled", false)) {
-                var status by remember { mutableStateOf(
-                    if (site.key == YUANBAO.key) "微信不在网页上放视频号的视频，要借腾讯元宝的网页来解析。用手机号或 QQ 登录一次，登录好会自动保存"
-                    else if (site.key == DOUYIN.key) "这是抖音的电脑版网页，可以用两个手指放大。点网页右上角的「登录」，用手机号登录，登录好会自动保存"
-                    else if (site.key == PIXIV.key) "请在 Pixiv 网页登录，完成验证后点「完成」。核对账号后才会加密保存登录信息。"
-                    else (if (site.names.isEmpty()) "登录好，或者做完网站弹出来的验证、看得到视频了，就点右上角的「完成」" else "登录好以后会自动保存；没有反应就点右上角的「完成」") +
-                        "。用谷歌账号登录会弹出小窗口，停住不动的话关掉它，改用邮箱或手机号登录") }
+                var status by remember { mutableStateOf(tip()) }
                 Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding()) {
-                    TopBar("登录 ${site.name}", { finish() }) {
-                        TextButton(onClick = { save(manual = true) { status = it } }) { Text("完成", color = P.accent, fontSize = 15.sp) }
+                    TopBar(if (look == null) "登录 ${site.name}" else "人机验证 · ${site.name}", { finish() }) {
+                        TextButton(onClick = {
+                            if (look == null) save(manual = true) { status = it }
+                            else if (gate.on && !asked) {           // 也有做完了、网页没有变的网站：再点一次就照用户说的
+                                asked = true
+                                status = "看着还停在验证上：做完以后会自动接着走。已经做完了的话，再点一次「完成」"
+                            } else passed { status = it }
+                        }) { Text("完成", color = P.accent, fontSize = 15.sp) }
                     }
                     Text(status, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp).reloadAction { web })
                     Box(Modifier.fillMaxSize()) {
@@ -275,7 +317,14 @@ class SiteLoginActivity : ComponentActivity() {
                 CameraDialog()
                 // 登录成功后页面不一定跳转：每秒看一次有没有出现登录 Cookie
                 LaunchedEffect(Unit) {
-                    while (site.names.isNotEmpty()) {
+                    look?.let { script ->
+                        while (!saving) {
+                            delay(1000)
+                            val w = web?.takeIf { it.load.failure == null } ?: continue
+                            if (gate.look(ask(w, script) ?: continue)) passed { status = it }
+                        }
+                    }
+                    while (look == null && site.names.isNotEmpty()) {
                         delay(1000)
                         if (!saving && loggedIn() && (site.key != PIXIV.key || web?.url?.startsWith("https://www.pixiv.net/") == true)) {
                             status = "已检测到登录，正在保存…"
@@ -395,7 +444,7 @@ class SiteLoginActivity : ComponentActivity() {
         }
         for (d in site.domains) {
             val pairs = JSONObject()
-            for (url in listOf("https://$d/", "https://www.$d/", "https://m.$d/")) {
+            for (url in listOf("https://$d/", "https://www.$d/", "https://m.$d/") + listOfNotNull(site.url.takeIf { look != null && underSite(it, d) })) {
                 for ((name, value) in cookiePairs(cm.getCookie(url))) pairs.put(name, value ?: JSONObject.NULL)
             }
             if (pairs.length() > 0) out.put(d, pairs)
@@ -418,6 +467,32 @@ class SiteLoginActivity : ComponentActivity() {
     private fun loggedIn(): Boolean {
         val all = collect()
         return site.domains.any { d -> all.optJSONObject(d)?.let { c -> site.names.any { n -> c.optString(n).isNotEmpty() } } == true }
+    }
+
+    private val known get() = VERIFY_SITES.any { it.key == site.key }
+
+    /** 在网页里跑 [script]，得到的是不是 yes。网页没有回话：null */
+    private suspend fun ask(w: WebView, script: String): Boolean? = withTimeoutOrNull(3000) {
+        suspendCancellableCoroutine { c -> w.evaluateJavascript(script) { if (c.isActive) c.resume(it == "\"yes\"") } }
+    }
+
+    /** 人机验证做完了：把网站发的 Cookie 接过来，关掉这一页。在里面登录了的、没有专门解析器的网站，和登录一样存下来 */
+    private fun passed(onStatus: (String) -> Unit) {
+        if (saving) return
+        saving = true
+        onStatus("好了，正在接着往下做…")
+        CookieManager.getInstance().flush()
+        val cookies = collect()
+        val login = if (site.names.isEmpty()) !known else loggedIn()
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                if (known) runCatching { PyBridge.verified(site.key, cookies.toString()) }
+                // 登录只在主站上，和登录时存的一样
+                if (login) runCatching { PyBridge.saveSiteCookies(site.key, (if (known) JSONObject(cookies, arrayOf(site.key)) else cookies).toString()) }
+            }
+            setResult(Activity.RESULT_OK, intent)
+            finish()
+        }
     }
 
     /** 保存登录信息，再问一下网站认不认：登录好了关掉这一页，网站说没登录上就留在这里 */

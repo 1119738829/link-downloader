@@ -373,10 +373,30 @@ def _verify_pixiv(cookies):
     return ''
 
 
-def site_cookies_save(site, cookies_json):
-    """App 里网页登录后保存这个网站的 Cookie。site：主域名（如 tiktok.com）；
-    cookies_json：{域名: {名字: 值}}（WebView 的 CookieManager 只给名字和值）。返回 cookies_status() 或 {error}。"""
+def _from_page(by_domain):
+    """{域名: {名字: 值}}（WebView 的 CookieManager 只给名字和值）→ Cookie"""
     import http.cookiejar
+    expires = int(time.time()) + 180 * 86400        # 不知道真正的过期时间：按半年记，失效时解析会提示重新登录
+    return [http.cookiejar.Cookie(0, name, value, None, False, '.' + domain.lstrip('.'), True, True, '/', True, True, expires, False, None, None, {})
+            for domain, pairs in (by_domain or {}).items() for name, value in (pairs or {}).items()]
+
+
+def verify_start(site, url):
+    """「去验证」：解析 url 时，拦人的是哪个网页（page）；在网页里跑什么，看得出还停在验证上（look）"""
+    from app import explain, human_check
+    return json.dumps({'page': human_check.page(site, url), 'look': explain.gate_script()}, ensure_ascii=False)
+
+
+def verified(site, cookies_json):
+    """在 App 打开的网页里自己做完了人机验证：那个网页的 Cookie（格式同 site_cookies_save）只放在内存里，不存成登录（human_check.py）"""
+    from app import login_check
+    by_domain = json.loads(cookies_json) or {}
+    login = login_check.SITES[site][2] if site in login_check.SITES else ()
+    bridge._core.verified(site, _from_page(by_domain), any((pairs or {}).get(n) for pairs in by_domain.values() for n in login))
+
+
+def site_cookies_save(site, cookies_json):
+    """App 里网页登录后保存这个网站的 Cookie。site：主域名（如 tiktok.com）；cookies_json：见 _from_page。返回 cookies_status() 或 {error}。"""
     try:
         by_domain = json.loads(cookies_json)
     except ValueError:
@@ -387,13 +407,7 @@ def site_cookies_save(site, cookies_json):
         if not isinstance(session, str) or not re.fullmatch(r'[^;\s\x00-\x1f\x7f]{1,4096}', session):
             return json.dumps({'error': '请先在下方登录 Pixiv'}, ensure_ascii=False)
         by_domain = {site: {'PHPSESSID': session}}
-    expires = int(time.time()) + 180 * 86400        # 不知道真正的过期时间：按半年记，失效时解析会提示重新登录
-    cookies = []
-    for domain, pairs in by_domain.items():
-        d = '.' + domain.lstrip('.')
-        for name, value in (pairs or {}).items():
-            cookies.append(http.cookiejar.Cookie(0, name, value, None, False, d, True, True, '/', True, True, expires,
-                                                 False, None, None, {}))
+    cookies = _from_page(by_domain)
     if not cookies:
         return json.dumps({'error': '没有拿到登录信息，请确认已经登录成功'}, ensure_ascii=False)
     site = re.sub(r'[^\w.-]+', '_', site)[:80] or 'site'

@@ -7,14 +7,15 @@ import re
 import urllib.parse
 from dataclasses import dataclass, replace
 
-from . import help_guide, login_check
+from . import help_guide, human_check, login_check
 from .login_check import BAD, NONE, OK, SAVED, match
 
 PHONE = False           # 手机版由 android_bridge 设成 True：按钮和位置不一样
 
-# 卡片上多给的按钮：去登录 / 重新登录 / 登录这个网站（不一定是登录的问题，不抢眼）/ 代理设置 / 怎么导入登录信息（手机上的 YouTube）
-LOGIN, AGAIN, MAYBE, PROXY, IMPORT = 'login', 'again', 'maybe', 'proxy', 'import'
+# 卡片上多给的按钮：去登录 / 重新登录 / 登录这个网站（不一定是登录的问题，不抢眼）/ 代理设置 / 怎么导入登录信息（手机上的 YouTube）/ 去验证
+LOGIN, AGAIN, MAYBE, PROXY, IMPORT, VERIFY = 'login', 'again', 'maybe', 'proxy', 'import', 'verify'
 SNIFF = 'sniff'         # 没有专门的解析器：不是失败，改为从网页里找视频
+VERIFY_TIP = '打开网站的验证网页，自己点一下、拖一下，做完接着往下走'
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,8 @@ class Why:
     head: str
     body: str = ''
     act: str = ''
-    site: str = ''      # 要登录的是哪个网站（主域名）
+    site: str = ''      # 要登录、要做人机验证的是哪个网站（主域名）
+    page: str = ''      # 要做人机验证的是哪个网页
     dead: bool = False  # 链接不对、加了密：重试、更新内核都没有用
 
     @property
@@ -40,6 +42,8 @@ class Why:
             return help_guide.YT_BOT
         if self.head.startswith(('连不上', '网络连接失败')):
             return help_guide.PROXY
+        if self.act == VERIFY:
+            return help_guide.VERIFY if self.site in human_check.SITES else help_guide.FAIL
         if self.site and self.act != MAYBE:
             return {'tencent.com': help_guide.CHANNELS, 'bilibili.com': help_guide.BILI, 'x.com': help_guide.X_VIDEO}.get(self.site, help_guide.LOGIN)
         return help_guide.FAIL
@@ -162,10 +166,43 @@ _GATE_RE = re.compile(r'(?:安全|人[机機]|访问|訪問|滑动|身份)[验�
                       r'(?:verify|checking|are) (?:you|that you|if you|your)\b', re.I)
 
 
-def _gate(title, key):
-    do = ('点「登录这个网站」，在打开的网页里把验证做完、看得到视频了，再点右上角的「完成」，会自动重新解析' if PHONE else
-          '点「登录这个网站」，在打开的浏览器窗口里把验证做完、看得到视频了，再关掉窗口，软件会重新查找')
-    return Why('这个网站要先做人机验证', f'打开这个网页，看到的是「{title}」：要真人来点，软件不能代替。可以试试{do}。还不行就换一个网络，或者过一会儿再试。', MAYBE, key)
+# 作品的标题里也可能有「验证」这几个字：抖音、快手自己的网页，后面都带着网站的名字
+_WORK_RE = re.compile(r'- (?:抖音|快手)$')
+
+
+def gated(title):
+    """网页的标题说的是要人机验证"""
+    return bool(_GATE_RE.search(title or '') and not _WORK_RE.search(title))
+
+
+def gate_script():
+    """手机上在网页里跑的一小段：还停在验证上的，得到 'yes'。标题说的是验证，或者弹着验证的小窗口"""
+    from .douyin_comments import CAPTCHA
+    return f"/{_GATE_RE.pattern}/i.test(document.title) && !/{_WORK_RE.pattern}/.test(document.title) ? 'yes' : {CAPTCHA}"
+
+
+def offer(text):
+    """旁边放着「去验证」按钮的，话里也说一声。core 的原话没有提：AI 助手那边没有这个按钮"""
+    return text.replace('过一个小时左右，或者换一个网络再', '点「去验证」自己做一下，或者过一个小时左右、换一个网络再').replace(
+        '人机验证，请稍后重试', '人机验证：点「去验证」自己做一下，或者稍后重试')
+
+
+def _gate(title, key, url):
+    do = ('点「去验证」，在打开的网页里自己点一下、拖一下，看得到视频了，再点右上角的「完成」，会自动重新解析' if PHONE else
+          '点「去验证」，在打开的浏览器窗口里自己点一下、拖一下，看得到视频了，再关掉窗口，软件会重新查找')
+    return Why('这个网站要先做人机验证', f'打开这个网页，看到的是「{title}」：要真人来点，软件不能代替。{do}。还不行就换一个网络，或者过一会儿再试。',
+               VERIFY, key, url)
+
+
+def _verify(key, head, url):
+    """抖音、快手觉得这个网络要得太多，要真人点一下：把拦人的那个网页打开给用户自己点（human_check.py）"""
+    name = login_check.name_of(key)
+    if human_check.recently(key):
+        body = f'刚才已经验证过了，{name}还是要求验证，多半是限制了这个网络：过一个小时左右，或者换一个网络再试。'
+    else:
+        body = (f'这个网络短时间里解析得太多，{name}要看看是不是真人，软件不能代替。点「去验证」，在打开的{"网页" if PHONE else "浏览器窗口"}里'
+                '自己点一下、拖一下，做完会接着解析。不想做的话，过一个小时左右，或者换一个网络再试。')
+    return Why(head, body, VERIFY, key, human_check.page(key, url))
 
 
 _DRM = Why('这个视频加了密（DRM 版权保护），下不了', '网站不允许保存，登录了会员也解不开，这不是软件坏了。', dead=True)
@@ -236,6 +273,8 @@ def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.ch
             known['x'] = check(key, settings, saved=bool(saved and saved(key)), log=log) if key else None
         return known['x']
 
+    if human_check.asked(msg, url):
+        return _verify(human_check.key_of(url), re.split('[（，：]', msg)[0], url)
     if msg.startswith('抖音主页'):
         if '登录' in msg:
             return Why(msg, '请在软件里登录抖音，再粘贴一次主页链接。', LOGIN, 'douyin.com')
@@ -320,8 +359,8 @@ def nothing_found(url, settings, saved=False, log=None, check=login_check.check,
         return _closed(closed_site(url))
     if drm:
         return _DRM
-    if _GATE_RE.search(title or ''):
-        return _gate(title.strip()[:40], login_check.key_of(url))
+    if gated(title):
+        return _gate(title.strip()[:40], login_check.key_of(url), url)
     page = wrong_page(url)
     if page:
         return page

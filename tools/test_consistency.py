@@ -763,6 +763,15 @@ class SharedRulesTest(unittest.TestCase):
         self.assertIn('val key = siteKey(host)', src)
         self.assertIn('return _sites.host_key(domain)', read(BRIDGE, 'bridge_login.py'))
 
+    def test_verify_sites(self):
+        """人机验证做完以后，结果只放在内存里的网站：两端是同样几个、同样的域名和名字（报错里认的是名字）"""
+        from app import human_check, login_check
+        code = read(KOTLIN, 'Verify.kt').split('val VERIFY_SITES = listOf(', 1)[1].split('\n)', 1)[0]
+        rows = [(re.findall(r'"([^"]+)"', head), re.findall(r'"([\w.]+)"', hosts)) for head, hosts in re.findall(r'^    (\S.*?)listOf\((.*)\)\),$', code, re.M)]
+        rows[0][0].extend(('douyin.com', '抖音'))           # 登录列表里现成的那一条，只换了域名
+        self.assertEqual({head[0]: tuple(hosts) for head, hosts in rows}, human_check.SITES)
+        self.assertEqual({head[0]: head[1] for head, _ in rows}, {k: login_check.name_of(k) for k in human_check.SITES})
+
     def test_gif(self):
         from app import gif
         src = read(KOTLIN, 'GifMaker.kt')

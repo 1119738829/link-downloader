@@ -2,13 +2,13 @@
 import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
-from . import core, ffprog, icons, theme, logsafe, ui
+from . import core, explain, ffprog, human_check, icons, theme, logsafe, ui
 from .cloud_ui import task_cloud_text
 from .theme import c
 from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine
 from .widgets import CoverView, ElidedLabel, ShrinkLabel, cover_url
 from .fmt import fmt_duration, fmt_speed
-from .ui_kit import label, restyle
+from .ui_kit import button, label, restyle
 from .result_card import will_burn
 
 
@@ -37,6 +37,8 @@ class TaskView(Card):
         self.note = label('', 'st_warn', wrap=True)         # 下完以后的说明，单独一行、完整显示
         self.note.hide()
         self.hint = None                                    # 第一次下到弹幕版、字幕时的说明（见 TaskHint）
+        self.verify = button('去验证', lambda: win.verify_for_url(self.task.video.url), 'link', explain.VERIFY_TIP, 'user')     # 因为要人机验证才失败的
+        self.verify.hide()
         self.name = None
         self.cover = None
         btns = QHBoxLayout()
@@ -58,6 +60,7 @@ class TaskView(Card):
             top.addWidget(self.tag)
             top.addWidget(self.status)
             top.addWidget(self.detail, 1)
+            top.addWidget(self.verify)
             top.addLayout(btns)
             self._line = top
             v.addLayout(top)
@@ -92,6 +95,7 @@ class TaskView(Card):
             bottom.setSpacing(8)
             bottom.addWidget(self.status)
             bottom.addWidget(self.detail, 1)
+            bottom.addWidget(self.verify)
             self._line = bottom
             col.addLayout(bottom)
             col.addWidget(self.note)
@@ -218,7 +222,7 @@ class TaskView(Card):
         elif s == core.MERGING and task.stage:
             status = '正在停下来…' if task._stop else task.stage + (ffprog.post_text(post, task.post_eta) or '…')
         if s == core.FAILED and task.error:
-            status = f'失败：{logsafe.redact(task.error)}'
+            status = f'失败：{explain.offer(logsafe.redact(task.error))}'
             if task.recovery and task.filepath:
                 status += '（右键打开所在文件夹查看原文件，重试只继续处理）'
             elif task.downloaded and task.files.has_temp() and task.error != core.NO_PLACE:
@@ -239,6 +243,8 @@ class TaskView(Card):
             self.status.setWordWrap(failed)
             self.detail.setVisible(not failed)
             self._line.setStretchFactor(self.status, 1 if failed else 0)
+        if changed('verify', failed and bool(human_check.asked(task.error, task.video.url))):
+            self.verify.setVisible(seen['verify'])
 
         done = s in (core.DONE, core.EXISTS)
         b1 = {core.QUEUED: ('pause', '暂停'), core.RUNNING: ('pause', '暂停'), core.PAUSED: ('play', '继续'),

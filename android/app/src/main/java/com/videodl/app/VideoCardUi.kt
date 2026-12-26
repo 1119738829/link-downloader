@@ -52,6 +52,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
         if (it.resultCode == android.app.Activity.RESULT_OK)
             vm.onSiteLoggedIn(it.data)
     }
+    val verify = rememberVerify(vm)
     CardBox(padding = 12.dp) {
         Row {
             Box(Modifier.size(width = 124.dp, height = 70.dp).clip(RoundedCornerShape(10.dp)).background(P.subtle)
@@ -145,7 +146,10 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 color = P.warn, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
             if (item.unseen.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                OutlineButton("再查一次", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (item.unseen == "verify") OutlineButton("去验证", icon = LineIcons.User) { verify(VERIFY_SITES.first(), item.pageUrl) }
+                    OutlineButton("再查一次", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
+                }
             }
             Spacer(Modifier.height(10.dp))
             if (item.novel.isNotEmpty()) Text(item.novel, color = P.text2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
@@ -188,6 +192,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 // 要登录才能看：直接去登录这个网站，登录好以后自动重新解析
                 val act = if (item.state == "error") item.act else ""
                 if (act == "import") PrimaryButton("怎么导入", icon = LineIcons.User) { vm.showCookieHelp = true }       // YouTube：谷歌不让在 App 里登录
+                else if (act == "verify") verifySite(item.url, item.loginSite)?.let { PrimaryButton("去验证", icon = LineIcons.User) { verify(it, item.url) } }
                 else if (act.isNotEmpty() && item.loginSite == "bilibili.com")
                     PrimaryButton("登录 B站", icon = LineIcons.User) { login.launch(Intent(ctx, BiliLoginActivity::class.java)) }
                 else loginSiteOfLink(item.url, item.loginSite)?.takeIf { act == "login" || act == "again" || act == "maybe" }?.let { site ->

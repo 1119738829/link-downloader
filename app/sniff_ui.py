@@ -126,8 +126,7 @@ class SniffCard(Card):
         top.addWidget(self.title, 1)
         self.stop_btn = _btn('停止', lambda: win.sniff_stop(self))
         self.again_btn = _btn('重新查找', lambda: win.sniff_start(self.url, replace=self))
-        self.login_btn = _btn('', lambda: win.login_for_url(self.url, lambda: win.sniff_start(self.url, replace=self)),
-                              tip='打开浏览器窗口登录这个网站，登录好以后自动重新查找')
+        self.login_btn = _btn('', self._login)
         self.remove_btn = _btn('移除', lambda: win.sniff_remove(self), 'ghost')
         for b in (self.remove_btn, self.stop_btn, self.again_btn, self.login_btn):
             top.addWidget(b)
@@ -152,6 +151,10 @@ class SniffCard(Card):
         v.addWidget(self.note)
         ui.tip_signals.changed.connect(self._tips_changed)
         self.refresh()
+
+    def _login(self):
+        ask = self.win.verify_for_url if self.why.act == explain.VERIFY else self.win.login_for_url
+        ask(self.url, then=lambda: self.win.sniff_start(self.url, replace=self))
 
     def _tips_changed(self, _on):
         if shiboken6.isValid(self):
@@ -195,8 +198,9 @@ class SniffCard(Card):
         self.again_btn.setVisible(state in ('stopped', 'failed') and not (self.why and self.why.dead))
         self.remove_btn.setVisible(state in ('stopped', 'failed'))
         act = self.why.act if self.why and state in ('stopped', 'failed') else ''
-        self.login_btn.setVisible(act in (explain.MAYBE, explain.AGAIN, explain.LOGIN))
-        self.login_btn.setText('重新登录' if act == explain.AGAIN else '登录这个网站')
+        self.login_btn.setVisible(act in (explain.MAYBE, explain.AGAIN, explain.LOGIN, explain.VERIFY))
+        self.login_btn.setText({explain.AGAIN: '重新登录', explain.VERIFY: '去验证'}.get(act, '登录这个网站'))
+        self.login_btn.setToolTip(explain.VERIFY_TIP if act == explain.VERIFY else '打开浏览器窗口登录这个网站，登录好以后自动重新查找')
         tips = {'starting': '正在读取网页源码，找里面写着的视频地址…',
                 'running': '正在后台打开这个网页并自动播放，等播放器加载正片'
                            '（不会弹出窗口，最多半分钟）…'}

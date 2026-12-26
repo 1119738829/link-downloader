@@ -94,6 +94,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun clearCookies(site: CookieSite) = loginModel.clearCookies(site)
     fun onSiteLoggedIn(data: android.content.Intent?) = loginModel.onSiteLoggedIn(
         data?.getStringExtra(SiteLoginActivity.RESULT_SAID) ?: "登录信息已保存", data?.getStringExtra("key").orEmpty())
+
+    /** 用户自己做完了人机验证：停在这个网站的验证上的卡片、下载都接着来 */
+    fun onVerified(data: android.content.Intent?) {
+        val key = data?.getStringExtra("key").orEmpty()
+        val cards = items.filter { if (it.state == "ok") key == DOUYIN.key && it.unseen == "verify" else it.state == "error" && it.act == "verify" && it.loginSite == key }
+        val stuck = tasks.filter { it.status == TaskStatus.FAILED && verifyAsked(it.error)?.key == key }
+        lookAgain(cards)
+        stuck.forEach(::retry)
+        loginModel.refreshCookies()
+        toast(if (cards.size + stuck.size > 0) "验证做好了，正在接着来" else "验证做好了")
+    }
+
     fun refreshBili() = loginModel.refreshBili()
     fun refreshBiliIfOffline() = loginModel.refreshBiliIfOffline()
     fun onBiliLoggedIn() = loginModel.onBiliLoggedIn()

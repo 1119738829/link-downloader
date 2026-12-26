@@ -119,6 +119,12 @@ object PyBridge {
     fun commentsFetch(url: String, opts: String, outRoot: String, cb: CommentCallback, ytKey: String = ""): JSONObject =
         JSONObject(module.callAttr("comments_fetch", url, opts, outRoot, cb, ytKey).toString())
 
+    /** 「去验证」：拦人的是哪个网页（page），在网页里跑什么看得出还停在验证上（look）。见 [VERIFY_SITES] */
+    fun verifyStart(site: String, url: String): JSONObject = JSONObject(module.callAttr("verify_start", site, url).toString())
+
+    /** 用户自己做完了人机验证。cookies：{域名: {名字: 值}}，只放在内存里 */
+    fun verified(site: String, cookies: String) { module.callAttr("verified", site, cookies) }
+
     /** 下载封面原图到 outDir：{path, ext} 或 {error} */
     fun cover(key: String, outDir: String, cb: DownloadCallback? = null): JSONObject =
         JSONObject(module.callAttr("cover", key, outDir, cb).toString())

@@ -15,7 +15,7 @@ import time
 import uuid
 from urllib.parse import parse_qs, urlparse
 
-from . import comments, douyin_posts
+from . import comments, douyin_posts, human_check
 from .login_check import SITES
 
 _LIST, _REPLY, _EMOJI = '/aweme/v1/web/comment/list/', '/aweme/v1/web/comment/list/reply/', '/aweme/v1/web/emoji/list'
@@ -23,7 +23,7 @@ _WATCH = _LIST, _REPLY, _EMOJI
 _REST = 2, 4            # 点开一层以后停几秒再点下一层：回复查得比主评论严，点得太快很快就会被要求验证
 _WHY = {
     'login': '抖音要登录才给看{}，在{}里登录抖音再抓一次',
-    'verify': '抖音要求人机验证，已经停下。过一个小时左右再试',
+    'verify': '抖音要求人机验证，已经停下。点「去验证」自己做一下再抓，或者过一个小时左右再试',
     'limit': '抖音说访问太频繁，已经停下。过一会儿再试',
     'blank': '抖音返回了空白，可能是访问太多被限制了，已经停下。过一会儿再试',
     'timeout': '抖音的网页没有继续给评论，过一会儿再试',
@@ -313,6 +313,12 @@ def _replies(top, raw, emoji, most):
     return list(rows.values())
 
 
+def _verify_at(msg, url):
+    """报错说的是要人机验证的话，是哪个网页要的"""
+    key = human_check.asked(msg, url)
+    return human_check.page(key, url) if key else ''
+
+
 def _work(url, settings):
     """链接 → (作品的情况, 抖音的登录信息)。和解析时走的是同一条路：不用登录的分享页"""
     from . import core
@@ -329,7 +335,8 @@ def _work(url, settings):
         except comments.CommentError:
             raise
         except Exception as e:  # noqa: BLE001
-            raise comments.CommentError(core.friendly_error(e)[0]) from None
+            msg = core.friendly_error(e)[0]
+            raise comments.CommentError(msg, verify=_verify_at(msg, url)) from None
         images = item.get('images')
         author = item.get('author') or {}
         cover = (ie._image(images[0]) or {}).get('url') if images else ie._cover(item.get('video') or {})
@@ -378,7 +385,7 @@ def _fetch(f, url):
         have = len(tops) + sum(c.get('reply_comment_total') or 0 for c in tops)
         return (not tops or have < meta['reply_total']) and (not login or len(tops) < 30)
     try:
-        _douyin_pace.wait()
+        _douyin_pace.wait(page=True)
         f._sleep(0)                             # 排队的时候点了停止：不用再打开网页
         tab = open_tab(meta['url'], cookies)
         try:
@@ -414,11 +421,13 @@ def _fetch(f, url):
         result.stopped = '已停止'
     except Blocked as e:
         why = e.args[0]
+        if why == 'verify':
+            human_check.refused(meta['url'])
         if why in ('verify', 'limit', 'blank'):
             _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     except Exception as e:  # noqa: BLE001 - 浏览器打不开、中途关了；解析那边刚碰到验证
         if not book.rows and not book.early:
-            raise comments.CommentError(str(e) or '后台的网页没有打开') from None
+            raise comments.CommentError(str(e) or '后台的网页没有打开', verify=_verify_at(str(e), meta['url'])) from None
         result.stopped = '后台的网页中途关了'
     finally:
         if tab:
@@ -433,13 +442,14 @@ def _fetch(f, url):
         why = ''
     elif why == 'login' or why in ('timeout', 'replies') and lacking(tops) and not got and 'covered' not in shut.values():
         why = 'stale' if login else 'login'
-    result.need_login = why in ('login', 'stale')
+    result.need_login, result.verify = why in ('login', 'stale'), meta['url'] if why == 'verify' else ''
     if why:
         where = ' 设置 → 网络与登录 ' if douyin_posts.phone is None else '输入框左边「+」→「网站登录信息」'
         result.stopped = _WHY[why].format('后面的' if rows else '评论', where)
     if not rows:
         if result.stopped:
-            raise comments.CommentError('已停止，还没抓到评论' if result.stopped == '已停止' else result.stopped, need_login=result.need_login)
+            raise comments.CommentError('已停止，还没抓到评论' if result.stopped == '已停止' else result.stopped,
+                                        need_login=result.need_login, verify=result.verify)
         raise comments.CommentError(f'抖音显示有 {total:,} 条评论，但网页没有给出来' if total else '这个作品没有能看的评论')
     if most == 0 and replies:
         result.notes.append(f'这些评论下面还有 {replies:,} 条回复，这次没有抓：「楼中楼」选的是不要')

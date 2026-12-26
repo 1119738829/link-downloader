@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
 )
 
+from .explain import VERIFY_TIP
 from .pixiv import PixivLoginRequired
 from .ui import Combo, Modal, plain_tip
 
@@ -34,7 +35,7 @@ class EpisodeDialog(Modal):
     _page = Signal(object, object, str, bool)
     _verified = Signal(object, str, str)
 
-    def __init__(self, col, existing_urls=(), parent=None, loader=None, post_loader=None, pixiv_settings=None):
+    def __init__(self, col, existing_urls=(), parent=None, loader=None, post_loader=None, pixiv_settings=None, verify=None):
         super().__init__(parent)
         self.col = col
         self._pixiv = col.get('platform') == 'Pixiv'
@@ -44,6 +45,7 @@ class EpisodeDialog(Modal):
         self._public_auto = True
         self.loader = loader
         self._post_loader = post_loader
+        self._ask_verify = verify
         self._reading = None
         self._page.connect(self._on_page)
         self.finished.connect(self._dismiss)
@@ -94,10 +96,13 @@ class EpisodeDialog(Modal):
             self.more = QPushButton('继续读')
             self.all_posts = QPushButton('读取剩余全部')
             self.stop = QPushButton('停止读取')
+            self.verify = QPushButton('去验证')
+            self.verify.setToolTip(VERIFY_TIP)
+            self.verify.clicked.connect(self._verify)
             self.more.clicked.connect(lambda: self._read_posts(False))
             self.all_posts.clicked.connect(lambda: self._read_posts(True))
             self.stop.clicked.connect(self._stop)
-            for b in (self.more, self.all_posts, self.stop):
+            for b in (self.more, self.all_posts, self.stop, self.verify):
                 b.setObjectName('small')
                 bar.addWidget(b)
             v.addLayout(bar)
@@ -290,6 +295,7 @@ class EpisodeDialog(Modal):
         self.more.setVisible(more)
         self.all_posts.setVisible(more and cursor['next'] > 1)
         self.stop.setVisible(on and busy)
+        self.verify.setVisible(on and not busy and bool(cursor.get('verify') and self._ask_verify))
         if not on:
             return
         self.more.setText('重试' if cursor['next'] == 1 else '继续读')
@@ -302,6 +308,15 @@ class EpisodeDialog(Modal):
     def _stop(self):
         self._reading = None
         self._post_status('已停止')
+
+    def _verify(self):
+        """主页读到一半要人机验证：那个网页已经停了，做完也接不上，得重新读"""
+        page = self.col['posts']['verify']
+
+        def done():
+            self.col['posts']['verify'] = ''
+            self._post_status('验证做好了。前面读到的可以先勾选下载；要接着往下读，把主页链接再粘贴一次')
+        self._ask_verify(page, page, done, host=self)
 
     def _clear_pixiv_items(self):
         # 对话框要到下轮事件循环才销毁。先清空控件和旧请求可能引用的私密条目。

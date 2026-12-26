@@ -344,6 +344,7 @@ def _video_result(info, url, s, logger, probe=True, private=False):
         return {'error': '这个视频只有 HDR / 杜比视界版本：在「下载选项」里打开「显示 HDR / 杜比视界版本」后可以下载'}
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
+    from app import explain
     from app.history import video_key
     col = None
     if probe:
@@ -377,7 +378,7 @@ def _video_result(info, url, s, logger, probe=True, private=False):
         'duration': info.get('duration') or 0,
         'thumbnail': '' if private else _cover_url(info),
         'locked': logger.locked_formats,
-        'notice': core.preview_note(info), 'unseen': core.unseen(info),
+        'notice': explain.offer(core.preview_note(info)), 'unseen': core.unseen(info),
         'subs': subs,
         'danmaku': core.has_danmaku(info),
         'comment_count': info.get('comment_count') or 0,

@@ -6,7 +6,7 @@ import os
 import re
 import time
 import urllib.parse
-from .. import bilibili, fastdl, fragfix, core
+from .. import bilibili, fastdl, fragfix, human_check, core
 
 
 def ydl_opener(ydl):
@@ -80,6 +80,7 @@ def new_ydl(opts, cookies=()):
     if no_login:
         for c in core._site_cookies(ydl, no_login):
             ydl.cookiejar.clear(c.domain, c.path, c.name)
+    human_check.fill(ydl.cookiejar)
     return ydl
 
 

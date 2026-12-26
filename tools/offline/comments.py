@@ -607,8 +607,9 @@ class DouyinCommentTest(unittest.TestCase):
     URL = 'https://www.douyin.com/video/812'
 
     def setUp(self):
-        from app import core, douyin_comments, extractors, webpage
-        self.dc, self.core, self.web = douyin_comments, core, webpage
+        from app import core, douyin_comments, extractors, human_check, webpage
+        self.dc, self.core, self.web, self.check = douyin_comments, core, webpage, human_check
+        self.enterContext(mock.patch.multiple(human_check, _page={}, _done={}, _jar={}))
         self.pace = extractors._Pace(20, 4)
         self.enterContext(mock.patch.object(extractors, '_douyin_pace', self.pace))
         self.enterContext(mock.patch.object(webpage, 'available', lambda: True))
@@ -715,6 +716,24 @@ class DouyinCommentTest(unittest.TestCase):
             r = self.run_tab(tab, login=login)
             self.assertRegex(r.stopped, why)
             self.assertEqual((r.n_main, tab.scrolled), (1, 4))
+
+    def test_verify_it_yourself(self):
+        """要人机验证才停下的，写明是哪个网页要的。用户自己做完了，别的抖音链接还歇着也能接着抓；又要验证了，前面那次就不算数"""
+        for block in (_Tab(captcha=True), _Tab(_Tab.raw('', 403)), _Tab(_Tab.raw('{"status_code":2154}'))):
+            with self.assertRaises(comments.CommentError) as e:
+                self.run_tab(block)
+            self.assertEqual((e.exception.verify, self.check.page('douyin.com'), self.check.verified('douyin.com')), (self.URL, self.URL, False))
+            self.pace.blocked = time.monotonic() + 60
+            tab = _Tab(_Tab.page(_dy(1), more=0, total=1))
+            with self.assertRaisesRegex(comments.CommentError, '要求人机验证') as e:
+                self.run_tab(tab, total=1)
+            self.assertEqual((e.exception.verify, len(tab.got)), (self.URL, 1))         # 还歇着：没有去开网页
+            self.check.passed('douyin.com', [])
+            r = self.run_tab(tab, total=1)
+            self.assertEqual((r.n_main, r.stopped, r.verify), (1, '', ''))
+        r = self.run_tab(_Tab(_Tab.page(_dy(1)), _Tab.raw('', 403, at=10)))
+        self.assertEqual((r.n_main, r.verify, r.need_login, self.check.verified('douyin.com')), (1, self.URL, False, False))
+        self.assertIn('点「去验证」', r.stopped)
 
     def test_whose_login(self):
         """没登录的、登录过期的，抖音只给看十来条：说清楚去哪登录，再标出来（手机上靠它给登录按钮）。
@@ -1123,7 +1142,10 @@ class DouyinPhoneTest(unittest.TestCase):
         """抓到了一些、一条都没抓到，都要带上是不是因为登录：手机上只看这个标记给不给登录按钮"""
         for need in (True, False):
             self.assertEqual(self.screen(comments.Result({}, [], None, need_login=need))['need_login'], need)
-            self.assertEqual(self.screen(comments.CommentError('没有评论', need_login=need)), {'error': '没有评论', 'need_login': need})
+            self.assertEqual(self.screen(comments.CommentError('没有评论', need_login=need)), {'error': '没有评论', 'need_login': need, 'verify': ''})
+        for out in (comments.Result({}, [], None, verify='https://a/'), comments.CommentError('没有评论', verify='https://a/')):       # 要人机验证的：是哪个网页
+            got = self.screen(out)
+            self.assertEqual((got['verify'], got['need_login']), ('https://a/', False))
 
     def test_phone_is_full(self):
         """存储满了要直说，不能叫人去检查网络"""

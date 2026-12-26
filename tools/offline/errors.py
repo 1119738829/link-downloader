@@ -249,7 +249,7 @@ class ExplainTest(unittest.TestCase):
                 self.assertEqual((w.head, w.act, w.site, '电脑版' in w.body), ('网站不让访问（403）', e.MAYBE, 'abc.com', phone))
                 for title in ('百度安全验证', '请稍候…', '請稍候...', 'Just a moment...', 'Attention Required! | Cloudflare', 'Verify you are human', 'Checking your browser'):
                     g = e.nothing_found(url, None, check=_login('none'), title=title)
-                    self.assertEqual((g.head, g.act), ('这个网站要先做人机验证', e.MAYBE), title)
+                    self.assertEqual((g.head, g.act), ('这个网站要先做人机验证', e.VERIFY), title)
                     self.assertIn(title, g.body)
                 for title in ('', '海边日落 免费视频', 'Are We There Yet? (2005)', '验证胶囊'):
                     self.assertEqual(e.nothing_found(url, None, check=_login('none'), title=title).head, '这个网页里没有找到视频', title)

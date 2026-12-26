@@ -148,9 +148,9 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     var commentCount by mutableStateOf(0)          // B站显示的评论数（可以抓取评论区）
     var outdated by mutableStateOf(false)          // 解析失败，报错像是解析内核过期了
     var errorBody by mutableStateOf("")            // 解析失败：怎么办（error 是一句话说出了什么事）
-    /** 解析失败时卡片上多给的按钮（app/explain.py）：login 去登录 / again 重新登录 / maybe 登录这个网站（不一定有用）/ import 怎么导入登录信息 */
+    /** 解析失败时卡片上多给的按钮（app/explain.py）：login 去登录 / again 重新登录 / maybe 登录这个网站（不一定有用）/ import 怎么导入登录信息 / verify 去验证 */
     var act by mutableStateOf("")
-    var loginSite = ""                             // 要登录哪个网站（主域名）
+    var loginSite = ""                             // 要登录、要做人机验证的是哪个网站（主域名）
     var dead by mutableStateOf(false)              // 链接不对、加了密：重试也没用
     var help by mutableStateOf("")                 // 「看详细步骤」打开帮助里的哪一条（标题）
     var latestError = ""                           // 查到已经是最新内核时换上的报错（不再叫人去更新内核）

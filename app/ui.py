@@ -1865,14 +1865,22 @@ class Dialog(Overlay):
         self.result = result
         self.close_panel()
 
+    def _host_closed(self):
+        """盖在单独一个窗口上的，那个窗口先关了：算取消。不然它跟着看不见了，exec() 却一直等着"""
+        self.result = None
+        self.hide()
+        self.closed.emit()
+
     def exec(self):
         loop = QEventLoop()
         self.closed.connect(loop.quit)
-        win = self.host.window()
-        if not win.isVisible() or win.isMinimized():      # 窗口缩在托盘里时弹出的（如从托盘退出）：先把窗口拿出来
-            win.showNormal()
-            win.raise_()
-            win.activateWindow()
+        top = self.host.window()
+        if isinstance(top, QDialog):
+            top.finished.connect(self._host_closed)
+        if not top.isVisible() or top.isMinimized():      # 窗口缩在托盘里时弹出的（如从托盘退出）：先把窗口拿出来
+            top.showNormal()
+            top.raise_()
+            top.activateWindow()
         self.open()
         if self.isVisible():
             loop.exec()

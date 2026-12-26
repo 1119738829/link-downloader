@@ -69,6 +69,11 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
         picked.values.sortedWith(compareBy({ keys.indexOf(it.first) }, { it.second.index })).map { it.second }
     }
 
+    // 主页读到一半要人机验证：那个网页已经停了，做完也接不上，得重新读
+    val verify = rememberVerify(vm) {
+        sheet.posts?.remove("verify")
+        sheet.postMessage = "验证做好了。前面读到的可以先勾选下载；要接着往下读，把主页链接再解析一次"
+    }
     Dialog(onDismissRequest = { vm.episodeSheet = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding().padding(horizontal = 14.dp)) {
             TopBar(if (sheet.isPixiv) "选择作品" else "选集", { vm.episodeSheet = null })
@@ -122,7 +127,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     } else if (page.optInt("next") > 0) {
                         SmallChip(if (page.optInt("next") == 1) "重试" else "继续读") { vm.readPosts(sheet, false) }
                         if (page.optInt("next") > 1) SmallChip("读取剩余全部") { vm.readPosts(sheet, true) }
-                    }
+                    } else if (page.optString("verify").isNotEmpty()) SmallChip("去验证") { verify(VERIFY_SITES.first(), page.optString("verify")) }
                 }
                 if (message.isNotEmpty()) Text(message, fontSize = 12.sp, color = P.text3)
             }

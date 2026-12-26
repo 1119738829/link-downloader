@@ -37,6 +37,11 @@ def try_now(urls):
         ex.try_now()
 
 
+def verified(key, cookies, logged=False):
+    """用户自己在网页里做完了人机验证（extractors.verified）"""
+    core.yt().extractors.verified(key, cookies, logged)
+
+
 @dataclass
 class _Job:
     """队里的一个链接（见 Parser._line）"""

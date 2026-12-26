@@ -63,6 +63,14 @@ private fun TaskMessage(task: DownloadTask) {
     }
 }
 
+/** 因为要人机验证才失败的 */
+@Composable
+private fun TaskVerify(task: DownloadTask, vm: MainViewModel) {
+    val site = (if (task.status == TaskStatus.FAILED) verifyAsked(task.error) else null) ?: return
+    val verify = rememberVerify(vm)
+    OutlineButton("去验证", Modifier.padding(top = 8.dp), icon = LineIcons.User) { verify(site, site.url) }
+}
+
 @Composable
 private fun taskBarColor(task: DownloadTask) = when (task.status) {
     TaskStatus.DONE -> P.ok
@@ -122,6 +130,7 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
             indeterminate = task.postProgress <= 0f &&
                 task.status in setOf(TaskStatus.MERGING, TaskStatus.CONVERTING, TaskStatus.SAVING, TaskStatus.FINISHING))
         TaskMessage(task)
+        TaskVerify(task, vm)
     }
 }
 
@@ -295,5 +304,6 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
             }
         }
         TaskMessage(task)
+        TaskVerify(task, vm)
     }
 }

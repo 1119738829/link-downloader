@@ -389,8 +389,9 @@ def profile_processes(folder=''):
     return rows
 
 
-def open_plain(url, name=''):
-    """用普通方式（没有调试端口、没有自动化标记）在软件自己的配置里打开一个浏览器窗口。"""
+def open_plain(url, name='', app=False):
+    """用普通方式（没有调试端口、没有自动化标记）在软件自己的配置里打开一个浏览器窗口。
+    app：只有这一个网页，没有地址栏和标签页，看着像软件自己的窗口；窗口标题就是网页的标题（见 plain_titles）"""
     exe, name = find_browser(name)
     if not exe:
         raise BrowserError(NOT_FOUND)
@@ -399,12 +400,39 @@ def open_plain(url, name=''):
         close_plain()
     from .stdio import quiet_popen
     quiet_popen([exe, f'--user-data-dir={_make_profile(name)}', '--no-first-run', '--no-default-browser-check',
-                 '--disable-background-mode', url])
+                 '--disable-background-mode', *(['--window-size=1000,760', '--app=' + url] if app else [url])])
 
 
 def plain_open():
     """登录用的浏览器窗口还开着吗。"""
     return any(main for _pid, main in profile_processes())
+
+
+def _titles(pids):
+    """这几个进程看得见的窗口的标题"""
+    import ctypes
+    from ctypes import wintypes
+    user32, out = ctypes.WinDLL('user32'), []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(hwnd, _):
+        pid, text = wintypes.DWORD(), ctypes.create_unicode_buffer(300)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and user32.IsWindowVisible(hwnd) and user32.GetWindowTextW(hwnd, text, len(text)):
+            out.append(text.value)
+        return True
+    user32.EnumWindows(look, 0)
+    return out
+
+
+def plain_titles(pids=()):
+    """open_plain 打开的窗口现在的标题 → (标题, 是哪几个进程)。进程下一次原样传进来，不用再找一遍（找一遍要半秒多）。
+    只有进程、没有标题：还没有画出来，或者正在关；都没有：关掉了"""
+    titles = _titles(pids) if pids else []
+    if not titles:
+        pids = [pid for pid, main in profile_processes() if main]
+        titles = _titles(pids)
+    return titles, pids
 
 
 def close_plain(timeout=10):

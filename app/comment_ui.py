@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .ui_kit import wrapped_label as _label
-from . import bilibili, comments, core, task_files
+from . import bilibili, comments, core, explain, task_files
 from .config import DEFAULT_DOWNLOAD_DIR
 from .ui import Combo, spark_paths
 from .widgets import ElidedLabel
@@ -52,7 +52,7 @@ def _restyle(w, name):
 class _Bridge(QObject):
     progress = Signal(dict)
     done = Signal(object)
-    failed = Signal(str)
+    failed = Signal(str, str)       # 出了什么事；要人机验证的，是哪个网页要的
 
 
 _SCALES = [(50, '前 50 条'), (100, '前 100 条'), (200, '前 200 条'), (500, '前 500 条'), (1000, '前 1000 条'),
@@ -78,6 +78,7 @@ class CommentDialog(QDialog):
         self.done_info = None             # 抓完 / 上次抓的结果：{files, out_dir, title}
         self.cancel = threading.Event()
         self.running, self.job = False, None
+        self.verify = ''                  # 停下是因为要人机验证：是哪个网页要的
         self.short = False                # 上次没抓到，或者没登录、没抓全
         self.setWindowTitle('抓取评论')
         self.setMinimumWidth(600)
@@ -198,7 +199,16 @@ class CommentDialog(QDialog):
         v.addWidget(self.bar)
         self.status = _label('', 'rowDesc')
         self.status.hide()
-        v.addWidget(self.status)
+        self.verify_btn = QPushButton('去验证')
+        self.verify_btn.setObjectName('link')
+        self.verify_btn.setCursor(Qt.PointingHandCursor)
+        self.verify_btn.setToolTip(explain.VERIFY_TIP)
+        self.verify_btn.clicked.connect(self._verify)
+        self.verify_btn.hide()
+        row = QHBoxLayout()
+        row.addWidget(self.status, 1)
+        row.addWidget(self.verify_btn, 0, Qt.AlignTop)
+        v.addLayout(row)
 
         v.addSpacing(8)
         btns = QHBoxLayout()
@@ -273,6 +283,13 @@ class CommentDialog(QDialog):
                 self.status.setText('登录好了，再抓一次')
                 _restyle(self.status, 'rowDesc')
         self.win.login_for_url(self.url, done)
+
+    def _verify(self):
+        self.win.verify_for_url(self.url, self.verify, self._start, host=self)
+
+    def _stopped(self, short, verify):
+        self.running, self.short, self.verify = False, short, verify
+        self.verify_btn.setVisible(bool(verify))
 
     def _update_way(self):
         key = (self.win.settings.yt_api_key or '').strip()
@@ -377,6 +394,7 @@ class CommentDialog(QDialog):
         self.win.settings.extra[self.saved_as] = o.to_dict()
         self.win._save_settings()
         self.running = True
+        self.verify_btn.hide()
         self.done_info = None
         self.cancel.clear()
         self.form.setEnabled(False)
@@ -412,9 +430,9 @@ class CommentDialog(QDialog):
                 comments.remember(r, self.url)
                 self.bridge.done.emit(r)
             except comments.CommentError as e:
-                self.bridge.failed.emit(str(e))
+                self.bridge.failed.emit(str(e), e.verify)
             except Exception as e:  # noqa: BLE001
-                self.bridge.failed.emit(f'出错了：{e.__class__.__name__}: {e}')
+                self.bridge.failed.emit(f'出错了：{e.__class__.__name__}: {e}', '')
         self.job = threading.Thread(target=work, daemon=True, name='comments')
         self.job.start()
 
@@ -468,7 +486,7 @@ class CommentDialog(QDialog):
         self._validate()
 
     def _on_done(self, r):
-        self.running, self.short = False, r.need_login
+        self._stopped(r.need_login, r.verify)
         notes = [n for n in r.notes if not n.startswith('没有登录')]      # 没登录的提示上面已经有了
         self._show_done({'files': dict(r.files), 'out_dir': r.out_dir, 'title': r.meta.get('title') or ''},
                         '已保存：' + summary_text(r.n_main, r.n_sub, r.n_pics, r.stopped) +
@@ -479,8 +497,8 @@ class CommentDialog(QDialog):
         if not self.isVisible():                     # 在后台抓完的：主界面提示
             self.win.notice.show_notice(f'「{(r.meta.get("title") or "")[:20]}」的评论已保存', '打开', self._open_main)
 
-    def _on_failed(self, msg):
-        self.running, self.short = False, True
+    def _on_failed(self, msg, verify=''):
+        self._stopped(True, verify)
         self.bar.hide()
         self.status.setText(msg)
         _restyle(self.status, 'metaError')

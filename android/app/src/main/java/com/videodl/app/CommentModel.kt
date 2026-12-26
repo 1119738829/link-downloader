@@ -70,7 +70,7 @@ internal class CommentModel(private val vm: MainViewModel) {
 
     fun startComments(job: CommentJob, opts: CommentOpts) {
         vm.prefs.edit().putString(job.optsKey, opts.toJson()).apply()
-        job.running = true; job.stopping = false; job.error = ""; job.result = null; job.needLogin = false; job.signedIn = false
+        job.running = true; job.stopping = false; job.error = ""; job.result = null; job.needLogin = false; job.signedIn = false; job.verify = false
         job.status = job.starting; job.frac = 0f
         val cb = CommentCallback { d -> vm.viewModelScope.launch(Dispatchers.Main) { if (job.running) job.apply(d) } }
         job.cb = cb
@@ -89,6 +89,7 @@ internal class CommentModel(private val vm: MainViewModel) {
                 job.running = false
                 job.stopping = false
                 job.needLogin = r.optBoolean("need_login")
+                job.verify = r.optString("verify").isNotEmpty()
                 val res = saved?.getOrNull()
                 when {
                     res != null -> {

@@ -199,13 +199,14 @@ Dialog	文字	卡片上的红字写的是出了什么事，下面一行写的是
 Dialog	文字	多半是标了「敏感内容」的推文：没有登录的话，X 不会告诉软件里面有视频。N. 点卡片上的「去登录」登录 X，或者 设置 …
 Dialog	文字	解析失败怎么办？
 LoginDialog	按钮	取消 ¦ 完成
-LoginDialog	文字	已经在 Edge 窗口里打开 example.com。 在那个窗口里登录，或者做完网站弹出来的验证，看得到视频就行。然后…
+LoginDialog	文字	已经在 Edge 窗口里打开 example.com。 在那个窗口里登录，看得到视频就行。然后关掉那个 Edge 窗口，…
 LoginDialog	文字	登录 example.com
 LoginDialog	文字	等待登录…（登录好以后关掉浏览器窗口，或者点「完成」）
 LoginDialog	文字	这个 Edge 窗口用的是本软件自己的配置，和你平时用的浏览器互不影响。登录信息加密保存在本机。 想用 Chrome 登…
 MainWindow	按钮	从网页里找视频
 MainWindow	按钮	代理设置
 MainWindow	按钮	去登录
+MainWindow	按钮	去验证
 MainWindow	按钮	更新内核后重试
 MainWindow	按钮	登录这个网站
 MainWindow	按钮	看详细步骤
@@ -268,6 +269,11 @@ SettingsPanel	文字	高级：其它登录方式
 SettingsPanel	输入	Netscape 格式的 cookies.txt
 SettingsPanel	输入	留空 = 跟随系统代理，例如 http://N.N.N.N:N
 SettingsPanel	输入	网址，例如 https://www.example.com
+VerifyDialog	按钮	取消 ¦ 完成
+VerifyDialog	文字	人机验证 · example.com
+VerifyDialog	文字	等你在那个窗口里做完验证…
+VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 example.com 的网页，在那里自己点一下、拖一…
+VerifyDialog	文字	这个 Edge 窗口用的是本软件自己的配置，和你平时用的浏览器互不影响。
 
 [CardTest.test_magnet_routes]
 MainWindow	按钮	下载到本机
@@ -370,7 +376,7 @@ MainWindow	文字	链接可能复制得不完整，或者视频已经删了。�
 [CardTest.test_quality_not_seen]
 CommentDialog	文字	抖音显示 N 条评论（包括楼中楼）
 CommentDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
-CommentDialog	文字	预计不到 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。
+CommentDialog	文字	预计不到 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。热门评论的回复可能特别多，看到那里会告诉…
 CoverDialog	按钮	复制图片 ¦ 保存封面 ¦ 关闭
 CoverDialog	文字	N × N · PNG · N KB
 DetailsDialog	按钮	复制全部 ¦ 复制标题 ¦ 关闭
@@ -388,8 +394,8 @@ MainWindow	下拉	Np · 原画未确认 · H.N · N kbps · N.N MB ¦ Np · H.N 
 MainWindow	按钮	再查一次
 MainWindow	按钮	再查一次画质（N 个）
 MainWindow	按钮	评论 N
-MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查
-MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查。先不自动下载，查到了再下；就要现…
+MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。点「去验证」自己做一下，或者过一个小时左右、换一个网络再查
+MainWindow	文字	作者传的是 NK，抖音的网页要人机验证，这次没查到。点「去验证」自己做一下，或者过一个小时左右、换一个网络再查。先不自动…
 QMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 抓取评论… ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
 SectionDialog	下拉	Np · 原画未确认 · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
 SectionDialog	按钮	精确剪切（重新编码切点附近，起止时间精确到帧；稍慢） ¦ 取消 ¦ 下载这一段
@@ -401,11 +407,13 @@ SectionDialog	文字	清晰度
 SectionDialog	文字	结束时间
 SectionDialog	输入	例如 N:N
 TaskView	文字	Np
+VerifyDialog	文字	人机验证 · 抖音
+VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 抖音 的网页，在那里自己点一下、拖一下。 做完以后窗口…
 
 [CardTest.test_result_cards]
 CommentDialog	文字	B站 显示 N,N 条评论（包括楼中楼）
 CommentDialog	文字	抖音显示 N,N 条评论（包括楼中楼）
-CommentDialog	文字	预计大约 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。
+CommentDialog	文字	预计大约 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。热门评论的回复可能特别多，看到那里会告诉…
 CommentDialog	文字	预计大约 N 分钟（只是估计）。每页之间会停半秒左右，免得被 B站限流。
 DetailsDialog	文字	B站
 DetailsDialog	文字	N 张
@@ -463,7 +471,7 @@ TaskView	文字	正在连接直播…
 TaskView	文字	试听 + 歌词
 
 [CardTest.test_sniff_cards]
-LoginDialog	文字	已经在 Edge 窗口里打开 abc.com。 在那个窗口里登录，或者做完网站弹出来的验证，看得到视频就行。然后关掉那个…
+LoginDialog	文字	已经在 Edge 窗口里打开 abc.com。 在那个窗口里登录，看得到视频就行。然后关掉那个 Edge 窗口，或者回到…
 LoginDialog	文字	登录 abc.com
 MainWindow	按钮	停止
 MainWindow	按钮	还有 N 个小文件（多半是广告、预览），点这里展开
@@ -596,6 +604,10 @@ MainWindow	文字	机器人 · @example_bot
 MainWindow	文字	活动机器人
 MainWindow	文字	视频 N · 图片 N · 音频 N
 
+[CardTest.test_verified_download]
+MainWindow	文字	失败：快手要求人机验证（这个网络解析得太频繁了）：点「去验证」自己做一下，或者过一个小时左右、换一个网络再试
+MainWindow	文字	失败：抖音要求人机验证（这个网络解析得太频繁了）：点「去验证」自己做一下，或者过一个小时左右、换一个网络再试
+
 [DialogTest.test_open_avatar]
 AvatarEditor	按钮	缩小 ¦ 放大 ¦ 向右旋转 N° ¦ 换一张图片… ¦ 取消 ¦ 保存
 AvatarEditor	文字	拖动图片，选出圆圈里要显示的部分；滚轮或下面的滑块缩放
@@ -687,6 +699,7 @@ CloudHelpDialog	文字	连接或上传失败，提示网络错误
 CommentDialog	下拉	按热度（和 YouTube 默认一样） ¦ 按时间（最新的在前）
 CommentDialog	按钮	保存评论里的图片（不含动图） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 打开文件夹 ¦ 重新抓取 ¦ 打开网页
 CommentDialog	按钮	保存评论里的图片（不含动图） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 重新抓取 ¦ 重试
+CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 去验证 ¦ 关闭 ¦ 重新抓取 ¦ 重试
 CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 关闭 ¦ 打开文件夹 ¦ 重新抓取 ¦ 打开网页
 CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 关闭 ¦ 重新抓取 ¦ 重试
 CommentDialog	按钮	填写官方 API 密钥… ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 打开文件夹 ¦ 重新抓取 ¦ 打开网页
@@ -698,6 +711,7 @@ CommentDialog	文字	内置方式（不需要密钥）：时间是估算的，�
 CommentDialog	文字	头像
 CommentDialog	文字	已保存：主评论 N 条
 CommentDialog	文字	抓取 YouTube 评论
+CommentDialog	文字	抖音要求人机验证
 CommentDialog	文字	方式
 CommentDialog	文字	没有网络
 CommentDialog	文字	预计大约 N 分钟（只是估计）。
@@ -743,9 +757,12 @@ QMenu	菜单	复制
 [DialogTest.test_open_episodes]
 EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析（N）
 EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析（N）
+EpisodeDialog	按钮	去验证 ¦ 全选 ¦ 全不选 ¦ 反选 ¦ 解析完自动下载 ¦ 取消 ¦ 加入解析 [灰]
 EpisodeDialog	文字	主页：合集名字 · 收藏 （共 N 个视频）
 EpisodeDialog	文字	合集：合集名字 （N 集，展开分P后共 N 个视频）
+EpisodeDialog	文字	已读 N / N · 抖音主页要求人机验证，已停止读取
 EpisodeDialog	文字	已选 N 个，共 N:N
+EpisodeDialog	文字	抖音主页：合集名字
 
 [DialogTest.test_open_folder]
 FolderDialog	按钮	取消 ¦ 保存
@@ -884,6 +901,13 @@ UpdateDialog	文字	新功能
 UpdateDialog	文字	正在下载 N% · N MB / N MB
 UpdateDialog	文字	链接解析下载器 N.N.N
 
+[DialogTest.test_open_verify]
+Dialog	文字	人机验证要在浏览器窗口里做，这台电脑上没有找到 Edge、Chrome 或 Brave。 可以过一个小时左右，或者换一个…
+VerifyDialog	按钮	取消 ¦ 完成 [灰]
+VerifyDialog	文字	人机验证 · abc.com
+VerifyDialog	文字	浏览器没有打开：没有启动成功
+VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 abc.com 的网页，在那里自己点一下、拖一下。 做…
+
 [DialogTest.test_open_xunlei_login]
 XunleiLoginDialog	按钮	取消
 XunleiLoginDialog	文字	正在等你登录…
@@ -898,7 +922,7 @@ QMenu	菜单	B站 · 小明 [灰] ¦ 设置头像… ¦ 设置 ¦ 我的 B站 �
 QMenu	菜单	未登录 B站 [灰] ¦ 设置头像… ¦ 设置 ¦ B站长效登录（电视端扫码，约 N 天） ¦ B站网页扫码登录（约 N 天） ¦ 网盘账号… ¦ 检查解析内核更新 ¦ 查看日志 ¦ 打开下载文件夹 ¦ 新手帮助 ¦ 关于 ¦ 退出程序
 QMenu	菜单	长效登录（电视端扫码，约 N 天，推荐） ¦ 网页扫码登录（约 N 天）
 SettingsPanel	下拉	稳定版 ¦ 预览版
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 图文帖：只下其中几张图片 ¦ Pixiv 插画、漫画和小说 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音作者主页 / 合集 / 短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ 用迅雷云盘或其他应用打开磁力链接 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件存在哪 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 抖音提示「要求人机验证」/ 一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 图文帖：只下其中几张图片 ¦ Pixiv 插画、漫画和小说 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音作者主页 / 合集 / 短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ 用迅雷云盘或其他应用打开磁力链接 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件存在哪 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 提示「要求人机验证」/ 抖音一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 查看或收起 ¦ 复制群号 ¦ 打开 ¦ 检查更新 ¦ 打开 ¦ 导入旧版数据… ¦ GitHub 项目主页 ¦ 打开程序文件夹
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 检查并更新 ¦ 下载 Deno
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…

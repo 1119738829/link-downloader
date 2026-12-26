@@ -51,11 +51,11 @@ _ERRORS = {12002: '这个视频的评论区已关闭', 12009: '评论区不存�
 
 
 class CommentError(Exception):
-    """fatal：换一种方式也没用（评论区关闭、视频不存在），不要再试别的抓取方式；need_login：见 Result"""
+    """fatal：换一种方式也没用（评论区关闭、视频不存在），不要再试别的抓取方式；need_login、verify：见 Result"""
 
-    def __init__(self, msg, fatal=False, need_login=False):
+    def __init__(self, msg, fatal=False, need_login=False, verify=''):
         super().__init__(msg)
-        self.fatal, self.need_login = fatal, need_login
+        self.fatal, self.need_login, self.verify = fatal, need_login, verify
 
 
 class Canceled(Exception):
@@ -162,6 +162,7 @@ class Result:
     files: dict = field(default_factory=dict)      # 格式 → 文件路径
     media: dict = field(default_factory=dict)      # 原网址 → 相对路径
     need_login: bool = False          # 停下是因为没登录、登录过期了：窗口靠它提醒登录，不从 stopped 的文字里猜
+    verify: str = ''                  # 停下是因为要人机验证：是哪个网页要的。窗口靠它给「去验证」
 
     @property
     def n_main(self):

@@ -57,6 +57,7 @@ APP = WIN = ENGINE = None
 TROUBLE = []            # 冒出来的毛病
 OPENED = []             # 想用别的程序打开的文件、网页（只记下来，不真的打开）
 FILES = []              # 选文件的窗口要「选中」哪些
+TITLES = []             # 人机验证的浏览器窗口现在的标题（空的 = 关掉了）
 BILI_QR = ['waiting']   # 问 B站「扫了没有」时回什么
 SEEN = set()            # 真的开过的弹窗：模块.类名
 LIST = os.path.join(ROOT, 'tools', 'gui_items.txt')         # 每个测试里应当看得见哪些字
@@ -314,6 +315,7 @@ def guard():
         (browser, 'installed', lambda: [('Edge', 'C:/x/msedge.exe'), ('Chrome', 'C:/x/chrome.exe')]),
         (browser, 'open_plain', lambda *_a, **_k: None), (browser, 'plain_open', lambda: True),
         (browser, 'close_plain', lambda *_a, **_k: None), (browser, 'read_cookies', lambda *_a, **_k: []),
+        (browser, 'plain_titles', lambda *_a: (list(TITLES), [1] if TITLES else [])),
         *[(login, name, new) for login in (bilibili.TvQrLogin, bilibili.QrLogin) for name, new in
           (('generate', lambda self: 'https://a/scan'), ('poll', lambda self: (BILI_QR[0], '')))],
         (bilibili, 'account_info', lambda *_a, **_k: {'name': '小明', 'vip': True, 'vip_label': '大会员', 'expired': False}),
@@ -1210,7 +1212,7 @@ def list_row():
 def fail(row, act='', outdated=False, dead=False, site='x.com'):
     """把一张卡片变成「没解析成功」。act：下面给哪个按钮（explain 里的几种）"""
     row.state, row.error_raw, row.extra, row.outdated = 'error', 'ERROR: 原文', None, outdated
-    row.why = explain.Why('没有解析成功', '为什么、怎么办', act, site, dead=dead)
+    row.why = explain.Why('没有解析成功', '为什么、怎么办', act, site, page='https://a/verify' if act == explain.VERIFY else '', dead=dead)
     row.error = row.why.text
     WIN._render_result(row)
     spin()
@@ -1480,7 +1482,7 @@ def reset():
     """界面回到刚打开软件的样子：弹窗关掉，解析结果、任务清空，假的东西也都还原。数据不动（见 blank）"""
     for d in dialogs():
         shut(d)
-    for x in (FILES, OPENED, SNIFFED, QGuiApplication.clipboard()):
+    for x in (FILES, TITLES, OPENED, SNIFFED, QGuiApplication.clipboard()):
         x.clear()
     BILI_QR[0] = 'waiting'
     WIN.settings.close_to_tray = False          # 前面的测试可能留下一个有托盘的窗口：点关闭只会缩进去，窗口就一直看不见了
