@@ -106,8 +106,9 @@ internal data class VideoJob(
         const val REVIEW = "review"
         private val privateText = Regex("""(?i)(://|www\.|cookie\s*[:=]|authorization\s*[:=]|(?:token|secret|signature|password)=)""")
         private fun display(s: String) = if (privateText.containsMatchIn(s)) "" else s.take(512)
-        // 只允许解析记录行号与两个摘要。Python 将来若换格式，旧客户端也不能落盘网址和请求头。
-        private val resumeFormat = Regex("""\[\s*1,\s*[1-9][0-9]{0,18},\s*"[a-f0-9]{64}",\s*"[a-f0-9]{64}"\s*]""")
+        // 只允许解析记录行号、两个摘要，抖音的还有选的是哪几档（bridge_resume.py 的 video_resume_token）。
+        // Python 将来若换格式，旧客户端也不能落盘网址和请求头。
+        private val resumeFormat = Regex("""\[\s*1,\s*[1-9][0-9]{0,18},\s*"[a-f0-9]{64}",\s*"[a-f0-9]{64}"(?:,\s*\["[\w.+-]{1,40}"(?:,\s*"[\w.+-]{1,40}"){0,3}])?\s*]""")
         private fun safeToken(s: String) = s.takeIf { it.length <= 4096 && resumeFormat.matches(it) }.orEmpty()
 
         fun source(videoKey: String, choice: String): String {

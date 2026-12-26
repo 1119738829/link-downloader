@@ -343,6 +343,7 @@ class VideoRestoreTest(unittest.TestCase):
         self.b = b
         core.yt()
         self.h = History(':memory:')
+        self.video_key = video_key
         self.addCleanup(self.h.conn.close)
         self.tmp = tempfile.TemporaryDirectory(dir=_TMP)
         self.addCleanup(self.tmp.cleanup)
@@ -432,6 +433,24 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertTrue(self.b._refresh_info(self.key, self.opts[1], self.cb))
         self.assertEqual(core.extract.call_args.args[0]['vd_want'], ['lo'])
         self.assertEqual(self.restore(json.dumps(json.loads(token)[:4]))['choice'], self.choice)
+
+    def test_phone_keeps_what_is_saved(self):
+        """存进手机的任务记录里，只收认得的样子（VideoJobs.kt 的 resumeFormat），别的都不写：这里给的要一条不少都认得。
+        原来抖音的多了一项「选的是哪几档」，手机不认，整条扔掉，下到一半重开以后就接不上了"""
+        with open(os.path.join(BRIDGE, '..', 'java', 'com', 'videodl', 'app', 'VideoJobs.kt'), encoding='utf-8') as f:
+            rule = re.compile(re.search(r'resumeFormat = Regex\("""(.+?)"""\)', f.read())[1])
+        self.assertEqual(len(json.loads(self.b.video_resume_token(self.key, self.choice))), 5)
+        names = ['original', 'default', '1080p', '2160p60-h265-hdr', '720p-h264', 'music', 'main']
+        for streams in (*([name] for name in names), ['137', '140'], ['bestvideo+bestaudio', 'hls-1080p.0_a']):
+            self.opts[0].streams = [(fid, self.net.SIZE) for fid in streams]
+            for site in ('DouyinShare', 'BiliBili'):
+                with self.subTest(streams, site=site):
+                    self.i['extractor_key'] = site
+                    self.h.add_parse('video', self.video_key(self.i), 'Test', '', '', self.url)
+                    self.assertRegex(self.b.video_resume_token(self.key, self.b.results._choice(self.opts[0])), rule)
+        token = self.b.video_resume_token(self.key, self.b.results._choice(self.opts[0]))
+        for bad in ('https://a/1.mp4', 'a b', '', 'x' * 41):
+            self.assertNotRegex(json.dumps([*json.loads(token)[:4], [bad]]), rule)
 
     def test_not_listed_this_time(self):
         """重新解析以后，同样分辨率的多了一种更合适的编码，列表里就不列原来选的那种了：它还在，照样接着下"""

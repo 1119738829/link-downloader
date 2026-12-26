@@ -364,6 +364,20 @@ class VideoJobsTest {
         assertFalse(finished.json().has("token"))
     }
 
+    /** 抖音的记录里多一项：选的是哪几档。以前整条不认，存下来是空的，下到一半重开以后就接不上了 */
+    @Test fun douyinTaskCanGoOnAfterRestart() = isolated { _, jobs ->
+        val douyin = """[1, 42, "$hash", "$hash", ["2160p60-h265-hdr", "music"]]"""
+        jobs.write(VideoJob(token = douyin, source = VideoJob.source("v", "f"), done = 40, total = 100))
+        val back = jobs.load().single()
+        assertEquals(douyin, back.token)
+        assertTrue(back.pausedTask(1).canResume)
+        for (bad in listOf("""["https://a/1.mp4"]""", """["a b"]""", "[]", "\"original\"", """["a", "b", "c", "d", "e"]""", """["a"], ["b"]""")) {
+            jobs.forget(jobs.load().single())
+            jobs.write(VideoJob(token = """[1, 42, "$hash", "$hash", $bad]"""))
+            assertEquals(bad, "", jobs.load().single().token)
+        }
+    }
+
     @Test fun restoredVideoNeedsManualResumeAndHasNoLiveKeyOrUpload() = isolated { _, jobs ->
         val row = VideoJob(token = token, source = VideoJob.source("v", "f"), title = "demo", tag = "HD",
             done = 40, total = 100, cover = true, burn = true)
