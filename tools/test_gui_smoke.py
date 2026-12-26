@@ -241,7 +241,12 @@ def open_episodes():
                 d.verify.click()
         assert not d.verify.isVisibleTo(d) and '验证做好了' in d.posts.text(), d.posts.text()
     col = lambda: kit.collection_info(sources=True, kind='抖音主页', source='douyin:a', posts=dict(posts))      # noqa: E731
-    kit.step(lambda: WIN._choose_episodes(col()), (episode_dialog.EpisodeDialog, verify))
+    done = col()
+    kit.step(lambda: WIN._choose_episodes(done), (episode_dialog.EpisodeDialog, verify))
+
+    def again(d):                       # 关掉再从卡片上打开：不能又叫人点已经没有了的按钮
+        assert '验证做好了' in d.posts.text() and '要求人机验证' not in d.posts.text() and not d.verify.isVisibleTo(d), d.posts.text()
+    kit.step(lambda: WIN._choose_episodes(done), (episode_dialog.EpisodeDialog, again))
     d, seen = episode_dialog.EpisodeDialog(col(), (), WIN, verify=WIN.verify_for_url), []           # 验证到一半，把选集窗口关了：验证也跟着收
     d.show()
     kit.step(d.verify.click, (login_ui.VerifyDialog, lambda v: (seen.append(v), d.reject(), kit.spin(lambda: v._ended))))
@@ -396,15 +401,18 @@ def open_login():
 @opens('login_ui.VerifyDialog')
 def open_verify():
     """网站要人机验证：打开它的网页让人自己点。做完了网页自己转走，窗口收起来；没做完就点「完成」、就关掉的，要说清楚"""
-    gate, page, opened, saved = '验证码中间页', 'https://www.iesdouyin.com/share/video/812/', [], []
-    mine = [{'name': 'ttwid', 'value': 'new', 'domain': '.douyin.com', 'path': '/', 'expires': time.time() + 9999}]
+    gate, page, opened, saved, alive = '验证码中间页', 'https://www.iesdouyin.com/share/video/812/', [], [], []
+
+    def cookie(name, domain='.douyin.com', value='new'):
+        return {'name': name, 'value': value, 'domain': domain, 'path': '/', 'expires': time.time() + 9999}
+    mine = [cookie('ttwid')]
 
     def play(*seen, then=lambda d: None):
-        """seen：窗口里依次看到什么标题，空的是用户把它关了。then：接着做什么"""
+        """seen：窗口里依次看到什么标题，空的是用户把它关了，None 是浏览器还在、只是一时没有标题。then：接着做什么"""
         def go(d):
             kit.spin(lambda: d.done_btn.isEnabled(), why='浏览器打开了')
             for title in seen:
-                kit.TITLES[:] = [title] if title else []
+                kit.TITLES[:], alive[:] = [title] if title else [], [] if title == '' else [1]
                 d._poll()
                 kit.spin(lambda: not d._busy, why='看完窗口')
             then(d)
@@ -416,7 +424,8 @@ def open_verify():
         human_check._done.clear()
         got = []
         with mock.patch.object(browser, 'open_plain', lambda *a, **k: opened.append((a, k))), mock.patch.object(browser, 'read_cookies', lambda *_: cookies), \
-                mock.patch.object(site_login, 'save', lambda site, *_a: saved.append(site.key) or 1):
+                mock.patch.object(browser, 'plain_titles', lambda *_: (list(kit.TITLES), list(alive))), \
+                mock.patch.object(site_login, 'save', lambda site, got, *_a: site_login.of_site(site, got) and (saved.append(site.key) or 1) or 0):
             kit.step(lambda: got.append(login_ui.verify(WIN, url)), (login_ui.VerifyDialog, play(*seen, then=then)))
         return got[0], human_check.verified('douyin.com')
 
@@ -427,11 +436,25 @@ def open_verify():
     def sure(d):                        # 网页的标题一直没变，其实做完了：再点一次就照用户说的
         early(d)
         d.done_btn.click()
+
+    def away(d):                        # 主窗口缩到托盘里了：做完照样收起来、接着往下走，不能一直停在「正在收起窗口」
+        WIN.hide()
+        d.done_btn.click()
+        kit.spin(lambda: d._ended, why='看不见的时候也收得起来')
+        WIN.show()
+
+    def still(d):                       # 只是一时读不到标题（网页正在转走）：不能当成用户关了窗口、当成做完了
+        assert kit.shown(d) and not d._saving
+        d.cancel_btn.click()
+    gone = lambda d: kit.spin(lambda: not kit.shown(d), why='窗口关了')         # noqa: E731
     human_check.met(page)
     link = 'https://v.douyin.com/a/'
     assert ask(link, gate, gate, '标题 - 抖音', '标题 - 抖音') == (True, True), '做完了没有接着走'
-    assert opened == [((page, 'Edge'), {'app': True})], opened
+    assert opened == [((page, 'Edge'), {'app': True, 'proxy': ''})], opened
     assert [c.value for c in human_check.cookies('douyin.com') if c.domain == '.iesdouyin.com'] == ['new']
+    assert ask(link, '标题', then=away) == (True, True)
+    assert ask(link, '正在加载', None, None, then=still) == (False, False) == ask(link, gate, *[None] * 5, then=gone)
+    assert ask(link, '标题', then=lambda d: d.done_btn.click(), cookies=[]) == (False, False) and '没有读到' in WIN.toast._text, '网页没打开，不能当成做完了'
     assert ask(link, gate, '', then=lambda d: kit.spin(lambda: not kit.shown(d))) == (False, False), '没做完就关了，不能当成做完了'
     assert '验证还没有做完' in WIN.toast._text and ask(link, gate, then=lambda d: early(d) or d.cancel_btn.click()) == (False, False)
     assert ask(link, gate, then=sure) == (True, True)
@@ -444,8 +467,51 @@ def open_verify():
     assert ask(link, '标题', '', cookies=login)[0] and saved == ['douyin.com'], '在那个窗口里登录了的，照登录存下来'
     assert 'sessionid' not in {c.name for c in human_check.cookies()}
     saved.clear()                       # 没有专门解析器的网站：打开的就是那个链接，做完了和登录一样存下来
-    assert ask('https://abc.com/v/1', 'Just a moment...', 'abc', 'abc') == (True, False)
-    assert (opened[-1][0][0], saved) == ('https://abc.com/v/1', ['abc.com'])
+    other, passed = 'https://abc.com/v/1', ('Just a moment...', 'abc', 'abc')
+    assert ask(other, *passed, cookies=[cookie('cf_clearance', '.abc.com')]) == (True, False)
+    assert (opened[-1][0][0], saved) == (other, ['abc.com'])
+    assert not ask(other, 'abc.com', then=lambda d: d.done_btn.click())[0] and ask(other, *passed)[0], '没打开的不算；看着做完了、只是没给 Cookie 的算'
+    assert ask('https://vimeo.com/1', *passed, cookies=[cookie('cf_clearance', '.vimeo.com')])[0] and saved == ['abc.com'], '要登录的网站：没登录的不能盖掉存着的登录'
+    for proxy, ours, words in (('socks5h://127.0.0.1:1', 'socks5://127.0.0.1:1', False), ('http://me:secret@127.0.0.1:1', '', True)):
+        with mock.patch.object(WIN.settings, 'proxy', proxy):       # 抖音、快手是软件自己去要的：走软件里填的代理。别的网站由后台的浏览器去找，它不走，验证的时候也不走
+            for url, want, said in ((link, ours, words), (other, '', False)):
+                def look(d):
+                    assert ('账号密码' in d.text.text()) == said, d.text.text()
+                    d.cancel_btn.click()
+                ask(url, then=look)
+                assert opened[-1][1]['proxy'] == want, (proxy, url)
+    site, events, began, hold = site_login.get('douyin.com'), [], [], threading.Event()
+
+    def slow(*_a, **_k):
+        began.append(1)
+        hold.wait(10)
+        events.append('开')
+
+    def start():
+        d = login_ui.VerifyDialog(WIN.central, site, WIN.settings, page)
+        d.open()
+        return d
+    with mock.patch.object(browser, 'open_plain', slow), mock.patch.object(browser, 'close_plain', lambda *_a: events.append('关')):
+        d = start()                     # 浏览器还没打开就点了取消：等它打开了再关，不能留一个没人管的窗口
+        kit.spin(lambda: began, why='正在打开浏览器')
+        d.cancel_btn.click()
+        time.sleep(.05)
+        hold.set()
+        kit.settle()
+        assert events == ['开', '关'], events
+        with login_ui._turn:            # 前面那个还没收拾完，还没轮到打开：就不打开了
+            d = start()
+            d.cancel_btn.click()
+        kit.settle()
+        assert events == ['开', '关'], events
+        a, b = start(), start()         # 取消了马上又点一次：前一次收尾的时候，不能把后一次刚打开的关掉
+        kit.settle()
+        a.cancel_btn.click()
+        kit.settle()
+        assert events == ['开', '关', '开', '开'], events
+        b.cancel_btn.click()
+        kit.settle()
+        assert events == ['开', '关', '开', '开', '关'], events
     with mock.patch.object(browser, 'open_plain', side_effect=browser.BrowserError('没有启动成功')):
         def failed(d):
             kit.spin(lambda: '没有启动成功' in d.status.text(), why='说出浏览器没有打开')
@@ -1672,8 +1738,78 @@ class CardTest(kit.Smoke):
             kit.parsed()
             self.assertEqual([r.run - n for r, n in zip((*rows, unseen), runs)], [1, 0, 0, 1] if done else [0] * 4)
             self.assertEqual([r.state for r in rows], ['ok' if done else 'error', 'error', 'error'])
-        self.assertEqual(asked, [('https://www.douyin.com/', '')] * 2)
+        self.assertEqual(asked, [('https://www.douyin.com/video/813', 'https://www.iesdouyin.com/share/video/813/')] * 2)      # 拦住这一张的那个网页
         human_check._page.clear()
+
+    def test_second_look_needs_a_person(self):
+        """第一次是没来得及查，「再查一次」才碰到人机验证：原来的结果留着，旁边换成「去验证」；别处做完了，也跟着再查"""
+        page, slow = 'https://www.iesdouyin.com/share/video/813/', kit.fresh_info('unseen')
+        slow['formats'][1].update(vd_unconfirmed='timeout', vd_gate='')
+        shown = lambda: [b.text() for b in kit.buttons(row.card) if b.text() in ('去验证', '再查一次')]       # noqa: E731
+
+        def ask():
+            WIN._look_again(row.token)
+            kit.parsed()
+        why = explain.Why('抖音要求人机验证', '怎么办', explain.VERIFY, 'douyin.com', page)
+        for bad in (True, False):
+            kit.reset()
+            with mock.patch.dict(kit.INFOS, unseen=slow):
+                row, = kit.parse('unseen')
+                before = row.video
+                self.assertEqual((shown(), WIN._at_gate(row, 'douyin.com')), (['再查一次'], False))
+                if bad:                 # 分享页就要验证
+                    del kit.INFOS['unseen']
+                    with mock.patch.object(explain, 'explain', lambda *_a, **_k: why), kit.expect('解析失败'):
+                        ask()
+                else:                   # 只给了低一点的，更高的要验证
+                    kit.INFOS['unseen'] = {**slow, 'formats': [{**kit._format(720), 'vd_unconfirmed': 'verify', 'vd_gate': page}]}
+                    ask()
+            self.assertEqual((row.state, row.video is before, row.combo.currentData().res), ('ok', True, 1080))
+            self.assertEqual((shown(), WIN._at_gate(row, 'douyin.com'), core.gate(row.video.info)), (['去验证', '再查一次'], True, page))
+
+    def test_collection_needs_a_person(self):
+        """抖音的视频点「选集」才去读整个合集，这时候要人机验证：给「去验证」，做完接着读。读的时候卡片移除了、又重新解析了，迟到的不再弹出来"""
+        lazy = 'https://www.iesdouyin.com/share/mix/detail/7/'
+        col, said, held, asked = kit.collection_info(entries=None, lazy=lazy, no=2, episodes=8, current=-1), ['抖音要求人机验证（这个网络解析得太频繁了）'], [], []
+
+        def load(col, _flat):
+            for e in held:
+                e.wait(10)
+            if said:
+                raise RuntimeError(said[0])
+            col.update(entries=kit.collection_info()['entries'])
+            return col
+        with mock.patch.dict(kit.INFOS, douyin={**kit.INFOS['douyin'], 'collection': col}), mock.patch.object(collection, 'load_lazy', load):
+            row, = kit.parse('douyin')
+            WIN._open_collection(row.token)
+            kit.settle()
+            self.assertTrue(WIN.notice.isVisible())
+            self.assertIn('抖音要求人机验证', WIN.notice.label.text())
+            self.assertEqual((WIN.notice.btn.text(), row.state), ('去验证', 'ok'))
+            for done in (False, True):
+                with mock.patch.object(login_ui, 'verify', lambda _w, url, page, _h: asked.append((url, page)) or done):
+                    said[done:] = []
+                    kit.step(WIN.notice.btn.click, *[episode_dialog.EpisodeDialog] * done)
+                    kit.settle()
+                self.assertFalse(WIN.notice.isVisible())
+                WIN.notice.show()
+            self.assertEqual(([u for u, _ in asked], len(row.video.collection['entries'])), ([lazy] * 2, 8))
+            for again in (False, True):
+                kit.reset()
+                row, = kit.parse('douyin')
+                held[:] = [threading.Event()]
+                with mock.patch.object(WIN, '_choose_episodes') as choose, mock.patch.object(WIN, 'notify') as notify:
+                    WIN._open_collection(row.token)
+                    notify.reset_mock()
+                    go, held[:] = held[0], []
+                    if again:
+                        WIN._look_again(row.token)
+                        kit.parsed()
+                    else:
+                        WIN._remove_result(row.token)
+                    go.set()
+                    kit.settle()
+                self.assertEqual((choose.call_count, notify.call_count), (0, 0), again)
 
     def test_verified_download(self):
         """下到一半要人机验证才失败的：任务上有「去验证」，做完了一起接着下。别的原因失败的、别的网站的不动"""
@@ -2294,6 +2430,29 @@ class CardTest(kit.Smoke):
         with mock.patch.object(comment_ui.comments.Fetcher, 'fetch', fetch):
             kit.step(lambda: WIN.open_comments(url, '甲'), (dialog, first))
         self.assertEqual(asked, [url, 'https://www.douyin.com/video/813'])
+
+    def test_comments_that_need_a_person(self):
+        """转到后台的评论停在人机验证上：再点一次「评论」，回到原来的窗口，还能点「去验证」。上次抓了一半停在验证上的，软件重开了也给"""
+        dialog, url = comment_ui.CommentDialog, kit.INFOS['douyin']['webpage_url']
+        said = '抖音要求人机验证，已经停下。点「去验证」自己做一下再抓，或者过一个小时左右再试'
+
+        def first(a):
+            a.running = True
+            a.close()
+            with mock.patch.object(WIN, 'notify') as notify:
+                a._on_failed(said, url)
+            self.assertIn('人机验证', notify.call_args.args[0])
+            WIN.open_comments(url, '甲')
+            self.assertTrue(a.isVisible() and a.verify_btn.isVisibleTo(a) and said in a.status.text())
+            a._on_failed('没有网络')                # 别的原因停下的，和原来一样，重新开一个
+            a.close()
+            kit.step(lambda: WIN.open_comments(url, '甲'), (dialog, lambda b: self.assertIsNot(b, a)))
+        kit.step(lambda: WIN.open_comments(url, '甲'), (dialog, first))
+        for stopped, want in ((said, url), ('抖音没有继续给', ''), ('', '')):
+            prev = {'files': {'csv': 'x'}, 'out_dir': '', 'n_main': 9, 'stopped': stopped, 'time': 1}
+            WIN._comment_dialogs.clear()
+            with mock.patch.object(comment_ui.comments, 'last_export', lambda _url: prev):
+                kit.step(lambda: WIN.open_comments(url, '甲'), (dialog, lambda b: self.assertEqual((b.verify, b.verify_btn.isVisibleTo(b)), (want, bool(want)))))
 
     def test_paused_lets_the_computer_sleep(self):
         with self.held_back(), mock.patch.object(gui.proc_job, 'stay_awake') as awake:

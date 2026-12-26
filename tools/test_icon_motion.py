@@ -8,7 +8,7 @@ from testkit import needs
 if kit.HAVE_QT:
     from PySide6.QtCore import QAbstractAnimation, QPoint, QRectF, QSize
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QStyle, QStyleOptionMenuItem
+    from PySide6.QtWidgets import QScrollArea, QStyle, QStyleOptionMenuItem, QVBoxLayout, QWidget
     from app import icon_motion, icons, theme, ui
 
 
@@ -106,6 +106,26 @@ class MotionTest(unittest.TestCase):
             pulse.setCurrentTime(pulse.duration())
             self.assertEqual(pulse.state(), QAbstractAnimation.Stopped)
             self.assertNotEqual(changing, item.grab().toImage())
+
+    def test_only_what_you_see(self):
+        """「全部暂停」上千个任务时，滚动区域外面看不见的不放动画，直接是最后的样子"""
+        area, box = QScrollArea(self.win), QWidget()
+        self.addCleanup(area.deleteLater)
+        rows = QVBoxLayout(box)
+        items = [ui.IconButton('pause') for _ in range(80)]
+        for item in items:
+            rows.addWidget(item)
+        area.setWidget(box)
+        area.resize(120, 200)
+        area.show()
+        kit.spin()
+        for item in items:
+            item.set_icon('play')
+        moving = [i for i, item in enumerate(items) if icon_motion._playing(item, 'play')]
+        self.assertEqual(moving, list(range(len(moving))))
+        self.assertTrue(2 < len(moving) < 10, moving)
+        self.assertEqual({item._icon for item in items}, {'play'})
+        area.hide()
 
     def test_composer_clear_margin(self):
         box = self.win.composer

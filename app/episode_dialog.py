@@ -314,8 +314,8 @@ class EpisodeDialog(Modal):
         page = self.col['posts']['verify']
 
         def done():
-            self.col['posts']['verify'] = ''
-            self._post_status('验证做好了。前面读到的可以先勾选下载；要接着往下读，点卡片上的「重新解析」')
+            self.col['posts'].update(verify='', note='验证做好了。前面读到的可以先勾选下载；要接着往下读，点卡片上的「重新解析」')
+            self._post_status()
         self._ask_verify(page, page, done, host=self)
 
     def _clear_pixiv_items(self):

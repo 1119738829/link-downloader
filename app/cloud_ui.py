@@ -46,7 +46,7 @@ class CloudMixin:
         except (OSError, ValueError):
             pass
         self._cloud_announced = set()
-        self._cloud_rec_views = {}      # 下载记录 ID → [显示进度的函数]（侧边栏、已下载的视频列表）
+        self._cloud_rec_views = {}      # 下载记录 ID → {控件: 显示进度的函数}（侧边栏、已下载的视频列表）
         self._cloud_activate()
 
     def _cloud_activate(self):
@@ -134,16 +134,21 @@ class CloudMixin:
     # ------------------------------------------------------------ 下载记录上的进度
     def cloud_watch_record(self, rec_id, widget, show):
         """侧边栏 / 已下载的视频里的一条记录：上传时 show(短文字) 显示进度，传完 show('')。
-        widget 被删掉（侧边栏刷新）后自动不再更新。"""
+        widget 被删掉（侧边栏刷新）后自动不再更新，也不再拿着它：它上面还有封面。"""
         if self.cloud is None:
             return
-        import shiboken6
-        views = [(w, f) for w, f in self._cloud_rec_views.get(rec_id, []) if shiboken6.isValid(w)]
-        views.append((widget, show))
-        self._cloud_rec_views[rec_id] = views
+        key = id(widget)
+        self._cloud_rec_views.setdefault(rec_id, {})[key] = show
+        widget.destroyed.connect(lambda: self._cloud_unwatch(rec_id, key))
         text = self._cloud_rec_text(rec_id)
         if text:
             show(text)
+
+    def _cloud_unwatch(self, rec_id, key):
+        views = self._cloud_rec_views.get(rec_id, {})
+        views.pop(key, None)
+        if not views:
+            self._cloud_rec_views.pop(rec_id, None)
 
     def _cloud_rec_text(self, rec_id):
         st = self.cloud.group_state(f'rec:{rec_id}') if self.cloud else None
@@ -160,16 +165,8 @@ class CloudMixin:
 
     def _cloud_refresh_rec(self, rec_id):
         text = self._cloud_rec_text(rec_id)
-        import shiboken6
-        alive = []
-        for w, show in self._cloud_rec_views.get(rec_id, []):
-            if shiboken6.isValid(w):        # 控件已经删掉了（侧边栏刷新过）就跳过
-                show(text)
-                alive.append((w, show))
-        if alive:
-            self._cloud_rec_views[rec_id] = alive
-        else:
-            self._cloud_rec_views.pop(rec_id, None)
+        for show in list(self._cloud_rec_views.get(rec_id, {}).values()):
+            show(text)
 
     def cloud_upload_batch(self, b, manual=False):
         tasks = list(b.tasks(self.pan))

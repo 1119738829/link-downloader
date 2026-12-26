@@ -10,6 +10,10 @@ from PySide6.QtWidgets import QLabel
 from . import browser, core, explain, human_check, login_check, site_login, ui
 
 
+_turn = threading.Lock()        # 打开、关掉浏览器窗口，一次只做一件：几个对话框用的是同一个配置目录
+_shown = [None]                 # 现在那个窗口是哪个对话框打开的
+
+
 class _Signals(QObject):
     opened = Signal(str)            # 浏览器打开了（参数是错误信息，空 = 成功）
     polled = Signal(object)         # 登录窗口还开着吗；验证的：窗口现在的标题、浏览器还在不在
@@ -59,6 +63,7 @@ class LoginDialog(ui.Dialog):
         self._busy = False
         self._saving = False
         self._ended = False
+        self._mark = object()
         self._timer = QTimer(self)
         self._timer.setInterval(self.EVERY)
         self._timer.timeout.connect(self._poll)
@@ -89,18 +94,32 @@ class LoginDialog(ui.Dialog):
 
     def _open(self):
         try:
-            self._launch()
+            with _turn:
+                if self._ended:             # 还没轮到打开，就点了取消
+                    return
+                _shown[0] = self._mark
+                self._launch()
             self.sig.opened.emit('')
         except Exception as e:  # noqa: BLE001
             self.sig.opened.emit(str(e) or type(e).__name__)
+
+    def _put_away(self):
+        """取消了：把自己打开的窗口关掉。正在打开的，等它打开了再关；后来又点开的那个不是自己的，不动"""
+        with _turn:
+            if _shown[0] is self._mark:
+                browser.close_plain()
+
+    def _read(self):
+        with _turn:
+            browser.close_plain()                   # 正常关闭：浏览器把 Cookie 写回磁盘
+            return browser.read_cookies(self.browser)           # 后台无界面地启动一下读出来，读完立即退出
 
     def _poll_work(self):
         self.sig.polled.emit(browser.plain_open())
 
     def _save_work(self):
         try:
-            browser.close_plain()                   # 正常关闭：浏览器把 Cookie 写回磁盘
-            cookies = browser.read_cookies(self.browser)        # 后台无界面地启动一下读出来，读完立即退出
+            cookies = self._read()
             logged = site_login.has_login(self.site, cookies) if self.site.names else True
             if logged and self.site.key == 'pixiv.net':
                 self.sig.say.emit('正在向 Pixiv 确认本次登录…')
@@ -173,11 +192,12 @@ class LoginDialog(ui.Dialog):
         self._ended = True
         self._timer.stop()
         if not self._saving:
-            threading.Thread(target=browser.close_plain, daemon=True).start()
+            threading.Thread(target=self._put_away, daemon=True).start()
 
 
 class VerifyDialog(LoginDialog):
-    """网站要人机验证：打开它自己的网页，由用户自己点、自己拖。exec() 返回 'ok'（做完了）/ 'none'（没做完就关了）/ None（取消）。
+    """网站要人机验证：打开它自己的网页，由用户自己点、自己拖。
+    exec() 返回 'ok'（做完了）/ 'none'（没做完就关了）/ 'empty'（什么都没读到，网页没打开）/ None（取消）。
 
     那个窗口里只有这一个网页。标题里「验证」的字样没有了，就是做完了、网页自己转走了：软件把窗口收起来接着解析。
     验证弹在网页里面的，标题不会变：由用户关掉窗口，或者点「完成」。和登录一样不带调试端口，软件不碰网页里的东西。"""
@@ -187,8 +207,9 @@ class VerifyDialog(LoginDialog):
 
     def __init__(self, host, site, settings, url):
         self.url, self.pids, self.shown = url, [], False
-        self.gate, self.clear, self.asked = False, 0, False         # 看到过验证那一页没有；之后连着几次看，它都不在了；问过「真的做完了吗」
+        self.gate, self.clear, self.blank, self.asked = False, 0, 0, False      # 看到过验证那一页没有；之后连着几次看，它都不在了；连着几次没有标题；问过「真的做完了吗」
         self.ours = site.key in human_check.SITES           # 有专门解析器的：结果只放在内存里。别的网站和登录一样存下来
+        self.proxy = browser.proxy_arg(settings.proxy) if self.ours else ''     # 抖音、快手是软件自己去要的，走同一个代理。别的网站由后台的浏览器去找，它用电脑自己的网络
         super().__init__(host, site, settings, site_login.browser_of(site.key))
 
     def _others(self):
@@ -197,11 +218,14 @@ class VerifyDialog(LoginDialog):
     def _explain(self, site, name):
         self.set_text(f'网站要看看是不是真人，软件不能代替。已经在 {name} 窗口里打开 {site.name} 的网页，在那里自己点一下、拖一下。\n'
                       '做完以后窗口会自己收起来，接着往下走。没有弹出验证、网页能正常看的，或者做完了窗口还在：'
-                      f'关掉那个 {name} 窗口，或者回到这里点「完成」。')
+                      f'关掉那个 {name} 窗口，或者回到这里点「完成」。' +
+                      ('\n软件里填的代理带着账号密码，没法交给浏览器：这个窗口走的是电脑自己的网络，做完了可能还会要验证。'
+                       if self.ours and self.settings.proxy.strip() and not self.proxy else ''))
 
     def _launch(self):
         self.since = time.monotonic()
-        browser.open_plain(self.url, self.browser, app=True)
+        human_check.met(self.url)               # 要验证的就是这一页：做完了，先用它这个域名上的访客编号
+        browser.open_plain(self.url, self.browser, app=True, proxy=self.proxy)
 
     def _poll_work(self):
         titles, self.pids = browser.plain_titles(self.pids)
@@ -213,13 +237,15 @@ class VerifyDialog(LoginDialog):
         if self._saving or self._ended:
             return
         if titles:
-            self.shown = True
+            self.shown, self.blank = True, 0
             gate = any(map(explain.gated, titles))
             self.gate, self.clear = self.gate or gate, 0 if gate else self.clear + 1
             if self.gate and self.clear > 1:    # 连着两次都没有了：不是网页正在重新打开的那一下
                 self._save()
-        elif self.shown:                        # 用户把窗口关了
-            self.finish('none') if self._undone() else self._save()
+        elif self.shown:
+            self.blank += 1
+            if not alive or self.blank > 4:     # 用户把窗口关了。浏览器还在、只是没有标题的多看几次：网页可能正在转走
+                self.finish('none') if self._undone() else self._save()
         elif not alive and time.monotonic() - self.since > 15:
             self._timer.stop()
             self._say('浏览器的窗口没有出来：点「取消」，再试一次。')
@@ -236,16 +262,23 @@ class VerifyDialog(LoginDialog):
 
     def _save_work(self):
         try:
-            browser.close_plain()
-            cookies = browser.read_cookies(self.browser)
+            cookies = self._read()
             logged = site_login.has_login(self.site, cookies)
             if self.ours:
-                core.verified(self.site.key, [site_login._to_cookie(c) for c in cookies], logged)
+                n = core.verified(self.site.key, [site_login._to_cookie(c) for c in cookies], logged)
+            else:                               # 有的网站做完了不给 Cookie：验证那一页看着是过去了的，也算
+                n = len(site_login.of_site(self.site, cookies)) or int(self.gate and self.clear > 0)
             if logged or not (self.ours or self.site.names):        # 顺手在那个窗口里登录了的，也存下来
                 site_login.save(self.site, cookies, self.browser)
-            self.sig.saved.emit(1, True, '')
+            self.sig.saved.emit(n, True, '')
         except Exception as e:  # noqa: BLE001
             self.sig.saved.emit(0, False, str(e) or type(e).__name__)
+
+    def _on_saved(self, n, logged, error):
+        if n or error:
+            super()._on_saved(n, logged, error)
+        elif not self._ended:
+            self.finish('empty')
 
 
 def verify(win, url, page='', host=None):
@@ -260,8 +293,9 @@ def verify(win, url, page='', host=None):
                                      '可以过一个小时左右，或者换一个网络再试。')
         return False
     res = VerifyDialog(host or win.central, site, win.settings, page or human_check.page(key, url)).exec()
-    if res == 'none':
-        win.notify('验证还没有做完，窗口就关了。要接着做，再点一次「去验证」')
+    if res in ('none', 'empty'):
+        win.notify('验证还没有做完，窗口就关了。要接着做，再点一次「去验证」' if res == 'none' else
+                   '没有读到验证的结果，网页多半没有打开：检查一下网络，再点一次「去验证」')
     return res == 'ok'
 
 

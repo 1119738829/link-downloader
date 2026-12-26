@@ -137,6 +137,12 @@ MainWindow	文字	旧视频.mpN
 MainWindow	文字	链接解析下载器
 MainWindow	输入	搜索标题、作者或平台
 
+[CardTest.test_collection_needs_a_person]
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	文字	合集：合集名字 （共 N 个视频，N 个已失效）
+EpisodeDialog	文字	已选 N 个
+EpisodeDialog	输入	搜索标题…
+
 [CardTest.test_comments_in_background]
 CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 取消 ¦ 开始抓取
 CommentDialog	文字	乙
@@ -144,6 +150,13 @@ CommentDialog	文字	抓取抖音评论
 CommentDialog	文字	按抖音网页的顺序抓，热门的在前。楼中楼要在网页里一层一层点开，比较慢。
 CommentDialog	文字	甲
 CommentDialog	文字	还没有登录抖音：抖音只给没登录的人看最前面的十来条评论。
+
+[CardTest.test_comments_that_need_a_person]
+CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 关闭 ¦ 重新抓取 ¦ 打开表格
+CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 登录抖音 ¦ 去验证 ¦ 关闭 ¦ 重新抓取 ¦ 打开表格
+CommentDialog	文字	上次抓取（N-N-N N:N）：主评论 N 条
+CommentDialog	文字	上次抓取（N-N-N N:N）：没有抓完（抖音没有继续给）：主评论 N 条
+CommentDialog	文字	上次抓取（N-N-N N:N）：没有抓完（抖音要求人机验证，已经停下。点「去验证」自己做一下再抓，或者过一个小时左右再试…
 
 [CardTest.test_download_from_card]
 Dialog	按钮	取消 ¦ 重新下载 ¦ 打开已有文件
@@ -422,13 +435,10 @@ VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经
 
 [CardTest.test_read_a_list_again]
 EpisodeDialog	下拉	投稿（N） ¦ 收藏（N）
-EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
 EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 解析完自动下载 ¦ 取消 ¦ 加入解析 [灰]
 EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频）
 EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频，N 个已失效）
 EpisodeDialog	文字	主页：新的名字 · 投稿 （共 N 个视频，N 个已失效）
-EpisodeDialog	文字	已选 N 个
-EpisodeDialog	输入	搜索标题…
 ResultCard	按钮	看详细步骤 ¦ 移除 ¦ 重试 ¦ 用原来的列表 ¦ 从网页里找视频
 ResultCard	文字	https://example.com/video
 ResultCard	文字	没有网络
@@ -452,7 +462,6 @@ DetailsDialog	文字	网页
 DetailsDialog	文字	自制歌曲 - 测试（试听片段）
 DetailsDialog	文字	评论 N.N 万
 EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
-EpisodeDialog	文字	合集：合集名字 （共 N 个视频，N 个已失效）
 GalleryPicker	按钮	关闭（Esc） ¦ 全选 ¦ 全不选 ¦ 反选 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 取消 ¦ 下载选中的 N 张
 GalleryPicker	文字	单击勾选，双击看大图。只下勾选的几张，文件名保留原来的序号（标题_N.jpg），以后补下别的不会重名
 GalleryPicker	文字	已选 N / N 张
@@ -725,7 +734,6 @@ CommentDialog	按钮	填写官方 API 密钥… ¦ 保存头像（网页里显�
 CommentDialog	按钮	填写官方 API 密钥… ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 关闭 ¦ 重新抓取 ¦ 重试
 CommentDialog	按钮	填写官方 API 密钥… ¦ 保存头像（网页里显示，每个只有几 KB） ¦ 网页 ¦ Excel ¦ CSV ¦ 打开 ¦ 取消 ¦ 开始抓取
 CommentDialog	文字	YouTube 显示 N,N 条评论（包括楼中楼）
-CommentDialog	文字	上次抓取（N-N-N N:N）：主评论 N 条
 CommentDialog	文字	内置方式（不需要密钥）：时间是估算的，点赞数是约数
 CommentDialog	文字	头像
 CommentDialog	文字	已保存：主评论 N 条
@@ -780,6 +788,7 @@ EpisodeDialog	按钮	去验证 ¦ 全选 ¦ 全不选 ¦ 反选 ¦ 解析完自�
 EpisodeDialog	文字	主页：合集名字 · 收藏 （共 N 个视频）
 EpisodeDialog	文字	合集：合集名字 （N 集，展开分P后共 N 个视频）
 EpisodeDialog	文字	已读 N / N · 抖音主页要求人机验证，已停止读取
+EpisodeDialog	文字	已读 N / N · 验证做好了。前面读到的可以先勾选下载；要接着往下读，点卡片上的「重新解析」
 EpisodeDialog	文字	已选 N 个，共 N:N
 EpisodeDialog	文字	抖音主页：合集名字
 
@@ -923,8 +932,10 @@ UpdateDialog	文字	链接解析下载器 N.N.N
 [DialogTest.test_open_verify]
 Dialog	文字	人机验证要在浏览器窗口里做，这台电脑上没有找到 Edge、Chrome 或 Brave。 可以过一个小时左右，或者换一个…
 VerifyDialog	按钮	取消 ¦ 完成 [灰]
+VerifyDialog	文字	人机验证 · Vimeo
 VerifyDialog	文字	人机验证 · abc.com
 VerifyDialog	文字	浏览器没有打开：没有启动成功
+VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 Vimeo 的网页，在那里自己点一下、拖一下。 做完以…
 VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 abc.com 的网页，在那里自己点一下、拖一下。 做…
 
 [DialogTest.test_open_xunlei_login]

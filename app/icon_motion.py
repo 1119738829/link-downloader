@@ -47,7 +47,7 @@ class _Pulse(QAbstractAnimation):
 
 
 def start(widget, name, previous=None):
-    if name not in SUPPORTED or not widget.isEnabled() or not widget.isVisible():
+    if name not in SUPPORTED or not widget.isEnabled() or not widget.isVisible() or widget.visibleRegion().isEmpty():     # 滚动区域外面看不见的也不放
         return
     # 设置里既有导航项，也有普通按钮和弹出菜单。由面板统一指定图标静止。
     parent = widget

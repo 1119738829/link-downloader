@@ -1,6 +1,9 @@
 """最近下载的离屏交互。测试数据和保存的图片都在 guikit 临时目录里。"""
+import gc
 from pathlib import Path
+import types
 import unittest
+import weakref
 from unittest import mock
 
 import guikit as kit
@@ -11,7 +14,8 @@ if kit.HAVE_QT:
     from PySide6.QtGui import QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QPushButton
-    from app import recent_ui, ui
+    from app import gdrive, library_ui, recent_ui, ui
+    from app.widgets import ElidedLabel
 
 
 @needs('PySide6')
@@ -86,6 +90,38 @@ class RecentTest(unittest.TestCase):
         with mock.patch.object(self.win, '_open_recent') as launch:
             kit.step(self.item('旧视频').click, (ui.Dialog, lambda d: self.action(d, '打开').click()))
             self.assertEqual(launch.call_args.args[0]['id'], self.old.here['id'])
+
+    def test_clip_length(self):
+        """只下了一段的：时长是这个文件自己的，不是整个视频的。和右键里的「详细信息」一样"""
+        self.win.history.add_record('video:clip', '只下了一段', 'B站', '作者', 'https://example.com/test', '1080P] [片段 0m40s-1m10s',
+                                    kit.saved_file('片段.mp4'), 1000, meta={'dur': 600, 'vc': 'avc1'})
+        self.win._refresh_sidebar()
+        kit.settle()
+
+        def look(dlg):
+            clip, = [w for w in dlg.findChildren(ElidedLabel) if '完整视频' in w.toolTip()]
+            self.assertEqual((clip._full, clip._extra), ('0:30', '（完整视频 10:00）'))
+        with mock.patch.object(library_ui, 'probe', lambda *_a, **_k: {**kit.MEDIA, 'dur': 30.0}):
+            kit.step(self.item('只下了一段').click, (ui.Dialog, look))
+
+    def test_covers_are_let_go(self):
+        """连着谷歌云盘时，每一条都等着显示上传进度：从侧栏里换下去的，封面跟着放掉，不越积越多"""
+        busy = {}
+        cloud = types.SimpleNamespace(group_state=lambda key: busy.get(key))
+        with mock.patch.object(self.win, 'cloud', cloud), mock.patch.dict(self.win._cloud_rec_views, clear=True):
+            rows = []
+            for i in range(3):
+                self.win.history.clear()
+                rec = self.win.history.add_record(f'video:{i}', f'第 {i} 批', 'B站', '', 'https://example.com/test', '', kit.saved_file(), 1000)
+                self.win._refresh_sidebar()
+                kit.settle()
+                rows.append(weakref.ref(self.item(f'第 {i} 批').art))
+            gc.collect()
+            self.assertEqual([r() is not None for r in rows], [False, False, True])
+            busy[f'rec:{rec}'] = gdrive.RUNNING, 5, 10, 0, 1, ''               # 还在的那一条照样显示进度
+            self.win._cloud_refresh_rec(rec)
+            self.assertEqual(self.item('第 2 批').badge, '50%')
+            self.assertEqual(list(self.win._cloud_rec_views), [rec])
 
     def test_original_cover(self):
         url = 'https://example.com/cover.jpg'

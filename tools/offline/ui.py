@@ -1383,6 +1383,17 @@ class BrowserProcessTest(unittest.TestCase):
             self.b.Browser(headless=True, profile=self.dir)
         self.assertEqual((len(self.killed), self.busy()), (1, False))
 
+    def test_window_goes_through_the_proxy(self):
+        """人机验证的窗口和解析走同一个代理，不然验证的是另一个网络。代理带着账号密码的不写进命令行：别的程序都看得见"""
+        from app import stdio
+        self.enterContext(patch.multiple(self.b, close_window=lambda: None, profile_processes=list, _make_profile=lambda _name: self.dir))
+        self.enterContext(patch.object(stdio, 'quiet_popen', self.launched.append))
+        for proxy, want in (('', []), (None, []), (' http://127.0.0.1:7890 ', ['--proxy-server=http://127.0.0.1:7890']), ('127.0.0.1:7890', ['--proxy-server=127.0.0.1:7890']),
+                            ('socks5h://127.0.0.1:1080', ['--proxy-server=socks5://127.0.0.1:1080']), ('http://me:secret@1.2.3.4:80', [])):
+            self.b.open_plain('https://a/1', app=True, proxy=self.b.proxy_arg(proxy))
+            args = self.launched.pop()
+            self.assertEqual(([a for a in args if 'proxy' in a or 'secret' in a], args[-1]), (want, '--app=https://a/1'))
+
     def test_no_compat_layer(self):
         """软件自己被加了兼容性设置时，不传给浏览器；Edge 再告诉它不用重开。别的浏览器不认识这个参数，不加"""
         flag = '--edge-skip-compat-layer-relaunch'

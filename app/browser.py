@@ -15,6 +15,7 @@
 import logging
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -389,9 +390,16 @@ def profile_processes(folder=''):
     return rows
 
 
-def open_plain(url, name='', app=False):
+def proxy_arg(proxy):
+    """软件里填的代理 → 浏览器认的写法。带着账号密码的给不了：命令行里别的程序都看得见，浏览器也不认。返回空的"""
+    proxy = (proxy or '').strip()
+    return '' if '@' in proxy else re.sub(r'(?i)^socks5h(?=://)', 'socks5', proxy)
+
+
+def open_plain(url, name='', app=False, proxy=''):
     """用普通方式（没有调试端口、没有自动化标记）在软件自己的配置里打开一个浏览器窗口。
-    app：只有这一个网页，没有地址栏和标签页，看着像软件自己的窗口；窗口标题就是网页的标题（见 plain_titles）"""
+    app：只有这一个网页，没有地址栏和标签页，看着像软件自己的窗口；窗口标题就是网页的标题（见 plain_titles）。
+    proxy：走这个代理（见 proxy_arg），不写就用电脑自己的网络"""
     exe, name = find_browser(name)
     if not exe:
         raise BrowserError(NOT_FOUND)
@@ -400,7 +408,8 @@ def open_plain(url, name='', app=False):
         close_plain()
     from .stdio import quiet_popen
     quiet_popen([exe, f'--user-data-dir={_make_profile(name)}', '--no-first-run', '--no-default-browser-check',
-                 '--disable-background-mode', *(['--window-size=1000,760', '--app=' + url] if app else [url])])
+                 '--disable-background-mode', *(['--proxy-server=' + proxy] if proxy else []),
+                 *(['--window-size=1000,760', '--app=' + url] if app else [url])])
 
 
 def plain_open():

@@ -1815,7 +1815,7 @@ class Overlay(QWidget):
         self.setFocus()
 
     def close_panel(self):
-        if self.isVisible():
+        if not self.isHidden():         # 不看 isVisible：主窗口缩在托盘里时它是假的，在等结果的那个对话框就永远收不起来了
             self.hide()
             self.closed.emit()
 

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .ui_kit import wrapped_label as _label
-from . import bilibili, comments, core, explain, task_files
+from . import bilibili, comments, core, explain, human_check, task_files
 from .config import DEFAULT_DOWNLOAD_DIR
 from .ui import Combo, spark_paths
 from .widgets import ElidedLabel
@@ -249,6 +249,8 @@ class CommentDialog(QDialog):
             self._show_done({'files': prev['files'], 'out_dir': prev.get('out_dir') or '', 'title': prev.get('title') or ''},
                             f'上次抓取（{when}）：' + summary_text(prev.get('n_main', 0), prev.get('n_sub', 0),
                                                               prev.get('n_pics', 0), prev.get('stopped', '')))
+            if human_check.asked(prev.get('stopped'), url):
+                self._stopped(False, url)
 
     # ------------------------------------------------------------ 表单
     def _spin(self, value):

@@ -361,7 +361,8 @@ INFOS = {           # https://example.com/<名字> 解析出来的样子
     'douyin': {**VIDEO, 'id': 'd', 'extractor_key': 'DouyinShare', 'webpage_url': 'https://www.douyin.com/video/812', 'comment_count': 1165,
                'subtitles': {}},
     'unseen': {**VIDEO, 'id': 'u', 'extractor_key': 'DouyinShare', 'webpage_url': 'https://www.douyin.com/video/813', 'comment_count': 5, 'subtitles': {},
-               'vd_source_side': 2160, 'formats': [_format(720), {**_format(1080), 'vd_unconfirmed': 'verify'}]},       # 抖音的原片更清楚，这次没查到
+               'vd_source_side': 2160, 'formats': [_format(720), {**_format(1080), 'vd_unconfirmed': 'verify',
+                                                                           'vd_gate': 'https://www.iesdouyin.com/share/video/813/'}]},      # 抖音的原片更清楚，这次没查到
     'live': {**VIDEO, 'id': 'l', 'is_live': True, 'live_status': 'is_live', 'duration': None, 'subtitles': {}},
 }
 _INFOS = json.dumps(INFOS)
@@ -1482,6 +1483,7 @@ def reset():
     """界面回到刚打开软件的样子：弹窗关掉，解析结果、任务清空，假的东西也都还原。数据不动（见 blank）"""
     for d in dialogs():
         shut(d)
+    WIN._comment_dialogs.clear()                # 停在人机验证上的评论窗口会一直留着，等人回来接着点
     for x in (FILES, TITLES, OPENED, SNIFFED, QGuiApplication.clipboard()):
         x.clear()
     BILI_QR[0] = 'waiting'

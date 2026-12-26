@@ -165,7 +165,8 @@ def _show_recent(art):
         info = {name: text for name, text, _kind in details.rows(rec, meta, media)}
         for widget, value in zip(values, (info.get('图片') or info.get('时长'), info.get('下载的是'),
                                          info.get('画面编码') or info.get('声音编码'), info.get('大小'))):
-            widget.set_full_text(value or '—')
+            short, mark, more = (value or '—').partition('（')       # 只下了一段的：「0:30（完整视频 10:00）」，这一格窄，先写这个文件自己的
+            widget.set_full_text(short, extra=mark + more)
 
     def loaded(pm):
         if pm is not None:
@@ -187,7 +188,7 @@ def _show_recent(art):
             missing.show()
             dlg.panel.layout().activate()
             dlg._layout()
-        elif not rec.get('count') and not (meta.get('dur') and meta.get('vc')):
+        elif not rec.get('count'):          # 下载时记下来的是整个视频的，只下了一段、转过格式的要看文件自己
             win._bg(lambda: library_ui.probe(rec['filepath']), fill, '读取视频信息')
 
     fill({})

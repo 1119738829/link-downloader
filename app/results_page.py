@@ -2,6 +2,7 @@
 import datetime
 from dataclasses import replace
 import os
+import re
 import threading
 import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
@@ -679,6 +680,8 @@ class ResultsPage:
                 return
             video.title = video.info['title']
         if row.before and core.unseen(video.info) and core.best_res(row.before.options) > core.best_res(video.options):
+            if page := core.gate(video.info):
+                core.mark_gate(row.before.info, page)
             video = row.before              # 「再查一次」还是没查到，给的又比原来少
             self.notify('这次还是没查到更高的清晰度，原来的结果留着')
         row.state, row.video, row.before, row.collection = 'ok', video, None, None
@@ -721,6 +724,8 @@ class ResultsPage:
         raw = logsafe.redact(raw)
         before, row.before = row.before, None
         if before:                  # 「再查一次」没查成：原来的结果还能用
+            if why.act == explain.VERIFY:
+                core.mark_gate(before.info, why.page)
             row.state, row.video = 'ok', before
             self.notify(f'这次没查成：{why.head}', 'error')
         else:
@@ -837,11 +842,19 @@ class ResultsPage:
 
     def _on_collection_loaded(self, token, col, error):
         col['loading'] = False
-        if error:
-            self.notify(f'获取视频列表失败：{error}', 'error')
-            return
         row = self.rows.get(token)
-        if row and row.state == 'ok':
+        if row is None or row.video is None or row.video.collection is not col:     # 读的时候卡片移除了、又重新解析了：不再弹出来
+            return
+        if error:
+            if human_check.asked(error, col.get('lazy')):       # 视频是解析好的，卡片上没有「去验证」：在这里给
+                def go():
+                    self.notice.hide()
+                    self.verify_for_url(col['lazy'], then=lambda: self._open_collection(token))
+                self.notice.show_notice(f'选集没有读出来：{re.split("[（，：]", error)[0]}', '去验证', go)
+            else:
+                self.notify(f'获取视频列表失败：{error}', 'error')
+            return
+        if row.state == 'ok':
             self._render_result(row)
             self._keep_again(row)
         self._choose_episodes(col)
@@ -977,7 +990,7 @@ class ResultsPage:
                 more.setSpacing(8)
                 more.addWidget(hint, 1)
                 if core.unseen(v.info) == 'verify':
-                    more.addWidget(button('去验证', lambda: self.verify_for_url('https://www.douyin.com/'), 'link', explain.VERIFY_TIP, 'user'), 0, Qt.AlignTop)
+                    more.addWidget(button('去验证', lambda: self.verify_for_url(v.info.get('webpage_url') or row.url, core.gate(v.info)), 'link', explain.VERIFY_TIP, 'user'), 0, Qt.AlignTop)
                 more.addWidget(button('再查一次', lambda: self._look_again(token), 'link', '再看一次抖音给不给更高的清晰度', 'refresh'), 0, Qt.AlignTop)
                 col.addLayout(more)
             else:
@@ -1587,7 +1600,7 @@ class ResultsPage:
         """「抓取评论」窗口（不挡主界面）。同一个作品已经开着的、转到后台还在抓的，把原来那个拿到前面"""
         from .comment_ui import CommentDialog
         jobs = self._comment_dialogs
-        jobs[:] = [d for d in jobs if shiboken6.isValid(d) and (d.isVisible() or d.running)]
+        jobs[:] = [d for d in jobs if shiboken6.isValid(d) and (d.isVisible() or d.running or d.verify)]     # 停在人机验证上的，要能接着点「去验证」
         for d in jobs:
             if comments.video_key(d.url) == comments.video_key(url):
                 d.bring()
