@@ -980,7 +980,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         key = video_key(task.video.info)
         for r in self.rows.values():
             if r.video and video_key(r.video.info) == key:
-                if r.video is task.video and r.combo is not None and core.is_novel(r.video.info) and r.combo.currentData() != task.option:
+                if (r.video is task.video and r.combo is not None and core.is_novel(r.video.info)
+                        and task.option not in map(r.combo.itemData, range(r.combo.count()))):
                     self._render_result(r)          # 能看的章数和解析时不一样了：不重画的话，和刚写的记录对不上
                 else:
                     self._update_badge(r)
@@ -1205,6 +1206,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 self.settings_panel.refresh_sites()
         elif key == 'douyin_live':
             core.page_fetch = _page_fetch if s.douyin_live else None
+        elif key == 'novel_epub':
+            for row in self.rows.values():
+                if row.state == 'ok' and core.is_novel(row.video.info):
+                    row.picked = None
+                    self._apply_preset(row)
         elif key == 'avatar':
             self._update_account()
             if self.settings_panel is not None:

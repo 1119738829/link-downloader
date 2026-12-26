@@ -119,6 +119,15 @@ def _phone_options(info):
 _GALLERY_SAVE = {'gallery+live': '图片 + 视频', 'gallery+motion': '动态照片', 'gallery': '只要图片'}
 
 
+def _option_rows(info, options):
+    """卡片上列出来给人选的几项"""
+    from app.core import direct_media
+    from parse_results import _choice
+    return [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
+             'preview': o.preview, 'streams': len(o.streams), 'direct': direct_media.candidate(info, o),
+             'save': _GALLERY_SAVE.get(o.format, '')} for o in options]
+
+
 def _usable(info, opt):
     """手机端能处理的选项：不需要 ffmpeg 转换（转 GIF 由 Kotlin 的 GifMaker 做），且两条流都能被系统合并。"""
     if opt.convert:

@@ -17,6 +17,7 @@ _CHANGED = 'Pixiv 登录账号已更换，请重新解析'
 _ID = re.compile(r'[1-9][0-9]{0,19}')
 _PAGES = re.compile(r'/ajax/(?:illust|user|novel)/[0-9a-zA-Z_/-]+')
 _MAX = 16 << 20
+_MAX_IMAGE = 40 << 20
 
 
 class PixivError(ValueError):
@@ -25,6 +26,10 @@ class PixivError(ValueError):
 
 class PixivLoginRequired(PixivError):
     pass
+
+
+class PixivOffline(PixivError):
+    """没连上、传到一半断了，或者网站一时忙不过来：过一会儿再试可能就好了。"""
 
 
 class PixivUnavailable(PixivError):
@@ -70,6 +75,17 @@ def is_image_url(url, work_id=None, page=None):
     return bool(img and img[1] == str(work_id) and img[2] == str(page))
 
 
+def _body(response, limit):
+    # 可取消的网络层可能在首批数据到达后提前返回。短读并不表示已到结尾。
+    data = bytearray()
+    while len(data) <= limit:
+        block = response.read(min(256 << 10, limit + 1 - len(data)))
+        if not block:
+            break
+        data.extend(block)
+    return data
+
+
 def _read(ydl, path, params=None):
     from yt_dlp.networking import Request
     from yt_dlp.networking.exceptions import HTTPError
@@ -82,13 +98,7 @@ def _read(ydl, path, params=None):
                 raise PixivLoginRequired(_LOGIN)
             if final.scheme != 'https' or final.netloc.lower() != 'www.pixiv.net' or path != '/' and final.path != path:
                 raise PixivError('Pixiv 返回了其他页面，请检查登录和网络')
-            # 可取消的网络层可能在首批数据到达后提前返回。短读并不表示已到结尾。
-            data = bytearray()
-            while len(data) <= _MAX:
-                block = r.read(min(256 << 10, _MAX + 1 - len(data)))
-                if not block:
-                    break
-                data.extend(block)
+            data = _body(r, _MAX)
     except HTTPError as e:
         status = e.status
         e.response.close()
@@ -100,11 +110,11 @@ def _read(ydl, path, params=None):
             # 看不了的作品，网站回的是 404。403 也可能是整个网站拦下了请求，首页打不开更不是某一篇的事
             kind = PixivUnavailable if status == 404 and path != '/' else PixivError
             raise kind('当前账号无法查看，作品可能已删除或限制访问') from None
-        raise PixivError(f'Pixiv 请求失败（HTTP {status}），请稍后再试') from None
+        raise (PixivOffline if status >= 500 else PixivError)(f'Pixiv 请求失败（HTTP {status}），请稍后再试') from None
     except PixivError:
         raise
     except Exception:
-        raise PixivError('未能连接 Pixiv，请检查网络或代理后重试') from None
+        raise PixivOffline('未能连接 Pixiv，请检查网络或代理后重试') from None
     if len(data) > _MAX:
         raise PixivError('Pixiv 返回的内容过大，未能完整读取')
     try:
@@ -250,6 +260,30 @@ class PixivClient:
                 raise PixivLoginRequired(_LOGIN)
             raise PixivError('Pixiv 未返回内容，请确认作品存在且当前账号能查看')
         return response['body']
+
+    def image(self, url):
+        """小说的封面、插图：(内容, 扩展名)。是什么格式看文件开头，不看网址"""
+        from yt_dlp.networking import Request
+        from yt_dlp.networking.exceptions import HTTPError
+
+        from . import core
+        if not is_image_url(url):
+            raise PixivError('Pixiv 没有给出这张图的地址')
+        try:
+            with self.ydl.urlopen(Request(url, headers={'Referer': REFERER}, extensions={'timeout': 20})) as r:
+                size, data = check_image_response(url, r), bytes(_body(r, _MAX_IMAGE))
+        except HTTPError as e:
+            e.response.close()
+            raise (PixivOffline if e.status == 429 or e.status >= 500 else PixivError)(f'Pixiv 没有给出这张图（HTTP {e.status}）') from None
+        except PixivError:
+            raise
+        except Exception:
+            raise PixivOffline('未能连接 Pixiv 的图片服务器') from None
+        if len(data) > _MAX_IMAGE:
+            raise PixivError('这张图太大了')
+        if size is not None and len(data) != size:
+            raise PixivOffline('这张图没有传完')
+        return data, core.sniff_ext(data[:16])
 
 
 def _description(value):

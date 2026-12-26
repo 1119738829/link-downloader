@@ -172,10 +172,12 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
             result = dict(title=info.get('title') or info['id'], tag=opt.tag, index=index,
                           choice=_choice(opt), fallback='', nodes=[], subs=[], cover=False)
             if opt.kind == 'text' and info.get('vd_novel'):
-                with tempfile.NamedTemporaryFile(mode='wb', suffix='.txt.part', dir=out_dir, delete=False) as file:
+                def say(done, total, more=''):
+                    callback.say(f'已读取 {int(done)}/{total} 章' + (more and f' · {more}'))
+
+                with tempfile.NamedTemporaryFile(mode='wb', suffix=f'.{opt.format}.part', dir=out_dir, delete=False) as file:
                     tmp = file.name
-                    skipped = pixiv_novel.write_txt(client, info, file, should_stop=stopped,
-                                                    progress=lambda n, total: callback.say(f'已读取 {n}/{total} 章'))
+                    skipped, note = pixiv_novel.save(client, info, file, opt.format, should_stop=stopped, progress=say)
                     if not file.tell():
                         raise pixiv.PixivError('Pixiv 没有返回小说正文，请重新解析')
                     core = bridge._core
@@ -184,8 +186,9 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
                     options = core.build_options(fresh)
                     if fresh is not info:
                         results.refresh(key, fresh, options)
-                    result.update(tag=options[0].tag, label=options[0].label, novel=core.novel_summary(fresh),
-                                  notice=core.preview_note(fresh), note=pixiv_novel.skip_note(skipped))
+                    now = next(o for o in options if o.format == opt.format)
+                    result.update(tag=now.tag, label=now.label, novel=core.novel_summary(fresh), note=note,
+                                  notice=core.preview_note(fresh), options=bridge._option_rows(fresh, options), ext=opt.format)
                 if callback.is_cancelled():
                     raise _Cancelled()
             elif opt.kind == 'gallery' and info.get('vd_gallery'):
@@ -205,7 +208,7 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
                 path = tmp.removesuffix('.part')
                 os.replace(tmp, path)
                 tmp = None
-                result.update(files=[path], ext='txt')
+                result['files'] = [path]
             return json.dumps(result, ensure_ascii=False)
     except Exception as exc:  # noqa: BLE001 - 网络或文件错误可能带有临时地址
         if pixiv_revision() != revision or isinstance(exc, pixiv.PixivLoginRequired):

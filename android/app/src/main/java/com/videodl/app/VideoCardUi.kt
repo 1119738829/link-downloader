@@ -148,8 +148,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 OutlineButton("再查一次", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
             }
             Spacer(Modifier.height(10.dp))
-            if (item.isText) Text(item.novel.ifEmpty { item.options[item.selected].label }, color = P.text2, fontSize = 14.sp)
-            else QualitySelector(item, vm)
+            if (item.novel.isNotEmpty()) Text(item.novel, color = P.text2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
+            QualitySelector(item, vm)
             // 选了 120 帧弹幕、清晰度又很高：提前说这台手机会怎么处理（查编码器能力放在后台线程）
             val hint by produceState("", item.selected, vm.wantDanmaku, vm.danmakuFps, vm.danmakuHevc, vm.danmakuPreferFps) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.danmakuHint(item) }
@@ -170,7 +170,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                     RoundIcon(LineIcons.Scissors, { vm.clipItem = item }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))
-                PrimaryButton(if (item.isText) "下载 TXT" else "下载", icon = LineIcons.Download) { vm.download(item) }
+                PrimaryButton("下载", icon = LineIcons.Download) { vm.download(item) }
             }
         } else if (item.state == "list") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {

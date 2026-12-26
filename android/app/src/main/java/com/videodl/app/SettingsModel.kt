@@ -210,6 +210,15 @@ internal class SettingsModel(private val vm: MainViewModel) {
         }
     }
 
+    var novelEpub by mutableStateOf(vm.prefs.getBoolean("novel_epub", false))        // Pixiv 小说默认选 EPUB，不然选 TXT
+
+    /** 已经在列表里的小说跟着换 */
+    fun toggleNovelEpub(on: Boolean) {
+        novelEpub = on
+        vm.prefs.edit { putBoolean("novel_epub", on) }
+        for (item in vm.items) if (item.isText) item.selected = pickDefaultQuality(item.options, 0, false, epub = on)
+    }
+
     /** 打开时选声音，关闭时选着声音的回到默认画质，手动挑过的视频不动。 */
     fun toggleAudioOnly(on: Boolean) {
         wantAudioOnly = on

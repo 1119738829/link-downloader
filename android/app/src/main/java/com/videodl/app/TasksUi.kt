@@ -110,7 +110,7 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
                 task.canSkipExtras -> TextButton(onClick = { vm.cancel(task) }) { Text("跳过附件", color = P.text3) }
                 task.cancellable -> RoundIcon(LineIcons.X, { vm.cancel(task) }, size = 32.dp, iconSize = 17.dp)
                 task.active -> Spacer(Modifier.size(32.dp))
-                task.status == TaskStatus.DONE -> RoundIcon(if (task.mime == "text/plain") LineIcons.Book else LineIcons.PlayCircle,
+                task.status == TaskStatus.DONE -> RoundIcon(if (task.option.kind == "text") LineIcons.Book else LineIcons.PlayCircle,
                     { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
                     size = 32.dp, iconSize = 19.dp, tint = P.ok)
                 else -> RoundIcon(LineIcons.Refresh, { vm.retry(task) }, size = 32.dp, iconSize = 17.dp)
@@ -281,7 +281,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                 task.active -> {}
                 task.status == TaskStatus.DONE -> {
                     TextButton(onClick = { vm.removeTask(task) }) { Text("移除", color = P.text3) }
-                    PrimaryButton("打开", icon = if (task.mime == "text/plain") LineIcons.Book else LineIcons.PlayCircle) {
+                    PrimaryButton("打开", icon = if (task.option.kind == "text") LineIcons.Book else LineIcons.PlayCircle) {
                         task.savedUri?.let { openUri(ctx, it, task.mime, vm) }
                     }
                 }

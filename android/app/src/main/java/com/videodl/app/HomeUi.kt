@@ -178,14 +178,14 @@ private fun RecentRow(h: HistoryRecord, vm: MainViewModel, goHome: () -> Unit) {
 }
 
 internal fun openRecord(ctx: Context, h: HistoryRecord, vm: MainViewModel) {
-    if (h.exists) openSaved(ctx, h.uri, vm, h.isText)
+    if (h.exists) openSaved(ctx, h.uri, vm, h.quality)
     else vm.toast("文件已被删除，可以长按选「重新解析」再下载一次")
 }
 
-/** 打开以前下载的文件：记录里没存类型，问系统（视频、音频、图文的图片、GIF 都有） */
-internal fun openSaved(ctx: Context, uri: String, vm: MainViewModel, text: Boolean) {
+/** 打开以前下载的文件：记录里没存类型，问系统（视频、音频、图文的图片、GIF 都有）。小说看清晰度那一栏就知道 */
+internal fun openSaved(ctx: Context, uri: String, vm: MainViewModel, quality: String) {
     val u = Uri.parse(uri)
-    openUri(ctx, u, if (text) "text/plain" else runCatching { ctx.contentResolver.getType(u) }.getOrNull() ?: "video/*", vm)
+    openUri(ctx, u, bookMime(quality).ifEmpty { runCatching { ctx.contentResolver.getType(u) }.getOrNull() ?: "video/*" }, vm)
 }
 
 /** 一条下载记录的菜单（侧边栏、历史记录、搜索通用） */

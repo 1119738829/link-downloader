@@ -144,6 +144,7 @@ def _settings():
     from app.config import Settings
     s = Settings()
     s.codec_preference = 'compat'
+    s.parse_gap = _parse_gap
     return s
 
 
@@ -216,6 +217,7 @@ _phone_options = _part_formats._phone_options
 _GALLERY_SAVE = _part_formats._GALLERY_SAVE
 _usable = _part_formats._usable
 _merged_ext = _part_formats._merged_ext
+_option_rows = _part_formats._option_rows
 
 _col_summary = _part_parse._col_summary
 needs_queue = _part_parse.needs_queue

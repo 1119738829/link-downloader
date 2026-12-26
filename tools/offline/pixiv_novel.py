@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from app import core, pixiv, pixiv_novel
@@ -20,6 +21,7 @@ class _Reader:
     def __init__(self, ids=('30', '11', '28')):
         self.calls = []
         self.logins = 0
+        self.settings = SimpleNamespace(parse_gap=0)
         self.series = {'id': '30', 'title': '山间\n来信', 'userName': '小林', 'userId': '87',
                        'publishedContentCount': len(ids), 'isConcluded': False,
                        'caption': '<p>散记<br />四季</p><p>茶 &amp; 风</p>', 'firstNovelId': ids[0], 'latestNovelId': ids[-1],
@@ -256,8 +258,8 @@ class PixivNovelTest(unittest.TestCase):
         self.assertEqual((5, 10), (info['vd_novel']['count'], info['vd_novel']['total']))
         self.assertEqual('小说系列 · 能看 5 章，共 10 章 · 连载中', core.novel_summary(info))
         self.assertIn('5 章当前账号看不了', core.preview_note(info))
-        option, = core.build_options(info)
-        self.assertEqual(('能看的 5 章 TXT', 'TXT · 5 章（共 10 章）'), (option.label, option.tag))
+        self.assertEqual([('能看的 5 章 TXT', 'TXT · 5 章（共 10 章）'), ('能看的 5 章 EPUB（带插图）', 'EPUB · 5 章（共 10 章）')],
+                         [(o.label, o.tag) for o in core.build_options(info)])
         file, progress = io.BytesIO(), []
         skipped = pixiv_novel.write_txt(c, info, file, progress=lambda i, n: progress.append((i, n)))
         self.assertEqual([5, 6, 8, 9, 10], skipped)
@@ -542,11 +544,11 @@ class PixivNovelDesktopTest(unittest.TestCase):
             self.pause_once = False
             self.manager.pause(task)
 
-    def task(self, kind='series'):
+    def task(self, kind='series', ext='txt'):
         info = pixiv.resolve(self.reader, (kind, '30'))
         options = core.build_options(info)
         video = core.ParsedVideo(info['webpage_url'], info, info['title'], 'Pixiv', 0, info['uploader'], options)
-        task = core.DownloadTask(video, options[0], str(self.folder))
+        task = core.DownloadTask(video, next(o for o in options if o.format == ext), str(self.folder))
         task.status = core.RUNNING
         return task
 
@@ -558,7 +560,7 @@ class PixivNovelDesktopTest(unittest.TestCase):
         self.manager._download(task)
         self.assertEqual(core.DONE, task.status, task.error)
         path = Path(task.filepath)
-        self.assertEqual('.txt', path.suffix)
+        self.assertEqual('.' + task.option.format, path.suffix)
         self.assertEqual(self.folder, path.parent)
         self.assertEqual(path.stat().st_size, task.total)
         self.assertEqual(task.total, task.downloaded)
@@ -575,6 +577,34 @@ class PixivNovelDesktopTest(unittest.TestCase):
                 self.assertIn('标签：' + tags, txt)
                 self.assertTrue(any(f'{n}/{n}' in stage for stage in self.stages))
         self.assertEqual(2, len(self.files()))
+
+    def test_epub_is_published_like_text(self):
+        """EPUB 和 TXT 走同一条路：文件名、记录、章数变了、插图没下全都要对"""
+        from .pixiv_epub import Book
+        pictures = {'https://i.pximg.net/1.png': (b'\x89PNG\r\n\x1a\n', 'png')}
+        self.reader.image = lambda url: pictures.get(url) or self.fail(url)
+        self.reader.books['30'].update(content='[uploadedimage:1]字[uploadedimage:2]', textEmbeddedImages={
+            '1': {'urls': {'original': 'https://i.pximg.net/1.png'}}})
+        task = self.task(ext='epub')
+        first = task.option
+        self.reader.books.pop('11')         # 目录写着能看，打开才知道看不了
+        path = self.download(task)
+        book = Book(self, path.read_bytes())
+        self.assertEqual(['作品信息', '第 1 章  卷1', '第 2 章', '第 3 章  卷3'], book.toc())
+        self.assertEqual('EPUB · 3 章', first.tag)
+        self.assertEqual(('EPUB · 2 章（共 3 章）', '第 2 章当前账号看不了，已跳过；1 张插图没下载下来，书里写明了位置'), (task.tag, task.note))
+        self.assertIn('[EPUB · 2 章（共 3 章）]', path.name)
+        self.assertEqual(['TXT · 2 章（共 3 章）', task.tag], [o.tag for o in task.video.options], '两种存法都跟着改')
+        self.assertIs(task.option, task.video.options[1])
+        self.assertTrue(any('0/3 章 · 插图 1/2' in x for x in self.stages), self.stages)
+        self.assertEqual({path}, self.files())
+        # 暂停以后没有留下半本，再开始是从头存一本完整的
+        self.reader.books['11'] = _Reader().books['11']
+        again, self.pause_once = self.task(ext='epub'), True
+        self.manager._download(again)
+        self.assertEqual((core.PAUSED, {path}), (again.status, self.files()))
+        again.status, again._stop = core.RUNNING, None
+        self.assertEqual(4, len(Book(self, self.download(again).read_bytes()).spine))
 
     def test_pause_removes_partial_and_resume_restarts_cleanly(self):
         task = self.task()
@@ -615,7 +645,7 @@ class PixivNovelDesktopTest(unittest.TestCase):
             self.assertEqual(('TXT · 2 章（共 3 章）', '第 2 章当前账号看不了，已跳过'), (t.tag, t.note))
             self.assertIn('[TXT · 2 章（共 3 章）]', path.name)
             # 卡片拿的是同一份：不跟着变的话，下载记录和卡片永远对不上，每点一次「全部下载」都再下一份
-            self.assertEqual([t.option], video.options)
+            self.assertEqual(t.option, video.options[0])
             self.assertIn('能看 2 章，共 3 章', core.novel_summary(video.info))
         self.assertEqual('TXT · 3 章', first.tag)
         self.reader.books['11'], self.reader.titles[1], task.status = book, row, core.RUNNING

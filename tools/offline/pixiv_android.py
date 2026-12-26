@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -36,6 +37,7 @@ class PixivAndroidTest(unittest.TestCase):
         self.enterContext(mock.patch.object(pixiv_lists, 'PixivClient', self.client_type))
         self.client = self.client_type.return_value.__enter__.return_value
         self.client.uid = '99001122'
+        self.client.settings.parse_gap = 0
         self.enterContext(mock.patch.object(pixiv, '_current_user', side_effect=lambda ydl: self.client.uid))
         self.responses = {}
         self.client.get.side_effect = lambda path, params=None: self.responses[path]
@@ -49,8 +51,8 @@ class PixivAndroidTest(unittest.TestCase):
         self.addCleanup(self.results.release_result, parsed['key'])
         return parsed
 
-    def download(self, parsed, pick=''):
-        return json.loads(self.b.download(parsed['key'], parsed['options'][0]['choice'], self.folder, self.cb, True, pick))
+    def download(self, parsed, pick='', option=0):
+        return json.loads(self.b.download(parsed['key'], parsed['options'][option]['choice'], self.folder, self.cb, True, pick))
 
     def sign_out(self, site='pixiv.net'):
         with mock.patch.object(self.login, '_clear', return_value='{}'):
@@ -388,8 +390,27 @@ class PixivAndroidTest(unittest.TestCase):
         # 记录和卡片都按这一次存下来的写，不然下次「全部下载」又当成没下过
         self.assertEqual(self.saved(parsed), 'TXT · 1 章（共 3 章）')
         self.assertEqual(result['label'], '能看的 1 章 TXT')
+        self.assertEqual(['TXT · 1 章（共 3 章）', 'EPUB · 1 章（共 3 章）'], [o['tag'] for o in result['options']])
         self.assertIn('能看 1 章，共 3 章', result['novel'])
         self.assertIn('2 章当前账号看不了', result['notice'])
+
+    def test_epub_with_pictures_goes_through_the_same_door(self):
+        parsed = self.book()
+        self.assertEqual([('TXT', '单章 TXT'), ('EPUB', '单章 EPUB（带插图）')], [(o['tag'], o['label']) for o in parsed['options']])
+        self.responses['/ajax/novel/345'].update(content='[uploadedimage:1][uploadedimage:2]正文', textEmbeddedImages={
+            '1': {'urls': {'original': 'https://i.pximg.net/1.jpg'}}})
+        self.client.image.side_effect = lambda url: (b'\xff\xd8\xff', 'jpg')
+        result = self.download(parsed, option=1)
+        file, = result['files']
+        self.assertEqual(('epub', '.epub', 'EPUB'), (result['ext'], os.path.splitext(file)[1], result['tag']))
+        self.assertEqual('1 张插图没下载下来，书里写明了位置', result['note'])
+        self.assertIn('已读取 0/1 章 · 插图 1/2', str(self.cb.mock_calls))
+        with zipfile.ZipFile(file) as book:
+            self.assertEqual(b'\xff\xd8\xff', book.read('book/img/u1.jpg'))
+            self.assertIn('正文', book.read('book/c0001.xhtml').decode())
+        self.assertEqual([os.path.basename(file)], os.listdir(self.folder))
+        self.b.history_add(parsed['key'], parsed['options'][1]['choice'], 'content://media/7', 9)
+        self.assertEqual('EPUB', self.history.add_record.call_args.args[5])
 
     def saved(self, parsed):
         """存进手机以后，下载记录里写的清晰度"""

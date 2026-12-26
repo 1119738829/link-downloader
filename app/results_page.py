@@ -859,7 +859,7 @@ class ResultsPage:
             from .pixiv_novel import series_url
             if series_url(v.info):
                 cb = Chip('解析整本', 'list', height=24, font_px=12,
-                          tip='读取本章所属系列，下载时按章节顺序合并为一个 TXT 文件')
+                          tip='读取本章所属系列，下载时按章节顺序合成一本')
                 cb.clicked.connect(lambda: self._open_pixiv_series(token))
                 line.addWidget(cb)
         meta_txt = ' · '.join(x for x in (v.uploader, core.short_summary(v.info, v.options, fmt_duration(v.duration))) if x)
@@ -1231,6 +1231,8 @@ class ResultsPage:
         idx = 0
         if opts and opts[0].convert == 'gif':         # X 的动图：默认就是存成 GIF，和清晰度预设无关
             pass
+        elif opts and opts[0].kind == 'text':
+            idx = int(self.settings.novel_epub)
         elif preset == 'mp3':
             idx = next((i for i, o in enumerate(opts) if o.convert == 'mp3'), 0)
         elif preset == 'audio':

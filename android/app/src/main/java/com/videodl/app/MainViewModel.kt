@@ -164,6 +164,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var connections by settingsModel::connections
         private set
     val parseGap get() = settingsModel.parseGap
+    val novelEpub get() = settingsModel.novelEpub
     fun changeShowTips(on: Boolean) = settingsModel.changeShowTips(on)
     fun chooseMeteredMode(m: String) = settingsModel.chooseMeteredMode(m)
     fun changeTheme(mode: String) = settingsModel.changeTheme(mode)
@@ -192,6 +193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleShowHdr(on: Boolean) = settingsModel.toggleShowHdr(on)
     fun chooseConnections(n: Int) = settingsModel.chooseConnections(n)
     fun chooseParseGap(seconds: Int) = settingsModel.chooseParseGap(seconds)
+    fun toggleNovelEpub(on: Boolean) = settingsModel.toggleNovelEpub(on)
     fun chooseCodecPref(pref: String) = settingsModel.chooseCodecPref(pref)
     fun chooseDanmakuFps(fps: Int) = settingsModel.chooseDanmakuFps(fps)
     fun chooseDanmakuArea(area: Int) = settingsModel.chooseDanmakuArea(area)
@@ -847,7 +849,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         item.collection = collectionInfo(r)
 
-        item.selected = pickDefaultQuality(item.options, defaultRes, wantAudioOnly, item.autoRes)
+        item.selected = pickDefaultQuality(item.options, defaultRes, wantAudioOnly, item.autoRes, novelEpub)
         item.state = "ok"
         if (item.privatePick.isEmpty()) afterParseRecorded()
         item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true

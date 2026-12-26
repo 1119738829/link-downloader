@@ -34,10 +34,10 @@ class PixivHistoryTest(unittest.TestCase):
         self.art = _art()
         self.history.placed(video_key(self.art), str(self.folder))
 
-    def task(self, info, pick=None):
+    def task(self, info, pick=None, option=0):
         options = core.build_options(info)
         video = core.ParsedVideo('mock', info, info['title'], core.platform_name(info), 0, '', options)
-        task = core.DownloadTask(video, options[0], str(self.root), save_cover=True)
+        task = core.DownloadTask(video, options[option], str(self.root), save_cover=True)
         task.pick = pick
         return task
 
@@ -202,6 +202,14 @@ class PixivHistoryTest(unittest.TestCase):
             # 放出新的一章、同时收起一章旧的：能看的还是这么多，内容不一样了
             self.assertFalse(any(r['exists'] for r in self.history.lookup(_book(n, n + 1))))
         self.assertEqual(2, len(self.history.recent()))
+        # 又存了一份 EPUB：两份各算各的，都认得
+        task = self.task(_book(7), option=1)
+        path = self.root / '7.epub'
+        path.write_bytes(b'PK')
+        task.filepath = str(path)
+        task.outputs = [task.files.output(task.filepath, 'text')]
+        self.history.add(task)
+        self.assertEqual({'TXT · 7 章', 'EPUB · 7 章'}, {r['quality'] for r in self.history.lookup(_book(7)) if r['exists']})
 
     @needs('PySide6')
     def test_badge_waits_for_current_lookup_before_auto_download(self):
@@ -281,11 +289,12 @@ class PixivHistoryTest(unittest.TestCase):
             settings = SimpleNamespace(save_danmaku=False, save_subs=False)
             host = SimpleNamespace(task=task, win=SimpleNamespace(settings=settings))
             self.assertEqual(task.tag, task_views.TaskView._tag_text(host))
-        path = self.root / '文档.txt'
-        path.write_text('标题', encoding='utf-8')
         covers = SimpleNamespace(_from_video=mock.Mock())
-        with mock.patch.object(library_ui, 'ffmpeg_executable', return_value=str(path)), \
-                mock.patch.object(library_ui.subprocess, 'run', side_effect=AssertionError('不应调用探测器')):
-            self.assertFalse(library_ui.probe(str(path)))
-            library_ui.LibraryCovers._find(covers, {'filepath': str(path), 'platform': 'Pixiv'}, {})
+        for name in ('文档.txt', '书.epub'):
+            path = self.root / name
+            path.write_text('标题', encoding='utf-8')
+            with mock.patch.object(library_ui, 'ffmpeg_executable', return_value=str(path)), \
+                    mock.patch.object(library_ui.subprocess, 'run', side_effect=AssertionError('不应调用探测器')):
+                self.assertFalse(library_ui.probe(str(path)))
+                library_ui.LibraryCovers._find(covers, {'filepath': str(path), 'platform': 'Pixiv'}, {})
         covers._from_video.assert_not_called()

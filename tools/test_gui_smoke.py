@@ -1337,7 +1337,7 @@ class CardTest(kit.Smoke):
         # manager._download_novel 下完以后换的就是这三样
         info = core.novel_saved(book.info, [2])
         book.info, book.options = info, core.build_options(info)
-        task.option, = book.options
+        task.option = book.options[0]
         task.filepath, task.status = os.path.join(kit.SAVE, '山中游记.txt'), core.DONE
         pathlib.Path(task.filepath).write_text('正文', encoding='utf-8')
         with mock.patch.object(WIN, '_history_of', return_value=[dict(quality=tag, exists=True, ts=time.time(), filepath=task.filepath)]):
@@ -1351,6 +1351,33 @@ class CardTest(kit.Smoke):
             WIN._download_all()
             kit.settle()
         self.assertFalse(WIN.manager.tasks)
+
+    def test_pixiv_novel_can_be_saved_as_epub(self):
+        """卡片上能选 TXT 还是带插图的 EPUB，设置里能定默认用哪个；两种可以都下，章数变了以后选着的不变"""
+        book = self._pixiv_book(3)
+        token = WIN._new_row(book.url)
+        WIN._on_parsed(token, book)
+        kit.parsed()
+        row = WIN.rows[token]
+        self.assertEqual(['整本 TXT', '整本 EPUB（带插图）'], [row.combo.itemText(i) for i in range(row.combo.count())])
+        self.assertTrue(WIN._download_row(token))
+        for on, tag in ((True, 'EPUB · 3 章'), (False, 'TXT · 3 章'), (True, 'EPUB · 3 章')):
+            WIN.settings.novel_epub = on
+            WIN.setting_changed('novel_epub')
+            self.assertEqual(tag, row.combo.currentData().tag)
+        self.addCleanup(setattr, WIN.settings, 'novel_epub', False)
+        self.assertTrue(WIN._download_row(token))
+        self.assertFalse(WIN._download_row(token, quiet=True), '同一种的已经在下了')
+        first, second = WIN.manager.tasks
+        self.assertEqual(['txt', 'epub'], [first.option.format, second.option.format])
+        with mock.patch.object(WIN, '_render_result') as render:
+            WIN._download_recorded(first)           # 章数没有变的，卡片不用重画
+            render.assert_not_called()
+        info = core.novel_saved(book.info, [2])
+        book.info, book.options = info, core.build_options(info)
+        first.option = book.options[0]
+        WIN._download_recorded(first)
+        self.assertEqual('EPUB · 2 章（共 3 章）', row.combo.currentData().tag)
 
     def test_pixiv_early_parse_and_late_history_autodownload_once(self):
         book = self._pixiv_book(6)

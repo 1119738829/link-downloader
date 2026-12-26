@@ -80,7 +80,7 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         Choice(listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"), vm.connections) { vm.chooseConnections(it) }
     }
     SettingsRow(LineIcons.Clock, "批量解析间隔", "一次解析很多个链接时，同一个网站平均隔几秒解析一个（实际有长有短），免得被网站当成机器挡住。" +
-            "自动：抖音超过 5 个时慢一点，别的网站不等。只解析一个时不用等", subtitleIsTip = true) {
+            "自动：抖音超过 5 个时慢一点，别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章", subtitleIsTip = true) {
         Choice(PARSE_GAPS.map { it to if (it == 0) "自动" else "$it 秒" }, vm.parseGap) { vm.chooseParseGap(it) }
     }
     SettingsRow(LineIcons.Subtitles, "同时下载字幕", "视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里", subtitleIsTip = true) {
@@ -92,6 +92,10 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
     SettingsRow(LineIcons.Music, "仅音频", "解析出来默认选声音，只下载音频。没有单独音轨的会先下视频再取出声音；没有声音的视频、图文不受影响",
         subtitleIsTip = true) {
         Switch(vm.wantAudioOnly, { vm.toggleAudioOnly(it) })
+    }
+    SettingsRow(LineIcons.Book, "Pixiv 小说默认存成 EPUB", if (vm.novelEpub) "开：有封面、目录和文中的插图，要用看书的软件打开。卡片上也可以单独换成 TXT"
+                else "关：默认存成 TXT，只有文字。卡片上也可以单独换成带插图的 EPUB", subtitleIsTip = true) {
+        Switch(vm.novelEpub, { vm.toggleNovelEpub(it) })
     }
     if (vm.cloud.loggedIn) {
         SettingsRow(LineIcons.CloudUp, "同时上传到谷歌云盘", "下载完成后自动上传。已经下好的视频，长按它选「上传到谷歌云盘」", subtitleIsTip = true) {
@@ -718,7 +722,7 @@ internal fun DuplicateDialog(item: VideoItem, hit: HistoryHit, vm: MainViewModel
         dismissButton = {
             Row {
                 TextButton(onClick = { vm.duplicate = null }) { Text("取消", color = P.text2) }
-                TextButton(onClick = { vm.duplicate = null; openSaved(ctx, hit.uri, vm, item.isText) }) { Text("打开已有文件", color = P.text) }
+                TextButton(onClick = { vm.duplicate = null; openSaved(ctx, hit.uri, vm, hit.quality) }) { Text("打开已有文件", color = P.text) }
             }
         },
     )

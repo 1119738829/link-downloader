@@ -132,7 +132,7 @@ class PixivTest {
         assertEquals("0012.jpg", Storage.pixivPage(12, 1000, "jpg"))
         assertThrows(IllegalArgumentException::class.java) { Storage.pixivPage(2, 1, "jpg") }
         assertThrows(IllegalArgumentException::class.java) { Storage.pixivPage(1, 2, "../bad") }
-        assertEquals("text/plain", Storage.mimeOf("txt"))
+        assertEquals(listOf("text/plain", "application/epub+zip"), listOf(Storage.mimeOf("txt"), Storage.mimeOf("epub")))
     }
 
     @Test fun batchAndProfileCanDownloadAllPagesAfterAPartialSelection() {
@@ -187,22 +187,29 @@ class PixivTest {
             platform = "Pixiv"
             key = "parse:1"
             novel = "小说系列 · 3 章"
-            options = listOf(QualityOpt("整本 TXT", "TXT · 3 章", "text", 0, 0, 1, choice = "txt"))
+            options = listOf(QualityOpt("整本 TXT", "TXT · 3 章", "text", 0, 0, 1, choice = "txt"),
+                QualityOpt("整本 EPUB（带插图）", "EPUB · 3 章", "text", 0, 0, 1, choice = "epub"))
+            selected = 1
         }
-        val saved = JSONObject("""{"tag":"TXT · 2 章（共 3 章）","label":"能看的 2 章 TXT","novel":"能看 2 章，共 3 章","notice":"有 1 章看不了"}""")
+        val saved = JSONObject("""{"tag":"EPUB · 2 章（共 3 章）","label":"能看的 2 章 EPUB（带插图）","novel":"能看 2 章，共 3 章","notice":"有 1 章看不了",
+            "options":[{"label":"能看的 2 章 TXT","tag":"TXT · 2 章（共 3 章）","kind":"text","choice":"txt"},
+                       {"label":"能看的 2 章 EPUB（带插图）","tag":"EPUB · 2 章（共 3 章）","kind":"text","choice":"epub"}]}""")
         val item = book()
-        val task = DownloadTask(1, item, 0, false, false)
+        val task = DownloadTask(1, item, 1, false, false)
         task.savedAs(saved)
         task.status = TaskStatus.DONE
-        assertEquals("TXT · 2 章（共 3 章）", task.tag)
+        assertEquals("EPUB · 2 章（共 3 章）", task.tag)
         assertEquals(task.tag, task.savedTag)
         assertFalse("还没告诉卡片", task.coversBatch(item))
         item.follow(task)
         assertTrue("不然每点一次「全部下载」都再下一份", task.coversBatch(item))
-        assertEquals(listOf("能看的 2 章 TXT", "能看 2 章，共 3 章", "有 1 章看不了"), listOf(item.options.single().label, item.novel, item.notice))
+        assertEquals(listOf("能看 2 章，共 3 章", "有 1 章看不了"), listOf(item.novel, item.notice))
+        assertEquals("两种存法都跟着改", listOf("TXT · 2 章（共 3 章）", "EPUB · 2 章（共 3 章）"), item.options.map { it.tag })
+        item.selected = 0
+        assertFalse("另一种还没下过", task.coversBatch(item))
         val again = book().apply { key = "parse:2" }
         again.follow(task)
-        assertEquals("这期间重新解析过的，以新的为准", "TXT · 3 章", again.options.single().tag)
+        assertEquals("这期间重新解析过的，以新的为准", "EPUB · 3 章", again.options[1].tag)
     }
 
     @Test fun otherDownloadsKeepTheirOwnTag() {
@@ -219,7 +226,18 @@ class PixivTest {
 
     @Test fun wholeSeriesIsTextToo() {
         fun record(quality: String) = HistoryRecord(1, "书", "Pixiv", quality, "content://media/1", 9, 1.0, "", true)
-        assertTrue(listOf("TXT", "TXT · 6 章", "TXT · 2 章（共 3 章）").all { record(it).isText })
+        assertTrue(listOf("TXT", "TXT · 6 章", "TXT · 2 章（共 3 章）", "EPUB", "EPUB · 6 章").all { record(it).isText })
         assertFalse(listOf("1080P", "原图 · 3 张", "").any { record(it).isText })
+        assertEquals("EPUB 不能当成文本打开", listOf("text/plain", "application/epub+zip", ""), listOf("TXT · 6 章", "EPUB", "1080P").map(::bookMime))
+    }
+
+    @Test fun savesNovelsTheWayChosenInSettings() {
+        val book = listOf(QualityOpt("单篇 TXT", "TXT", "text", 0, 0, 1), QualityOpt("单篇 EPUB（带插图）", "EPUB", "text", 0, 0, 1))
+        for (auto in listOf(null, 0, 720)) {
+            assertEquals(0, pickDefaultQuality(book, 1080, audioOnly = true, autoRes = auto))
+            assertEquals(1, pickDefaultQuality(book, 1080, audioOnly = false, autoRes = auto, epub = true))
+        }
+        val video = listOf(QualityOpt("1080P", "1080P", "video", 0, 1080, 2), QualityOpt("720P", "720P", "video", 0, 720, 2))
+        assertEquals("只管小说", 0, pickDefaultQuality(video, 0, audioOnly = false, epub = true))
     }
 }

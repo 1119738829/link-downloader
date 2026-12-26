@@ -41,8 +41,9 @@ internal fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
     return videos.firstOrNull { it.value.res in 1..res }?.index ?: videos.lastOrNull()?.index ?: 0
 }
 
-/** 选集自动下载按这次在面板上选的档位。普通解析先看「仅音频」，没有声音可选时仍按默认清晰度。 */
-internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boolean, autoRes: Int? = null): Int {
+/** 选集自动下载按这次在面板上选的档位。普通解析先看「仅音频」，没有声音可选时仍按默认清晰度。小说看设置里默认存成哪一种。 */
+internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boolean, autoRes: Int? = null, epub: Boolean = false): Int {
+    if (opts.firstOrNull()?.kind == "text") return if (epub) opts.lastIndex else 0
     if (autoRes != null) return pickByRes(opts, autoRes)
     if (audioOnly) {
         val index = pickAudio(opts)
@@ -69,8 +70,14 @@ data class EpisodeSource(val key: String, val label: String, val count: Int)
 data class HistoryRecord(val id: Long, val title: String, val platform: String, val quality: String, val uri: String,
                          val size: Long, val ts: Double, val url: String, val exists: Boolean,
                          val sectionId: Long = -1, val origTitle: String = "") {
-    /** 小说：单篇是「TXT」，整本是「TXT · 6 章」 */
-    val isText get() = quality.startsWith("TXT")
+    val isText get() = bookMime(quality).isNotEmpty()
+}
+
+/** 小说存成的文件是什么类型，看清晰度那一栏：单篇是「TXT」「EPUB」，整本是「TXT · 6 章」「EPUB · 6 章」。不是小说的是空的 */
+internal fun bookMime(quality: String) = when {
+    quality.startsWith("TXT") -> "text/plain"
+    quality.startsWith("EPUB") -> "application/epub+zip"
+    else -> ""
 }
 
 /** 分区（和电脑版共用 app/history.py）：icon 是图标名，如 "star"、"brand_bilibili"。
@@ -153,7 +160,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int) : Result
     internal fun follow(task: DownloadTask) {
         val r = task.novel ?: return
         if (key != task.parseKey) return
-        options = listOf(task.option)
+        options = qualityOptions(r)         // 两种存法都要改，选着哪一种不变
         novel = r.getString("novel")
         notice = r.getString("notice")
     }

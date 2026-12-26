@@ -460,6 +460,7 @@ object Storage {
         "mov" -> "video/quicktime"
         "xml" -> "text/xml"
         "txt" -> "text/plain"
+        "epub" -> "application/epub+zip"
         "srt" -> "application/x-subrip"
         else -> systemMime(ext) ?: "application/octet-stream"
     }

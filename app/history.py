@@ -362,8 +362,9 @@ class History:
         elif info.get('extractor_key') == 'PixivNovel' and (info.get('vd_novel') or {}).get('kind') == 'series':
             # 连载增加章节后仍可在历史中打开旧版，不能据此跳过新版。
             from .core import novel_tag
+            now = [novel_tag(info['vd_novel'], ext) for ext in ('txt', 'epub')]
             for r in recs:
-                r['exists'] = r['exists'] and r['quality'] == novel_tag(info['vd_novel'])
+                r['exists'] = r['exists'] and r['quality'] in now
         return recs
 
     @staticmethod

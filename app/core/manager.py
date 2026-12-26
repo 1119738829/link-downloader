@@ -835,12 +835,12 @@ class DownloadManager:
     def _download_novel(self, task):
         """整本只发布一个校验过目录的成品。不把未完成的正文交给历史、转码或上传。"""
         from .. import pixiv, pixiv_novel
-        settings, info = self.get_settings(), task.video.info
+        settings, info, ext = self.get_settings(), task.video.info, task.option.format
         temp = ''
 
-        def progress(done, total):
+        def progress(done, total, more=''):
             task.progress, task.downloaded = done / total, stream.tell()
-            task.stage = f'正在保存小说 · {done}/{total} 章'
+            task.stage = f'正在保存小说 · {int(done)}/{total} 章' + (more and f' · {more}')
             self.on_update(task)
 
         try:
@@ -861,15 +861,15 @@ class DownloadManager:
                     raise InterruptedError
 
                 def stem():
-                    name = client.ydl.prepare_filename({**info, 'ext': 'txt'}, outtmpl=self._outtmpl(task, settings))
+                    name = client.ydl.prepare_filename({**info, 'ext': ext}, outtmpl=self._outtmpl(task, settings))
                     return os.path.splitext(name)[0]
-                temp = task.files.temp(stem() + '.txt')
+                temp = task.files.temp(f'{stem()}.{ext}')
                 stamp = None
                 try:
                     with open(temp, 'xb') as stream:
                         stamp = os.fstat(stream.fileno())
-                        skipped = pixiv_novel.write_txt(client, info, stream, progress=progress,
-                                                        should_stop=lambda: bool(task._stop))
+                        skipped, note = pixiv_novel.save(client, info, stream, ext, progress=progress,
+                                                         should_stop=lambda: bool(task._stop))
                         stream.flush()
                         os.fsync(stream.fileno())
                 finally:
@@ -880,13 +880,14 @@ class DownloadManager:
                         task.files.finished(temp, changed=True)
                 # 和解析时看到的可能差几章：文件名、卡片和记录都按这一次实际存下的写
                 info = core.novel_saved(info, skipped)
-                task.option, = options = core.build_options(info)
+                options = core.build_options(info)
+                task.option = next(o for o in options if o.format == ext)
                 if info is not task.video.info:
                     task.video.info, task.video.options = info, options
                 name = os.path.basename(stem())
             if task._stop:
                 raise InterruptedError
-            task.note = pixiv_novel.skip_note(skipped)
+            task.note = note
             task.filepath = temp
             task.files.publish(task, temp, name)
         except Exception as exc:

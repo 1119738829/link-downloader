@@ -212,12 +212,12 @@ def _locked_chapters(novel):
     return novel.get('total', novel['count']) - novel['count']
 
 
-def novel_tag(novel):
-    """「TXT · 4 章」。有看不了的写明一共几章：放出新的一章、又收起一章旧的，能看的还是这么多，不能当成下载过"""
+def novel_tag(novel, ext='txt'):
+    """「TXT · 4 章」「EPUB · 4 章」。有看不了的写明一共几章：放出新的一章、又收起一章旧的，能看的还是这么多，不能当成下载过"""
     if novel['kind'] != 'series':
-        return 'TXT'
+        return ext.upper()
     total = f'（共 {novel["total"]} 章）' if _locked_chapters(novel) else ''
-    return f'TXT · {novel["count"]} 章{total}'
+    return f'{ext.upper()} · {novel["count"]} 章{total}'
 
 
 def novel_saved(info, skipped):
@@ -338,7 +338,8 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         scope = '单章' if book.get('series_id') else '单篇'
         if book['kind'] == 'series':
             scope = f'能看的 {book["count"]} 章' if _locked_chapters(book) else '整本'
-        return [QualityOption(label=scope + ' TXT', tag=novel_tag(book), format='txt', kind='text')]
+        return [QualityOption(label=scope + name, tag=novel_tag(book, ext), format=ext, kind='text')
+                for ext, name in (('txt', ' TXT'), ('epub', ' EPUB（带插图）'))]
     if info.get('vd_gallery'):
         return gallery_options(info, codec_pref, merge_audio, hdr)
     if info.get('vd_gif'):

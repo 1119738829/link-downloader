@@ -964,6 +964,7 @@ SettingsPanel	下拉	兼容优先（H.N，任何播放器都能放） ¦ 体积�
 SettingsPanel	下拉	标题 [清晰度] ¦ 标题 ¦ 标题 [视频ID] ¦ 作者 - 标题
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 打开 ¦ 更改…
 SettingsPanel	文字	<路径>
+SettingsPanel	文字	Pixiv 小说默认存成 EPUB
 SettingsPanel	文字	一次解析很多个链接时，同一个网站平均隔几秒解析一个。实际有长有短，隔十几个再多停一会儿，免得被网站当成机器挡住。自动 =…
 SettingsPanel	文字	下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）
 SettingsPanel	文字	保存
@@ -977,6 +978,7 @@ SettingsPanel	文字	同时保存封面
 SettingsPanel	文字	多个视频同时下载；网速一般时 N～N 个最合适
 SettingsPanel	文字	多条连接一起下，能跑满带宽（百度网盘非会员会自动只用 N 条，避免被限速）
 SettingsPanel	文字	失败后自动重试
+SettingsPanel	文字	打开后，小说默认选「EPUB（带插图）」：有封面、目录和文中的插图，要用看书的软件打开。关闭则默认选 TXT，只有文字。…
 SettingsPanel	文字	打开后，清晰度列表里会多出 HDR、杜比视界版本（任何电脑都能下载；在支持 HDR 的屏幕上看颜色更鲜艳，普通屏幕上可能…
 SettingsPanel	文字	批量解析间隔
 SettingsPanel	文字	把封面写进视频文件

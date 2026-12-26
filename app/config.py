@@ -239,6 +239,7 @@ class Settings:
     fragment_threads: int = 8     # 分片格式（HLS / DASH）同时下几片
     connections: int = 8          # 直链格式每个文件同时用几条连接（多连接下载，1 = 不用）
     parse_gap: int = 0            # 一次解析很多个时，同一个网站平均隔几秒解析一个（pacing.py）。0 = 自动
+    novel_epub: bool = False      # Pixiv 小说默认选 EPUB（带插图），不然选 TXT
     filename_template: str = 'title_quality'
     codec_preference: str = 'compat'
     proxy: str = ''               # 空 = 跟随系统代理

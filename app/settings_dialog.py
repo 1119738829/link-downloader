@@ -456,7 +456,7 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '分片下载线程', '分片格式（HLS / DASH：很多小网站、网页里嗅探到的视频）每个任务同时下几片',
                   self._spin('fragment_threads', 1, 16))
         self._row(lay, '批量解析间隔', '一次解析很多个链接时，同一个网站平均隔几秒解析一个。实际有长有短，隔十几个再多停一会儿，免得被网站当成机器挡住。'
-                  '自动 = 抖音超过 5 个时慢一点（越多越慢），别的网站不等。只解析一个时不用等', self._spin('parse_gap', 0, 60, ' 秒', '自动'))
+                  '自动 = 抖音超过 5 个时慢一点（越多越慢），别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，写了几秒就平均隔几秒读一章', self._spin('parse_gap', 0, 60, ' 秒', '自动'))
         self._section(lay, '格式与封面')
         self._row(lay, '编码偏好', '同一清晰度有多种编码时优先选哪种（YouTube、B站常见）。编码、码率、大小都写在清晰度选项里。\n'
                   '· 画质优先：只比码率，选最高的，不管是什么编码\n'
@@ -471,6 +471,8 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '同时保存封面', '下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）',
                   self._toggle('save_cover'))
         self._row(lay, '把封面写进视频文件', '资源管理器缩略图、播放器里直接显示封面', self._toggle('embed_cover'))
+        self._row(lay, 'Pixiv 小说默认存成 EPUB', '打开后，小说默认选「EPUB（带插图）」：有封面、目录和文中的插图，要用看书的软件打开。'
+                  '关闭则默认选 TXT，只有文字。每张卡片上也可以单独换', self._toggle('novel_epub'))
         self._section(lay, '网盘下载')
         self.pan_spins = {}
         self._row(lay, '同时下载的文件数', '网盘分享里的文件同时下载几个', self._pan_spin('maxConcurrent', 1, 20))

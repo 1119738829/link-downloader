@@ -3,7 +3,6 @@ import json
 import re
 import time
 import parse_results as results
-from parse_results import _choice
 
 
 def _col_summary(col):
@@ -346,7 +345,6 @@ def _video_result(info, url, s, logger, probe=True, private=False):
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
     from app.history import video_key
-    from app.core import direct_media
     col = None
     if probe:
         from app import collection
@@ -390,9 +388,7 @@ def _video_result(info, url, s, logger, probe=True, private=False):
         # 图文帖的每张图：[第几张, 小图地址, 有没有实况, 原图地址]（卡片上的小缩略图、选图片的网格）
         'images': [[it['i'], it['thumb'], it['live'], it['url']] for it in core.gallery_items(info)]
         if core.is_gallery(info) else [],
-        'options': [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
-                     'preview': o.preview,
-                     'streams': len(o.streams), 'direct': direct_media.candidate(info, o), 'save': bridge._GALLERY_SAVE.get(o.format, '')} for o in options],
+        'options': bridge._option_rows(info, options),
     }
 
 

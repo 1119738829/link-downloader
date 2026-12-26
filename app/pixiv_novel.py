@@ -1,11 +1,14 @@
-"""Pixiv 公开小说。解析只留公开书目，下载时按作者的目录逐章读取、核对和输出 UTF-8 文本。
+"""Pixiv 公开小说。解析只留公开书目，下载时按作者的目录逐章读取、核对，存成 UTF-8 文本或带插图的 EPUB（novel_epub.py）。
 
-正文标记说明见 https://www.pixiv.help/hc/en-us/articles/235584168 。不访问正文中的链接或插图。
+正文标记说明见 https://www.pixiv.help/hc/en-us/articles/235584168 。不访问正文中的链接。
 """
 import re
+import time
 import urllib.parse
 
-from .pixiv import REFERER, PixivError, PixivLoginRequired, PixivUnavailable, _description, is_image_url
+from . import pacing
+from .pixiv import (REFERER, SITE, PixivError, PixivLoginRequired, PixivOffline, PixivUnavailable, _description,
+                    is_image_url)
 
 
 _ID = re.compile(r'[1-9][0-9]{0,19}')
@@ -108,9 +111,27 @@ def _stop(should_stop):
         raise InterruptedError('已停止下载 Pixiv 小说')
 
 
+def patient(should_stop, get, *args):
+    """下载时断了一下、网站一时忙不过来的，隔一会儿再试两次：不为这一下让整本重来。解析时（should_stop 是空的）马上说"""
+    for wait in (2, 5, 0) if should_stop else (0,):
+        _stop(should_stop)
+        try:
+            return get(*args)
+        except PixivOffline:
+            if not wait:
+                raise
+        _rest(wait, should_stop)
+
+
+def _rest(seconds, should_stop):
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        _stop(should_stop)
+        time.sleep(min(left, .2))
+
+
 def _get(client, path, should_stop=None, params=None):
-    _stop(should_stop)
-    result = client.get(path, params)
+    result = patient(should_stop, client.get, path, params)
     _stop(should_stop)
     return result
 
@@ -318,14 +339,64 @@ def _check_chapter(row, series, ids, index):
                 raise PixivError(_INCOMPLETE)
 
 
-def write_txt(client, info, file, *, progress=None, should_stop=None):
-    """逐章写入调用方的二进制临时文件。只有正常返回后调用方才能交付成品。
-    系列里当前账号看不了的章节跳过，在原来的位置写明，返回跳过的是第几章。"""
-    def write(text):
-        data = text.encode('utf-8')
-        if file.write(data) != len(data):
+class _Txt:
+    def __init__(self, file):
+        self.file = file
+
+    def write(self, text):
+        data = text.encode('utf-8', 'replace')          # 正文里可能有半个表情符号，不为这一个字让整本存不下来
+        if self.file.write(data) != len(data):
             raise OSError('小说文本未写完，请检查剩余空间和保存位置')
 
+    def begin(self, title, lines, url, **_):
+        self.write('\n'.join([title, *lines, url]) + '\n\n')
+
+    def chapter(self, title, row, say):
+        self.write((title and title + '\n\n') + _text(row['content']) + '\n\n')
+
+    def gap(self, text):
+        self.write(f'{text}  当前账号看不了，没有保存\n\n')
+
+    def end(self):
+        pass
+
+
+def write_txt(client, info, file, *, progress=None, should_stop=None):
+    """存成 UTF-8 文本，返回跳过的是第几章"""
+    return _save(client, info, _Txt(file), progress, should_stop)
+
+
+def write_epub(client, info, file, *, progress=None, should_stop=None):
+    """存成带插图的 EPUB，返回（跳过的是第几章, 有几张插图没下载下来）"""
+    from .novel_epub import Epub
+    with Epub(file, client, should_stop) as out:
+        return _save(client, info, out, progress, should_stop), out.lost
+
+
+def save(client, info, file, ext, *, progress, should_stop):
+    """按选的格式（txt / epub）存一本，返回（跳过的是第几章, 下完以后的说明）"""
+    lost = 0
+    if ext == 'epub':
+        skipped, lost = write_epub(client, info, file, progress=progress, should_stop=should_stop)
+    else:
+        skipped = write_txt(client, info, file, progress=progress, should_stop=should_stop)
+    notes = skip_note(skipped), f'{lost} 张插图没下载下来，书里写明了位置' if lost else ''
+    return skipped, '；'.join(filter(None, notes))
+
+
+def _covers(kind, root):
+    """封面的几个地址，先试前面的。单篇只给了缩小过的，去掉地址里缩放的那一段就是原来的大小"""
+    if kind == 'series':
+        cover = root.get('cover')
+        urls = cover.get('urls') if isinstance(cover, dict) else None
+        return [urls.get(k) for k in ('1200x1200', 'original', '480mw')] if isinstance(urls, dict) else []
+    url = root.get('coverUrl')
+    return [re.sub(r'(?<=pximg\.net)/c/[^/]+(?=/)', '', url), url] if isinstance(url, str) else []
+
+
+def _save(client, info, out, progress, should_stop):
+    """两种格式共用的流程：核对账号和目录，逐章交给 out 写进调用方的临时文件。只有正常返回后调用方才能交付成品。
+    系列里当前账号看不了的章节跳过，在原来的位置写明，返回跳过的是第几章。"""
     book = info.get('vd_novel') or {}
     kind, number = book.get('kind'), str(book.get('id'))
     _check(client, kind, number)
@@ -342,31 +413,37 @@ def write_txt(client, info, file, *, progress=None, should_stop=None):
     if book.get('total', book.get('count')) != total:
         raise PixivError(_INCOMPLETE)
     tags, description, entry = _notes(kind, root)
-    header = [_line(root['title'])]
-    if entry.get('series_title') and entry['series_title'] != header[0]:
-        header.append(f'所属系列：{entry["series_title"]}')
-    if author := _line(root.get('userName')):
-        header.append(f'作者：{author}')
+    title, author, lines = _line(root['title']), _line(root.get('userName')), []
+    if entry.get('series_title') and entry['series_title'] != title:
+        lines.append(f'所属系列：{entry["series_title"]}')
+    if author:
+        lines.append(f'作者：{author}')
     if tags:
-        header.append('标签：' + '、'.join(tags))
+        lines.append('标签：' + '、'.join(tags))
     if description:
-        header.append(f'简介：\n{description}\n')
+        lines.append(f'简介：\n{description}\n')
     if series:
         # 有的打开时才知道看不了，开头还列不全是哪几章
-        header.append(f'共 {total} 章' + ('，当前账号看不了的没有保存，在原来的位置写明' if count < total else ''))
-    header.append(_url(kind, number))
-    write('\n'.join(header) + '\n\n')
+        lines.append(f'共 {total} 章' + ('，当前账号看不了的没有保存，在原来的位置写明' if count < total else ''))
+    out.begin(title, lines, _url(kind, number), author=author, tags=tags, description=description,
+              covers=_covers(kind, root), lang=root.get('language'))
     saved, skipped, gap = 0, [], []
 
     def mark_gap():
         if gap:
-            write(f'{_spans(gap)}  当前账号看不了，没有保存\n\n')
+            out.gap(_spans(gap))
             skipped.extend(gap)
             gap.clear()
+
+    def say(done, pictures):            # 一章里插图多的时候，看得出来在下哪一张
+        if progress and saved < count:
+            progress(saved + done / (pictures + 1), count, f'插图 {done}/{pictures}')
 
     for index, (chapter, ok) in enumerate(chapters):
         _stop(should_stop)
         if series:
+            if ok:      # 设置里写了「批量解析间隔」的，也隔这么久读一章（和解析排同一个队，X-194）
+                _rest_turn(client, count, should_stop)
             try:
                 row = _chapter(client, chapter, should_stop) if ok else None
                 if row:
@@ -379,10 +456,9 @@ def write_txt(client, info, file, *, progress=None, should_stop=None):
                 gap.append(index + 1)
                 continue
             mark_gap()
-            write(f'第 {index + 1} 章  {_line(row["title"])}\n\n')
         else:
             row = root
-        write(_text(row['content']) + '\n\n')
+        out.chapter(f'第 {index + 1} 章  {_line(row["title"])}' if series else '', row, say)
         saved += 1
         _stop(should_stop)
         if progress and saved < count:
@@ -395,7 +471,13 @@ def write_txt(client, info, file, *, progress=None, should_stop=None):
     # 中途只是多锁或解锁了几章没有关系，增减或调换过章节就不能交付。
     if series and [n for n, _ in _directory(client, _detail(client, kind, number, should_stop), should_stop)] != ids:
         raise PixivError(_INCOMPLETE)
+    out.end()
     if progress:
         progress(saved, saved)
     _stop(should_stop)
     return skipped
+
+
+def _rest_turn(client, many, should_stop):
+    while (left := pacing.turn(SITE, 'pixiv.net', many, client.settings.parse_gap)) > 0:
+        _rest(min(left, 1), should_stop)
