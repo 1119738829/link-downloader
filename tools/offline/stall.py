@@ -170,8 +170,8 @@ class StallDirectTest(unittest.TestCase):
     """多连接下载直链：正在下的几条一起变慢，没有空闲的连接来接手"""
     DATA = os.urandom(8 * KB * KB)
 
-    def run_direct(self, everything, seconds):
-        """下到一半，正在下的连接都变成一秒 20 KB；everything：以后新开的也一样。返回 (下载器, 内容, 变慢以后又请求了几次)"""
+    def run_direct(self, everything, seconds, wait=0.4):
+        """下到一半，正在下的连接都变成一秒 20 KB；everything：以后新开的也一样；wait：慢多久才换。返回 (下载器, 内容, 变慢以后又请求了几次)"""
         bad, sent, late = threading.Event(), [0], []
 
         def serve(h, _n):
@@ -195,7 +195,7 @@ class StallDirectTest(unittest.TestCase):
         self.addCleanup(srv.close)
         path, end = os.path.join(tempfile.mkdtemp(dir=_TMP), 'a.bin'), time.monotonic() + seconds
         dl = fastdl.FastDownloader([f'http://127.0.0.1:{srv.port}/a'], {}, path, _urlopen, connections=4, is_cancelled=lambda: time.monotonic() > end)
-        with mock.patch.multiple(fastdl, SPARE_WAIT=0.4, STALL=30):         # 一直有数据：不能靠「好几秒没有数据」来换
+        with mock.patch.multiple(fastdl, SPARE_WAIT=wait, STALL=30):         # 一直有数据：不能靠「好几秒没有数据」来换
             try:
                 dl.run()
             except fastdl.Cancelled:
@@ -209,10 +209,11 @@ class StallDirectTest(unittest.TestCase):
         self.assertGreater(dl.switches, 0)
 
     def test_whole_network_becomes_slow(self):
-        """换了还是慢：就是网络慢，每条最多换两回，不能反复重连"""
-        dl, got, late = self.run_direct(True, 5)
+        """换了还是慢：就是网络慢，每条最多换三回，不能反复重连。几条不是同时换的：先换的要再跟着大家试一回，所以不是两回。
+        没有学会「现在就是这么慢」的话，这段时间里每条要换四回以上"""
+        dl, got, late = self.run_direct(True, 5, 0.2)
         self.assertIsNone(got)
-        self.assertLessEqual(late, 2 * dl.connections)
+        self.assertLessEqual(late, 3 * dl.connections)
 
 
 @needs('yt_dlp')
