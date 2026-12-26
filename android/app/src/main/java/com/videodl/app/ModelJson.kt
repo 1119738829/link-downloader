@@ -22,7 +22,10 @@ internal fun sheetOf(o: JSONObject): EpisodeSheet {
         episodesOf(o.getJSONArray("entries")), o.optString("key"),
         List(src?.length() ?: 0) { i -> src!!.getJSONObject(i).let {
             EpisodeSource(it.optString("key"), it.optString("label"), it.optInt("count"))
-        } }, o.optString("source"), o.optInt("episodes")).apply { posts = o.optJSONObject("posts") }
+        } }, o.optString("source"), o.optInt("episodes")).apply {
+            posts = o.optJSONObject("posts")
+            o.optJSONObject("pages")?.let { p -> for (k in p.keys()) p.getJSONObject(k).let { pages[k] = episodesOf(it.getJSONArray("entries")) to it.getJSONObject("posts") } }
+        }
 }
 
 internal fun episodesOf(arr: org.json.JSONArray, offset: Int = 0) = List(arr.length()) { i -> arr.getJSONObject(i).let {
@@ -58,6 +61,7 @@ internal fun VideoItem.fill(r: JSONObject, removed: Set<Long>, exists: (String) 
     locked = r.optString("locked")
     notice = r.optString("notice")
     unseen = r.optString("unseen")
+    gate = r.optString("gate")
     options = qualityOptions(r)
     danmaku = r.optBoolean("danmaku")
     gallery = r.optString("gallery")

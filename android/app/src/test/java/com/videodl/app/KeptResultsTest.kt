@@ -18,13 +18,17 @@ class KeptResultsTest {
         var place = emptyList<String>() to emptyList<String>()
         val cards = HashMap<String, JSONObject>()
         val log = ArrayList<String>()
+        var full = false                            // 盘满了，什么都写不进去
         override fun ids() = place
-        override fun order(ids: List<String>, rest: List<String>) {
+        override fun order(ids: List<String>, rest: List<String>): Boolean {
+            if (full) return false
             place = ids to rest
             cards.keys.retainAll((ids + rest).toSet())
             log += "排好 ${ids.size} ${rest.size}"
+            return true
         }
-        override fun keep(sid: String, head: String, whole: Boolean, key: String, sheet: String) {
+        override fun keep(sid: String, head: String, whole: Boolean, key: String, sheet: String): Boolean {
+            if (full) return false
             val h = JSONObject(head)
             log += (if (whole) "整份 " else "选择 ") + h.getString("url")
             val result = when {
@@ -34,7 +38,9 @@ class KeptResultsTest {
                 else -> null
             }
             cards[sid] = JSONObject().put("head", h).apply { result?.let { put("result", it) } }
+            return true
         }
+        fun head(item: VideoItem) = cards.getValue(item.sid).getJSONObject("head")
         override fun open(sid: String): JSONObject? = cards[sid]?.let { JSONObject(it.toString()) }
         override fun dropPixiv() = cards.filterValues { "pixiv" in it.getJSONObject("head").getString("url") }.keys.toSet().also { cards.keys.removeAll(it) }
         fun said() = log.toList().also { log.clear() }
@@ -52,7 +58,7 @@ class KeptResultsTest {
         val said = ArrayList<String>()
         private var ids = 0L
         val kept = KeptResults(items, scope, { ++ids }, { item, r -> item.fill(r, emptySet(), { true }) { 0 } }, { items.remove(it) }, { said += it },
-            Later(scope), shelf)
+            Later(scope), shelf, wait = 1)
 
         fun add(url: String, state: String = "ok", key: String = "k:$url") = VideoItem(++ids, url, 1).also {
             if (state == "ok") it.fill(parsed(key), emptySet(), { true }) { 0 }
@@ -60,7 +66,7 @@ class KeptResultsTest {
             items.add(0, it)
         }
         suspend fun sync() { kept.sync(); repeat(9) { yield() } }
-        suspend fun open() { kept.open(); repeat(99) { yield() } }
+        suspend fun open(older: Boolean = true) { kept.open(older); repeat(99) { yield() } }
         val urls get() = items.map { it.url }
     }
 
@@ -201,6 +207,201 @@ class KeptResultsTest {
         three.open()
         assertEquals(two.urls, three.urls)
         assertEquals(listOf("上次的都已经在列表里了"), three.said)
+    }
+
+    /** 上次、上上次都有同一个链接：只摆上次的。同一次里的都要（一条推文里有好几个视频） */
+    @Test fun sameLinkInTwoLives() = lives { shelf, start ->
+        start().run { add("a", key = "旧的"); add("only"); sync() }
+        val two = start()
+        two.add("a", key = "新的"); two.add("a", key = "新的二")
+        two.sync()
+        assertEquals(2 to 2, shelf.place.let { (a, b) -> a.size to b.size })
+        val three = start()
+        three.open()
+        assertEquals(listOf("a", "a", "only"), three.urls)
+        assertEquals(two.items.map { it.sid }, three.items.take(2).map { it.sid })
+        three.sync()
+        assertEquals(3, shelf.cards.size)
+    }
+
+    /** 重开以后先粘贴了同一个链接，它还在解析就点了「回到上次的」：上次的先垫在下面，这次没成还能用，也不多一张 */
+    @Test fun oldOneUnderneath() = lives { shelf, start ->
+        val one = start()
+        val old = one.add("a")
+        old.choose(1)
+        one.add("list", "list").sheet = EpisodeSheet("主页", "甲", -1, listOf(Episode(0, "e", "作品", 0.0)))
+        one.add("bad", "error")
+        one.sync()
+        val two = start()
+        val now = listOf("a", "list", "bad").map { two.add(it, "parsing") }
+        now[0].autoRes = 720                    // 这次从选集里勾的，解析完要自动下载：不变
+        two.sync()
+        two.open()
+        assertEquals(listOf("bad", "list", "a"), two.urls)
+        assertEquals(List(3) { "parsing" }, two.items.map { it.state })
+        assertEquals(listOf(true, true, false), now.map { it.keepOld })
+        assertEquals(old.sid, now[0].sid)
+        assertEquals(listOf("标题", 1, 720), listOf(now[0].title, now[0].selected, now[0].autoRes))
+        assertEquals(1, now[1].sheet?.episodes?.size)
+        two.sync()
+        assertEquals("ok", shelf.head(now[0]).getString("state"))           // 存着的还是解析好的那一份
+        two.items.forEach { it.pause() }
+        assertEquals(listOf("paused", "list", "ok"), two.items.map { it.state })
+        two.sync()
+        assertEquals(3, start().kept.count)
+        assertEquals(emptyList<String>(), two.said)
+    }
+
+    /** 这次读过的列表又重新解析、没读成：卡片上还能「用原来的列表」，那是这次读到的，不能换成上次的 */
+    @Test fun newerListStays() = lives { _, start ->
+        fun sheet(title: String) = EpisodeSheet("主页", "甲", -1, listOf(Episode(0, "e", title, 0.0)))
+        start().run { add("list", "list").sheet = sheet("旧的"); sync() }
+        val two = start()
+        val now = two.add("list", "error").apply { sheet = sheet("新的") }
+        two.open()
+        assertSame(now, two.items.single())
+        assertEquals("新的", now.sheet!!.episodes.single().title)
+    }
+
+    /** 软件在后台被系统关掉过，回来时只摆当时摆着的。没点开过的上一次的，还等着用户自己点 */
+    @Test fun onlyWhatWasOnScreen() = lives { shelf, start ->
+        start().run { add("a"); sync() }
+        start().run { add("b"); sync() }
+        val back = start()
+        back.open(older = false)
+        assertEquals(listOf("b"), back.urls)
+        assertEquals(1, back.kept.count)
+        assertEquals(1 to 1, shelf.place.let { (x, y) -> x.size to y.size })
+        back.open()
+        assertEquals(listOf("b", "a"), back.urls)
+        back.sync()
+        shelf.place = emptyList<String>() to shelf.place.first       // 上一次什么都没解析，也没点「回到上次的」
+        val none = start()
+        none.open(older = false)
+        assertEquals(listOf(0, 2, 0), listOf(none.items.size, none.kept.count, none.said.size))
+    }
+
+    /** 正在重新解析时点了「全部取消」：存着的还是原来那一份结果，自动下载要跟着取消，不然下次打开、一查到就自己下起来 */
+    @Test fun cancelledWhileLookingAgain() = lives { shelf, start ->
+        val one = start()
+        val card = one.add("a").apply { unseen = "timeout"; autoRes = 0; held = true }
+        one.sync()
+        assertEquals(0, shelf.head(card).getInt("auto"))
+        card.keepForNow()
+        card.state = "parsing"
+        one.sync()
+        card.autoRes = null
+        card.held = false
+        shelf.said()
+        one.sync()
+        assertEquals(listOf("选择 a"), shelf.said())
+        assertFalse(shelf.head(card).has("auto"))
+        assertEquals("ok", shelf.head(card).getString("state"))
+        one.sync()
+        assertEquals(emptyList<String>(), shelf.said())
+        val two = start()
+        two.open()
+        assertEquals(listOf("ok" to null), two.items.map { it.state to it.autoRes })
+    }
+
+    /** 盘满了、正被占着，没写进去的：过一会儿补上。移除了的也要跟着去掉，不能下次又回来 */
+    @Test fun writtenLater() = lives { shelf, start ->
+        val one = start()
+        val a = one.add("a")
+        val b = one.add("b")
+        one.sync()
+        shelf.full = true
+        one.items.remove(b)
+        one.add("c")
+        a.choose(1)
+        one.sync()
+        assertEquals(setOf(a.sid, b.sid), shelf.cards.keys)
+        shelf.full = false
+        kotlinx.coroutines.delay(50)
+        repeat(20) { yield() }
+        assertEquals(listOf("c", "a"), shelf.place.first.map { shelf.cards.getValue(it).getJSONObject("head").getString("url") })
+        assertEquals(2, shelf.cards.size)
+        assertEquals("c720", shelf.head(a).getString("picked"))
+        shelf.said()
+        kotlinx.coroutines.delay(20)
+        one.sync()
+        assertEquals("写好了就不再写", emptyList<String>(), shelf.said())
+    }
+
+    /** 选集里指定的清晰度：自动下载用掉以后，重开还是它，不然「全部下载」又按默认的再下一份 */
+    @Test fun chosenInTheList() = lives { _, start ->
+        val one = start()
+        val card = one.add("a").apply { autoRes = 720; selected = 1; useAuto() }
+        assertEquals(listOf(null, "c720"), listOf(card.autoRes, card.picked))
+        one.add("b")
+        one.sync()
+        val two = start()
+        two.open()
+        assertEquals(listOf(0, 1), two.items.map { it.selected })
+    }
+
+    /** 换来源以前已经翻出来的几页也留着，重开以后切回去不用重新读 */
+    @Test fun otherSourcesPages() = lives { shelf, start ->
+        val one = start()
+        val sources = listOf("up:1", "opus:1").map { EpisodeSource(it, it, 9) }
+        val sheet = EpisodeSheet("主页", "甲", -1, List(3) { Episode(it, "v$it", "视频 $it", 60.0) }, sources = sources, source = "up:1")
+        sheet.posts = JSONObject("""{"next": 2, "total": 9}""")
+        one.add("https://a/user", "list").sheet = sheet
+        one.sync()
+        sheet.selectSource("opus:1", listOf(Episode(0, "p0", "图文", 0.0, image = true)), JSONObject("""{"next": 0}"""))
+        one.sync()
+        val two = start()
+        two.open()
+        val back = two.items.single().sheet!!
+        assertEquals(listOf("p0"), back.episodes.map { it.url })
+        assertTrue(back.restorePosts("up:1"))
+        assertEquals(listOf("v0", "v1", "v2") to 2, back.episodes.map { it.url } to back.posts?.optInt("next"))
+        assertTrue(shelf.cards.size == 1)
+    }
+
+    /** 主页还有别的来源可以看，所以算读成了，可是投稿被限流、一个也没给：别拿空的盖掉原来读到的 */
+    @Test fun emptyBecauseBlocked() {
+        val old = EpisodeSheet("主页", "甲", -1, listOf(Episode(0, "a", "作品", 0.0)))
+        fun got(n: Int, next: Int) = JSONObject().put("playlist", JSONObject().put("entries", JSONArray(List(n) { JSONObject() }))
+            .put("posts", JSONObject().put("next", next).put("note", "被限流了")))
+        assertEquals(listOf("这次没有读到作品", "被限流了"), old.orBlocked(got(0, 1)).let { listOf(it.optString("error"), it.optString("body")) })
+        for (r in listOf(got(3, 1), got(0, 0), JSONObject("""{"error": "没有网络"}"""), JSONObject("""{"playlist": {"entries": []}}"""))) assertSame(r, old.orBlocked(r))
+        val nothing = got(0, 1)
+        assertSame("原来也没有", nothing, EpisodeSheet("主页", "甲", -1, emptyList()).orBlocked(nothing))
+    }
+
+    /** 登录 B站 后全部重新解析：解析好的也先留着，停下来、没查成都还有得用 */
+    @Test fun keepsGoodOnesToo() {
+        val card = VideoItem(1, "a", 1).apply { state = "ok" }
+        card.keepForNow(all = true)
+        assertTrue(card.keepOld)
+        card.state = "parsing"
+        card.pause()
+        assertEquals("ok", card.state)
+        VideoItem(1, "a", 1).apply { state = "error"; keepForNow(all = true); assertFalse(keepOld) }
+    }
+
+    /** 等着查更高清晰度的那张，重新查的时候两边都数进去，「全部取消」说成两个 */
+    @Test fun countedOnce() {
+        val card = VideoItem(1, "a", 1).apply { state = "ok"; autoRes = 0; held = true }
+        assertEquals(listOf(false, true), listOf(card.toDownload, card.onHold))
+        card.state = "parsing"
+        assertEquals(listOf(true, false), listOf(card.toDownload, card.onHold))
+        card.state = "error"
+        assertEquals(listOf(false, false), listOf(card.toDownload, card.onHold))
+    }
+
+    /** 「再查一次」时才要人机验证的，记下是哪个网页，重开还给「去验证」 */
+    @Test fun gateIsKept() = lives { _, start ->
+        val one = start()
+        one.add("a", "error").apply { act = "verify"; loginSite = "douyin.com"; gate = "https://www.douyin.com/video/1" }
+        one.sync()
+        val two = start()
+        two.open()
+        assertEquals("https://www.douyin.com/video/1", two.items.single().gate)
+        assertEquals("page1", gateOf(JSONObject("""{"error": "e", "act": "verify", "page": "page1"}""")))
+        assertEquals("page2", gateOf(JSONObject("""{"unseen": "verify", "gate": "page2"}""")))
+        for (other in listOf("""{"error": "e", "act": "login", "page": ""}""", """{"unseen": "timeout", "gate": ""}""", "{}")) assertEquals("", gateOf(JSONObject(other)))
     }
 
     /** 正往外摆的时候清空：剩下的不再往外冒，还能再点一次。读不出来的当成还没解析 */

@@ -313,7 +313,8 @@ def _commit_import(by_site):
         for site, items in by_site.items():
             _save_site(site, items)
         res = json.loads(cookies_status())
-        res['imported'] = [_site_label(s) for s in sorted(by_site, key=lambda x: -len(by_site[x]))]
+        res['added'] = sorted(by_site, key=lambda x: -len(by_site[x]))
+        res['imported'] = [_site_label(s) for s in res['added']]
         result = json.dumps(res, ensure_ascii=False)
         marker.unlink()
     except BaseException:
@@ -381,10 +382,11 @@ def _from_page(by_domain):
             for domain, pairs in (by_domain or {}).items() for name, value in (pairs or {}).items()]
 
 
-def verify_start(site, url):
-    """「去验证」：解析 url 时，拦人的是哪个网页（page）；在网页里跑什么，看得出还停在验证上（look）"""
+def verify_start(site, url, page=''):
+    """「去验证」：解析 url 时，拦人的是哪个网页（卡片上记着 page 的就是它：重开以后，这里没有了）；在网页里跑什么，看得出还停在验证上（look）"""
     from app import explain, human_check
-    return json.dumps({'page': human_check.page(site, url), 'look': explain.gate_script()}, ensure_ascii=False)
+    human_check.met(page)
+    return json.dumps({'page': page or human_check.page(site, url), 'look': explain.gate_script()}, ensure_ascii=False)
 
 
 def verified(site, cookies_json):

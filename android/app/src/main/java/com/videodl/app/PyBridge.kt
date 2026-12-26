@@ -58,8 +58,9 @@ object PyBridge {
 
     // 解析结果留在手机上（KeptResults.kt）
     fun keptIds() = JSONArray(module.callAttr("kept_ids").toString())
-    fun keepOrder(ids: String, rest: String) { module.callAttr("keep_order", ids, rest) }
-    fun keepResult(sid: String, head: String, whole: Boolean, key: String, sheet: String) { module.callAttr("keep_result", sid, head, whole, key, sheet) }
+    fun keepOrder(ids: String, rest: String): Boolean = module.callAttr("keep_order", ids, rest).toBoolean()
+    fun keepResult(sid: String, head: String, whole: Boolean, key: String, sheet: String): Boolean =
+        module.callAttr("keep_result", sid, head, whole, key, sheet).toBoolean()
     /** {head, result?}。result 和 [parse] 给的一样，用完要 [releaseParsed] */
     fun keptOpen(sid: String): JSONObject? = module.callAttr("kept_open", sid).toString().takeIf { it.isNotEmpty() }?.let(::JSONObject)
     fun keptDropPixiv() = JSONArray(module.callAttr("kept_drop_pixiv").toString())
@@ -128,10 +129,12 @@ object PyBridge {
         JSONObject(module.callAttr("comments_fetch", url, opts, outRoot, cb, ytKey).toString())
 
     /** 「去验证」：拦人的是哪个网页（page），在网页里跑什么看得出还停在验证上（look）。见 [VERIFY_SITES] */
-    fun verifyStart(site: String, url: String): JSONObject = JSONObject(module.callAttr("verify_start", site, url).toString())
+    fun verifyStart(site: String, url: String, page: String): JSONObject = JSONObject(module.callAttr("verify_start", site, url, page).toString())
 
-    /** 用户自己做完了人机验证。cookies：{域名: {名字: 值}}，只放在内存里 */
-    fun verified(site: String, cookies: String) { module.callAttr("verified", site, cookies) }
+    /** 用户自己做完了人机验证。cookies：{域名: {名字: 值}}，只放在内存里。什么都没有接到（网页没打开）的，返回 {error} */
+    fun verified(site: String, cookies: String): JSONObject = JSONObject(module.callAttr("verified", site, cookies).toString())
+    /** 「再查一次」时才碰到人机验证，原来的结果还留着：返回卡片上换上的那句话 */
+    fun markGate(key: String, page: String): String = module.callAttr("mark_gate", key, page).toString()
 
     /** 下载封面原图到 outDir：{path, ext} 或 {error} */
     fun cover(key: String, outDir: String, cb: DownloadCallback? = null): JSONObject =

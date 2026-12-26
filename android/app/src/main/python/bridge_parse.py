@@ -478,17 +478,30 @@ def _first_video(found, title, opts):
     return first
 
 
+def mark_gate(key, page):
+    """「再查一次」时才碰到人机验证，原来的结果还留着：记下是哪个网页，返回卡片上换上的那句话。原来的不是没查全清晰度的，返回空的"""
+    from app import explain
+    core, info = bridge._core, results.video(key)[0]
+    if not core.unseen(info):
+        return ''
+    core.mark_gate(info, page)
+    return explain.offer(core.preview_note(info))
+
+
 def collection_entries(key):
-    """选集窗口用：返回 {kind, title, current, entries:[{url,title,duration}]}（频道视频这类会在这时才去获取）。"""
+    """选集窗口用：返回 {kind, title, current, entries:[{url,title,duration}]}（频道视频这类会在这时才去获取）。
+    没读成的 {error}，网站要人机验证的还有 {site, page}：视频是解析好的，卡片上没有「去验证」"""
     col = results.collection(key)
     if not col:
         return json.dumps({'error': '没有找到这个合集'}, ensure_ascii=False)
     if col.get('entries') is None:
-        from app import collection
+        from app import collection, human_check
         try:
             collection.load_lazy(col, lambda u: bridge._core.Parser._flat(u, bridge._settings()))
         except Exception as e:  # noqa: BLE001
-            return json.dumps({'error': bridge._core.friendly_error(e)[0]}, ensure_ascii=False)
+            text = bridge._core.friendly_error(e)[0]
+            site = human_check.asked(text, col['lazy'])
+            return json.dumps({'error': text, 'site': site, 'page': site and human_check.page(site, col['lazy'])}, ensure_ascii=False)
     return json.dumps({'kind': col['kind'], 'title': col.get('title') or '', 'current': col.get('current', -1),
                        'entries': col['entries'], 'episodes': col.get('episodes') or 0}, ensure_ascii=False)
 

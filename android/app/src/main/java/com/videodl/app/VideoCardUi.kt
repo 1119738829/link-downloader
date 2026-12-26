@@ -149,7 +149,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             if (item.unseen.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (item.unseen == "verify") OutlineButton("去验证", icon = LineIcons.User) { verify(VERIFY_SITES.first(), item.pageUrl) }
+                    if (item.unseen == "verify") OutlineButton("去验证", icon = LineIcons.User) { verify(VERIFY_SITES.first(), item.pageUrl, item.gate) }
                     OutlineButton("再查一次", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
                 }
             }
@@ -198,7 +198,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 // 要登录才能看：直接去登录这个网站，登录好以后自动重新解析
                 val act = if (item.state == "error") item.act else ""
                 if (act == "import") PrimaryButton("怎么导入", icon = LineIcons.User) { vm.showCookieHelp = true }       // YouTube：谷歌不让在 App 里登录
-                else if (act == "verify") verifySite(item.url, item.loginSite)?.let { PrimaryButton("去验证", icon = LineIcons.User) { verify(it, item.url) } }
+                else if (act == "verify") verifySite(item.url, item.loginSite)?.let { PrimaryButton("去验证", icon = LineIcons.User) { verify(it, item.url, item.gate) } }
                 else if (act.isNotEmpty() && item.loginSite == "bilibili.com")
                     PrimaryButton("登录 B站", icon = LineIcons.User) { login.launch(Intent(ctx, BiliLoginActivity::class.java)) }
                 else loginSiteOfLink(item.url, item.loginSite)?.takeIf { act == "login" || act == "again" || act == "maybe" }?.let { site ->

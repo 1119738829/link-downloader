@@ -742,7 +742,7 @@ class LoginCheckTest(unittest.TestCase):
             self.assertEqual(snapshot(), before)
             rows = json.loads(bridge.cookies_preview(raw))['choices']
             result = bridge.cookies_accept(raw, json.dumps(rows[:1]))
-            self.assertEqual(json.loads(result)['imported'], ['one.example'])
+            self.assertEqual([json.loads(result)[k] for k in ('imported', 'added')], [['one.example']] * 2)
             after = snapshot()
             self.assertIn(b'fake-new', after['one.example.bin'])
             self.assertEqual(after | {'one.example.bin': before['one.example.bin']}, before)

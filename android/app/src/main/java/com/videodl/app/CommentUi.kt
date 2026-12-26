@@ -119,7 +119,7 @@ class CommentJob(val url: String, val title: String, val count: Int) {
     var stopping by mutableStateOf(false)
     var needLogin by mutableStateOf(false)      // Python 说的：停下是因为没登录、登录过期了
     var signedIn by mutableStateOf(false)       // 在这个窗口里登录好了，还没有再抓
-    var verify by mutableStateOf(false)         // 停下是因为要人机验证
+    var verify by mutableStateOf("")            // 停下是因为要人机验证：是哪个网页
     var cb: CommentCallback? = null
 
     /** 要下图片，归「用移动数据时」管。YouTube 的评论里没有图片，窗口里也没有关图片的开关 */
@@ -361,7 +361,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                         Text("在「下载/链接解析下载器/评论/${res.folder}」", fontSize = 12.sp, color = P.text3,
                             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
                         LoginNote(job, vm) { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = it)) }
-                        if (job.verify) OutlineButton("去验证", Modifier.padding(bottom = 10.dp), icon = LineIcons.User) { verify(VERIFY_SITES.first(), job.url) }
+                        if (job.verify.isNotEmpty()) OutlineButton("去验证", Modifier.padding(bottom = 10.dp), icon = LineIcons.User) { verify(VERIFY_SITES.first(), job.url, job.verify) }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             res.html?.let { uri ->
                                 OutlineButton("分享", icon = LineIcons.External) { shareFile(ctx, uri, "text/html", vm) }
@@ -393,7 +393,7 @@ fun CommentScreen(job: CommentJob, vm: MainViewModel) {
                         LoginNote(job, vm) { login.launch(SiteLoginActivity.intent(ctx, DOUYIN, again = it)) }
                         val ok = o.html || o.xlsx || o.csv
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (job.verify) OutlineButton("去验证", icon = LineIcons.User) { verify(VERIFY_SITES.first(), job.url) }
+                            if (job.verify.isNotEmpty()) OutlineButton("去验证", icon = LineIcons.User) { verify(VERIFY_SITES.first(), job.url, job.verify) }
                             PrimaryButton(when { !ok -> "至少选一种导出格式"; job.error.isNotEmpty() -> "重试"; else -> "开始抓取" },
                                 Modifier.weight(1f), icon = LineIcons.Download, enabled = ok) { start() }
                         }

@@ -569,6 +569,35 @@ class VerifyWordsTest(_Clean):
         self.assertEqual([start('douyin.com', u)['page'] for u in ('https://v.douyin.com/a/', SHARE.format(1))], [SHARE.format(2), SHARE.format(1)])
         self.assertEqual(start('a.com', 'https://a.com/1'), {'page': 'https://a.com/1', 'look': e.gate_script()})
         self.assertIn(e._GATE_RE.pattern, e.gate_script())
+        human_check._page.clear()                       # 重开以后：内存里没有了，卡片上记着的还在，不能打开别的卡片的
+        human_check.met(SHARE.format(2))
+        self.assertEqual(json.loads(b.verify_start('douyin.com', 'https://v.douyin.com/a/', WORK.format(1)))['page'], WORK.format(1))
+        self.assertEqual(human_check.page('douyin.com'), WORK.format(1))        # 做完以后接过来的访客编号，照这个网页的算
+
+    def test_phone_gate_met_later(self):
+        """手机上视频是解析好的，后来才碰到人机验证（点「选集」、「再查一次」）：也给「去验证」，也知道是哪个网页"""
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as b
+        self.enterContext(mock.patch.object(b, '_core', core))
+        said = '抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试'
+        lazy = 'https://www.iesdouyin.com/share/mix/detail/7/'
+        info = {'extractor_key': 'DouyinShare', 'webpage_url': WORK.format(1), 'vd_source_side': 2160,
+                'formats': [{'format_id': '1080p', 'width': 1920, 'height': 1080, 'vd_unconfirmed': 'timeout'}]}
+        key = b.results.remember((info, []), {'kind': '合集', 'entries': None, 'lazy': lazy})
+        self.addCleanup(b.release_result, key)
+        with mock.patch('app.collection.load_lazy', side_effect=RuntimeError('网络断了')):
+            self.assertEqual(json.loads(b.collection_entries(key)), {'error': '网络断了', 'site': '', 'page': ''})
+        human_check.met(lazy)
+        with mock.patch('app.collection.load_lazy', side_effect=RuntimeError(said)):
+            got = json.loads(b.collection_entries(key))
+        self.assertEqual((got['site'], got['page']), ('douyin.com', lazy))
+        self.assertIn('要求人机验证', got['error'])
+        self.assertIn('可以再查一次', core.preview_note(info))
+        self.assertIn('点「去验证」', b.mark_gate(key, WORK.format(1)))
+        self.assertEqual((core.unseen(info), core.gate(info)), ('verify', WORK.format(1)))
+        whole = b.results.remember((dict(info, formats=[{'format_id': 'original'}]), []))          # 不是没查全的（登录 B站 后重新解析的那些）：不动
+        self.addCleanup(b.release_result, whole)
+        self.assertEqual((b.mark_gate(whole, WORK.format(1)), b.mark_gate('没有这个', '')), ('', ''))
 
     def test_phone_hands_over(self):
         """手机的网页组件只给名字和内容：抖音、快手的只放在内存里，不存成登录"""

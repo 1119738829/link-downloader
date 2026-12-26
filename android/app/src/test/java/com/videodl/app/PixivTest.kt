@@ -201,14 +201,14 @@ class PixivTest {
         assertEquals("EPUB · 2 章（共 3 章）", task.tag)
         assertEquals(task.tag, task.savedTag)
         assertFalse("还没告诉卡片", task.coversBatch(item))
-        item.follow(task)
+        assertTrue("变了要重新存一遍", item.follow(task))
         assertTrue("不然每点一次「全部下载」都再下一份", task.coversBatch(item))
         assertEquals(listOf("能看 2 章，共 3 章", "有 1 章看不了"), listOf(item.novel, item.notice))
         assertEquals("两种存法都跟着改", listOf("TXT · 2 章（共 3 章）", "EPUB · 2 章（共 3 章）"), item.options.map { it.tag })
         item.selected = 0
         assertFalse("另一种还没下过", task.coversBatch(item))
         val again = book().apply { key = "parse:2" }
-        again.follow(task)
+        assertFalse(again.follow(task))
         assertEquals("这期间重新解析过的，以新的为准", "EPUB · 3 章", again.options[1].tag)
     }
 

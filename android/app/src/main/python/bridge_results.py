@@ -16,7 +16,7 @@ def keep_order(ids, rest):
 
 def keep_result(sid, head, whole, key='', sheet=''):
     """存一张卡片。head：Kotlin 记的（链接、解析成没有、怎么选的）。whole：解析出来的东西也变了，不只是改了选择；
-    sheet：列表卡片在选集里已经读到的那些"""
+    sheet：列表卡片在选集里已经读到的那些（别的来源翻出来的在 pages 里，没有私密收藏）"""
     from app import pixiv_lists
     from app.result_store import clean, has_password, public, slim
     head, body = json.loads(head), None
@@ -61,7 +61,8 @@ def _card(head, body):
     from app.result_store import open_list
     col = open_list(body.get('col'))
     if 'info' not in body:
-        return {'playlist': bridge._list_sheet(col) if body['more'] else col}
+        pages = {'pages': col.pop('pages')} if col.get('pages') else {}        # 换来源以前已经翻出来的，只有界面要用
+        return {'playlist': {**(bridge._list_sheet(col) if body['more'] else col), **pages}}
     info, options = bridge._phone_options(body['info'])
     if not options or bridge._core.needs_hdr(info, options, bridge._show_hdr):      # 关掉了「显示 HDR」：一种能下的都没有了，或者只剩声音
         raise ValueError

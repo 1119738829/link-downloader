@@ -22,10 +22,10 @@ import org.json.JSONObject
 internal interface ResultShelf {
     /** (上次摆着的, 上次就没摆出来的)，都是从上到下 */
     fun ids(): Pair<List<String>, List<String>>
-    /** 只留这些，按这个先后 */
-    fun order(ids: List<String>, rest: List<String>)
+    /** 只留这些，按这个先后。返回写进去了没有，[keep] 也一样 */
+    fun order(ids: List<String>, rest: List<String>): Boolean
     /** 存一张。whole：解析出来的东西也变了，不只是改了选择 */
-    fun keep(sid: String, head: String, whole: Boolean, key: String, sheet: String)
+    fun keep(sid: String, head: String, whole: Boolean, key: String, sheet: String): Boolean
     fun open(sid: String): JSONObject?
     /** 换了 Pixiv 账号：去掉读到的作品，返回去掉了哪几张 */
     fun dropPixiv(): Set<String>
@@ -48,7 +48,8 @@ private object PyShelf : ResultShelf {
 internal class KeptResults(private val items: MutableList<VideoItem>, private val scope: CoroutineScope,
                            private val nextId: () -> Long, private val fill: (VideoItem, JSONObject) -> Unit,
                            private val remove: (VideoItem) -> Unit, private val say: (String) -> Unit,
-                           private val io: CoroutineDispatcher = line, private val shelf: ResultShelf = PyShelf) {
+                           private val io: CoroutineDispatcher = line, private val shelf: ResultShelf = PyShelf,
+                           private val wait: Long = 30_000) {       // 没写进去的，隔多久再写
     companion object {
         /** 跟着进程，不跟着界面：界面没了，没写完的接着写 */
         private val line = Dispatchers.IO.limitedParallelism(1)
@@ -62,9 +63,9 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
         }
     }
 
-    /** 一张卡片现在的样子。[small] 常常改（选了哪种清晰度）；[big] 换了，解析出来的东西才要重新存一遍 */
-    private class Look(item: VideoItem) {
-        val waiting = item.state == "parsing" || item.state == "paused"
+    /** 一张卡片现在的样子。[small] 常常改（选了哪种清晰度）；[big] 换了，解析出来的东西才要重新存一遍。[head] 存进去的 */
+    private class Look(item: VideoItem, val head: JSONObject? = null) {
+        var stale = false           // 没写进去，或者解析出来的东西里面变了：整份再存一遍
         val small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo) }
         val big = with(item) { listOf(key, sheet?.episodes, sheet?.source, sheet?.posts) }
         val at = System.nanoTime()
@@ -82,7 +83,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     private val after = ArrayList<() -> Unit>()
     private val counted = CompletableDeferred<Boolean>()     // 上次的有几个，数好了没有；false = 解析组件没起来
     private val looks = HashMap<String, Look>()              // 每张卡片存的时候是什么样子
-    private var order = emptyList<String>() to emptyList<String>()       // 写进去的先后：摆着的、还没摆出来的
+    private var order: Pair<List<String>, List<String>>? = emptyList<String>() to emptyList()      // 写进去的先后：摆着的、还没摆出来的
 
     init { current = this }
 
@@ -114,37 +115,56 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
             if (item.privatePick.isNotEmpty()) continue             // 从 Pixiv 私密收藏里选的：和解析记录一样，不存
             ids += item.sid
             val old = looks[item.sid]
-            // 正在重新解析的、列表这次没读成的，存着的还是原来那一份；正在看私密收藏的，等关掉了再存；正在一页页往下读的，几千行，隔 10 秒存一次
-            if (old?.waiting == false && (item.state == "parsing" || item.state == "error" && item.sheet != null) || item.sheet?.isPrivatePixiv == true ||
-                old != null && item.sheet?.reader != null && System.nanoTime() - old.at < 10_000_000_000) continue
-            val now = Look(item)
-            val whole = old == null || !now.sameBig(old)
+            val head = old?.head
+            // 正在重新解析的、列表这次没读成的，存着的还是原来那一份。只有取消了自动下载要跟着改，不然下次打开又自己下起来
+            if (head != null && head.getString("state") != "wait" && (item.state == "parsing" || item.state == "error" && item.sheet != null)) {
+                if (old.stale || head.opt("auto") != item.autoRes) write(item, head.put("auto", item.autoRes), old.stale)
+                old.stale = false
+                continue
+            }
+            // 正在看私密收藏的，等关掉了再存；正在一页页往下读的，几千行，隔 10 秒存一次
+            if (item.sheet?.isPrivatePixiv == true || old != null && item.sheet?.reader != null && System.nanoTime() - old.at < 10_000_000_000) continue
+            val now = Look(item, item.keptHead())
+            val whole = old == null || old.stale || !now.sameBig(old)
             if (!whole && now.small == old.small) continue
             looks[item.sid] = now
-            write(item, whole)
+            write(item, now.head!!, whole)
         }
         looks.keys.retainAll(ids.toSet())
         if (ids.isNotEmpty() && last.isNotEmpty()) older = emptyList()      // 没点「回到上次的」，先解析了别的：上次的留着，再上一次的不要了，不然越攒越多
         val now = ids to last + older
         if (now == order) return
         order = now
-        writer.launch(io) { bridgeResult { shelf.order(now.first, now.second) } }
+        write({ order = null }) { shelf.order(now.first, now.second) }
     }
 
-    private fun write(item: VideoItem, whole: Boolean) {
-        val (sid, head) = item.sid to item.keptHead().toString()
+    private fun write(item: VideoItem, head: JSONObject, whole: Boolean) {
+        val (sid, text) = item.sid to head.toString()
         val key = if (whole) item.key else ""
         val held = PyBridge.retain(key)         // 卡片可能马上就移除了，等着写的这一份自己拿着
         val sheet = item.sheet?.takeIf { whole }?.let { keptSheet(item, it) }
-        writer.launch(io) {
-            bridgeResult { shelf.keep(sid, head, whole, key, sheet?.invoke()?.toString().orEmpty()) }
-            if (held) PyBridge.release(key)
+        write({ looks[sid]?.stale = true }) {
+            try {
+                shelf.keep(sid, text, whole, key, sheet?.invoke()?.toString().orEmpty())
+            } finally {
+                if (held) PyBridge.release(key)
+            }
         }
     }
 
-    /** 这张卡片解析出来的东西多读了一些，要重新存一遍（合集点开以后才去读有哪些） */
+    /** 在后台写。没写进去的（盘满了、正被占着），过一会儿算成没写过，再写一遍 */
+    private fun write(forget: () -> Unit, work: () -> Boolean) = writer.launch(io) {
+        if (!bridgeResult { work() }.getOrDefault(false)) scope.launch {
+            delay(wait)
+            forget()
+            sync()
+        }
+    }
+
+    /** 这张卡片解析出来的东西里面变了，要重新存一遍：合集点开以后才去读有哪些，小说下载时能看的少了几章 */
     fun again(item: VideoItem) {
-        if (looks.remove(item.sid) != null) sync()
+        looks[item.sid]?.stale = true
+        sync()
     }
 
     /** 界面没了。新开的界面可能已经接管，那就不动它的 */
@@ -156,71 +176,85 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
 
     // ------------------------------------------------------------ 摆出来
 
-    /** 把上次留下来的摆成卡片，读好一张接上一张，都在已有的下面。[then]：都摆好以后接着做什么 */
-    fun open(then: () -> Unit = {}) {
+    /** 把上次留下来的摆成卡片，读好一张接上一张，都在已有的下面。[older]：上次就没摆出来的也要。[then]：都摆好以后接着做什么 */
+    fun open(older: Boolean = true, then: () -> Unit = {}) {
         after += then
         if (opening) return
         opening = true
         job = scope.launch {
-            if (counted.await()) show()
+            if (counted.await()) show(if (older) listOf(last, this@KeptResults.older) else listOf(last))
             opening = false
             sync()
             while (after.isNotEmpty()) after.removeAt(0)()
         }
     }
 
-    private suspend fun show() {
-        val ids = last + older
-        if (ids.isEmpty()) return
-        val mine = HashSet<String>()
+    private suspend fun show(parts: List<List<String>>) {
+        if (parts.all { it.isEmpty() }) return
         var read = 0
-        for (sid in ids) {
-            var got: JSONObject? = null
-            try {
-                withContext(io) { got = bridgeResult { shelf.open(sid) }.getOrNull() }
-                if (sid !in last && sid !in older) continue         // 正好换了 Pixiv 账号，这一张不要了
-                last = last - sid
-                older = older - sid
-                val card = got ?: continue
-                read++
-                if (bridgeResult { add(sid, card, mine) }.getOrDefault(false)) mine += sid
-            } finally {
-                got?.optJSONObject("result")?.let(PyBridge::releaseParsed)
+        var shown = 0
+        for (part in parts) {               // 上次、上上次都有同一个链接的，用上次的。同一次里的都要：一条推文里有好几个视频
+            val mine = HashSet<String>()
+            for (sid in part) {
+                var got: JSONObject? = null
+                try {
+                    withContext(io) { got = bridgeResult { shelf.open(sid) }.getOrNull() }
+                    if (sid !in last && sid !in older) continue         // 正好换了 Pixiv 账号，这一张不要了
+                    last = last - sid
+                    older = older - sid
+                    val card = got ?: continue
+                    read++
+                    if (bridgeResult { add(sid, card, mine) }.getOrDefault(false)) mine += sid
+                } finally {
+                    got?.optJSONObject("result")?.let(PyBridge::releaseParsed)
+                }
             }
+            shown += mine.size
         }
-        if (mine.isEmpty()) say(if (read > 0) "上次的都已经在列表里了" else "上次的解析结果读不出来了，要重新解析")
+        if (shown == 0) say(if (read > 0) "上次的都已经在列表里了" else "上次的解析结果读不出来了，要重新解析")
     }
 
-    /** 摆一张。这次又解析过的不重复摆，除非这次没解析成、上次成了 */
+    /** 摆一张。这次又解析过的不重复摆：没解析成的换成上次成了的，正在解析的先用上次的垫着 */
     private fun add(sid: String, got: JSONObject, mine: Set<String>): Boolean {
         val head = got.getJSONObject("head")
         val url = head.getString("url")
         val result = got.optJSONObject("result")
-        val state = head.getString("state").let { if (it == "error" || result != null) it else "paused" }       // 没存上、换了版本读不出来的：还没解析
+        // 没存上、换了版本读不出来的：还没解析
+        val state = head.getString("state").let { if (it == "error" || it != "wait" && result != null) it else "paused" }
         items.firstOrNull { it.url == url && it.sid !in mine }?.let {
-            if (state != "ok" && state != "list" || it.state != "error" && it.state != "paused") return false
-            remove(it)
+            if (state != "ok" && state != "list" || it.keepOld || it.sheet != null || it.state !in setOf("error", "paused", "parsing")) return false
+            if (it.state != "parsing") return@let remove(it)
+            it.sid = sid
+            it.picked = head.optString("picked")
+            it.put(head, state, result!!)
+            it.keepOld = true
+            looks[sid] = Look(it, head)
+            return true
         }
         val item = VideoItem(nextId(), url, 0, sid)
         item.reopen(head, state)
-        when (state) {
-            "ok" -> {
-                fill(item, result!!)
-                item.pick = head.optJSONArray("pick")?.let { a -> List(a.length()) { a.getInt(it) }.toSet() }
-                // 已经解析好的不接着自动下载，只有「等查到更高的再下」的还等着
-                item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true
-                if (!item.held) item.autoRes = null
-            }
-            "list" -> {
-                item.fillList(result!!.getJSONObject("playlist"))
-                item.listInfo = head.optString("info")
-            }
+        if (state == "ok" || state == "list") item.put(head, state, result!!)
+        // 已经解析好的不接着自动下载，只有「等查到更高的再下」的还等着
+        if (state == "ok") {
+            item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true
+            if (!item.held) item.autoRes = null
         }
-        PyBridge.retain(item.key)
         item.state = state
         items.add(item)
-        looks[sid] = Look(item)
+        looks[sid] = Look(item, head)
         return true
+    }
+
+    /** 存着的结果填进卡片 */
+    private fun VideoItem.put(head: JSONObject, state: String, result: JSONObject) {
+        if (state == "ok") {
+            fill(this, result)
+            pick = head.optJSONArray("pick")?.let { a -> List(a.length()) { a.getInt(it) }.toSet() }
+        } else {
+            fillList(result.getJSONObject("playlist"))
+            listInfo = head.optString("info")
+        }
+        PyBridge.retain(key)
     }
 
     /** 清空了，或者界面没了：还没摆出来的不再往外摆，留着下次 */
@@ -258,7 +292,8 @@ internal fun VideoItem.keptHead() = JSONObject().apply {
         }
         "list" -> put("info", listInfo)
         "error" -> {
-            for ((k, v) in listOf("error" to error, "body" to errorBody, "act" to act, "site" to loginSite, "help" to help, "latest" to latestError)) put(k, v)
+            for ((k, v) in listOf("error" to error, "body" to errorBody, "act" to act, "site" to loginSite, "page" to gate, "help" to help,
+                "latest" to latestError)) put(k, v)
             put("outdated", outdated)
             put("dead", dead)
         }
@@ -275,6 +310,7 @@ private fun VideoItem.reopen(head: JSONObject, state: String) {
     errorBody = head.optString("body")
     act = head.optString("act")
     loginSite = head.optString("site")
+    gate = head.optString("page")
     help = head.optString("help")
     latestError = head.optString("latest")
     outdated = head.optBoolean("outdated")
@@ -284,11 +320,13 @@ private fun VideoItem.reopen(head: JSONObject, state: String) {
 /** 选集现在的样子：读到第几页、在看哪个来源。作品多的有几千行，返回的这一步在后台做 */
 internal fun keptSheet(item: VideoItem, sheet: EpisodeSheet): () -> JSONObject {
     val (rows, source, posts) = Triple(sheet.episodes, sheet.source, sheet.posts)
+    val pages = sheet.pages.toMap()
     val (title, label, info) = Triple(item.title, item.listLabel, item.listInfo)
     return { JSONObject().apply {
         put("entries", entriesJson(rows))
         put("source", source)
         put("posts", posts ?: JSONObject.NULL)
+        if (pages.isNotEmpty()) put("pages", JSONObject(pages.mapValues { (_, page) -> JSONObject().put("entries", entriesJson(page.first)).put("posts", page.second) }))
         if (sheet.key.isEmpty()) {          // 播放列表，Python 那边没留：要用的都带上
             for ((k, v) in listOf("kind" to sheet.kind, "title" to title, "label" to label, "summary" to info,
                 "platform" to item.platform, "uploader" to item.uploader)) put(k, v)

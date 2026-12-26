@@ -179,13 +179,14 @@ class SiteLoginActivity : ComponentActivity() {
             .putExtra("domains", site.domains.toTypedArray()).putExtra("names", site.names.toTypedArray())
             .putExtra("desktop", site.desktop).putExtra("again", again)
 
-        /** 「去验证」。[url] 是要解析的链接，拦人的是哪个网页由 Python 记着 */
-        fun verify(ctx: Context, site: LoginSite, url: String): Intent = intent(ctx, site).putExtra("verify", url)
+        /** 「去验证」。[url] 是要解析的链接，[page] 是拦人的那个网页；卡片上没有记着的是空的，由 Python 找最近拦人的 */
+        fun verify(ctx: Context, site: LoginSite, url: String, page: String): Intent = intent(ctx, site).putExtra("verify", url).putExtra("page", page)
     }
 
     private lateinit var site: LoginSite
     private var look: String? = null            // 做人机验证时才有：在网页里跑一下，是 yes 就还停在验证上
-    private val gate = GateWatch()
+    private var gate = GateWatch()
+    private var before = emptySet<String>()     // 去验证时，打开网页前登录着的是谁（loginValues）
     private var asked = false                   // 看着还是验证那一页，问过「真的做完了吗」
     private var saving = false
     private var web: LoginWebView? = null
@@ -259,8 +260,11 @@ class SiteLoginActivity : ComponentActivity() {
             if (intent.getBooleanExtra("again", false) && savedInstanceState == null) forget()
             return show()
         }
+        before = loginValues(collect(), site.names)
         lifecycleScope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching { PyBridge.verifyStart(site.key, stuck) }.getOrDefault(JSONObject()) }
+            val r = withContext(Dispatchers.IO) {
+                runCatching { PyBridge.verifyStart(site.key, stuck, intent.getStringExtra("page").orEmpty()) }.getOrDefault(JSONObject())
+            }
             val page = r.optString("page").ifEmpty { stuck }
             look = r.optString("look")
             // 作品、主页的网页只有电脑版的给看，后台读的也是它；分享页、快手照手机的样子打开
@@ -318,9 +322,9 @@ class SiteLoginActivity : ComponentActivity() {
                 // 登录成功后页面不一定跳转：每秒看一次有没有出现登录 Cookie
                 LaunchedEffect(Unit) {
                     look?.let { script ->
-                        while (!saving) {
+                        while (true) {              // 没接过来的留在这一页，还能再做一次
                             delay(1000)
-                            val w = web?.takeIf { it.load.failure == null } ?: continue
+                            val w = web?.takeIf { !saving && it.load.failure == null } ?: continue
                             if (gate.look(ask(w, script) ?: continue)) passed { status = it }
                         }
                     }
@@ -464,10 +468,7 @@ class SiteLoginActivity : ComponentActivity() {
         android.util.Log.i("VideoDL", "重新登录 ${site.name}：旧的 Cookie 清掉以后还剩 ${site.domains.sumOf { names(it).size }} 条")
     }
 
-    private fun loggedIn(): Boolean {
-        val all = collect()
-        return site.domains.any { d -> all.optJSONObject(d)?.let { c -> site.names.any { n -> c.optString(n).isNotEmpty() } } == true }
-    }
+    private fun loggedIn() = loginValues(collect(), site.names).isNotEmpty()
 
     private val known get() = VERIFY_SITES.any { it.key == site.key }
 
@@ -476,22 +477,33 @@ class SiteLoginActivity : ComponentActivity() {
         suspendCancellableCoroutine { c -> w.evaluateJavascript(script) { if (c.isActive) c.resume(it == "\"yes\"") } }
     }
 
-    /** 人机验证做完了：把网站发的 Cookie 接过来，关掉这一页。在里面登录了的、没有专门解析器的网站，和登录一样存下来 */
+    /** 人机验证做完了：把网站发的 Cookie 接过来，关掉这一页。没有专门解析器的网站，和登录一样存下来（网页组件的 Cookie 是整个 App 共用的，
+     *  没给 Cookie 的也照样能接着找）；认得出登录没有的，这次新登录了才存。没接过来的留在这一页，说清楚 */
     private fun passed(onStatus: (String) -> Unit) {
         if (saving) return
+        if (web?.load?.let { it.failure == null && !it.blank } != true) return onStatus("网页还没有打开：检查网络，重新加载，做完验证再点「完成」")
         saving = true
         onStatus("好了，正在接着往下做…")
         CookieManager.getInstance().flush()
         val cookies = collect()
-        val login = if (site.names.isEmpty()) !known else loggedIn()
+        val login = if (site.names.isEmpty()) !known && cookies.length() > 0 else (loginValues(cookies, site.names) - before).isNotEmpty()
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                if (known) runCatching { PyBridge.verified(site.key, cookies.toString()) }
-                // 登录只在主站上，和登录时存的一样
-                if (login) runCatching { PyBridge.saveSiteCookies(site.key, (if (known) JSONObject(cookies, arrayOf(site.key)) else cookies).toString()) }
+            val bad = withContext(Dispatchers.IO) {
+                runCatching {
+                    val r = if (known) PyBridge.verified(site.key, cookies.toString()) else JSONObject()
+                    // 登录只在主站上，和登录时存的一样
+                    if (!login || r.has("error")) r
+                    else PyBridge.saveSiteCookies(site.key, (if (known) JSONObject(cookies, arrayOf(site.key)) else cookies).toString())
+                }.getOrElse { JSONObject().put("error", "没有存下来，请检查手机的可用空间，再点一次「完成」") }.optString("error")
             }
-            setResult(Activity.RESULT_OK, intent)
-            finish()
+            if (bad.isEmpty()) {
+                setResult(Activity.RESULT_OK, intent)
+                finish()
+            } else {
+                saving = false
+                gate = GateWatch()
+                onStatus(bad)
+            }
         }
     }
 

@@ -81,9 +81,12 @@ class ParseLinesTest {
         }
         assertFalse(holdDownload(opts, "", 0))
         // 「再查一次」：还是没查到，又比原来少的不要；查到了、一样多的照新的
-        assertTrue(gotLess(opts, opts.drop(1), "timeout"))
-        assertFalse(gotLess(opts, opts, "timeout"))
-        assertFalse(gotLess(opts, opts.drop(1), ""))
+        fun got(res: Int, unseen: String) = org.json.JSONObject("""{"unseen": "$unseen", "options": [{"label": "", "tag": "", "kind": "video", "res": $res, "choice": "c"}]}""")
+        assertTrue(gotLess(opts, got(720, "timeout")))
+        assertFalse(gotLess(opts, got(1080, "timeout")))
+        assertFalse(gotLess(opts, got(720, "")))
+        // 一条推文里有好几个视频、变成了列表、没成：里面没有清晰度，不能因为这个闪退
+        for (r in listOf("""{"videos": []}""", """{"playlist": {}}""", """{"error": "没有网络"}""")) assertFalse(gotLess(opts, org.json.JSONObject(r)))
     }
 
     /** 自己挑过的，重新解析以后还在就还选它；换了默认的，按新的来 */

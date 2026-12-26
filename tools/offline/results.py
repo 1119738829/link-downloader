@@ -291,6 +291,13 @@ class PhoneResultsTest(unittest.TestCase):
                          (entries[2:], 'fav:2', None, sheet['sources'], sheet['label'], 'B站'))
         self.assertEqual(self.b.results.collection(back['key'])['sources'], col['sources'])         # 接着换来源、翻页要用的都在
         self.b.release_result(back['key'])
+        # 换来源以前已经翻出来的那几页也在，翻到第几页也记着：不用重新读，正被限流的时候也读不回来
+        pages = {'up:1': {'entries': entries, 'posts': {'next': 3, 'total': 9, 'note': ''}}}
+        self.keep('pages', {'url': 'https://space.bilibili.com/1', 'state': 'list'}, self.b._list_sheet(col), json.dumps({**now, 'pages': pages}))
+        back = self.back('pages')['result']['playlist']
+        self.assertEqual((back['pages'], back['source'], back['entries']), (pages, 'fav:2', entries[2:]))
+        self.assertNotIn('pages', self.b.results.collection(back['key']))
+        self.b.release_result(back['key'])
         plain = {'kind': '播放列表', 'title': '列表', 'current': -1, 'entries': entries, 'platform': 'YouTube', 'label': '播放列表', 'summary': '4 个', 'episodes': 4}
         self.keep('plain', {'url': 'https://www.youtube.com/playlist?list=1', 'state': 'list'}, None, json.dumps(plain))
         self.assertEqual(self.back('plain')['result'], {'playlist': plain})

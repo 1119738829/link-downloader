@@ -234,6 +234,7 @@ _bili_error = _part_parse._bili_error
 _bili_list_result = _part_parse._bili_list_result
 _list_record = _part_parse._list_record
 _list_sheet = _part_parse._list_sheet
+mark_gate = _part_parse.mark_gate
 collection_switch = _part_parse.collection_switch
 collection_more = _part_parse.collection_more
 pixiv_verify_private = _part_parse.pixiv_verify_private

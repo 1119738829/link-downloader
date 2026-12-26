@@ -63,12 +63,12 @@ private fun TaskMessage(task: DownloadTask) {
     }
 }
 
-/** 因为要人机验证才失败的 */
+/** 因为要人机验证才停下的 */
 @Composable
 private fun TaskVerify(task: DownloadTask, vm: MainViewModel) {
-    val site = (if (task.status == TaskStatus.FAILED) verifyAsked(task.error) else null) ?: return
+    val site = task.gate ?: return
     val verify = rememberVerify(vm)
-    OutlineButton("去验证", Modifier.padding(top = 8.dp), icon = LineIcons.User) { verify(site, site.url) }
+    OutlineButton("去验证", Modifier.padding(top = 8.dp), icon = LineIcons.User) { verify(site, site.url, "") }
 }
 
 @Composable
@@ -148,11 +148,12 @@ internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
             }
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (vm.tasks.isEmpty() && vm.pan.batches.isEmpty()) item {
+            val later = vm.waitingCount + vm.heldCount          // 还没轮到下载的也能在这里取消
+            if (vm.tasks.isEmpty() && vm.pan.batches.isEmpty() && later == 0) item {
                 EmptyState("还没有下载任务", "在首页粘贴视频、网盘、磁力或 Telegram 链接，点「下载」；下载在后台进行，通知栏显示进度")
             }
             items(vm.pan.batches.reversed(), key = { "b${it.id}" }) { PanBatchCard(it, vm) }
-            if (vm.waitingCount > 0 || vm.tasks.any { it.unfinished || it.status == TaskStatus.FAILED }) item(key = "videoActions") { VideoActions(vm) }
+            if (later > 0 || vm.tasks.any { it.unfinished || it.status == TaskStatus.FAILED }) item(key = "videoActions") { VideoActions(vm) }
             items(vm.tasks.reversed(), key = { "t${it.id}" }) { TaskCard(it, vm) }
         }
     }
@@ -163,7 +164,8 @@ internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
 private fun VideoActions(vm: MainViewModel) {
     var ask by remember { mutableStateOf<CancelAsk?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (vm.tasks.any { it.platform == "Pixiv" }) "作品任务" else "视频任务", color = P.text2, fontSize = 14.sp)
+        Text(if (vm.tasks.isEmpty()) "${vm.waitingCount + vm.heldCount} 个还没开始下载" else if (vm.tasks.any { it.platform == "Pixiv" }) "作品任务" else "视频任务",
+            color = P.text2, fontSize = 14.sp)
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
             if (vm.tasks.any { it.pausable }) TextButton(onClick = { vm.pauseVideos() }) { Text("全部暂停", color = P.brand) }
             if (vm.tasks.any { it.canResume }) TextButton(onClick = { vm.resumeVideos() }) { Text("全部继续", color = P.brand) }

@@ -42,9 +42,9 @@ class MainActivity : ComponentActivity() {
         AppInit.ensure(this)
         if (!vm.shareTaken) {                       // 转屏时界面会重建，不再解析一遍
             vm.shareTaken = true
-            // 软件在后台被系统关掉过、重新打开：当时在看解析结果的，接着看
+            // 软件在后台被系统关掉过、重新打开：当时在看解析结果的，接着看。当时就没点开的上一次的，还等着用户自己点
             val results = savedInstanceState?.getBoolean(RESULTS)
-            if (results == true) vm.kept.open()
+            if (results == true) vm.kept.open(older = false)
             // 这时还是上次那个 intent，已经处理过了。点通知安装新版本的不再来一遍，不然一打开就弹安装界面；清空了结果的也不再来
             val old = savedInstanceState != null || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
             if (!old) handleShare(intent)
@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
                 data.scheme?.lowercase() in setOf("magnet", "thunder") -> vm.submit(data.toString())
                 data.scheme == "file" && data.lastPathSegment?.endsWith(".torrent", ignoreCase = true) == true ->
                     vm.openTorrentFile(data)
-                else -> vm.handleSharedFile(data, intent.type)
+                else -> vm.handleSharedFile(data, intent.type, again)
             }
             return
         }
@@ -106,10 +106,10 @@ class MainActivity : ComponentActivity() {
             val isImage = intent.type?.startsWith("image/") == true
             when {
                 // 相册里「分享 → 识别二维码」（清单里的 QrShare 别名）：识别图片里的网盘分享二维码
-                stream != null && isImage && intent.component?.className?.endsWith(".QrShare") == true -> vm.scanQrImage(stream)
+                stream != null && isImage && intent.component?.className?.endsWith(".QrShare") == true -> vm.scanQrImage(stream, again)
                 // 其它直接发给本应用的图片：打开头像编辑
                 stream != null && isImage -> vm.openAvatarImage(stream)
-                stream != null -> vm.handleSharedFile(stream, intent.type)      // 分享的是文件：登录文件先确认，否则提取里面的链接
+                stream != null -> vm.handleSharedFile(stream, intent.type, again)      // 分享的是文件：登录文件先确认，否则提取里面的链接
                 text != null -> if (again) vm.submitAgain(text) else vm.submit(text)
             }
         }
@@ -221,6 +221,7 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         vm.episodeSheet?.let { EpisodeDialog(it, vm) }
         vm.commentJob?.takeIf { it.shown }?.let { CommentScreen(it, vm) }
         vm.duplicate?.let { (item, hit) -> DuplicateDialog(item, hit, vm) }
+        vm.stuckList?.let { StuckListDialog(it, vm) }
         vm.coverItem?.let { CoverDialog(it, vm) }
         vm.clipItem?.let { ClipDialog(it, vm) }
         if (vm.askBattery) BatteryDialog(vm)

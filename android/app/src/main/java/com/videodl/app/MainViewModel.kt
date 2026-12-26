@@ -99,9 +99,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onVerified(data: android.content.Intent?) {
         val key = data?.getStringExtra("key").orEmpty()
         val cards = items.filter { if (it.state == "ok") key == DOUYIN.key && it.unseen == "verify" else it.state == "error" && it.act == "verify" && it.loginSite == key }
-        val stuck = tasks.filter { it.status == TaskStatus.FAILED && verifyAsked(it.error)?.key == key }
+        val stuck = tasks.filter { it.gate?.key == key }
         lookAgain(cards)
-        stuck.forEach(::retry)
+        stuck.forEach { if (it.status == TaskStatus.PAUSED) resumeTask(it) else retry(it) }
         loginModel.refreshCookies()
         toast(if (cards.size + stuck.size > 0) "验证做好了，正在接着来" else "验证做好了")
     }
@@ -125,6 +125,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             shownSheet = value
         }
     var loadingEpisodes by mutableStateOf(false)
+    /** 点「选集」才去读，碰到了人机验证 */
+    internal var stuckList by mutableStateOf<StuckList?>(null)
     var duplicate by mutableStateOf<Pair<VideoItem, HistoryHit>?>(null)
     /** 正在选「只下一段」的视频 */
     var clipItem by mutableStateOf<VideoItem?>(null)
@@ -401,10 +403,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 还没解析完、说好解析完自动下载的有几个 */
-    val waitingCount get() = items.count { it.autoRes != null && (it.state == "parsing" || it.state == "paused") }
+    val waitingCount get() = items.count { it.toDownload }
 
     /** 没查到更高的清晰度，先没自动下载的有几个 */
-    val heldCount get() = items.count { it.held }
+    val heldCount get() = items.count { it.onHold }
 
     /** 「全部取消」。failed：失败的也一起清掉 */
     fun cancelVideos(failed: Boolean) {
@@ -440,8 +442,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 已经弹完了：清掉，不然转屏（界面重建）后又弹一次 */
     fun toastShown(seq: Int) { if (seq == toastSeq) message = "" }
 
-    /** 登录文本只读一次。确认框使用同一份内容，不把文件或网址存入可恢复状态。 */
-    fun handleSharedFile(uri: Uri, mime: String? = null) {
+    /** 登录文本只读一次。确认框使用同一份内容，不把文件或网址存入可恢复状态。[seen]：见 [submitAgain] */
+    fun handleSharedFile(uri: Uri, mime: String? = null, seen: Boolean = false) {
         val event = loginModel.newShare()
         viewModelScope.launch(Dispatchers.IO) {
             val resolver = getApplication<Application>().contentResolver
@@ -464,7 +466,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     text.isNullOrBlank() -> toast("无法读取文件，请选用 4 MB 以内的文本")
                     login -> loginModel.showPreview(text, preview)
                     looksLikeTorrent(text) -> openTorrentFile(uri)
-                    else -> submit(text)
+                    else -> submitInput(text, seen = seen)
                 }
             }
         }
@@ -473,12 +475,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ 二维码（网盘分享海报、截图）
 
     /** 识别相册里一张图片的二维码（扫码界面「从相册选图片」、相册里「分享 → 识别二维码」） */
-    fun scanQrImage(uri: Uri) {
+    fun scanQrImage(uri: Uri, seen: Boolean = false) {
         toast("正在识别图片里的二维码…")
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { QrCodes.fromUri(getApplication(), uri) }
             withContext(Dispatchers.Main) {
-                r.onSuccess { onQrTexts(it) }.onFailure {
+                r.onSuccess { onQrTexts(it, seen) }.onFailure {
                     android.util.Log.w("videodl", "识别二维码失败", it)
                     toast("打不开这张图片，换一张试试")
                 }
@@ -487,9 +489,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 认出来的二维码：是链接就照常解析（解析时会提示「开始解析 N 个链接」），不是就说明一下 */
-    fun onQrTexts(texts: List<String>) {
+    fun onQrTexts(texts: List<String>, seen: Boolean = false) {
         val (links, msg) = QrCodes.explain(texts)
-        if (links.isNotEmpty()) submit(links) else toast(msg)
+        if (links.isNotEmpty()) submitInput(links, seen = seen) else toast(msg)
     }
 
     /** 打开种子文件（.torrent）：复制到 App 缓存目录，把路径交给网盘引擎（引擎认「一整行是种子文件路径」） */
@@ -581,7 +583,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *  其余的交给视频解析。 */
     fun submit(raw: String) = submitInput(raw)
 
-    /** 软件在后台被系统关掉过、重新打开，还是上次分享来的那段文字：视频上次就解析过了，结果留着（没有了是用户自己移除的）；
+    /** 软件在后台被系统关掉过、重新打开，还是上次分享来的那段文字、那个文件：视频上次就解析过了，结果留着（没有了是用户自己移除的）；
      *  网盘、Telegram 的卡片不留，要再打开一次 */
     fun submitAgain(raw: String) = submitInput(raw, seen = true)
 
@@ -724,9 +726,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun parse(item: VideoItem) = parseAll(listOf(item))
 
-    /** 用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的，这次没查成就留着原来的 */
-    fun lookAgain(list: List<VideoItem>) {
-        list.forEach { it.keepForNow() }
+    /** 用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的（[keep]：解析好的都算），这次没查成就留着原来的 */
+    fun lookAgain(list: List<VideoItem>, keep: Boolean = false) {
+        list.forEach { it.keepForNow(keep) }
         parseAll(list, again = true)
     }
 
@@ -797,17 +799,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tg.shares.filter { it.state == "error" }.forEach { tg.open(it) }
     }
 
-    private fun applyParse(item: VideoItem, r: JSONObject, removed: Set<Long> = item.removedDuringParse) {
+    /** 「再查一次」时才碰到人机验证：原来的结果还留着，没查到的原因换成这个，旁边才有「去验证」 */
+    private fun markGate(item: VideoItem, page: String) {
+        val key = item.key
+        viewModelScope.launch(Dispatchers.IO) {
+            val said = runCatching { PyBridge.markGate(key, page) }.getOrDefault("")
+            withContext(Dispatchers.Main) {
+                if (said.isEmpty() || item.key != key) return@withContext
+                item.unseen = "verify"
+                item.gate = page
+                item.notice = said
+                kept.again(item)
+            }
+        }
+    }
+
+    private fun applyParse(item: VideoItem, got: JSONObject, removed: Set<Long> = item.removedDuringParse) {
         item.removedDuringParse = emptySet()
+        val r = item.sheet?.takeIf { item.keepOld }?.orBlocked(got) ?: got
         if (item.keepOld && item.sheet != null) {
             item.keepOld = false
             if (!r.has("error")) releaseCard(item)      // 没读成的，卡片上还能点「用原来的列表」
         } else if (item.keepOld) {
             item.keepOld = false
-            val less = !r.has("error") && gotLess(item.options, qualityOptions(r), r.optString("unseen"))
+            val less = gotLess(item.options, r)
             if (less || r.has("error")) {
                 item.state = "ok"
                 toast(if (less) "这次还是没查到更高的清晰度，原来的结果留着" else "这次没查成：${r.getString("error")}")
+                gateOf(r).takeIf { it.isNotEmpty() }?.let { markGate(item, it) }
                 return
             }
             releaseCard(item)
@@ -856,6 +875,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             item.outdated = r.optBoolean("outdated")
             item.act = r.optString("act")
             item.loginSite = r.optString("site")
+            item.gate = r.optString("page")
             item.dead = r.optBoolean("dead")
             item.errorBody = r.optString("body")
             item.help = r.optString("help")
@@ -872,7 +892,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (item.privatePick.isEmpty()) afterParseRecorded()
         item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true
         if (item.autoRes != null && !item.held) {
-            item.autoRes = null
+            item.useAuto()
             if (item.history.none { it.quality == effectiveTag(item) }) startDownload(item)
         }
     }
@@ -959,9 +979,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r = runCatching { PyBridge.collectionEntries(key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
                 loadingEpisodes = false
-                if (r.has("error")) toast("获取列表失败：${r.optString("error")}") else {
+                if (item !in items || item.key != key) return@withContext           // 读的时候卡片移除了、又重新解析了：不再弹出来
+                val site = verifySite("", r.optString("site"))
+                if (site != null) stuckList = StuckList(item, site, r.getString("error"), r.optString("page"))
+                else if (r.has("error")) toast("获取列表失败：${r.optString("error")}") else {
                     episodeSheet = sheetOf(r)
-                    if (item.key == key && item.collection?.count == -1) kept.again(item)       // 点开才去读的：读好了一起留着
+                    if (item.collection?.count == -1) kept.again(item)       // 点开才去读的：读好了一起留着
                 }
             }
         }.invokeOnCompletion { PyBridge.release(key) }
@@ -1173,7 +1196,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (task.videoKey.isNotEmpty()) it.videoKey == task.videoKey
             else task.source.isNotEmpty() && VideoJob.source(it.videoKey, task.option.choice) == task.source
         }.forEach { item ->
-            item.follow(task)
+            if (item.follow(task)) kept.again(item)
             val hit = HistoryHit(q, uri, System.currentTimeMillis() / 1000.0, task.historyId)
             item.history = listOf(hit) + item.history.filter { it.quality != q }
         }

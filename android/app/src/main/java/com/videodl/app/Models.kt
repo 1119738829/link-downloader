@@ -59,8 +59,8 @@ internal fun holdDownload(opts: List<QualityOpt>, unseen: String, autoRes: Int) 
 
 internal fun bestRes(opts: List<QualityOpt>) = opts.filter { it.kind == "video" }.maxOfOrNull { it.res } ?: 0
 
-/** 「再查一次」还是没查到，给的又比原来少：留着原来的 */
-internal fun gotLess(old: List<QualityOpt>, new: List<QualityOpt>, unseen: String) = unseen.isNotEmpty() && bestRes(new) < bestRes(old)
+/** 重新解析的结果 [r] 还是没查全，给的又比原来少：留着原来的。没成的、变成好几个视频或者列表的，里面没有清晰度，照新的来 */
+internal fun gotLess(old: List<QualityOpt>, r: JSONObject) = r.optString("unseen").isNotEmpty() && bestRes(qualityOptions(r)) < bestRes(old)
 
 data class HistoryHit(val quality: String, val uri: String, val ts: Double, val id: Long = 0)
 data class CollectionInfo(val kind: String, val title: String, val current: Int, val count: Int, val pos: String = "")
@@ -110,7 +110,7 @@ sealed interface ResultCard {
 
 /** [sid]：存在手机上时用的编号，重开以后还是它（见 KeptResults.kt）；[id] 每次打开重新排 */
 class VideoItem(val id: Long, val url: String, override val batch: Int,
-                internal val sid: String = java.util.UUID.randomUUID().toString()) : ResultCard {
+                internal var sid: String = java.util.UUID.randomUUID().toString()) : ResultCard {
     override val cardKey get() = "v$id"
     var state by mutableStateOf("parsing")        // parsing / paused 先停着，还没解析 / ok / list / error
     internal var begun by mutableStateOf(false)    // parsing 时：真的开始解析了，不是还排着队
@@ -154,6 +154,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     /** 解析失败时卡片上多给的按钮（app/explain.py）：login 去登录 / again 重新登录 / maybe 登录这个网站（不一定有用）/ import 怎么导入登录信息 / verify 去验证 */
     var act by mutableStateOf("")
     var loginSite = ""                             // 要登录、要做人机验证的是哪个网站（主域名）
+    internal var gate = ""                         // 要人机验证的是哪个网页：点「去验证」打开的就是它，不是别的卡片碰到的那个
     var dead by mutableStateOf(false)              // 链接不对、加了密：重试也没用
     var help by mutableStateOf("")                 // 「看详细步骤」打开帮助里的哪一条（标题）
     var latestError = ""                           // 查到已经是最新内核时换上的报错（不再叫人去更新内核）
@@ -172,8 +173,17 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     var listInfo by mutableStateOf("")      // 投稿视频 305 个 · 共 19 个列表
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
     var autoRes by mutableStateOf<Int?>(null)      // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
-    /** 用户要再试一次：没查全清晰度的、读过的列表，原来的先留着 */
-    internal fun keepForNow() { if (state != "parsing") keepOld = sheet != null || state == "ok" && unseen.isNotEmpty() }
+    /** 用户要再试一次：没查全清晰度的、读过的列表，原来的先留着。[all]：解析好的都留 */
+    internal fun keepForNow(all: Boolean = false) { if (state != "parsing") keepOld = sheet != null || state == "ok" && (all || unseen.isNotEmpty()) }
+    /** 选集里指定的清晰度用掉了：记成自己挑的，重开以后、重新解析还是它，不然「全部下载」又按默认的再下一份 */
+    internal fun useAuto() {
+        choose(selected)
+        autoRes = null
+    }
+    /** 还没解析完、说好解析完自动下载的 */
+    internal val toDownload get() = autoRes != null && (state == "parsing" || state == "paused")
+    /** 没查到更高的清晰度，先没自动下载的。正在重新查的算在上面那种里 */
+    internal val onHold get() = held && state == "ok"
     /** 暂停解析：排着队、还没轮到的先停着。「再查一次」还没轮到的，原来的结果还在 */
     internal fun pause() {
         if (state != "parsing" || begun) return
@@ -183,13 +193,14 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
         state = if (!keepOld) "paused" else if (sheet != null) "list" else "ok"
         keepOld = false
     }
-    /** 小说下载时能看的章数和解析时不一样：卡片跟着改，不然和下载记录对不上，「全部下载」每次都再下一份。这期间重新解析过的不动 */
-    internal fun follow(task: DownloadTask) {
-        val r = task.novel ?: return
-        if (key != task.parseKey) return
+    /** 小说下载时能看的章数和解析时不一样：卡片跟着改，不然和下载记录对不上，「全部下载」每次都再下一份。这期间重新解析过的不动。返回改了没有 */
+    internal fun follow(task: DownloadTask): Boolean {
+        val r = task.novel ?: return false
+        if (key != task.parseKey) return false
         options = qualityOptions(r)         // 两种存法都要改，选着哪一种不变
         novel = r.getString("novel")
         notice = r.getString("notice")
+        return true
     }
 
     // 同一篇漫画可能只保存了选页，连载小说的章数也可能增加。再次勾选或重新提交小说时重新解析。
@@ -227,7 +238,8 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
     internal var loading by mutableStateOf<Any?>(null)
     val switching get() = loading != null
     internal var posts by mutableStateOf<JSONObject?>(null)
-    private val pages = mutableMapOf<String, Pair<List<Episode>, JSONObject>>()
+    /** 换来源以前已经翻出来的：{来源: 作品和翻到第几页}。没有私密收藏 */
+    internal val pages = mutableMapOf<String, Pair<List<Episode>, JSONObject>>()
     internal var postMessage by mutableStateOf("")
     internal var reader by mutableStateOf<kotlinx.coroutines.Job?>(null)
     internal fun selectSource(key: String, rows: List<Episode>, cursor: JSONObject?) {
@@ -254,6 +266,13 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
         }
         val total = posts?.optInt("total") ?: 0
         return "${what}已读 ${episodes.size}" + (if (total > 0) " / $total" else "") + " 个"
+    }
+    /** 重新解析的结果 [r]：主页还有别的来源可以看，所以算读成了，可是投稿被拦着、一个也没给的，当成没读成，别拿空的盖掉原来读到的。和电脑版一样 */
+    internal fun orBlocked(r: JSONObject): JSONObject {
+        val now = r.optJSONObject("playlist") ?: return r
+        val page = now.optJSONObject("posts") ?: return r
+        if (episodes.isEmpty() || now.getJSONArray("entries").length() > 0 || page.optInt("next") == 0) return r
+        return JSONObject().put("error", "这次没有读到作品").put("body", page.optString("note"))
     }
     internal fun stopReading() {
         reader?.cancel()

@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import org.json.JSONObject
 
 // 网站要人机验证（X-197）：把拦人的那个真网页在 App 里打开（SiteLoginActivity），由用户自己点一下、拖一下，做完接着来。App 不替人点，也不绕过去。
 
@@ -19,6 +20,27 @@ internal fun verifySite(url: String, key: String): LoginSite? = VERIFY_SITES.fir
 
 /** 下载失败是因为哪个网站要人机验证；是别的原因，返回 null */
 internal fun verifyAsked(error: String): LoginSite? = VERIFY_SITES.firstOrNull { "${it.name}要求人机验证" in error }
+
+/** 这个下载停在哪个网站的人机验证上，不是因为这个停的，是 null。重开以后接着下要重新解析一次，那时候才碰到的，停着，原因写在说明里 */
+internal val DownloadTask.gate: LoginSite? get() = when (status) {
+    TaskStatus.FAILED -> verifyAsked(error)
+    TaskStatus.PAUSED -> verifyAsked(note)
+    else -> null
+}
+
+/** 解析结果说要人机验证的：是哪个网页。没解析成的、更高的清晰度没查到的都算，别的是空的 */
+internal fun gateOf(r: JSONObject): String = when {
+    r.optString("act") == "verify" -> r.optString("page")
+    r.optString("unseen") == "verify" -> r.optString("gate")
+    else -> ""
+}
+
+/** 登录或导入了 [sites] 以后，这张没解析成的要不要跟着重试。停在别的网站的人机验证上的不用：登录了这个，那边照样过不去 */
+internal fun VideoItem.afterLogin(sites: Collection<String>) = state == "error" && !dead && (act != "verify" || loginSite in sites)
+
+/** 网页里登录着的那几条 Cookie（[names]）现在的内容，没登录的是空的。[cookies]：{域名: {名字: 值}} */
+internal fun loginValues(cookies: JSONObject, names: List<String>): Set<String> =
+    cookies.keys().asSequence().flatMap { d -> names.map { cookies.getJSONObject(d).optString(it) } }.filter { it.isNotEmpty() }.toSet()
 
 /** 每秒看一次网页还停不停在验证上：看到过，又连着两次都没有了，就是做完了。只有一次没有的，多半是网页正在重新打开 */
 internal class GateWatch {
@@ -36,9 +58,9 @@ internal class GateWatch {
     }
 }
 
-/** 「去验证」点了做什么。做完了，停在这个网站的验证上的卡片、下载都接着来，再做 [then] */
+/** 「去验证」点了做什么（page：记着是哪个网页的就打开它，没有的是空的）。做完了，停在这个网站的验证上的卡片、下载都接着来，再做 [then] */
 @Composable
-internal fun rememberVerify(vm: MainViewModel, then: () -> Unit = {}): (site: LoginSite, url: String) -> Unit {
+internal fun rememberVerify(vm: MainViewModel, then: () -> Unit = {}): (site: LoginSite, url: String, page: String) -> Unit {
     val ctx = LocalContext.current
     val next by rememberUpdatedState(then)
     val page = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -47,5 +69,18 @@ internal fun rememberVerify(vm: MainViewModel, then: () -> Unit = {}): (site: Lo
             next()
         }
     }
-    return { site, url -> page.launch(SiteLoginActivity.verify(ctx, site, url)) }
+    return { site, url, gate -> page.launch(SiteLoginActivity.verify(ctx, site, url, gate)) }
+}
+
+/** 点「选集」才去读有哪些视频，这时候网站要人机验证：[said] 怎么说的，[page] 拦人的网页 */
+internal class StuckList(val item: VideoItem, val site: LoginSite, val said: String, val page: String)
+
+/** 视频是解析好的，卡片上没有「去验证」：在这里问。做完接着读 */
+@Composable
+internal fun StuckListDialog(list: StuckList, vm: MainViewModel) {
+    val verify = rememberVerify(vm) {
+        vm.stuckList = null
+        vm.openCollection(list.item)
+    }
+    VdAlert("选集没有读出来", list.said, "去验证", onConfirm = { verify(list.site, list.item.pageUrl, list.page) }, onDismiss = { vm.stuckList = null })
 }

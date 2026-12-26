@@ -158,10 +158,13 @@ internal class CoreUpdateModel(private val vm: MainViewModel) {
         val urls = runCatching { org.json.JSONArray(saved).let { a -> List(a.length()) { a.getString(it) } } }.getOrDefault(emptyList())
         if (urls.isEmpty()) return
         withContext(Dispatchers.Main) {
-            vm.kept.open {              // 重启前的结果都留着：在原来的卡片上重新解析
-                val cards = vm.items.filter { it.state == "error" && it.url in urls }
-                if (cards.isEmpty()) vm.submitUrls(urls, quiet = true) else vm.lookAgain(cards)
-                vm.toast("解析内核已更新，正在重新解析刚才失败的 ${urls.size} 个链接")
+            vm.kept.open(older = false) {              // 重启前的结果都留着：在原来的卡片上重新解析
+                // 主页、收藏夹重新读没读成的，存着的是原来读到的那一份，摆出来是列表
+                val cards = vm.items.filter { it.url in urls && (it.state == "error" || it.state == "list") }
+                if (cards.isNotEmpty()) vm.lookAgain(cards)
+                val lost = urls - vm.items.map { it.url }.toSet()
+                if (lost.isNotEmpty()) vm.submitUrls(lost, quiet = true)
+                if (cards.size + lost.size > 0) vm.toast("解析内核已更新，正在重新解析刚才失败的 ${cards.size + lost.size} 个链接")
             }
         }
     }

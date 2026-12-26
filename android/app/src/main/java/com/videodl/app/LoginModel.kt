@@ -116,7 +116,8 @@ internal class LoginModel(private val vm: MainViewModel) {
                 cookieSites = parseCookies(r)
                 val names = r.optJSONArray("imported")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
                 if (PIXIV.name in names || PIXIV.key in names) vm.clearPixivResults()
-                retryAfterLogin("已导入 ${if (names.size > 3) "${names.size} 个网站" else names.joinToString("、")} 的登录信息")
+                retryAfterLogin("已导入 ${if (names.size > 3) "${names.size} 个网站" else names.joinToString("、")} 的登录信息",
+                    r.optJSONArray("added")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty())
                 checkLogins(force = true)
             }
         }
@@ -142,12 +143,12 @@ internal class LoginModel(private val vm: MainViewModel) {
         refreshCookies()
         loginStates.clear()
         if (checkingLogins) checkAfterSave = true else if (showCookieManager) checkLogins()
-        retryAfterLogin(said)
+        retryAfterLogin(said, listOf(site))
     }
 
     /** 登录 / 导入好了：之前失败的链接（多半就是因为没登录）自动重新解析 */
-    private fun retryAfterLogin(said: String) {
-        val failed = vm.items.filter { it.state == "error" && !it.dead }
+    private fun retryAfterLogin(said: String, sites: List<String>) {
+        val failed = vm.items.filter { it.afterLogin(sites) }
         vm.lookAgain(failed)
         val text = said + if (failed.isNotEmpty()) "，正在重新解析 ${failed.size} 个失败的链接" else ""
         if (showCookieManager) loginNote = text else vm.toast(text)
@@ -175,7 +176,7 @@ internal class LoginModel(private val vm: MainViewModel) {
         refreshBili()
         val biliItems = vm.items.filter { it.state != "paused" &&       // 先停着的，等用户点继续
             (it.platform.startsWith("B站") || "bilibili.com" in it.url || "b23.tv" in it.url) }
-        vm.lookAgain(biliItems)
+        vm.lookAgain(biliItems, keep = true)
         vm.toast("✓ B站登录成功" + if (biliItems.isNotEmpty()) "，已重新解析 ${biliItems.size} 个 B站视频" else "")
     }
 
