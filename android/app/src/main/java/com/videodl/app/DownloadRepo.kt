@@ -146,6 +146,17 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
 
     internal fun accepts(cb: DownloadCallback) = callback === cb && !cb.cancelled && status == TaskStatus.RUNNING
 
+    /** 正在下载的报上来的进度 */
+    internal fun report(d: Long, t: Long, sp: Long, st: String) {
+        val p = if (t > 0) (d.toFloat() / t).coerceIn(0f, 1f) else 0f
+        stage = st
+        if (option.kind == "text") { progress = p; return }         // 小说报的是读到第几章，不是字节：只用来画进度
+        // HLS / DASH 的总大小是边下边估的，算出来的百分比会来回跳：数据没变少就不往回退（从头重下时数据会变少，照实写）
+        progress = if (d >= done) maxOf(p, progress) else p
+        // 只下一段时，定位好才知道要下多少（这之前 t 是 0）：先不写总大小，按时长估的那个常常比已经下的还小
+        done = d; if (t > 0 || section != null) total = t; speed = sp
+    }
+
     internal fun stopped() {
         cancelling = false
         canSkipExtras = false
@@ -500,11 +511,7 @@ object DownloadRepo {
                 cb = DownloadCallback { d, t, sp, st ->
                     scope.launch(Dispatchers.Main) progress@{
                         if (!task.accepts(cb)) return@progress
-                        // HLS / DASH 的总大小是边下边估的，算出来的百分比会来回跳：数据没变少就不往回退（从头重下时数据会变少，照实写）
-                        val p = if (t > 0) (d.toFloat() / t).coerceIn(0f, 1f) else 0f
-                        task.progress = if (d >= task.done) maxOf(p, task.progress) else p
-                        // 只下一段时，定位好才知道要下多少（这之前 t 是 0）：先不写总大小，按时长估的那个常常比已经下的还小
-                        task.done = d; if (t > 0 || task.section != null) task.total = t; task.speed = sp; task.stage = st
+                        task.report(d, t, sp, st)
                         val now = System.nanoTime()
                         if (task.lastProgressSave == 0L || now - task.lastProgressSave >= 2_000_000_000L) {
                             task.lastProgressSave = now

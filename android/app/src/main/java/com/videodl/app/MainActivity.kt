@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
 fun openUri(ctx: Context, uri: Uri, mime: String, vm: MainViewModel) {
     runCatching {
         ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-    }.onFailure { vm.toast("没有能打开这个文件的应用") }
+    }.onFailure { vm.toast(if (mime == bookMime("EPUB")) "手机上没有能看 EPUB 的软件，装一个看书的软件再打开" else "没有能打开这个文件的应用") }
 }
 
 fun openWeb(ctx: Context, url: String) {

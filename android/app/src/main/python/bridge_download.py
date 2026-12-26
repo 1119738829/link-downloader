@@ -172,8 +172,8 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
             result = dict(title=info.get('title') or info['id'], tag=opt.tag, index=index,
                           choice=_choice(opt), fallback='', nodes=[], subs=[], cover=False)
             if opt.kind == 'text' and info.get('vd_novel'):
-                def say(done, total, more=''):
-                    callback.say(f'已读取 {int(done)}/{total} 章' + (more and f' · {more}'))
+                def say(done, total, more=''):          # 前两个数只用来画进度条：读到第几章，不是字节（DownloadRepo.kt）
+                    callback.on_progress(done * 1000, total * 1000, 0, f'已读取 {int(done)}/{total} 章' + (more and f' · {more}'))
 
                 with tempfile.NamedTemporaryFile(mode='wb', suffix=f'.{opt.format}.part', dir=out_dir, delete=False) as file:
                     tmp = file.name

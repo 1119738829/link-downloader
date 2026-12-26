@@ -404,7 +404,7 @@ class PixivAndroidTest(unittest.TestCase):
         file, = result['files']
         self.assertEqual(('epub', '.epub', 'EPUB'), (result['ext'], os.path.splitext(file)[1], result['tag']))
         self.assertEqual('1 张插图没下载下来，书里写明了位置', result['note'])
-        self.assertIn('已读取 0/1 章 · 插图 1/2', str(self.cb.mock_calls))
+        self.assertIn(mock.call(333, 1000, 0, '已读取 0/1 章 · 插图 1/2'), self.cb.on_progress.mock_calls)     # 前两个数画进度条用
         with zipfile.ZipFile(file) as book:
             self.assertEqual(b'\xff\xd8\xff', book.read('book/img/u1.jpg'))
             self.assertIn('正文', book.read('book/c0001.xhtml').decode())

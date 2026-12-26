@@ -171,7 +171,9 @@ object Notifier {
             else -> "正在下载 ${active.size} 个视频、${pan.size} 个网盘文件"
         }
         val one = if (pan.isEmpty()) active.singleOrNull() else null
+        val book = one?.takeIf { it.option.kind == "text" && it.status == TaskStatus.RUNNING }       // 小说没有大小，写读到第几章
         val text = when {
+            book != null -> book.stage.ifEmpty { "正在连接…" }
             one?.status == TaskStatus.MERGING -> "合并音视频" + postText(one.postProgress, one.postLeft).ifEmpty { "…" }
             one?.status == TaskStatus.CONVERTING -> (if (one.stage == "转成 GIF") "转成 GIF" else "转换为 MP4") +
                 postText(one.postProgress, one.postLeft).ifEmpty { "…" }
@@ -184,13 +186,13 @@ object Notifier {
                 active.count { it.status == TaskStatus.BURNING }.takeIf { it > 0 }?.let { "$it 个正在生成弹幕版" },
             ).joinToString("  ·  ").ifEmpty { "等待中" }
         }
-        val pct = if (one?.status == TaskStatus.BURNING) (one.progress * 100).toInt()
+        val pct = if (one != null && (book != null || one.status == TaskStatus.BURNING)) (one.progress * 100).toInt()
                   else if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0
         return NotificationCompat.Builder(ctx, CH_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(title)
             .setContentText(text)
-            .setProgress(100, pct, total <= 0)
+            .setProgress(100, pct, total <= 0 && book == null)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)

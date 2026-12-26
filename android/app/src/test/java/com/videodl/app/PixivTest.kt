@@ -224,6 +224,22 @@ class PixivTest {
         assertEquals(listOf("1080P", "720P"), item.options.map { it.tag })
     }
 
+    @Test fun progressOfABookIsInChapters() {
+        fun task(kind: String) = DownloadTask(1, VideoItem(1, "https://www.pixiv.net/novel/series/456", 0).apply {
+            options = listOf(QualityOpt("整本 EPUB（带插图）", "EPUB · 5 章", kind, 0, 0, 1, choice = "a"))
+        }, 0, false, false)
+        val book = task("text")
+        book.report(2500, 5000, 0, "已读取 2/5 章 · 插图 1/2")
+        assertEquals(listOf(.5f, "已读取 2/5 章 · 插图 1/2"), listOf(book.progress, book.stage))
+        assertEquals("章数不能当成字节写出来，也不能存进记录", listOf(0L, 0L), listOf(book.done, book.total))
+        val video = task("video")
+        video.report(50, 100, 7, "")
+        video.report(60, 200, 7, "")
+        assertEquals("总大小是边下边估的，不往回退", listOf(.5f, 60L, 200L, 7L), listOf(video.progress, video.done, video.total, video.speed))
+        video.report(20, 200, 7, "")
+        assertEquals("从头重下的照实写", .1f, video.progress)
+    }
+
     @Test fun wholeSeriesIsTextToo() {
         fun record(quality: String) = HistoryRecord(1, "书", "Pixiv", quality, "content://media/1", 9, 1.0, "", true)
         assertTrue(listOf("TXT", "TXT · 6 章", "TXT · 2 章（共 3 章）", "EPUB", "EPUB · 6 章").all { record(it).isText })
