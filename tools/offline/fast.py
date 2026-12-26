@@ -672,11 +672,17 @@ class FastDownloadTest(unittest.TestCase):
 
     def test_tail_that_never_comes(self):
         """最后一点一直不给，可每次都连得上：以前一直换连接，停在 99% 没完没了。只卡几次的照常下完"""
-        data, tail, sick, asked, hold = os.urandom(900 * 1024), 800 * 1024, [3], [], threading.Event()
+        data, tail, sick, asked, hold, busy = os.urandom(900 * 1024), 800 * 1024, [3], [], threading.Event(), [0]
 
         def handle(h, n):
             a, b = (int(x) for x in h.headers['Range'][6:].split('-'))
             b = min(b, len(data) - 1)
+            if b > 1023 and busy[0]:            # 开头试探的那次不算
+                busy[0] -= 1
+                h.send_response(403)
+                h.send_header('Content-Length', '0')
+                h.end_headers()
+                return
             h.send_response(206)
             h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
             h.send_header('Content-Length', str(b - a + 1))
@@ -702,7 +708,7 @@ class FastDownloadTest(unittest.TestCase):
         run(path)
         with open(path, 'rb') as f:
             self.assertTrue(f.read() == data)
-        sick[0] = 10 ** 6
+        sick[0], busy[0] = 10 ** 6, 1                   # 一开头拒绝过一次，后来好好的：不能说成是因为拒绝
         with self.assertRaises(fastdl.Broken):          # 平时两三秒，机器很忙时十几秒。以前永远不停，一分钟后被这里取消
             run(path + '2', time.monotonic() + 60)
         got, total = fastdl.saved_progress(path + '2', path + '2.state')
@@ -995,6 +1001,18 @@ class FastDownloadTest(unittest.TestCase):
                 ([0, 990], (), 1, 0, 1), ([0, 1060], (), 1, 0, 0), ([990], (), 1, 0, 0)):       # 正在用的不行了，换一个；没有别的才接着用
             with self.subTest(deaf=deaf, fed=fed, first=first, using=using):
                 self.assertEqual(make(deaf, fed)._pick(first, using), want)
+        # 断了一阵网，第一个地址当时没有回应；网好了以后另外两个能用、但是慢：嫌慢要换时，也回头试试第一个
+        for deaf, slow, want in (([990, 0, 0], False, 1), ([990, 0, 0], True, 0), ([1005, 0, 0], True, 1), ([1060, 0, 990], True, 1)):
+            with self.subTest('嫌慢换', deaf=deaf, slow=slow):
+                self.assertEqual(make(deaf, (1,))._next(2, slow), want)
+        with self.subTest('刚刚没有回应过的，先让一条去试，别的不跟着白等'):
+            d = make([990, 0, 930], (1,))
+            self.assertEqual([d._next(1, True), d._next(1, True), d._next(0, True), d._deaf], [2, 2, 1, [990, 0, 930]])
+            self.assertEqual([d._next(2, True), d._next(2, True), d._deaf], [0, 1, [1008, 0, 930]])
+            now[0] = 1009.0
+            self.assertEqual([d._next(2, True), d._next(2, True)], [0, 1])
+            d = make([1060, 1050], ())                      # 都先不用的：不改
+            self.assertEqual((d._next(0, True), d._deaf), (1, [1060, 1050]))
 
         def ask(d, answer, waits=0, patience=fastdl.STALL_FIRST):
             """一条连接从第一个地址问起。answer：每个地址怎么样，'403'、几秒没有回应、None（好好的）"""
@@ -1006,6 +1024,8 @@ class FastDownloadTest(unittest.TestCase):
                 got = answer[int(url)]
                 if got == '403':
                     raise urllib.error.HTTPError(url, 403, 'no', {}, None)
+                if got == '慢':
+                    raise fastdl._Slow()
                 if got:
                     now[0] += got
                     raise TimeoutError()
@@ -1031,7 +1051,9 @@ class FastDownloadTest(unittest.TestCase):
                 ('好的那个偶尔没回应，还是它', make([0, 1060], (0,)), ([10, None],), ([0] * 6 + [1], [0, 0], {0}, 4)),
                 ('接连两次都没有回应：不再当它是好的', make([0, 1060], (0,)), ([10, None], 0, 16.0), ([0, 1], [0, 0], set(), 4)),
                 ('等着的时候知道它不行了，换一个问', make([995, 0], ()), ([10, None], 1), ([1], [0, 0], set(), 4)),
-                ('等着的时候它好好的，不换', make([995, 0], (0,)), ([None, 10], 1), ([0], [0, 0], {0}, 4))):
+                ('等着的时候它好好的，不换', make([995, 0], (0,)), ([None, 10], 1), ([0], [0, 0], {0}, 4)),
+                ('嫌慢换掉：刚才断过的也试试', make([0, 995, 0], (0,)), (['慢', None, None],), ([0, 1], [0, 8, 0], {0}, 4)),
+                ('断了换掉：先用没断过的', make([0, 995, 0], (0,)), (['403', None, None],), ([0, 2], [0, 0, 0], set(), 4))):
             with self.subTest(name):
                 now[0] = 1000.0
                 self.assertEqual(ask(d, *args), want)
@@ -1073,6 +1095,27 @@ class FastDownloadTest(unittest.TestCase):
                 d._start = start
                 d._watch()
                 self.assertEqual((*started, [max(0, round(at - 1000)) for at in d._deaf], d._fed), want)
+        for name, got, want in (('一直没有回应，换没断过的', 0, 2), ('只是慢，刚才断过的也试试', 1 << 16, 1)):
+            with self.subTest(name):
+                now[0] = 1000.0
+                d = fastdl.FastDownloader(['0', '1', '2'], {}, os.path.join(_TMP, 'n.bin'), _urlopen, connections=1)
+                d.total, d._live, d._alive, d._last_data, d._answered, started = 1 << 20, 1, 1, 999.0, 1000.0, []
+                d._deaf, d._fed, s = [0, 995, 0], {0}, fastdl._Seg(0, 1 << 20)
+                s.busy, s.by, s.patience, s.fetch_start, s.recv = True, fastdl._Conn(0), 8.0, 991.0, got
+                s.by.file, s.last_recv, s.first, d._segs = mock.Mock(), 999.5 if got else 991.0, 992.0, [s]
+
+                def start(url_i, seg, d=d, started=started):
+                    started.append((url_i, seg.hold))
+                    d._idle.set()
+                d._start, d._crawls = start, lambda s, now: bool(s.recv)
+                d._watch()
+                self.assertEqual(started, [(want, 5.0 if got else 2.5)])    # 换过一次还慢的，下次看久一点再下结论，最多 20 秒
+                d._idle.clear()
+                s = fastdl._Seg(0, 1 << 20)
+                s.busy, s.by, s.fetch_start, s.first, s.last_recv, s.recv, s.hold = True, fastdl._Conn(0), 991.0, 992.0, 1e9, 1 << 16, 16.0
+                s.by.file, d._segs, d._crawls = mock.Mock(), [s], lambda *_: True
+                d._watch()
+                self.assertEqual(started[1][1], 20.0)
 
     def test_all_refused_at_once(self):
         """几条连接同时被拒绝：不能都以为还有别的连接在，一起走光，最后只说一句「下载不完整」"""
@@ -1113,7 +1156,7 @@ class FastDownloadTest(unittest.TestCase):
 
     def test_finds_crawling_connections(self):
         """有数据、但是慢得离谱的连接要换掉。平常就慢的看久一点再下结论；换好了以后照常看，不能越换越迟钝；
-        所有连接一起慢下来，也要隔一阵子换一条试试，不能当成网就这么慢，一直停在那"""
+        所有连接一起慢下来，也要隔一阵子换一遍试试，不能当成网就这么慢，一直停在那"""
         clock = [1000.0]
         self.enterContext(mock.patch.object(fastdl, 'time', mock.Mock(monotonic=lambda: clock[0])))
 
@@ -1135,7 +1178,7 @@ class FastDownloadTest(unittest.TestCase):
                     s.recv += int(speed(i) * 1024 / 5)
                     if d._crawls(s, clock[0]):
                         found.append((round(clock[0] - began), i))
-                        s.hold, s.seen, s.recv, s.mark, s.fetch_start = 2 * s.hold, 0, 1024, clock[0], clock[0]     # 换了一条
+                        s.hold, s.seen, s.recv, s.mark, s.fetch_start = min(2 * s.hold, 20), 0, 1024, clock[0], clock[0]        # 换了一条
             return found
         began = clock[0]
         d = make(4, 200)
@@ -1148,10 +1191,18 @@ class FastDownloadTest(unittest.TestCase):
         began = clock[0]
         self.assertEqual(run(make(4, 1), 30, lambda i: 1 if i else 0.1), [(20, 0)])     # 平常一秒 1 KB：最多看二十秒
         began, d = clock[0], make(8, 100)
-        run(d, 20, lambda i: 0.5)                       # 一起慢下来，换了也没用：以后隔很久才试一条
+        run(d, 20, lambda i: 0.5)                       # 一起慢下来，换了也没用：越隔越久，最后约一分钟换一遍，一遍里每条只换一次
         began = clock[0]
         found = run(d, 600, lambda i: 0.5)
-        self.assertTrue(2 <= len(found) <= 12, found)
+        self.assertTrue(all(9 <= sum(i == k for _at, i in found) <= 13 for k in range(8)), found)
+        for got, best, again in ((0, 100, False), (200, 100, False), (400, 1000, False), (5000, 100, True)):       # 换完一下子多了很多：新开的能快，马上再换一遍
+            with self.subTest('换完多了多少', got=got):
+                d._best = best << 10
+                d._tried, d._try_done, d._try_at, d._gap, d._live, began = clock[0], d.done, clock[0] + 60, 60.0, 8, clock[0]
+                for s in d._segs:                       # 都是刚换过的
+                    s.fetch_start, s.mark, s.seen, s.hold = clock[0], clock[0], s.recv, 5.0
+                d.done += got << 10
+                self.assertEqual((len(run(d, 21, lambda i: 0.5)), d._gap), (8, 20.0) if again else (0, 60.0))
         began = clock[0]
         fixed = set()
         for _ in range(100):                            # 换一条就好：别的也很快跟着换好
@@ -1262,6 +1313,45 @@ class FastDownloadTest(unittest.TestCase):
         with open(path, 'rb') as f:
             self.assertTrue(f.read() == data)
         self.assertLess(d.stalls, 4)
+
+    def test_one_address_expired_and_the_other_never_answers(self):
+        """下到一半，一个地址过期了（403），另一个从来不回应：以前当成断网，一直等下去。要报出来，由外面重新解析"""
+        data, left, hold = os.urandom(3 << 20), [1 << 20], threading.Event()
+        self.addCleanup(hold.set)
+
+        def serve(h, _n):
+            a, b = (int(x) for x in h.headers['Range'][6:].split('-'))
+            b = min(b, len(data) - 1)
+            h.close_connection = True
+            if h.path == '/b':
+                hold.wait(30)
+                return
+            if left[0] <= 0:
+                h.send_response(status)
+                h.send_header('Content-Length', '0')
+                h.end_headers()
+                return
+            h.send_response(206)
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            h.wfile.write(data[a:min(b + 1, a + 200_000)])
+            left[0] -= min(b + 1 - a, 200_000)
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        for name, value in (('STALL', 0.3), ('STALL_FIRST', 0.3), ('STALL_MAX', 0.3), ('GIVE_UP', 1.5), ('RETRY_STEP', 0.05)):
+            self.enterContext(mock.patch.object(fastdl, name, value))
+        for status, conns in ((403, 4), (403, 1), (503, 2)):
+            with self.subTest(status=status, conns=conns):
+                left[0], end = 1 << 20, time.monotonic() + 20       # 平时三四秒
+                path = os.path.join(tempfile.mkdtemp(dir=_TMP), 'g.bin')
+                d = fastdl.FastDownloader([f'http://127.0.0.1:{srv.port}/{x}' for x in 'ab'], {}, path, _urlopen, connections=conns, min_split=256 << 10,
+                                          state_path=path + '.state', is_cancelled=lambda end=end: time.monotonic() > end)
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    d.run()
+                self.assertEqual(e.exception.code, status)
+                self.assertGreater(d.done, 900_000)                 # 下好的都留着，重新解析以后接着下
+                self.assertTrue(os.path.exists(path + '.state'))
 
     def test_weak_network_uses_fewer_connections(self):
         """网慢到光是几条连接握手就把它占满：以前谁也等不到数据，到点一起断开、再一起重连，一个字节都下不动。
@@ -1379,6 +1469,203 @@ class FastDownloadTest(unittest.TestCase):
                 d._idle = mock.Mock(wait=wait)
                 d._watch()
                 self.assertEqual([(at, added.count(at)) for at in sorted(set(added))], want)
+
+    def test_everything_was_stuck_from_the_start(self):
+        """开头连上的那几条全被卡在一秒 4 KB、后来新开的正常（换了代理的节点）：不能一直守着那几条。真的连一遍，内容不错"""
+        data, began = os.urandom(3 << 20), []
+
+        def serve(h, _n):
+            a, b = (int(x) for x in h.headers['Range'][6:].split('-'))
+            b = min(b, len(data) - 1)
+            h.send_response(206)
+            h.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            h.close_connection = True
+            if b - a > 1024:                            # 开头要一个字节、1 KB 的是核对
+                began.append(time.monotonic())
+                if began[-1] - began[0] < 0.4:
+                    for i in range(a, b + 1, 400):
+                        h.wfile.write(data[i:i + 400])
+                        time.sleep(0.1)
+            h.wfile.write(data[a:b + 1])
+        srv = _Server(serve)
+        self.addCleanup(srv.close)
+        for conns in (2, 4):
+            with self.subTest(conns=conns):
+                path = os.path.join(tempfile.mkdtemp(dir=_TMP), 'e.bin')
+                began.clear()
+                with mock.patch.multiple(fastdl, STALL_FIRST=1.0, CRAWL_WAIT=1.0, TRY_GAP=1.0, SPARE_WAIT=0.25):
+                    end = time.monotonic() + 15         # 平时两三秒
+                    d = fastdl.FastDownloader([f'http://127.0.0.1:{srv.port}/e'], {}, path, _urlopen, connections=conns,
+                                              state_path=path + '.state', is_cancelled=lambda end=end: time.monotonic() > end)
+                    d.run()
+                with open(path, 'rb') as f:
+                    self.assertTrue(f.read() == data)
+                self.assertFalse(os.path.exists(path + '.state'))
+
+    def test_tries_one_more_when_all_crawl(self):
+        """每条都只有一秒几 KB：隔一阵多开一条试试，越隔越久。原来的不动；没连上就把那一段还回去，不算地址的错。
+        本来就快的、快下完的、平常好几秒才有回应的（真慢的网）不去试"""
+        clock = [1000.0]
+        self.enterContext(mock.patch.object(fastdl, 'time', mock.Mock(monotonic=lambda: clock[0])))
+        for name, reply, each, left, connects, want in (
+                ('每条 1 KB，试的那条没连上', 0.5, 1, 1 << 30, False, [(10, 3), (20, 3), (40, 3), (80, 3), (140, 3)]),
+                ('每条 1 KB，试的那条也这么慢：下次换掉它', 0.5, 1, 1 << 30, True, [(10, 3), (20, 3), (40, 3), (80, 3), (140, 3)]),
+                ('第 14 秒快过一下', 0.5, 1, 1 << 30, False, [(10, 3), (22, 3), (32, 3), (52, 3), (92, 3)]),
+                ('第 45 秒快过一下：再慢下来马上再试', 0.5, 1, 1 << 30, False, [(10, 3), (20, 3), (40, 3), (53, 3), (63, 3), (83, 3), (123, 3)]),
+                ('停了一阵，第 14 秒才又有数据：先看 10 秒', 0.5, 1, 1 << 30, False, [(23, 3), (33, 3), (53, 3), (93, 3)]),
+                ('停了一阵，第 57 秒才又有数据：不提前', 0.5, 1, 1 << 30, False, [(10, 3), (20, 3), (40, 3), (80, 3), (140, 3)]),
+                ('以前很快：归「每条都换一遍」管', 0.5, 1, 1 << 30, False, []), ('都在写盘', 0.5, 1, 1 << 30, False, []),
+                ('每条 7 KB', 3.9, 7, 1 << 30, False, [(10, 3), (20, 3), (40, 3), (80, 3), (140, 3)]), ('每条 9 KB', 0.5, 9, 1 << 30, False, []),
+                ('平常四秒才有回应', 4.0, 1, 1 << 30, False, []), ('半分钟就能下完', 0.5, 1, 55 << 10, False, [])):
+            with self.subTest(name):
+                clock[0] = 1000.0
+                d = fastdl.FastDownloader(['http://127.0.0.1:1/x'], {}, os.path.join(_TMP, 'l.bin'), _urlopen, connections=2)
+                d.total, d._live, d._alive, d._reply, d._deaf, d._last_data, started = left, 2, 2, reply, [0], clock[0], []
+                d._segs, began, d._crawls = [fastdl._Seg(0, left // 2), fastdl._Seg(left // 2, left)], clock[0], lambda *_: False
+                d._best = 200 << 10 if '以前很快' in name else 0
+                for s in d._segs:
+                    s.by, s.busy, s.fetch_start, s.last_recv, s.recv = fastdl._Conn(0), True, clock[0] - 5, clock[0], 1024
+                    s.by.file, s.writing = mock.Mock(), left * ('写盘' in name)
+                old = list(d._segs)
+
+                def start(_i, seg, d=d, old=old, began=began, started=started):
+                    started.append((int(clock[0] - began), d._live))
+                    self.assertTrue(seg.trial and seg.busy and seg in d._segs and all(s in d._segs and s.busy for s in old))
+                    self.assertEqual(d.done + sum(s.remaining() for s in d._segs), d.total)
+                    seg.by, seg.fetch_start, seg.last_recv, seg.patience = fastdl._Conn(0), clock[0], clock[0], 8.0
+                    seg.by.file = mock.Mock()
+
+                at = int(re.search(r'第 (\d+) 秒|$', name)[1] or 0)
+
+                def wait(_seconds, d=d, old=old, each=each, connects=connects, began=began, left=left, name=name, at=at):
+                    clock[0] += 0.2
+                    for s in d._segs:
+                        if '停了一阵' in name and at - 13 < clock[0] - began < at:
+                            s.last_recv = clock[0]
+                        elif s in old or connects and clock[0] - s.fetch_start > 0.5:
+                            s.recv, s.last_recv = s.recv + each * 205, clock[0]
+                            s.done += each * 205
+                            d.done += each * 205
+                    if '快过一下' in name and abs(clock[0] - began - at) < 0.1:
+                        old[0].done, d.done = old[0].done + (2 << 20), d.done + (2 << 20)
+                    d._last_data = d._answered = clock[0]
+                    return clock[0] - began > min(150, left / 2300)
+                d._start, d._idle = start, mock.Mock(wait=wait)
+                d._watch()
+                self.assertEqual((started, d._alive, d._deaf, d.stalls), (want, 2, [0], 0))
+                self.assertEqual((d._live, len(d._segs), all(s in d._segs for s in old)), (3, 3, True) if want and connects else (2, 2, True))
+                self.assertEqual(d.done + sum(s.remaining() for s in d._segs), d.total)
+
+    def test_where_the_extra_one_goes(self):
+        """多开的那条分哪一段、连哪个地址；没用上的那一段怎么还回去；停下时不开；收过数据再卡住的照平常的办"""
+        clock = [1000.0]
+        self.enterContext(mock.patch.object(fastdl, 'time', mock.Mock(monotonic=lambda: clock[0])))
+
+        def make(*sizes):
+            d = fastdl.FastDownloader(['0', '1', '2'], {}, os.path.join(_TMP, 'l.bin'), _urlopen, connections=len(sizes))
+            d._live = d._alive = len(sizes)
+            d._deaf, d.total, d._last_data, d._answered, at = [0, 995.0, 0], sum(sizes), clock[0], clock[0], 0
+            for size in sizes:
+                s = fastdl._Seg(at, at + size)
+                at, s.busy, s.by, s.recv, s.fetch_start, s.last_recv = at + size, True, fastdl._Conn(0), 1, 990.0 + at / 1e6, clock[0]
+                s.by.file = mock.Mock()
+                d._segs.append(s)
+            return d
+        d = make(1000, 5000, 3000)
+        (url_i, seg), = d._try_more()                       # 分最大的那段的一半；刚刚没有回应过的地址也试
+        self.assertEqual((url_i, seg.start, seg.end, d._live, [s.end for s in d._segs]), (1, 3500, 6000, 4, [1000, 3500, 9000, 6000]))
+        for s in d._segs:
+            s.writing = 1
+        self.assertEqual((d._try_more(), d._live), ([], 4))
+        for name, change, merged in (('还在下', {}, True), ('没有人在下', {'busy': False}, False), ('已经收完了', {'done': 1000}, False),
+                                     ('正在写最后一块', {'writing': 1000}, False), ('不挨着', {'end': 900}, False)):
+            with self.subTest(name):
+                d = make(1000, 1000)
+                first, seg = d._segs
+                for k, v in change.items():
+                    setattr(first, k, v)
+                d._give_back(seg)
+                self.assertEqual((first.end, seg in d._segs), (2000, False) if merged else (change.get('end', 1000), True))
+        d = make(1000, 1000)                                # 已经不等它了，它才醒过来：那一段早就还掉了
+        late = fastdl._Seg(1000, 1000)
+        late.trial = late.busy = True
+        d._release(late)
+        self.assertEqual([(s.start, s.end) for s in d._segs], [(0, 1000), (1000, 2000)])
+        for name, live, recv, stop, want in (
+                ('没有连上：还回去', 2, 0, False, ([], 1, [(0, 2000)], 0)), ('本来就有的那条没连上：换一条接着连', 2, 0, False, ([(1000, False)], 2, [(0, 1000), (1000, 2000)], 1)),
+                ('只剩它了：换一条接着连', 1, 0, False, ([(1000, False)], 1, [(0, 1000), (1000, 2000)], 1)),
+                ('收过数据再卡住：换一条接着下', 2, 1, False, ([(1000, False)], 2, [(0, 1000), (1000, 2000)], 1)), ('要停下了：不开', 1, 9, True, ([], 0, [(0, 1000), (1000, 2000)], 0))):
+            with self.subTest(name):
+                clock[0] = 1000.0
+                d, started = make(1000, 1000), []
+                old, seg = d._segs
+                seg.trial, seg.recv, seg.last_recv, seg.fetch_start, d._live, d._alive = '本来' not in name, recv, 980.0, 979.0, live, 1
+                old.last_recv = 1e9
+                if stop:
+                    seg.last_recv, d.is_cancelled, d._best = 1e9, lambda: clock[0] >= 1009.5, 0
+                    d.total, old.end, old.done, seg.start, seg.end = 1 << 30, 1 << 29, 0, 1 << 29, 1 << 30
+
+                def start(_i, s, started=started):
+                    started.append((s.start, s.trial))
+                    s.by, s.fetch_start, s.last_recv = fastdl._Conn(0), clock[0], 1e9
+                    s.by.file = mock.Mock()
+
+                def wait(_seconds, d=d, stop=stop):
+                    clock[0] += 0.2
+                    d.done += 200 * stop
+                    d._last_data = d._answered = clock[0]
+                    return clock[0] > (1012 if stop else 1000.3)
+                d._start, d._idle, d._crawls = start, mock.Mock(wait=wait), lambda *_: False
+                d._watch()
+                if stop:
+                    self.assertEqual((started, d._live), ([], -1))      # 两条都不等了
+                else:
+                    self.assertEqual((started, d._live, sorted((s.start, s.end) for s in d._segs), d.stalls), want)
+
+    def test_the_extra_connection_is_refused(self):
+        """试着多开的那条被拒绝、断开：把那一段还给原来的那条，它自己走掉，不少开别的，也不怪那个地址"""
+        for how in ('拒绝', '断开', '不按分段给'):
+            with self.subTest(how):
+                d = fastdl.FastDownloader(['http://127.0.0.1:1/x'], {}, os.path.join(_TMP, 'l.bin'), _urlopen, connections=4)
+                old, rest = fastdl._Seg(0, 5 << 20), fastdl._Seg(5 << 20, 9 << 20)
+                old.busy = rest.busy = rest.trial = True
+                d._segs, d._live, d._alive, d.total, d._deaf, asked = [old, rest], 5, 4, 9 << 20, [0], []
+
+                def refuse(seg, _me, _url, _window, asked=asked, how=how):
+                    asked.append(seg)
+                    raise {'拒绝': urllib.error.HTTPError('http://127.0.0.1:1/x', 403, 'no', {}, None), '断开': ConnectionResetError(),
+                           '不按分段给': fastdl.RangeUnsupported()}[how]
+                d._fetch = refuse
+                with open(d.path, 'wb'):
+                    pass
+                d._worker(0, rest)
+                self.assertEqual((asked, d._segs, old.start, old.end, d._live, d._alive, d._deaf, d._fatal),
+                                 ([rest], [old], 0, 9 << 20, 4, 4, [0], None))
+        with self.subTest('只剩它了：不能走，再要几次还是拒绝才报错'):
+            d = fastdl.FastDownloader(['http://127.0.0.1:1/x'], {}, os.path.join(_TMP, 'l.bin'), _urlopen, connections=1)
+            rest = fastdl._Seg(5 << 20, 9 << 20)
+            rest.busy = rest.trial = True
+            d._segs, d._live, d._alive, d.total, d._deaf = [rest], 1, 1, 9 << 20, [0]
+            d._fetch = mock.Mock(side_effect=urllib.error.HTTPError('http://127.0.0.1:1/x', 403, 'no', {}, None))
+            with mock.patch.object(fastdl, 'RETRY_STEP', 0.0):
+                d._worker(0, rest)
+            self.assertEqual((d._fetch.call_count, d._segs, d._live, getattr(d._fatal, 'code', None)), (3, [rest], 0, 403))
+        with self.subTest('下过一点再被拒绝：照平常的办，至少还算有一条能用'):
+            d = fastdl.FastDownloader(['http://127.0.0.1:1/x'], {}, os.path.join(_TMP, 'l.bin'), _urlopen, connections=1)
+            old, rest = fastdl._Seg(0, 5 << 20), fastdl._Seg(5 << 20, 9 << 20)
+            old.busy = rest.busy = rest.trial = True
+            d._segs, d._live, d._alive, d.total, d._deaf, asked = [old, rest], 2, 1, 9 << 20, [0], []
+
+            def refuse_later(seg, _me, _url, _window):
+                asked.append((seg.start, seg.trial))
+                seg.recv = 1024
+                raise urllib.error.HTTPError('http://127.0.0.1:1/x', 403, 'no', {}, None)
+            d._fetch = refuse_later
+            with mock.patch.object(fastdl, 'RETRY_STEP', 0.0):
+                d._worker(0, rest)
+            self.assertEqual((asked, d._segs, d._live, d._alive, d._fatal), ([(5 << 20, True), (5 << 20, False)], [old, rest], 1, 1, None))
 
     def test_waiting_for_the_network_is_not_the_servers_fault(self):
         """断网好一阵子才恢复：刚连上、数据还在路上，不能算成「服务器一直不给」"""

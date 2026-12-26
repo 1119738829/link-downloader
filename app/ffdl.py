@@ -25,6 +25,7 @@ _NO_LENGTH = 'should be 18446744073709551615'
 _HOLE_RE = re.compile(r'Segment \d+ of playlist \d+ failed too many times, skipping|Failed to open fragment of playlist|Stream ends prematurely')
 _OPENING_RE = re.compile(r'\[in#\d+ @')      # 还在打开，从头读几片认格式（真的开始剪以后是 [in#0/hls @）：不从头剪的用不着这几片，缺了也没关系
 _DENIED_RE = re.compile(r'(?:HTTP error|Server returned)\s+4', re.I)
+_NOTHING = 'unable to download video data: nothing in this section'
 _HTTP_RE = re.compile(r'(?:HTTP error|Server returned)\s+([45][\dX]{2})\s*([^\r\n(]*)', re.I)
 
 
@@ -76,7 +77,7 @@ class _Job:
         self.lost, self.holes = '', []                  # 读网络出过错、少了一截；跳过了哪几片。这两种 ffmpeg 都照样当成做完了
         self.torn = []                                  # 还没出数据，有一片没给完就断了：可能是打开时读的那片（用不着），也可能是要剪的第一片
         self.inside, self.shift = False, []             # HLS 的 fMP4 分片：跳到要剪的地方了；断在半路，往后的全读错位了，不只少这一片
-        self.unsought = set()                           # 哪几路找不到要剪的地方
+        self.unsought, self.refused = set(), 0          # 哪几路找不到要剪的地方；服务器说可以从中间读、给的却是开头，有几次了
         state = fd.params.get('vd_frag')
         self.cut = state.cut if state else {}           # 前几次剪成什么样，见 fragfix.FragState
         if state:                                       # 每次都从头下：这一路以前缺的不算了（重来时临时文件夹会换）。剪一段是几路一起剪的
@@ -118,8 +119,10 @@ class _Job:
                         # DASH 的片是按编号算出来的，剪到结尾时 ffmpeg 会多要一片（404），跟着报读取出错；真的缺最后一片也是这样。剪完看够不够长再说
                         who = text.split('/')[0]
                         self.tail.update({who: x for x in self.holes if x.startswith(who)})
-                    elif 'could not seek to position' in text:
+                    elif 'could not seek to position' in text and '/flv ' not in text:         # FLV 会从头读到要剪的地方，剪得出来
                         self.unsought.add(text.split('/')[0])
+                    elif 'Unexpected offset' in text and text.endswith('got 0'):
+                        self.refused += 1
                     elif 'duplicated MOOV' in text:         # fMP4 分片换了地方，开头又读了一遍：打开时用的那几片已经读完了
                         self.inside = True
                     elif self.pieces and _HOLE_RE.search(text) and not (self.start and _OPENING_RE.match(text)):
@@ -167,7 +170,9 @@ class _Job:
                 if not self.pos:
                     self.cut['waits'] = waits + 1
                 raise DownloadError('unable to download video data: The read operation timed out')
-            if self.inside and self.shift or self.again() or self.missed() > self.most:         # 不用等整段下完
+            if self.length and self.refused > 3 and not self.pos:       # 隔 0、1、3 秒再要都是从头给：ffmpeg 会一直这样重连下去
+                raise DownloadError(_NOTHING)
+            if self.length and (self.inside and self.shift or self.again() or self.missed() > self.most):       # 不用等整段下完
                 raise self.cut_short(0)
             # 网慢、一片又大的，平常就隔很久才有一次数据，不能说没有反应
             quiet = now - self.fresh > (max(self.SAY, 1.5 * self.first) if self.pos else 6 * self.SAY)
@@ -213,8 +218,8 @@ class _Job:
 
     def again(self):
         """有一片断了、没给完、没连上，又不是服务器说没有（4xx）：ffmpeg 不会回头补，从头再剪一次多半就全了。
-        只再来一次，还是这样就照旧：缺得少的说一声，缺得多的报错"""
-        if (not (self.torn or self.holes) or self.cut.get('again') or time.monotonic() - self.began > self.REDO
+        只再来一次，还是这样就照旧：缺得少的说一声，缺得多的报错。整个下载的（X 的 Space 回放）没有人会从头再来，缺多少都照样下完"""
+        if (not self.length or not (self.torn or self.holes) or self.cut.get('again') or time.monotonic() - self.began > self.REDO
                 or _DENIED_RE.search('\n'.join(self.errors))):
             return False
         self.cut['again'] = True
@@ -227,7 +232,7 @@ class _Job:
         if self.want < 1 or self.pos and self.want - self.last <= max(5, self.want / 20) + 6 * self.missed():     # 最后一项：缺的正好是最后几片
             return False
         self.cut['short'] = self.last
-        return not self.pos or abs(was - self.last) > 1
+        return not self.pos or not was or abs(was - self.last) > 1
 
     def cut_short(self, code):
         from yt_dlp.utils import DownloadError
@@ -286,7 +291,7 @@ def _install():
                 if not job.live and not job.cut.get('crashed') and any('Assertion' in x for x in job.errors):
                     job.cut['crashed'] = True
                     raise DownloadError(f'unable to download video data: section cut short: ffmpeg crashed ({code})')
-                if not job.live and (job.torn or job.holes):        # 一片断在声音一帧的中间，ffmpeg 认不出后面的，自己退出了
+                if job.length and (job.torn or job.holes):          # 一片断在声音一帧的中间，ffmpeg 认不出后面的，自己退出了
                     raise job.cut_short(code)
                 raise DownloadError(f'unable to download video data: {job.why(code)}')
             if job.live:
@@ -299,9 +304,10 @@ def _install():
             if job.torn or job.holes or job.endless:        # 出过毛病的才量，平时不用
                 job.last = job.shortest()
             elif job.want >= 1 and not job.lost and (not job.pos or job.start and len(job.unsought) >= len(job.info.get('requested_formats') or [0])):
-                raise DownloadError('unable to download video data: nothing in this section')       # 再来几遍也一样
-            job.lost = job.lost or ''.join(job.shift[:1])
-            if job.lost or job.missed() > job.most or job.holes and not job.pos or job.again() or job.short():
+                raise DownloadError(_NOTHING)       # 再来几遍也一样
+            if job.length or job.last < 0.9 * (job.info.get('duration') or 0):      # 整个下载的：往后真的少了一大截才算
+                job.lost = job.lost or ''.join(job.shift[:1])
+            if job.lost or job.length and job.missed() > job.most or job.holes and not job.pos or job.again() or job.short():
                 raise job.cut_short(code)
             state = job.fd.params.get('vd_frag')
             if job.holes and state:         # 下完以后在卡片上说一声

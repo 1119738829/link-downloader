@@ -815,6 +815,7 @@ class SectionTroubleTest(unittest.TestCase):
                         '-hls_segment_filename', 'f%02d.m4s', 'frag.m3u8'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
         subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-hls_time', '12', '-hls_list_size', '0', '-hls_segment_type', 'fmp4',
                         '-hls_segment_filename', 'g%d.m4s', 'big.m3u8'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
+        subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', 'v.flv'], check=True, stdin=subprocess.DEVNULL, cwd=folder)
         for name, how in (('list.mpd', '1'), ('count.mpd', '0')):       # 后一个没有写每一片的时间，只写了一片多长：要哪一片是按编号算的
             subprocess.run([_FFMPEG, '-v', 'error', '-i', 'v.mp4', '-c', 'copy', '-f', 'dash', '-seg_duration', '1', '-use_timeline', how,
                             '-init_seg_name', 'i$RepresentationID$.m4s', '-media_seg_name', 'c$RepresentationID$-$Number%02d$.m4s', name],
@@ -883,15 +884,18 @@ class SectionTroubleTest(unittest.TestCase):
             self.gone = {f's{n:02}.ts' for n in range(at, at + 4)}
             if name == f's{at:02}.ts':
                 self.hold.wait(1)           # 等前面的写出来，看得到下了多少
-        if name in self.gone or busy or not data:
+        if name in self.gone or busy or not data or self.how == 'liar' and self.asked.count(name) > 9:      # 最后一项：测试用，免得一直要下去
             h.send_response(503 if busy else 404)
             h.send_header('Content-Length', '0')
             h.end_headers()
             return
-        m = re.match(r'bytes=(\d+)-(\d*)', h.headers.get('Range') or '') if self.how != 'nolength' else None
+        nolength = self.how in ('nolength', 'no sound', 'liar')         # 不让从中间读，也不说有多长。liar：说可以从中间读，其实每次都从头给
+        m = re.match(r'bytes=(\d+)-(\d*)', h.headers.get('Range') or '') if not nolength else None
         a, z = (int(m[1]), min(int(m[2] or len(data)), len(data) - 1)) if m else (0, len(data) - 1)
         h.send_response(206 if m else 200)
-        if self.how != 'nolength':
+        if self.how == 'liar':
+            h.send_header('Accept-Ranges', 'bytes')
+        if not nolength:
             h.send_header('Content-Length', str(z - a + 1))
         if m:
             h.send_header('Content-Range', f'bytes {a}-{z}/{len(data)}')
@@ -915,6 +919,9 @@ class SectionTroubleTest(unittest.TestCase):
         if name == 'v.mp4' and self.how == 'nolength' and self.times:       # 没说有多长，传到一半就断：ffmpeg 看不出来
             self.times -= 1
             data = data[:bad]
+        if name == 'a.m4a' and self.how == 'no sound' and self.times:       # 声音还没到要剪的地方就断了
+            self.times -= 1
+            data = data[:len(data) * 15 // 100]
         if self.how[:4] == 'down' and self.times and name in ('s07.ts', 's08.ts', 's09.ts'):     # 断了一下网
             self.times -= 1
             h.close_connection = True
@@ -936,7 +943,7 @@ class SectionTroubleTest(unittest.TestCase):
         self.how, self.times, self.gone = how, times, gone
         self.asked.clear()
         base = f'http://127.0.0.1:{self.srv.port}/'
-        kind = {'m3u8': 'm3u8_native', '.mpd': 'http_dash_segments'}
+        kind = {'m3u8': 'm3u8_native' if section else 'm3u8', '.mpd': 'http_dash_segments'}         # 写成 m3u8 的，整个下载也交给 ffmpeg
         f = [{'format_id': 'x', 'url': base + name, 'ext': 'mp4', 'vcodec': 'avc1', 'acodec': 'none' if audio else 'mp4a', 'protocol': kind.get(name[-4:], 'http')}]
         if audio:
             f.append({'format_id': 'y', 'url': base + audio, 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a', 'protocol': kind.get(audio[-4:], 'http'),
@@ -956,6 +963,22 @@ class SectionTroubleTest(unittest.TestCase):
             return task, b''
         with open(task.filepath, 'rb') as f:
             return task, f.read()
+
+    def test_whole_download_goes_on(self):
+        """剪过一段以后，整个下载由 ffmpeg 下的（X 的 Space 回放）：断一下、缺几片，照样下完，说一声；这种没有人会从头再来，不能报失败"""
+        ffdl.install()
+        whole = self.cut(name='list.m3u8', section=None)
+        self.assertEqual((whole[0].status, whole[0].note), (core.DONE, ''))
+        for how, piece in ('half', 's10.ts'), ('down', 's07.ts'):
+            with self.subTest(how):
+                task, data = self.cut(how, 1, name='list.m3u8', section=None)
+                self.assertEqual((task.status, task.note[:16], task.error, self.asked.count(piece)), (core.DONE, '有 1 小段视频一直下不下来，已', '', 1))
+                self.assertGreater(len(data), len(whole[1]) // 2)
+        task, _ = self.cut('half', 1, name='frag.m3u8', section=None)       # fMP4 分片断在半路，后面的全没了：不能说「缺了 1 小段」
+        self.assertEqual((task.status, task.error[:10]), (core.FAILED, '服务器给的数据不完整'))
+        task, data = self.cut(name='list.m3u8', section=None, gone={'s03.ts', 's06.ts', 's09.ts', 's12.ts'})
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器上缺了 4 小段视频，已跳过', ''))
+        self.assertGreater(len(data), len(whole[1]) // 2)
 
     def test_stuck_or_dropped_once(self):
         whole = self.cut()[1]
@@ -982,6 +1005,17 @@ class SectionTroubleTest(unittest.TestCase):
         task, data = self.cut('nolength', section=(5, 20))
         self.assertEqual((task.status, task.error), (core.DONE, ''))
         self.assertTrue(data == self.cut(section=(5, 20))[1], len(data))
+
+    def test_server_without_ranges(self):
+        """服务器不让从中间读：FLV 会从头读到要剪的地方，剪得出来。嘴上说可以、其实每次都从头给的，ffmpeg 会没完没了地重连，马上报错"""
+        whole = self.cut(name='v.flv')[1]
+        task, data = self.cut('nolength', name='v.flv')
+        self.assertEqual((task.status, task.note, task.error), (core.DONE, '', ''))
+        self.assertGreater(len(data), len(whole) * 0.8)              # 画面从下一个关键帧开始，会少一点
+        for section in (5, 18), (0, 18):
+            with self.subTest(section=section):
+                task, _ = self.cut('liar', section=section)
+                self.assertEqual((task.status, task.error[:9]), (core.FAILED, '这一段里什么也没有'), (task.error_raw, self.asked))
 
     def test_cut_short_without_a_word(self):
         """没说有多长、传到一半就断：ffmpeg 当成到头了，剪出来少一大截还算下好了。从头再剪；两次都到同一个地方，就是服务器上只有这么多"""
@@ -1125,6 +1159,9 @@ class SectionTroubleTest(unittest.TestCase):
         whole = self.cut(audio='a.m4a')[1]
         task, data = self.cut('nolength', 1, audio='a.m4a')         # 服务器没说有多长，画面传到一半就断
         self.assertEqual((task.status, task.note, task.error), (core.DONE, '', ''))
+        self.assertTrue(data == whole, (len(data), len(whole)))
+        task, data = self.cut('no sound', 1, audio='a.m4a')         # 声音在到这一段之前就断了，一点都没有：也从头再剪
+        self.assertEqual((task.status, task.note, task.error, self.asked.count('a.m4a')), (core.DONE, '', '', 2))
         self.assertTrue(data == whole, (len(data), len(whole)))
         task, _ = self.cut('nolength', 99, audio='a.m4a')
         self.assertEqual((task.status, task.note, task.error), (core.DONE, '服务器给的内容不够长，这一段只剪到前 7 秒', ''))
