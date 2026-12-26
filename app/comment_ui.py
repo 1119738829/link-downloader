@@ -339,6 +339,8 @@ class CommentDialog(QDialog):
         if self.dy:             # 大约三成的评论下面有回复，点开一层、再点一次「展开更多」都要四秒
             more = 0 if o.sub_mode == 'none' else want * 0.35 + min((total - mains) * share, want * 0.35 * (o.sub_limit if o.sub_mode == 'limit' else 99)) / 8
             sec, tail = 8 + want * 0.35 + more * 4, '抖音一次只抓一个作品，翻页时会像人看一样停一下。'
+            if o.sub_mode == 'all':
+                tail += '热门评论的回复可能特别多，看到那里会告诉你还要多久。'
         elif self.yt:
             sec = 10 + want / 20 * 1.2 + (0 if o.sub_mode == 'none' else want * 0.25 * 1.2 + subs / 10 * 1.2)
             if (self.win.settings.yt_api_key or '').strip():
@@ -348,7 +350,7 @@ class CommentDialog(QDialog):
             sec = (math.ceil(want / 20) + 1 + (0 if o.sub_mode == 'none' else want * 0.18 + subs / 20)) * 0.9 \
                 + (want + subs) * 0.01 + 3
             tail = '每页之间会停半秒左右，免得被 B站限流。'
-        t = '不到 1 分钟' if sec < 60 else f'大约 {math.ceil(sec / 60)} 分钟'
+        t = '不到 1 分钟' if sec < 60 else f'大约 {comments.about(sec)}'
         self.est.setText(f'预计{t}（只是估计）。{tail}')
 
     def _validate(self):
@@ -429,6 +431,8 @@ class CommentDialog(QDialog):
             parts.append(f'主评论 {d["main"]:,}')
         if stage in ('sub', 'media', 'export') and d['sub_target']:
             parts.append(f'楼中楼 {d["sub"]:,} / {d["sub_target"]:,}')
+        if stage == 'sub' and d['left']:
+            parts.append(d['left'])
         if stage in ('media', 'export') and d['media_total']:
             parts.append(f'图片和头像 {d["media"]:,} / {d["media_total"]:,}')
         if stage == 'export':

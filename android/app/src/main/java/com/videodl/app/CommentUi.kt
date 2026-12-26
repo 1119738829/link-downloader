@@ -148,6 +148,7 @@ class CommentJob(val url: String, val title: String, val count: Int) {
         } else if (mainTarget > 0 && stage == "main") parts += "主评论 $main / $mainTarget"
         else if (stage != "start" && main > 0) parts += "主评论 $main"
         if (stage in setOf("sub", "media", "export") && subTarget > 0) parts += "楼中楼 $sub / $subTarget"
+        if (stage == "sub") parts += listOf(d.optString("left")).filter { it.isNotEmpty() }
         if (stage in setOf("media", "export") && mediaTotal > 0) parts += "图片 $media / $mediaTotal"
         if (stage == "export") parts += "正在生成文件…"
         if (d.optInt("wait") > 0) parts += "$pf 说太频繁了，等 ${d.optInt("wait")} 秒再继续"
@@ -439,7 +440,8 @@ private fun estimate(job: CommentJob, o: CommentOpts, hasKey: Boolean): String {
     val share = if (mains > 0) want / mains else 0.0
     if (job.douyin) {            // 大约三成的评论下面有回复，点开一层、再点一次「展开更多」都要四秒
         val more = if (o.subMode == "none") 0.0 else want * 0.35 + minOf((count - mains) * share, want * 0.35 * if (o.subMode == "limit") o.subLimit.toDouble() else 99.0) / 8
-        return minutes(8 + want * 0.35 + more * 4) + "（只是估计）。" + slow
+        return minutes(8 + want * 0.35 + more * 4) + "（只是估计）。" + slow +
+            if (o.subMode == "all") "热门评论的回复可能特别多，看到那里会告诉你还要多久。" else ""
     }
     var reqs = ceil(want / 20) + 1
     if (o.subMode != "none") {
@@ -457,7 +459,12 @@ private fun estimate(job: CommentJob, o: CommentOpts, hasKey: Boolean): String {
     return minutes(sec) + "（只是估计），每页之间会停半秒左右，免得被 B站限流。"
 }
 
-private fun minutes(sec: Double) = if (sec < 60) "预计不到 1 分钟" else "预计大约 ${ceil(sec / 60).toInt()} 分钟"
+/** 一个半小时以内的按分钟说，再长的按小时说，和 Python 端 comments.about 一致 */
+private fun minutes(sec: Double) = when {
+    sec < 60 -> "预计不到 1 分钟"
+    sec < 5400 -> "预计大约 ${ceil(sec / 60).toInt()} 分钟"
+    else -> "预计大约 ${String.format(java.util.Locale.US, "%.1f", sec / 3600).removeSuffix(".0")} 小时"
+}
 
 /** 一排小胶囊（单选） */
 @OptIn(ExperimentalLayoutApi::class)

@@ -23,6 +23,7 @@ import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -78,6 +79,11 @@ def zh_ago(text):
     if not m:
         return t
     return f'{m.group(1)} {_AGO_UNITS[m.group(2).lower()]}前' + ('（编辑过）' if 'edited' in t.lower() else '')
+
+
+def about(sec):
+    """大约多久：一个半小时以内的按分钟说，再长的按小时说"""
+    return f'{sec / 3600:.1f}'.removesuffix('.0') + ' 小时' if sec >= 5400 else f'{math.ceil(sec / 60)} 分钟'
 
 
 def platform_of(url):
@@ -195,7 +201,7 @@ class Fetcher:
         fastdl.use_proxy(self.s, self.proxy)
         self.logged_in = bilibili.is_logged_in()
         self._mixin = None
-        self._state = {'count': 0, 'count_goal': 0, 'main': 0, 'main_target': 0, 'main_total': 0, 'sub': 0, 'sub_target': 0, 'media': 0, 'media_total': 0,
+        self._state = {'count': 0, 'count_goal': 0, 'main': 0, 'main_target': 0, 'main_total': 0, 'sub': 0, 'sub_target': 0, 'left': '', 'media': 0, 'media_total': 0,
                        'stage': 'start', 'wait': 0}
 
     # ------------------------------------------------------------ 网络

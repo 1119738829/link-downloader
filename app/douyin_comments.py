@@ -5,6 +5,7 @@
 不拼请求、不算签名。
 碰到要登录、人机验证、访问太频繁就停下，已经拿到的照样给。"""
 import json
+import math
 import os
 import random
 import re
@@ -27,6 +28,7 @@ _WHY = {
     'blank': '抖音返回了空白，可能是访问太多被限制了，已经停下。过一会儿再试',
     'timeout': '抖音的网页没有继续给评论，过一会儿再试',
     'replies': '抖音的网页没有继续给楼中楼的回复，过一会儿再试',
+    'covered': '抖音的网页上一直有别的窗口挡着，楼中楼的回复点不开，过一会儿再试',
     'stale': '抖音没有继续给评论，多半是登录过期了：在{1}里重新登录一次再抓',
     'failed': '抖音这次没有给出评论，过一会儿再试',
 }
@@ -142,26 +144,32 @@ def pages(tab, aid, sleep, emoji):
             due = now + 6
 
 
-def _unfold(tab, cid, sleep):
-    """在网页里点一下这条主评论下面的「展开 N 条回复」「展开更多」。
-    没有要点的（都展开了、网页里没有这条）返回 None，一直点不了（被弹窗挡着）返回 False"""
-    rested = False
-    for n in range(6):
-        if n == 4 and tab.readPosts('', CAPTCHA):
+def _unfold(tab, cid, sleep, again=0):
+    """在网页里点一下这条主评论下面的「展开 N 条回复」「展开更多」。again：没看到要点的，隔一会儿再看几次（网页说还有，可能还没画出来）。
+    点了返回空的。没有要点的（都展开了、网页里没有这条）返回 None。没点成的返回原因：covered 一直被别的窗口挡着，replies 网页不回话"""
+    rested, left, layers = False, 6, 0
+    while left:
+        left -= 1
+        if left < 2 and tab.readPosts('', CAPTCHA):
             raise Blocked('verify')
-        at = tab.readPosts('', UNFOLD % (json.dumps(cid), int(n >= 4)))     # 看不见的，这一下先滚过去；等了几次还被别的盖着，把那一层藏起来
+        at, nap = tab.readPosts('', UNFOLD % (json.dumps(cid), int(left < 2))), .4      # 看不见的，这一下先滚过去；等了几次还被别的盖着，把那一层藏起来
         if at == 'null':
-            return None
-        if at:                                                  # 空的：手机的网页一时没有回话，再问
-            *spot, ready, login = json.loads(at)
-            if login:
-                raise Blocked('login')
+            if not again:
+                return None
+            again, left = again - 1, left + 1
+        elif at:                                                # 空的：手机的网页一时没有回话，再问
+            *spot, ready, block, hid = json.loads(at)
+            if block == 'login' or block and rested:
+                raise Blocked(block)
             if rested and ready:
                 tab.press(*spot)
-                return True
-        sleep(.4 if rested or not at else random.uniform(*_REST))
-        rested = rested or bool(at)
-    return False
+                return ''
+            if hid and layers < 5:                              # 底下可能还盖着一层：多看一次
+                layers, left = layers + 1, left + 1
+            if not rested:
+                rested, nap = True, random.uniform(*_REST)
+        sleep(nap)
+    return 'covered' if rested else 'replies'
 
 
 def _answer(tab, cid, sleep, emoji):
@@ -185,29 +193,43 @@ def _answer(tab, cid, sleep, emoji):
 
 
 def threads(tab, tops, want_of, sleep, emoji):
-    """把每条主评论下面的回复一层一层点开，网页要到一批就给一批：(主评论的编号, 回复)。不给了抛 Blocked"""
-    silent = pressed = 0
+    """把每条主评论下面的回复一层一层点开，网页要到一批就给一批：(主评论的编号, 回复, '')。
+    这一层没点开的，最后那个是原因：covered 被别的窗口挡着，replies 没有动静。不给了抛 Blocked"""
+    silent, pressed = [], 0
     for c in tops:
-        cid, want, seen, empty = str(c['cid']), want_of(c), set(), 0
+        cid, want, seen, empty, more = str(c['cid']), want_of(c), set(), 0, 0
         while len(seen) < want and empty < 3:
-            open_ = _unfold(tab, cid, sleep)
-            if open_ is None:
+            miss = _unfold(tab, cid, sleep, more)
+            if miss is None:
                 break
-            pressed += open_
-            data = _answer(tab, cid, sleep, emoji) if open_ else None
+            pressed += not miss
+            data = None if miss else _answer(tab, cid, sleep, emoji)
             if data is None:
-                silent += 1
-                if silent == 3:                 # 一层点不开也许是那一条的事，连着几层都没有动静就是不给了
-                    raise Blocked('replies')
+                silent.append(miss or 'replies')
+                yield cid, [], silent[-1]
+                if len(silent) == 3:            # 一层点不开也许是那一条的事，连着几层都没有动静就是不给了
+                    raise Blocked('replies' if 'replies' in silent else 'covered')
                 break
-            silent, page = 0, [r for r in data.get('comments') or [] if r.get('cid')]
-            seen.update(str(r['cid']) for r in page)
-            empty = 0 if page else empty + 1    # 夹着空的一批、没留住的一批：网页说还有就接着点
-            yield cid, page
+            silent, page = [], [r for r in data.get('comments') or [] if r.get('cid')]
+            new = {str(r['cid']) for r in page} - seen
+            seen |= new
+            empty = 0 if new else empty + 1     # 夹着空的一批、没留住的一批：网页说还有就接着点。总是给那几条的也算空的
+            yield cid, page, ''
             if not data.get('has_more'):
                 break
+            more = 3
     if not pressed and len(tops) > 2:           # 一个「展开」都没有找到：网页改了。就一两条的，多半是那几条回复被删了
         raise Blocked('replies')
+
+
+def _clicks(n):
+    """看 n 条回复大约要点几下：头一下给三条，往后一下十条"""
+    return 1 + max(0, math.ceil((n - 3) / 10)) if n > 0 else 0
+
+
+def _left(sec):
+    """大约还要多久，写在进度里。很快就好的不说"""
+    return f'大约还要 {comments.about(sec)}，随时可以「停止并保存」' if sec >= 90 else ''
 
 
 class _Book:
@@ -345,7 +367,7 @@ def _fetch(f, url):
     login = any(c.name in SITES['douyin.com'][2] and c.value for c in cookies)
     result = comments.Result(meta=meta, comments=rows, options=f.opts, fetched_at=time.time())
     f._report(stage='main', main_target=want, main_total=meta['reply_total'])
-    tab, book, subs, why = None, _Book(), {}, ''
+    tab, book, subs, shut, why = None, _Book(), {}, {}, ''          # shut：哪几条的回复没点开，为什么
 
     def count(c):
         n = c.get('reply_comment_total') or 0
@@ -374,10 +396,20 @@ def _fetch(f, url):
         # 主评论到头了，再从上往下一层一层看回复
         tops = [c for c in book.top(want) if count(c)] if login else []
         if tops:
-            f._report(stage='sub', sub_target=sum(map(count, tops)))
-            for cid, page in threads(tab, tops, count, f._sleep, emoji):
+            goal, after, clicks = {str(c['cid']): count(c) for c in tops}, {}, 0         # after：看完这一条，后面的还要点几下
+            for cid in reversed(goal):
+                after[cid] = clicks
+                clicks += _clicks(goal[cid])
+            each, at = 4.5, time.monotonic()                        # 点一下先算四五秒，再照真的快慢改
+            f._report(stage='sub', sub_target=sum(goal.values()), left=_left(clicks * each))
+            for cid, page, miss in threads(tab, tops, count, f._sleep, emoji):
                 subs.setdefault(cid, {}).update((str(r['cid']), r) for r in page)
-                f._report(sub=sum(min(len(subs[str(c['cid'])]), count(c)) for c in tops if str(c['cid']) in subs))
+                if miss:
+                    shut[cid] = miss
+                now = time.monotonic()
+                each, at = each + (min(now - at, 15) - each) / 20, now
+                clicks = after[cid] + (0 if miss else _clicks(goal[cid] - len(subs[cid])))
+                f._report(sub=sum(min(len(v), goal[k]) for k, v in subs.items()), left=_left(clicks * each))
     except comments.Canceled:
         result.stopped = '已停止'
     except Blocked as e:
@@ -399,7 +431,7 @@ def _fetch(f, url):
     total, replies, due, got = meta['reply_total'], sum(c['rcount'] for c in rows), sum(map(count, tops)), result.n_sub
     if why == 'timeout' and rows and len(rows) + replies >= total:      # 都拿到了，只是网页还说有
         why = ''
-    elif why == 'login' or why in ('timeout', 'replies') and lacking(tops) and not got:
+    elif why == 'login' or why in ('timeout', 'replies') and lacking(tops) and not got and 'covered' not in shut.values():
         why = 'stale' if login else 'login'
     result.need_login = why in ('login', 'stale')
     if why:
@@ -413,16 +445,23 @@ def _fetch(f, url):
         result.notes.append(f'这些评论下面还有 {replies:,} 条回复，这次没有抓：「楼中楼」选的是不要')
     if got < due and not result.stopped:
         result.need_login = not login
-        result.notes.append(f'这些评论下面标着 {replies:,} 条回复，抖音' + (f'的网页给了 {got:,} 条：少的那些多半是被删掉、折叠的' if login else '要登录才给看'))
+        gone = any(count(c) > len(subs.get(str(c['cid']), ())) for c in tops if str(c['cid']) not in shut)
+        lost = [f'有 {len(shut)} 条评论下面的没有点开，过一会儿再抓一次'] * bool(shut) + \
+            [('别的' if shut else '少的那些') + '多半是被删掉、折叠的'] * gone
+        result.notes.append(f'这些评论下面标着 {replies:,} 条回复，抖音' + (f'的网页给了 {got:,} 条：' + '；'.join(lost) if login else '要登录才给看'))
     if not result.stopped and (not want or len(rows) < want) and len(rows) + replies < total:
         result.notes.append(f'抖音显示有 {total:,} 条评论，网页给到这里就没有了：少的那些多半是被抖音折叠、隐藏的。每次给的不一样多，过一会儿再抓可能会多一些')
     return result
 
 
-# 是不是弹出了人机验证
+# 是不是弹出了人机验证。装着它的那个框平时可能就在网页里，空的、藏着的不算
 CAPTCHA = r"""(() => {
-  const n = document.querySelector('#captcha_container iframe,iframe[src*="captcha"]');
-  return /安全验证|验证码中间页/.test(document.title) || n && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden' ? 'yes' : '';
+  const shown = n => {
+    const r = n.getBoundingClientRect();
+    return r.width > 50 && r.height > 50 && r.right > 0 && r.bottom > 0 && getComputedStyle(n).visibility !== 'hidden';
+  };
+  return /安全验证|验证码中间页/.test(document.title) ||
+    [...document.querySelectorAll('#captcha_container *,iframe[src*="captcha"],iframe[src*="verifycenter"]')].some(shown) ? 'yes' : '';
 })()"""
 
 # 往下看：评论区滚到最底下，网页就会加载下一页。图文的评论收在旁边「评论(12)」那一栏里，看不见的话先点开。
@@ -440,9 +479,10 @@ SCROLL = r"""(back => {
   setTimeout(() => at.scrollTo({top: at.scrollHeight, behavior: '%s'}), 60);
 })(%d)"""
 
-# 楼中楼：这条主评论下面的「展开 N 条回复」「展开更多」在看得见的那一块的什么位置，[左, 上, 宽, 高, 能不能点了, 是不是被登录窗口盖着]。
-# 看不见的先滚过去。没有要点的是 null。
-# %s：主评论的编号。网页给每条评论的「…」都标着它的编号，楼里的回复也是一条评论，自己有自己的编号。%d：盖着它的别的弹窗要不要藏起来（只藏，不替用户点）
+# 楼中楼：这条主评论下面的「展开 N 条回复」「展开更多」在看得见的那一块的什么位置，
+# [左, 上, 宽, 高, 能不能点了, 盖着它的是什么（login 登录窗口，verify 要验证，别的是空的）, 这一下藏掉了一层没有]。看不见的先滚过去。没有要点的是 null。
+# %s：主评论的编号。网页给每条评论的「…」都标着它的编号，楼里的回复也是一条评论，自己有自己的编号。
+# %d：盖着它的别的弹窗要不要藏起来（只藏，不替用户点）。要登录、要验证的不能藏：那是网站在问人，得停下来
 # 手机的网页组件里，网页比窗口宽时 innerWidth、innerHeight 比看得见的大，看得见的也不一定从左上角开始：照它们算，会点到别处去（X-190）
 UNFOLD = r"""((id, hide) => {
   const mark = document.getElementById('tooltip_' + id), item = mark && mark.closest('[data-e2e="comment-item"]');
@@ -453,16 +493,22 @@ UNFOLD = r"""((id, hide) => {
   const seen = ([x, y]) => x > v.offsetLeft && y > v.offsetTop && x < v.offsetLeft + v.width && y < v.offsetTop + v.height;
   const spots = [b, ...b.querySelectorAll('*')].map(middle).filter(seen);       // 按钮和评论一样宽，正中间看不见时点它的字
   const spot = spots.find(([x, y]) => b.contains(document.elementFromPoint(x, y)));
-  let login = false;
+  let block = '', hid = false;
   if (!spot) {
     let over = null;
     for (let n = spots.length ? document.elementFromPoint(...spots[0]) : null; n && !n.contains(b); n = n.parentElement) over = n;
-    login = !!over && [over, ...over.querySelectorAll('[id*="login" i]')].some(n => /login/i.test(n.id) && n.getClientRects().length > 0);
-    if (over && hide && !login) over.style.setProperty('display', 'none', 'important');
+    if (over) {
+      const text = (over.innerText || '').slice(0, 300), shown = [over, ...over.querySelectorAll('*')].filter(n => n.getClientRects().length > 0);
+      const asks = n => /captcha|verify/i.test(n.tagName === 'IFRAME' ? n.id + n.src : n.id) ||
+        /captcha|(second|ui)[-_]verify/i.test(n.getAttribute('class'));         // 类名只带 verify 的多半是「已认证」的小图标
+      if (!/保存登录/.test(text) && shown.some(n => /login/i.test(n.id))) block = 'login';
+      else if (/(安全|身份|人机|图形|滑块)验证|请完成.{0,8}验证|拖动.{0,8}(滑块|拼图)/.test(text) || shown.some(asks)) block = 'verify';
+      else if (hide) { over.style.setProperty('display', 'none', 'important'); hid = true; }
+    }
     b.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
   }
   const [x, y] = spot || middle(b);
-  return JSON.stringify([x - v.offsetLeft, y - v.offsetTop, v.width, v.height, !!spot, login]);
+  return JSON.stringify([x - v.offsetLeft, y - v.offsetTop, v.width, v.height, !!spot, block, hid]);
 })(%s, %d)"""
 
 # 手机上用，网页打开前先放进去：想看的那几种（__WATCH__），网页自己请求到了就抄一份放在 __ldSeen 里，等外面来取。不改请求，也不自己发请求

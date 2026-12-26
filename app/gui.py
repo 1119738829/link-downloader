@@ -1347,7 +1347,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         paused += pc['paused']
         speed += self.pan.total_speed or 0
         now = time.monotonic()
-        if now - self._awake_at > 20 and (speed or any(t.status == core.MERGING for t in running)):
+        # 抓评论、一个一个解析没有速度，也常常要很久
+        if now - self._awake_at > 20 and (speed or any(t.status == core.MERGING for t in running) or self._talks()
+                                          or any(r.state == 'parsing' for r in self.rows.values())):
             self._awake_at = now
             proc_job.stay_awake()
         active = n_run + processing + queued

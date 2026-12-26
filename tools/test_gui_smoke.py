@@ -140,7 +140,8 @@ def open_comment():
         kit.spin(lambda: d.done_info is not None, why='评论抓完')
         kit.look(d, 'comment-done')
         for stage in ('start', 'all', 'main', 'sub', 'media', 'export'):
-            d._on_progress({**progress, 'stage': stage, 'wait': 5 if stage == 'sub' else 0})
+            d._on_progress({**progress, 'stage': stage, 'wait': 5 if stage == 'sub' else 0, 'left': '大约还要 3 分钟'})
+            assert ('大约还要 3 分钟' in d.status.text()) == (stage == 'sub'), d.status.text()
         d._go()
         d._open_root()
         d._mid()
@@ -166,6 +167,10 @@ def open_comment():
                 d.subm.setCurrentIndex(i)
                 took.append(int(''.join(filter(str.isdigit, d.est.text())) or 1))
             assert took[0] > took[1] > took[2], took
+            d.count = 9_000_000         # 要很久的按小时说，不写「大约 5000 分钟」
+            d.main.setCurrentIndex(d.main.findData(0))
+            assert '小时' in d.est.text() and '分钟' not in d.est.text(), d.est.text()
+            d.count = 243000
         d._show_done({'files': {}, 'out_dir': ''}, '上次抓过')
         d.running = True
         d._left()                       # 停止
@@ -1965,6 +1970,24 @@ class CardTest(kit.Smoke):
         with mock.patch.object(comment_ui.comments.Fetcher, 'fetch', fetch):
             kit.step(lambda: WIN.open_comments(url, '甲'), (dialog, first))
         self.assertEqual(asked, [url, 'https://www.douyin.com/video/813'])
+
+    def test_computer_stays_awake(self):
+        """抓评论、排着队一个一个解析，都没有下载速度，常常要很久：电脑不能自己睡着。都做完了就不再拦着"""
+        told = []
+
+        def look():
+            WIN._awake_at = -99
+            told.clear()
+            WIN._refresh_status()
+            return len(told)
+        row, = kit.parse('douyin')
+        with mock.patch.object(gui.proc_job, 'stay_awake', lambda: told.append(1)):
+            self.assertEqual(look(), 0)
+            with mock.patch.object(row, 'state', 'parsing'):
+                self.assertEqual(look(), 1)
+            with mock.patch.object(WIN, '_comment_dialogs', [types.SimpleNamespace(running=False), types.SimpleNamespace(running=True)]):
+                self.assertEqual(look(), 1)
+            self.assertEqual(look(), 0)
 
     def test_cancel_all_while_adding(self):
         """网盘、Telegram 的文件正在添加（引擎在读文件夹，还没回话）时点「全部取消」：不能过一会儿又冒出来开始下"""

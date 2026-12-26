@@ -23,7 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** 前台服务：有下载任务（视频、网盘、软件的新版安装包）时保持运行（切到后台、锁屏都继续下载），通知栏显示汇总进度。 */
+/** 前台服务：有下载任务（视频、网盘、软件的新版安装包）、在抓评论时保持运行（切到后台、锁屏都继续下载），通知栏显示汇总进度。 */
 class DownloadService : Service() {
     companion object {
         private const val ONGOING_ID = 1
@@ -51,7 +51,8 @@ class DownloadService : Service() {
         }
 
         private fun working(video: Boolean) =
-            video || DownloadRepo.waiting() > 0 || PanEngine.activeCount > 0 || PanEngine.retrying || CloudKeepAlive.active || AppUpdate.active
+            video || DownloadRepo.waiting() > 0 || DownloadRepo.comments() != null ||
+                PanEngine.activeCount > 0 || PanEngine.retrying || CloudKeepAlive.active || AppUpdate.active
 
         fun keepRunning(ctx: Context) {
             if (!running && (working(DownloadRepo.tasks.any { it.active }) || NetGuard.holding)) start(ctx)
@@ -163,6 +164,7 @@ object Notifier {
         if (active.isEmpty() && pan.isEmpty() && CloudKeepAlive.active) return cloudProgress(ctx)
         if (active.isEmpty() && pan.isEmpty() && NetGuard.holding) return heldProgress(ctx)
         val parsing = if (active.isEmpty() && pan.isEmpty() && !PanEngine.retrying) DownloadRepo.waiting() else 0
+        if (active.isEmpty() && pan.isEmpty() && !PanEngine.retrying && parsing == 0) DownloadRepo.comments()?.let { return commentProgress(ctx, it) }
         val title = when {
             parsing > 0 -> "正在解析，还有 $parsing 个"
             active.isEmpty() && pan.isEmpty() -> if (PanEngine.retrying) "下载断了，等一下自己再试" else "准备下载…"
@@ -259,6 +261,18 @@ object Notifier {
             .addAction(0, "继续用流量下载", meteredContinue(ctx))
             .build()
     }
+
+    /** 只在抓评论时的通知 */
+    private fun commentProgress(ctx: Context, job: CommentJob): Notification = NotificationCompat.Builder(ctx, CH_PROGRESS)
+        .setSmallIcon(R.drawable.ic_stat_download)
+        .setContentTitle(("正在抓评论 · " + job.title).removeSuffix(" · "))
+        .setContentText(job.status)
+        .setProgress(100, (job.frac * 100).toInt(), false)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setSilent(true)
+        .setContentIntent(openApp(ctx))
+        .build()
 
     /** 只在下载软件的新版安装包时的通知 */
     private fun updateProgress(ctx: Context): Notification {

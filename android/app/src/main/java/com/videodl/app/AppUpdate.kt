@@ -130,8 +130,6 @@ object AppUpdate {
     /** 更新窗口开着：下好了直接弹安装界面。没开着就只提醒，不打断正在做的事 */
     var dialogOpen = false
     var onMessage: ((String) -> Unit)? = null
-    /** 正在抓评论吗（MainViewModel 填） */
-    var commenting: () -> Boolean = { false }
 
     private lateinit var app: Application
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -326,7 +324,7 @@ object AppUpdate {
         val videos = DownloadRepo.tasks.count { it.active || it.status == TaskStatus.PAUSED }
         return when {
             videos > 0 -> "还有 $videos 个视频没下完。安装时软件会关掉，它们要重新下载，建议下完再装。"
-            commenting() -> "评论还没抓完。安装时软件会关掉，要重新抓，建议抓完再装。"
+            DownloadRepo.comments() != null -> "评论还没抓完。安装时软件会关掉，要重新抓，建议抓完再装。"
             CloudKeepAlive.pending > 0 -> "还有文件没传到谷歌云盘。安装时软件会关掉，它们要重新上传，建议传完再装。"
             PanEngine.activeCount > 0 -> "正在下载的网盘文件、种子会停下来，装好以后打开软件会接着下。"
             else -> ""

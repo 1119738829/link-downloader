@@ -324,13 +324,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         DownloadRepo.onMessage = notifyUi
         DownloadRepo.onDone = { task -> onDownloaded(task) }
         DownloadRepo.waiting = { if (lines.idle) waitingCount else items.count { it.state == "parsing" } }
+        DownloadRepo.comments = { commentJob?.takeIf { it.running } }
         // 流量保护：换到移动数据时暂停下载（设置 → 后台与网站登录 →「用移动数据时」）
         NetGuard.changeMode(prefs.getString("metered_mode", "ask").let { if (it == "continue" || it == "wifi") it else "ask" })
         NetGuard.onMessage = notifyUi
         NetGuard.attach(app)
         AppUpdate.attach(app)
         AppUpdate.onMessage = notifyUi
-        AppUpdate.commenting = { commentJob?.running == true }
         appRelease = AppUpdate.release              // 上次下好、还没装的新版本
         viewModelScope.launch(Dispatchers.IO) {
             val a = runCatching { AvatarStore.load(app) }.getOrNull()
@@ -403,12 +403,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             DownloadRepo.onMessage = null
             DownloadRepo.onDone = null
             DownloadRepo.waiting = { 0 }
+            DownloadRepo.comments = { null }
         }
         if (NetGuard.onMessage === notifyUi) NetGuard.onMessage = null
-        if (AppUpdate.onMessage === notifyUi) {
-            AppUpdate.onMessage = null
-            AppUpdate.commenting = { false }
-        }
+        if (AppUpdate.onMessage === notifyUi) AppUpdate.onMessage = null
         if (cloud.onMessage === notifyUi) {
             cloud.onMessage = null
             cloud.showGuide = false

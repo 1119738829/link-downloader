@@ -71,4 +71,20 @@ class ForegroundStartTest {
         DownloadService.keepRunning(ctx)
         assertEquals(1, ctx.attempts)
     }
+
+    /** 抓评论多的要一两个小时，锁着屏、切到别的软件也要接着抓 */
+    @Test fun commentsKeepTheServiceRunning() {
+        val ctx = Background()
+        try {
+            DownloadRepo.comments = { CommentJob("https://www.douyin.com/video/812", "", 0) }
+            DownloadService.keepRunning(ctx)
+            assertEquals(1, ctx.attempts)
+            assertTrue(AppUpdate.interrupts().startsWith("评论还没抓完"))
+        } finally {
+            DownloadRepo.comments = { null }
+        }
+        DownloadService.keepRunning(ctx)
+        assertEquals(1, ctx.attempts)
+        assertEquals("", AppUpdate.interrupts())
+    }
 }

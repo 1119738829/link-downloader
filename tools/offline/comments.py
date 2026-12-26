@@ -556,6 +556,7 @@ class _Tab:
     def __init__(self, *got, captcha=False, under=()):
         self.got, self.captcha, self.now, self.scrolled, self.closed = list(got), captcha, 0.0, 0, 0
         self.under, self.pressed, self.looks, self.covered = {str(k): list(v) for k, v in dict(under).items()}, [], 0, False
+        self.slow = {}          # 点了一下以后，「展开更多」要过几次才画出来
 
     @classmethod
     def under_page(cls, *rows, more=0):
@@ -564,6 +565,7 @@ class _Tab:
     def press(self, x, y, width, height):
         self.pressed.append(str(x))
         got = self.under[str(x)].pop(0)
+        self.wait = self.slow.get(str(x), 0)
         if got is not None:
             self.got.append((self.REPLY.format(x), 200, None if got is self.LOST else got))
 
@@ -581,14 +583,19 @@ class _Tab:
         return self.got.pop(0) if self.got else None
 
     def readPosts(self, _key, js):
-        if 'captcha' in js:
+        if 'captcha_container' in js:
             return 'yes' if self.captcha else ''
         if 'tooltip_' in js:                    # 要点哪一层：先滚过去，下一次看才停稳了能点
             cid, hide = json.loads('[' + js.rpartition('(')[2].rstrip(')') + ']')
             self.looks += 1
-            if hide and self.covered == 'box':  # 「保存登录信息」之类的弹窗，藏起来就露出来了
-                self.covered = False
-            return json.dumps([int(cid), 5, 750, 485, self.looks % 2 == 0 and not self.covered, self.covered == 'login'] if self.under.get(cid) else None)
+            if self.pressed and self.pressed[-1] == cid and self.wait:
+                self.wait -= 1
+                return 'null'
+            block = self.covered if self.covered in ('login', 'verify') else ''
+            ready, hid = self.looks % 2 == 0 and not self.covered, bool(hide and isinstance(self.covered, int) and self.covered > 0)
+            if hid:                             # 「保存登录信息」之类的弹窗，藏起来就露出来了。covered 是叠着几层，-1 是藏不掉的
+                self.covered -= 1
+            return json.dumps([int(cid), 5, 750, 485, ready, block, hid] if self.under.get(cid) else None)
         self.scrolled += 1
 
     def closePosts(self, _key):
@@ -831,14 +838,14 @@ class DouyinCommentTest(unittest.TestCase):
     def test_nothing_to_press(self):
         """网页上没有「展开」、一直被弹窗挡着：不能几百条一条一条白等，说的也不能是「被删掉、折叠的」"""
         page = _Tab.page(*[_dy(i, reply_comment_total=5) for i in range(1, 101)], more=0, total=600)
-        for covered in (False, True):
+        for covered, why in ((0, 'replies'), (-1, 'covered')):
             tab = _Tab(page, under={i: [_Tab.under_page(_dy(i * 1000))] for i in range(1, 101)} if covered else ())
             tab.covered = covered
             r = self.run_tab(tab, sub_mode='all', total=600)
-            self.assertEqual((r.n_main, tab.pressed, r.stopped, r.need_login), (100, [], self.dc._WHY['replies'], False))
+            self.assertEqual((r.n_main, tab.pressed, r.stopped, r.need_login), (100, [], self.dc._WHY[why], False))
             self.assertLess(tab.now, 40)
-        # 挡着的是登录窗口：登录过期了，不用再等。弹出了人机验证：马上停，不能去藏它
-        for covered, captcha, why in (('login', False, 'stale'), (True, True, 'verify')):
+        # 挡着的是登录窗口：登录过期了，不用再等。弹出了人机验证（也可能是「身份验证」这样的，没有现成的记号）：马上停，不能去藏它
+        for covered, captcha, why in (('login', False, 'stale'), (-1, True, 'verify'), ('verify', False, 'verify')):
             tab = _Tab(page, under={i: [_Tab.under_page(_dy(i * 1000))] for i in range(1, 101)}, captcha=captcha)
             tab.covered = covered
             r = self.run_tab(tab, sub_mode='all', total=600)
@@ -846,15 +853,68 @@ class DouyinCommentTest(unittest.TestCase):
             self.assertRegex(r.stopped, {'stale': '重新登录', 'verify': '人机验证'}[why])
             self.assertLess(tab.now, 15)
         self.pace.blocked = 0
-        # 别的弹窗一直盖着：藏起来接着点，后面的不用再等
-        tab = _Tab(_Tab.page(*[_dy(i, reply_comment_total=1) for i in (1, 2, 3)], more=0, total=6), under={i: [_Tab.under_page(_dy(i * 1000))] for i in (1, 2, 3)})
-        tab.covered = 'box'
-        r = self.run_tab(tab, sub_mode='all', total=6)
-        self.assertEqual((r.n_sub, tab.pressed, r.stopped, r.notes), (3, ['1', '2', '3'], '', []))
+        # 别的弹窗一直盖着：藏起来接着点，后面的不用再等。两层叠着的，一层一层藏，头一条的回复不能少
+        for layers in (1, 2, 4):
+            tab = _Tab(_Tab.page(*[_dy(i, reply_comment_total=1) for i in (1, 2, 3)], more=0, total=6), under={i: [_Tab.under_page(_dy(i * 1000))] for i in (1, 2, 3)})
+            tab.covered = layers
+            r = self.run_tab(tab, sub_mode='all', total=6)
+            self.assertEqual((r.n_sub, tab.pressed, r.stopped, r.notes), (3, ['1', '2', '3'], '', []))
         # 就一两条没有「展开」的，多半是那几条回复被删了
         r = self.run_tab(_Tab(_Tab.page(_dy(1, reply_comment_total=1), _dy(2), more=0, total=3)), sub_mode='all', total=3)
         self.assertEqual((r.stopped, r.need_login), ('', False))
         self.assertIn('标着 1 条回复，抖音的网页给了 0 条', r.notes[0])
+
+    def test_some_did_not_open(self):
+        """有几条评论的回复没点开：照实说有几条，不能说成「被删掉、折叠的」。一条都没点开、主评论又给得少的，
+        被弹窗挡着的不能说成登录过期"""
+        mains = _Tab.page(*[_dy(i, reply_comment_total=3) for i in range(1, 5)], more=0, total=16)
+        good, less = _Tab.under_page(*map(_dy, (11, 12, 13))), _Tab.under_page(_dy(11))
+        r = self.run_tab(_Tab(mains, under={1: [good], 2: [None], 3: [good], 4: [good]}), sub_mode='all', total=16)
+        self.assertEqual(r.notes[0], '这些评论下面标着 12 条回复，抖音的网页给了 9 条：有 1 条评论下面的没有点开，过一会儿再抓一次')
+        r = self.run_tab(_Tab(mains, under={1: [less], 2: [None], 3: [good], 4: [good]}), sub_mode='all', total=16)
+        self.assertRegex(r.notes[0], '有 1 条评论下面的没有点开，过一会儿再抓一次；别的多半是被删掉、折叠的$')
+        page = _Tab.page(*[_dy(i, reply_comment_total=int(i < 3)) for i in range(1, 9)], total=400)
+        for covered, need in ((-1, False), (0, True)):
+            tab = _Tab(page, under={1: [None], 2: [None]})
+            tab.covered = covered
+            r = self.run_tab(tab, sub_mode='all', total=400)
+            self.assertEqual((r.n_main, r.n_sub, r.need_login, '登录' in r.stopped), (8, 0, need, need))
+
+    def test_button_drawn_late(self):
+        """网页说还有，「展开更多」却画得慢：隔一会儿再看，不能当成没有了"""
+        tab = _Tab(_Tab.page(_dy(1, reply_comment_total=6), _dy(2), more=0, total=8),
+                   under={1: [_Tab.under_page(*map(_dy, (11, 12, 13)), more=1), _Tab.under_page(*map(_dy, (14, 15, 16)))]})
+        tab.slow = {'1': 2}
+        r = self.run_tab(tab, sub_mode='all', total=8)
+        self.assertEqual((r.n_sub, tab.pressed, r.notes), (6, ['1', '1'], []))
+
+    def test_same_replies_forever(self):
+        """网页一直说还有，给的却总是那几条：不能没完没了地点"""
+        tab = _Tab(_Tab.page(_dy(1, reply_comment_total=50), more=0, total=51), under={1: [_Tab.under_page(_dy(11), _dy(12), more=1)] * 40})
+        r = self.run_tab(tab, sub_mode='all', total=51)
+        self.assertEqual((r.n_sub, len(tab.pressed)), (2, 4))
+
+    def test_how_long(self):
+        """回复很多的，点开之前就说大约还要多久、随时可以停。热门作品要一两个小时，以前只写着「预计 10 分钟」"""
+        seen = []
+        n = {1: 2000, 2: 500, 3: 1}
+        under = {i: [_Tab.under_page(*(_dy(i * 10000 + k) for k in range(at, min(n[i], at + (10 if at else 3)))), more=1)
+                     for at in (0, *range(3, n[i], 10))] for i in n}
+        tab = _Tab(_Tab.page(*[_dy(i, reply_comment_total=c) for i, c in n.items()], more=0, total=2504), under=under)
+        real = comments.Fetcher._report
+
+        def report(f, **kw):
+            real(f, **kw)
+            seen.append((tab.now, f._state['left']))
+        with mock.patch.object(comments.Fetcher, '_report', report):
+            self.assertEqual(self.run_tab(tab, sub_mode='all', total=2504).n_sub, 2501)
+        rows = [(at, text) for at, text in seen if text]
+        self.assertRegex(rows[0][1], '^大约还要 .+，随时可以「停止并保存」$')
+        for at, text in rows[::25]:                 # 说的和真的差得不能太多
+            told = re.match('大约还要 (?:([0-9.]+) 小时|([0-9]+) 分钟)', text)
+            told = float(told[1]) * 60 if told[1] else int(told[2])
+            self.assertLess(abs(told - (tab.now - at) / 60), 4 + told * .25, (at, text))
+        self.assertEqual(seen[-1][1], '')
 
     def test_stop_inside_replies(self):
         """看回复的时候点了停止、网页关了：主评论和已经点开的都留着"""
@@ -960,12 +1020,12 @@ class _Phone:
 
     def readPosts(self, key, js):
         assert key == self.key
-        if 'captcha' in js:
+        if 'captcha_container' in js:
             return 'yes' if self.captcha else ''
         if 'tooltip_' in js:
             self.mute -= 1
             self.spot = json.loads('[' + js.rpartition('(')[2].rstrip(')') + ']')[0]
-            return '' if self.mute >= 0 else json.dumps([320, 400, 1280, 800, True, False] if self.spot in self.under else None)
+            return '' if self.mute >= 0 else json.dumps([320, 400, 1280, 800, True, '', False] if self.spot in self.under else None)
         if '__ldSeen' not in js:
             self.scrolls.append(js)
             return ''
@@ -980,6 +1040,9 @@ class _Phone:
 
     def closePosts(self, key):
         self.closed.append(key)
+
+    def tooOld(self):
+        return not self.opens
 
     def sleep(self, sec):
         self.now += sec

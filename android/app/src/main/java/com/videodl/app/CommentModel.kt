@@ -75,6 +75,7 @@ internal class CommentModel(private val vm: MainViewModel) {
         val cb = CommentCallback { d -> vm.viewModelScope.launch(Dispatchers.Main) { if (job.running) job.apply(d) } }
         job.cb = cb
         val app = vm.getApplication<Application>()
+        DownloadService.keepRunning(app)
         vm.viewModelScope.launch(Dispatchers.IO) {
             val stage = java.io.File(app.cacheDir, "comments").apply { deleteRecursively(); mkdirs() }
             val r = runCatching { PyBridge.commentsFetch(job.url, opts.toJson(), stage.absolutePath, cb, ytApiKey) }
