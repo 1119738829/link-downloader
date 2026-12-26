@@ -388,11 +388,13 @@ def verify_start(site, url):
 
 
 def verified(site, cookies_json):
-    """在 App 打开的网页里自己做完了人机验证：那个网页的 Cookie（格式同 site_cookies_save）只放在内存里，不存成登录（human_check.py）"""
+    """在 App 打开的网页里自己做完了人机验证：那个网页的 Cookie（格式同 site_cookies_save）只放在内存里，不存成登录（human_check.py）。
+    返回 {}，什么都没有接到的是 {error}"""
     from app import login_check
     by_domain = json.loads(cookies_json) or {}
     login = login_check.SITES[site][2] if site in login_check.SITES else ()
-    bridge._core.verified(site, _from_page(by_domain), any((pairs or {}).get(n) for pairs in by_domain.values() for n in login))
+    got = bridge._core.verified(site, _from_page(by_domain), any((pairs or {}).get(n) for pairs in by_domain.values() for n in login))
+    return json.dumps({} if got else {'error': '没有读到验证的结果，网页可能没有打开：检查网络，重新加载再试'}, ensure_ascii=False)
 
 
 def site_cookies_save(site, cookies_json):
@@ -466,7 +468,8 @@ def cookies_clear(site=''):
 
 def _clear(site):
     """清除某个网站的登录信息（site 为空：全部清除）"""
-    from app import secure_store
+    from app import human_check, secure_store
+    human_check.drop(site)
     for name in _cookie_files():
         if site and name != site:
             continue

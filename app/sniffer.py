@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 
-from . import browser
+from . import browser, explain
 from .fragfix import private_key
 
 _HLS_MIME = {'application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl',
@@ -196,6 +196,11 @@ AUTOPLAY_JS = r"""(() => {
 })()"""
 
 
+def autoplay_js():
+    """自动播放用的脚本。停在人机验证上的网页不碰：那要用户自己点（human_check.py）"""
+    return f"(({explain.gate_script()}) === 'yes' ? 0 : {AUTOPLAY_JS})"
+
+
 class Sniffer:
     """一次嗅探：打开浏览器 → 监听 → resources 里是找到的资源。
     headless=True：后台无界面地打开（不弹窗口，自己的浏览器进程，stop() 时关掉）；False：用看得见的浏览器窗口。
@@ -292,14 +297,14 @@ class Sniffer:
     def autoplay(self):
         """让网页里的视频播放起来（静音），播放器才会去请求视频地址。返回找到了几个 <video>。"""
         b = self._b
-        if b is None or not self.running:
+        if b is None or not self.running or explain.gated(self.title):
             return 0
         with self._lock:
             sessions = list(self._root)
-        n = 0
+        n, script = 0, autoplay_js()
         for session in sessions:
             try:
-                r = b.cdp.call('Runtime.evaluate', {'expression': AUTOPLAY_JS, 'returnByValue': True},
+                r = b.cdp.call('Runtime.evaluate', {'expression': script, 'returnByValue': True},
                                session=session, timeout=5)
                 n += int(((r.get('result') or {}).get('value')) or 0)
             except (browser.BrowserError, ValueError, TypeError):

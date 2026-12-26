@@ -237,6 +237,8 @@ def needs_queue(url):
 
 def shut(url):
     """抖音正要人机验证，这个链接又非去问它的分享页不可：现在解析一定失败。用户自己在网页里验证过的，还有网页可以去看"""
+    if KuaishouShareIE.suitable(url):
+        return time.monotonic() < _kuaishou_pace.blocked
     if time.monotonic() >= _douyin_pace.blocked:
         return False
     if DouyinUserIE.suitable(url):
@@ -250,25 +252,31 @@ def resting(url):
     return douyin_detail.resting() if needs_queue(url) else 0
 
 
-def try_now():
+def try_now(key=human_check.DOUYIN):
     """用户自己点了再试（换了网络、过了一阵子）：前面碰到人机验证、没拿到时歇着的，都不接着歇"""
     global _page_fails, _page_again
-    _douyin_pace.blocked = 0.0
+    if key == 'kuaishou.com':
+        _kuaishou_pace.blocked = 0.0
+    if key != human_check.DOUYIN:
+        return
+    _douyin_pace.blocked = _douyin_pace.entry = 0.0
     _page_fails, _page_again = 0, 0.0
     from . import douyin_detail
     douyin_detail.wake()
 
 
 def verified(key, cookies, logged=False):
-    """用户自己在网页里做完了人机验证（human_check.py）：后面的请求带上网站发给访客的 Cookie，前面歇着的不接着歇"""
-    human_check.passed(key, cookies, logged)
-    if key == human_check.DOUYIN:
-        _douyin_visitor.clear()             # 被拦的那个访客编号不再用
-        try_now()
+    """用户自己在网页里做完了人机验证（human_check.py）：后面的请求带上网站发给访客的 Cookie，前面歇着的不接着歇。
+    返回接到了几条，0 = 网页没有打开，不算做过"""
+    if got := human_check.passed(key, cookies, logged):
+        if key == human_check.DOUYIN:
+            _douyin_visitor.clear()         # 被拦的那个访客编号不再用
+        try_now(key)
+    return got
 
 
 class _Captcha(ExtractorError):
-    """抖音的分享页、播放入口要人机验证"""
+    """抖音的分享页、播放入口，快手的分享页要人机验证"""
 
 
 class _Verify(Exception):
@@ -277,12 +285,13 @@ class _Verify(Exception):
 
 class _Pace:
     """抖音的分享页请求得太快会被要求人机验证（实测两三分钟里七十多次就会，要一个小时左右才解除）：
-    先放行 burst 次，之后每 every 秒放一次。碰到验证页以后 REST 秒里不再请求：再试也没用，后面排着的直接说原因。"""
+    先放行 burst 次，之后每 every 秒放一次。碰到验证页以后 REST 秒里不再请求：再试也没用，后面排着的直接说原因。
+    播放入口在另一个网站上，分享页拦着时它不一定也拦着：它自己拦了，才在 entry 之前不去问它"""
     REST = 90
 
-    def __init__(self, burst, every):
-        self.burst, self.every = burst, every
-        self.next = self.blocked = 0.0
+    def __init__(self, burst, every, name='抖音'):
+        self.burst, self.every, self.name = burst, every, name
+        self.next = self.blocked = self.entry = 0.0
         self.lock = threading.Lock()
 
     def wait(self, page=False):
@@ -305,10 +314,13 @@ class _Pace:
         if url:
             human_check.met(url)
             self.blocked = time.monotonic() + self.REST
-        raise _Captcha('抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试', expected=True)
+            if '/aweme/v1/play/' in url:
+                self.entry = self.blocked
+        raise _Captcha(f'{self.name}要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试', expected=True)
 
 
 _douyin_pace = _Pace(6, 4)
+_kuaishou_pace = _Pace(1, 0, '快手')        # 不限快慢，只管碰到验证以后歇一会儿
 
 
 def _keep_douyin_item(a):
@@ -609,7 +621,7 @@ class DouyinShareIE(InfoExtractor):
             if '验证码中间页' in webpage[:3000]:
                 _douyin_pace.captcha(share)
             visitor = self._get_cookies(self._SHARE).get('ttwid')
-            if visitor:
+            if visitor and visitor.value not in {c.value for c in human_check.cookies(human_check.DOUYIN)}:      # 验证来的不另外记，不算数了就不再带
                 _douyin_visitor['ttwid'] = visitor.value
             data = self._search_json(
                 r'window\._ROUTER_DATA\s*=', webpage, 'router data', aweme_id, default={})
@@ -700,7 +712,7 @@ class DouyinShareIE(InfoExtractor):
         from . import douyin_detail
         self.to_screen(f'{aweme_id}: 看看有没有更高的清晰度')
         more = bool(self.get_param('vd_more'))
-        shut = []                               # 播放入口也要人机验证了：不再问它，用直接的地址
+        shut = ['刚才就拦着'] if time.monotonic() < _douyin_pace.entry else []           # 播放入口也要人机验证了：不再问它，用直接的地址
         lost = []                               # 哪几档一个地址都没连上（短边）。连上了、内容和写的不一样的不算：再查也一样
 
         def check(g):
@@ -713,6 +725,8 @@ class DouyinShareIE(InfoExtractor):
                     size, head, verified = self._probe(aweme_id, url, g['format_id'], page=True)
                 except _Verify:
                     shut.append(url)
+                    if url == entry:
+                        _douyin_pace.entry = time.monotonic() + _douyin_pace.REST
                     human_check.refused(url)
                     douyin_detail.rest()
                     continue
@@ -750,6 +764,8 @@ class DouyinShareIE(InfoExtractor):
         for ratio in self._RATIOS:
             play_url = f'https://aweme.snssdk.com/aweme/v1/play/?video_id={uri}&ratio={ratio}&line=0'
             try:
+                if time.monotonic() < _douyin_pace.entry:       # 解析前一个作品时刚被它拦过：不再去问
+                    _douyin_pace.captcha()
                 size, head, verified = self._probe(aweme_id, play_url, ratio, source_side)
             except _Captcha as e:
                 if not self._page_open():
@@ -798,6 +814,8 @@ class DouyinShareIE(InfoExtractor):
         for f in formats:
             if f['quality'] == best[0] and source_side > best[0]:
                 f['vd_unconfirmed'] = why or True       # 写着原因的，再查一次可能就有了（quality.unseen）
+                if why == 'verify':                     # 拦人的是哪个网页，跟着这张卡片走
+                    f['vd_gate'] = human_check.page(human_check.DOUYIN, 'https://www.douyin.com/video/' + aweme_id)
             if f['format_note'] and (rank(f) < best or f['quality'] < source_side):
                 f.update(format_note=None, format_id='default')
         return formats
@@ -851,6 +869,8 @@ class DouyinMixIE(InfoExtractor):
             if '验证码中间页' in text[:3000]:
                 _douyin_pace.captcha(f'{self._API}/share/{kind}/detail/{list_id}/')     # 用户要去验证的是网页，不是接口
             return text
+        if time.monotonic() < _douyin_pace.blocked:     # 刚被拦过：不再去问
+            _douyin_pace.captcha()
         return self._download_json(self._API + path, list_id, note, headers=self._HEADERS, query=query, transform_source=look, **kw)
 
     def _mix(self, mix_id):
@@ -914,6 +934,7 @@ class KuaishouShareIE(InfoExtractor):
     _ID_RE = (r'/short-video/(\w+)', r'/(?:photo|long-video)/(\w+)', r'[?&]photoId=(\w+)')
 
     def _real_extract(self, url):
+        _kuaishou_pace.wait()
         page_url, reached = url, True
         if not (photo_id := self._search_regex(self._ID_RE, url, 'photo id', default=None)):
             page_url, reached = self._patiently(lambda: _open_share(self, url, timeout=8, halfway=self._ID_RE, headers=self._HEADERS))
@@ -1003,8 +1024,7 @@ class KuaishouShareIE(InfoExtractor):
                       and isinstance(v.get('photo'), dict) and v['photo'].get('photoId')), None)
         if not photo:
             if 'captcha' in webpage.lower():
-                human_check.met(url)
-                raise ExtractorError('快手要求人机验证，请稍后重试', expected=True)
+                _kuaishou_pace.captcha(url)
             raise ExtractorError('快手未返回视频数据（可能已删除或设为私密）', expected=True)
         text = (photo.get('caption') or '').strip()
         meta = {

@@ -3,7 +3,7 @@ import logging
 import re
 import time
 import urllib.parse
-from .. import explain, login_check, core
+from .. import explain, human_check, login_check, core
 
 
 _NO_LOGIN_KEY = '_vd_no_login'          # 这一次不带哪些网站的登录信息（域名）
@@ -159,7 +159,7 @@ def _extract(opts, url, cookies, log):
                 raise core.yt().DownloadError(f'Unsupported URL: {url}')
             try:
                 info = name_hls_audio(ydl, ydl.sanitize_info(ydl.extract_info(url, download=False)))
-                return one_list(tidy_live(secure_covers(info), ydl))
+                return human_check.strip(one_list(tidy_live(secure_covers(info), ydl)))
             except Exception as e:
                 if had and '抖音主页' not in str(e) and not core.friendly_error(e, url)[0].startswith('网络连接失败'):
                     state['dead'] = login_check.dead_login(url, ydl, had, str(e), log)

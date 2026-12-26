@@ -1,5 +1,6 @@
 """清晰度选项"""
 from dataclasses import dataclass, field
+from .. import core
 
 
 @dataclass
@@ -268,6 +269,24 @@ def unseen(info):
     """抖音的原片比列出来的清楚，这次却没有查成：为什么（verify 要人机验证，timeout 一时没拿到）。再查一次可能就有了。别的是空的"""
     why = next((f['vd_unconfirmed'] for f in (info or {}).get('formats') or [] if f.get('vd_unconfirmed')), '')
     return why if isinstance(why, str) else ''
+
+
+def gate(info):
+    """更高的清晰度没查到，是因为要人机验证：拦人的是哪个网页"""
+    return next((f['vd_gate'] for f in (info or {}).get('formats') or [] if f.get('vd_gate')), '')
+
+
+def mark_gate(info, page):
+    """「再查一次」时才碰到人机验证，原来的结果还留着：没查到的原因换成这个，旁边才有「去验证」"""
+    for f in info.get('formats') or []:
+        if isinstance(f.get('vd_unconfirmed'), str):
+            f.update(vd_unconfirmed='verify', vd_gate=page)
+
+
+def need_verify(info):
+    """重新解析出来的没有原来那一档，是因为抖音要人机验证：照实说，任务上才有「去验证」。别说成画质没有了"""
+    if unseen(info) == 'verify':
+        core.yt().extractors._douyin_pace.captcha()
 
 
 def best_res(options):

@@ -182,7 +182,7 @@ class PageFetcher(private val ctx: Context) {
     }
 
     /** 后台打开网页、自动播放，看它去请求哪些视频地址。视频只记下地址、不真的下载：不费流量，也不会出声。
-     *  play：自动播放用的脚本（sniffer.AUTOPLAY_JS）。返回 {title, url, html, ua, drm, hits: [{url, referer}]}，打不开时是空的。 */
+     *  play：自动播放用的脚本（sniffer.autoplay_js）。返回 {title, url, html, ua, drm, hits: [{url, referer}]}，打不开时是空的。 */
     @JvmOverloads
     fun watch(url: String, play: String, timeoutMs: Long = 25_000, note: ParseNote? = null): String {
         fun stopped() = note?.show("正在从网页里找视频…") == false

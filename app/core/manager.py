@@ -10,7 +10,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from .. import danmaku, fastdl, ffprog, fragfix, core
+from .. import danmaku, fastdl, ffprog, fragfix, human_check, core
 from ..config import ffmpeg_executable
 from ..history import video_key
 from .redaction import redact
@@ -677,6 +677,11 @@ class DownloadManager:
                         if os.path.lexists(remux):
                             remux = ''
                     job = copy.deepcopy(info)
+                    if task.section or task.live:           # 由 ffmpeg 自己去下，Cookie 会写在它的启动参数里，别的程序看得到：用核实过的直接地址，访客编号不交给它
+                        for f in job.get('formats') or ():
+                            if f.get('vd_verified_url'):
+                                f['url'] = f['vd_verified_url']
+                        human_check.leave(ydl.cookiejar)
                     for host in core.pick_fast_urls(job, [fid for fid, _ in task.option.streams], ydl, lambda: bool(task._stop)):
                         self.log('info', f'[任务{task.id}] 已选用较快的下载节点 {host}')
                     try:
@@ -1025,17 +1030,24 @@ class DownloadManager:
                             task.files.remember(final)
                     report()
 
-                report(force=True)
-                if pending:
+                def rest(todo):
+                    """下这几个。返回没下成的：[(哪个文件, 存到哪, 为什么)]"""
+                    left = []
                     with ThreadPoolExecutor(max_workers=self.GALLERY_WORKERS, thread_name_prefix=f'gal-{task.id}') as pool:
-                        futures = [pool.submit(one, job, path) for job, path in pending]
-                        for fut in futures:
+                        for fut, x in [(pool.submit(one, *x), x) for x in todo]:
                             try:
                                 fut.result()
                             except _Stopped:
                                 pass
                             except Exception as e:  # noqa: BLE001 - 一张失败不影响别的，最后一起报
-                                errors.append(e)
+                                left.append((*x, e))
+                    return left
+
+                report(force=True)
+                left = rest(pending) if pending else []
+                if again := self._fresh_pictures(task, info, left, logger):
+                    left = rest(again)
+                errors += [e for *_, e in left]
         except Exception as e:  # noqa: BLE001
             errors.append(e)
         task.speed, task.eta = 0, None
@@ -1061,6 +1073,22 @@ class DownloadManager:
         task.downloaded = task.total = got['bytes']
         self._transition(task, core.DONE if got['new'] or not got['done'] else core.EXISTS)
         self.log('info', f'[任务{task.id}] 图文已保存 {len(jobs)} 个文件 → {task.filepath}')
+
+    def _fresh_pictures(self, task, info, left, logger):
+        """图片的地址过期了：和视频一样重新解析一次。left：没下成的 [(哪个文件, 存到哪, 为什么)]，
+        没能换成新地址的，为什么改成重新解析时的原因。返回换好地址、要再下一次的 [(哪个文件, 存到哪)]"""
+        if (task._stop or info.get('extractor_key') == 'Pixiv' or not info.get('webpage_url') or _sniffed(info)
+                or not any(self._EXPIRED_RE.search(str(e)) for *_, e in left) or not self._network_again(task)):
+            return []
+        self.log('warning', f'[任务{task.id}] 有 {len(left)} 个文件的地址可能已经过期，重新解析后再下')
+        try:
+            jobs = core.renewed_files(info, self._reparse(task, info, logger), [job for job, *_ in left], self.get_settings().codec_preference)
+        except Exception as e:  # noqa: BLE001
+            with self._lock:
+                task.video.info = info              # 图片改过了的，还照原来那一份
+            left[:] = [(job, path, e) for job, path, _ in left]
+            return []
+        return [(job, path) for job, (_, path, _e) in zip(jobs, left)]
 
     def _reparse(self, task, old, logger):
         """直链过期：用原网址重新解析，换上新的下载地址。标题、作者、ID 这些沿用原来的（见 _IDENTITY_KEYS）：
@@ -1115,6 +1143,7 @@ class DownloadManager:
             # 有记录的照旧逐项比对。
             if new.get('extractor_key') != 'DouyinShare' or any(
                     fid not in after or (fid in before and after[fid] != before[fid]) for fid, _ in task.option.streams):
+                core.need_verify(new)
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
         same_song(old, new)
         new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID

@@ -1,14 +1,17 @@
 """人机验证放进软件里，由用户自己点（X-197）：做完以后带着访客 Cookie 接着解析。假的抖音，不联网。"""
 import io
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
 
 from app import core, human_check
-from testkit import needs, BRIDGE
+from testkit import PROGRAMS, needs, needs_program, BRIDGE
 from .sites import _gear
 from .support import _cookie
 
@@ -37,20 +40,32 @@ class HumanCheckTest(_Clean):
         self.assertEqual([human_check.page(k) for k in ('douyin.com', 'kuaishou.com', 'a.com')], [WORK.format(2), 'https://m.gifshow.com/fw/photo/3x', ''])
 
     def test_how_long(self):
-        """验证过一次，一个小时里算数；十分钟里又被拦，要说刚才验证过。又要验证了的不算数"""
-        ask = lambda: (human_check.verified('douyin.com'), human_check.recently('douyin.com'), human_check.verified('kuaishou.com'))        # noqa: E731
-        self.assertEqual(ask(), (False, False, False))
-        human_check.passed('douyin.com', [])
-        self.assertEqual(ask(), (True, True, False))
+        """验证过一次，一个小时里算数；又要验证了的不算数。不算数了，接过来的也不再带。十分钟里又被拦，要说刚才验证过"""
+        def ask():
+            return human_check.verified('douyin.com'), human_check.recently('douyin.com'), len(human_check.cookies()), human_check.verified('kuaishou.com')
+        mine = [_cookie('UIFID', 'u', 'www.douyin.com')]
+        self.assertEqual(ask(), (False, False, 0, False))
+        human_check.passed('douyin.com', mine)
+        self.assertEqual(ask(), (True, True, 1, False))
         self.now += 601
-        self.assertEqual(ask(), (True, False, False))
+        self.assertEqual(ask(), (True, False, 1, False))
         human_check.met(SHARE.format(1))                # 分享页还拦着：做过验证的那个网页照样能用
-        self.assertEqual(ask(), (True, False, False))
+        self.assertEqual(ask(), (True, False, 1, False))
         human_check.refused(WORK.format(1))
-        self.assertEqual((ask(), human_check.page('douyin.com')), ((False, False, False), WORK.format(1)))
-        human_check.passed('douyin.com', [])
+        self.assertEqual((ask(), human_check.page('douyin.com')), ((False, False, 0, False), WORK.format(1)))
+        human_check.passed('douyin.com', mine)
+        human_check.refused(WORK.format(1))             # 刚验证过马上又被拦
+        self.assertEqual(ask(), (False, True, 0, False))
+        human_check.passed('douyin.com', mine)
         self.now += 3601
-        self.assertEqual(ask(), (False, False, False))
+        self.assertEqual(ask(), (False, False, 0, False))
+        self.assertEqual(human_check.passed('douyin.com', []), 0)               # 什么都没有接到（网页没打开）：不能当成验证过了
+        self.assertEqual(ask(), (False, False, 0, False))
+        self.assertEqual(human_check.passed('douyin.com', mine), 1)
+        human_check.drop('kuaishou.com')
+        self.assertEqual(ask(), (True, True, 1, False))
+        human_check.drop()                              # 清除登录：连同刚才的验证一起
+        self.assertEqual(ask(), (False, False, 0, False))
 
     def names(self, *cookies, logged=False):
         human_check.passed('douyin.com', cookies, logged)
@@ -78,6 +93,53 @@ class HumanCheckTest(_Clean):
         self.assertEqual(got, {('.douyin.com', 's_v_web_id'): 'old', ('.iesdouyin.com', 's_v_web_id'): 'new', ('.snssdk.com', 's_v_web_id'): 'new'})
         human_check.passed('a.com', [_cookie('x', '1', '.a.com')])
         self.assertEqual(human_check.cookies('a.com'), ())
+
+    def test_page_of_this_card(self):
+        """几张卡片先后被拦：点哪一张的，打开的就是拦它的那个网页，不是最近拦人的那个。没有记下来的（软件重开过），打开链接本身"""
+        a, b = SHARE.format(1), 'https://www.douyin.com/user/b'
+        self.assertEqual(human_check.page('douyin.com', a), a)
+        human_check.met(a)
+        human_check.met(b)
+        self.assertEqual([human_check.page('douyin.com', x) for x in (a, b, 'https://v.douyin.com/c/', '')], [a, b, b, b])
+        human_check.met(a)
+        self.assertEqual(human_check.page('douyin.com'), a)
+        self.assertEqual(human_check.page('kuaishou.com', 'https://v.kuaishou.com/a'), 'https://v.kuaishou.com/a')
+
+    def test_not_a_login(self):
+        """像是登录的一条都不接：快手没有专门的登录标志，在网页里顺手登录了也认不出来；清除了登录，不能从这里又冒出来"""
+        visitor = [('did', 'web_1'), ('kpf', 'PC_WEB'), ('clientid', '3'), ('kwssectoken', 'x')]
+        login = [('userId', '1'), ('passToken', 'x'), ('kuaishou.web.cp.api_st', 'x'), ('kuaishou.server.web_st', 'x'), ('kuaishou.server.web_ph', 'x')]
+        human_check.passed('kuaishou.com', [_cookie(k, v, '.kuaishou.com') for k, v in visitor + login])
+        self.assertEqual([(c.name, c.value) for c in human_check.cookies()], visitor)
+        self.assertEqual(self.names(*(_cookie(k, 'x', '.douyin.com') for k in ('ttwid', 'sessionid_ss', 'sid_guard', 'sid_tt', 'uid_tt', 'ssid_ucp_v1',
+                                                                              'passport_csrf_token')))[('.douyin.com', 'ttwid')], 'x')
+        self.assertEqual({c.name for c in human_check.cookies('douyin.com')}, {'ttwid'})
+
+    @needs('yt_dlp')
+    def test_my_own_cookie_file(self):
+        """用户自己选的 cookies.txt，关掉会话时 yt-dlp 会写回去：网站换了新的照旧写；软件里的登录、网页里验证来的不能抄进去，
+        这一次特意不带的登录也不能弄丢"""
+        path = os.path.join(tempfile.mkdtemp(), '我的 cookies.txt')
+
+        def rows():
+            with open(path, encoding='utf-8') as f:
+                return {tuple(line.split('\t')[i].strip() for i in (0, 5, 6)) for line in f if '\t' in line}
+        mine = {('.douyin.com', 'sessionid', 'mine'), ('.a.com', 'k', 'old'), ('.b.com', 'both', 'file')}
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('# Netscape HTTP Cookie File\n' + ''.join(f'{d}\tTRUE\t/\tFALSE\t0\t{n}\t{v}\n' for d, n, v in mine))
+        human_check.passed('douyin.com', [_cookie('ttwid', 'visitor', '.douyin.com')])
+        saved = [_cookie('SESSDATA', 'secret', '.bilibili.com'), _cookie('both', 'saved', '.b.com')]
+        with mock.patch.object(core, 'folder_cookies', lambda: list(saved)):
+            with core.new_ydl({'quiet': True, 'logger': core._Logger(), 'cookiefile': path, core._NO_LOGIN_KEY: ('douyin.com',)}) as ydl:
+                self.assertEqual({(c.name, c.value) for c in ydl.cookiejar}, {('k', 'old'), ('both', 'saved'), ('SESSDATA', 'secret'), ('ttwid', 'visitor')})
+                ydl.cookiejar.set_cookie(_cookie('k', 'new', '.a.com'))
+                ydl.cookiejar.set_cookie(_cookie('ttwid', 'newer', '.douyin.com'))
+        self.assertEqual(rows(), {('.douyin.com', 'sessionid', 'mine'), ('.a.com', 'k', 'new'), ('.b.com', 'both', 'file')})
+        os.chmod(path, 0o444)                           # 只读的：写不回去，不影响解析
+        self.addCleanup(os.chmod, path, 0o666)
+        with core.new_ydl({'quiet': True, 'logger': core._Logger(), 'cookiefile': path}) as ydl:
+            ydl.cookiejar.set_cookie(_cookie('k', 'again', '.a.com'))
+        self.assertIn(('.a.com', 'k', 'new'), rows())
 
     @needs('yt_dlp')
     def test_every_request_has_them(self):
@@ -212,7 +274,7 @@ class VerifiedParseTest(_Clean):
         self.done()
         self.assertEqual([self.parse(str(n)) for n in range(812, 816)], [(f'标题{n}', self.ALL) for n in range(812, 816)])
         self.assertEqual(([a for a, _ in self.tabs], len(self.shares)), (['812', '813', '814', '815'], 2))
-        self.assertFalse([u for u in self.plays[1:] if 'snssdk' in u and 'v813' in u][1:])
+        self.assertEqual(len([u for u in self.plays if 'snssdk' in u]), 1)         # 播放入口也是
         # 只有播放入口拦着的，也一样
         self.share_shut, self.now = False, self.now + 200
         self.dd._seen.clear()
@@ -285,6 +347,9 @@ class VerifiedParseTest(_Clean):
             with self.assertRaisesRegex(self.ex.ExtractorError, '抖音要求人机验证'):
                 read(url)
             self.assertEqual((len(asked), human_check.page('douyin.com')), (1, page))       # 问一次就停
+            with self.assertRaisesRegex(self.ex.ExtractorError, '抖音要求人机验证'):
+                read('https://www.douyin.com/collection/77')
+            self.assertEqual((len(asked), human_check.page('douyin.com')), (1, page))       # 后面的也不去问
             self.done()
             self.share_shut = False
             self.assertEqual(read(url), ['812'])
@@ -296,7 +361,8 @@ class VerifiedParseTest(_Clean):
         self.gate = 'yes'
         self.refused()
         self.assertEqual((human_check.verified('douyin.com'), human_check.page('douyin.com')), (False, WORK.format('812')))
-        self.assertEqual(len(self.tabs), 1)
+        self.assertEqual((len(self.tabs), human_check.cookies(), self.ex._douyin_visitor), (1, (), {}))        # 被拦的那个访客编号，哪里都不留
+        self.assertIn('刚才已经验证过了', VerifyWordsTest.why(self, WORK.format('812'), '抖音要求人机验证（这个网络解析得太频繁了）').body)
         self.refused('813')
         self.assertEqual(len(self.tabs), 1)
         self.gate = ''
@@ -328,6 +394,77 @@ class VerifiedParseTest(_Clean):
             self.assertEqual(self.parse('813')[0], '标题813')
             self.assertEqual((asked, len(self.shares)), (5, 6))
 
+    def test_lower_quality_remembers_its_page(self):
+        """分享页给了低一点的，作品的网页要验证：卡片上记着是哪个网页，后来别的又被拦了、软件重开了，「去验证」打开的还是它"""
+        self.share_shut, self.play_shut, self.gate = False, False, 'yes'
+        info = self.extract(WORK.format('812'))
+        human_check.met(SHARE.format('99'))
+        self.assertEqual((core.unseen(info), core.gate(info)), ('verify', WORK.format('812')))
+        self.assertEqual((core.unseen({}), core.gate({'formats': [{}]})), ('', ''))
+        info = {'vd_source_side': 2160, 'formats': [{'height': 720}, {'height': 1080, 'vd_unconfirmed': 'timeout'}]}        # 「再查一次」时才碰到的
+        core.mark_gate(info, SHARE.format('812'))
+        self.assertEqual((core.unseen(info), core.gate(info), info['formats'][0]), ('verify', SHARE.format('812'), {'height': 720}))
+        info = {'formats': [{'vd_unconfirmed': True}]}          # 已经知道查不到的不动
+        core.mark_gate(info, SHARE.format('812'))
+        self.assertEqual((core.unseen(info), core.gate(info)), ('', ''))
+
+    def test_phone_page_knows_the_visitor(self):
+        """没登录抖音，在分享页做完了验证：手机后台打开作品的网页时，那边的网页组件也要拿到这个访客编号。登录着的照旧给登录"""
+        from app import douyin_posts
+        lines = douyin_posts.login_lines
+        have = [_cookie('ttwid', 'file', '.douyin.com'), _cookie('UIFID', 'u', '.douyin.com')]
+        self.assertEqual(lines(have), '')                       # 没验证过、没登录：和原来一样不放
+        human_check.met(SHARE.format('812'))
+        core.verified('douyin.com', [_cookie(k, v, '.iesdouyin.com') for k, v in (('s_v_web_id', 'verify_2'), ('ttwid', 'new'), ('odin_tt', 'o'))])
+        now = human_check.cookies('douyin.com')
+        self.assertEqual([row.split(';')[0] for row in lines(now).split('\n')], ['ttwid=new', 's_v_web_id=verify_2'])
+        self.assertIn('Domain=.douyin.com', lines(now))
+        self.assertEqual(lines([_cookie('sessionid', 's', '.douyin.com'), *now]).split(';')[0], 'sessionid=s')
+
+    def test_newest_visitor_is_used(self):
+        """解析时 yt-dlp 会把访客编号抄进每个格式里：后来又验证了一次，旧卡片、下了一半的任务要用新的，不能又变回被拦的那个"""
+        self.done()
+        self.share_shut = self.play_shut = False
+        info = core.extract({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'skip_download': True}, WORK.format('812'))
+        self.assertEqual([f.get('cookies') for f in info['formats']], [None] * 3)
+        core.verified('douyin.com', [_cookie('ttwid', 'newer', '.douyin.com')])
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'simulate': True}) as ydl:
+            got = ydl.process_ie_result(json.loads(json.dumps(info)), download=False)
+            self.assertIn('ttwid=newer', got['formats'][0]['cookies'])
+        plain = {'webpage_url': 'https://a.com/1', 'formats': [{'url': 'x', 'cookies': 'k=v'}]}
+        self.assertEqual(human_check.strip(plain), {'webpage_url': 'https://a.com/1', 'formats': [{'url': 'x', 'cookies': 'k=v'}]})        # 别的网站的不动
+
+    def test_kuaishou_rests_too(self):
+        """快手也一样：第一个要验证，后面的先不去问；自己点重试、在网页里做完了，马上再问"""
+        asked, shut = [], [True]
+        photo = {'caption': '标题', 'photoId': '3x', 'mainMvUrls': [{'url': 'https://x/v.mp4'}]}
+
+        def page(_ie, req, *_a, **_k):
+            asked.append(getattr(req, 'url', req))
+            return '<script src="captcha.js">' if shut[0] else 'window.INIT_STATE = ' + json.dumps({'a': {'photo': photo}}) + ';'
+        self.enterContext(mock.patch.object(self.ex.KuaishouShareIE, '_download_webpage', page))
+        self.enterContext(mock.patch.object(self.ex, '_kuaishou_pace', self.ex._Pace(1, 0, '快手')))
+
+        def read(n):
+            with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl:
+                return self.ex.KuaishouShareIE(ydl)._real_extract(f'https://www.kuaishou.com/short-video/3x{n}')['title']
+        for n in range(3):
+            self.assertEqual(self.ex.shut(f'https://www.kuaishou.com/short-video/3x{n}'), n > 0)
+            with self.assertRaisesRegex(self.ex.ExtractorError, '快手要求人机验证') as e:
+                read(n)
+        self.assertEqual((len(asked), human_check.page('kuaishou.com')), (2, 'https://m.gifshow.com/fw/photo/3x0'))
+        self.assertEqual(human_check.asked(str(e.exception), 'https://v.kuaishou.com/a'), 'kuaishou.com')
+        core.try_now(['https://v.kuaishou.com/a'])
+        with self.assertRaisesRegex(self.ex.ExtractorError, '快手要求人机验证'):
+            read(4)
+        self.assertEqual(len(asked), 4)
+        shut[0] = False
+        core.verified('kuaishou.com', [])                       # 网页没打开、什么都没接到：不算
+        with self.assertRaisesRegex(self.ex.ExtractorError, '快手要求人机验证'):
+            read(5)
+        core.verified('kuaishou.com', [_cookie('did', 'web_1', '.kuaishou.com')])
+        self.assertEqual(read(5), '标题')
+
     def test_queue(self):
         """排着队的：正要验证的马上说原因；验证过了就照平常的快慢来"""
         from app import pacing
@@ -342,6 +479,32 @@ class VerifiedParseTest(_Clean):
         self.assertTrue(pacing.gap('douyin.com', 80, 0) > 0)
 
 
+class GatePageTest(_Clean):
+    """从网页里找视频时，后台会让网页自己播放起来。停在人机验证上的不碰：那要用户自己点"""
+
+    @needs_program('node')
+    def test_no_autoplay_on_a_gate(self):
+        from app import sniffer
+        page = '''const clicked = []; const box = {dataset: {}, closest: () => null, click: () => clicked.push(1),
+                getBoundingClientRect: () => ({width: 300, height: 300, right: 400, bottom: 400})};
+            const document = {title: process.argv[1], querySelectorAll: s => /play/.test(s) || /captcha/.test(s) && process.argv[2] ? [box] : []};
+            const getComputedStyle = () => ({visibility: 'visible'});
+            const n = %s; console.log(clicked.length);''' % sniffer.autoplay_js()
+        for title, captcha, want in (('标题 - 某网站', '', '1'), ('Just a moment...', '', '0'), ('验证码中间页', '', '0'), ('标题 - 抖音', 'x', '0')):
+            with self.subTest(title, captcha=captcha):
+                got = subprocess.run([PROGRAMS['node'], '-e', page, title, captcha], capture_output=True, text=True, encoding='utf-8', timeout=30)
+                self.assertEqual((got.stdout.strip(), got.stderr), (want, ''))
+
+    def test_window_title_too(self):
+        """网页里嵌着的小窗口各跑各的脚本，看不到外面的标题"""
+        from app import sniffer
+        sn = sniffer.Sniffer('https://a.com/1', headless=True)
+        sn.running, sn._root, sn._b = True, {'s': 's'}, mock.Mock()
+        sn._b.cdp.call.return_value = {'result': {'value': 1}}
+        for sn.title, want in (('标题', 1), ('Just a moment...', 0)):
+            self.assertEqual(sn.autoplay(), want)
+
+
 class VerifyWordsTest(_Clean):
     """失败的卡片上：说清楚、给「去验证」"""
 
@@ -354,7 +517,8 @@ class VerifyWordsTest(_Clean):
         for url, msg, head, page in (
                 ('https://v.douyin.com/a/', '抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试', '抖音要求人机验证', SHARE.format(1)),
                 ('https://www.douyin.com/user/abc', '抖音主页要求人机验证，已停止读取，请在抖音完成验证后再试', '抖音主页要求人机验证', 'https://www.douyin.com/user/abc'),
-                ('https://v.kuaishou.com/a', '快手要求人机验证，请稍后重试', '快手要求人机验证', 'https://m.gifshow.com/fw/photo/3x')):
+                ('https://v.kuaishou.com/a', '快手要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试', '快手要求人机验证', 'https://m.gifshow.com/fw/photo/3x'),
+                ('https://v.kuaishou.com/a', '快手要求人机验证，请稍后重试', '快手要求人机验证', 'https://m.gifshow.com/fw/photo/3x')):        # 2.9.8 存下来的任务是这么写的
             human_check._done.clear()
             human_check.met(page)
             for phone in (False, True):
@@ -363,7 +527,7 @@ class VerifyWordsTest(_Clean):
                     self.assertEqual((w.head, w.act, w.site, w.page, w.dead, w.help), (head, e.VERIFY, human_check.key_of(url), page, False, help_guide.VERIFY))
                     self.assertIn('点「去验证」，在打开的' + ('网页' if phone else '浏览器窗口'), w.body)
                     self.assertNotIn('浏览器窗口' if phone else '右上角', w.body)
-            human_check.passed(human_check.key_of(url), [])
+            human_check.passed(human_check.key_of(url), [_cookie('ttwid', 'x', '.' + human_check.key_of(url))])
             w = self.why(url, msg)
             self.assertIn('刚才已经验证过了', w.body)
             self.assertEqual((w.act, w.page), (e.VERIFY, page))
@@ -378,7 +542,8 @@ class VerifyWordsTest(_Clean):
         do = '点「去验证」自己做一下，或者'
         for plain, said in ((core.preview_note(row), f'作者传的是 4K，抖音的网页要人机验证，这次没查到。{do}过一个小时左右、换一个网络再查'),
                             (str(douyin.exception), f'抖音要求人机验证（这个网络解析得太频繁了）：{do}过一个小时左右、换一个网络再试'),
-                            ('快手要求人机验证，请稍后重试', f'快手要求人机验证：{do}稍后重试'), ('抖音主页暂时无法读取，请稍后重试',) * 2):
+                            (str(douyin.exception).replace('抖音', '快手'), f'快手要求人机验证（这个网络解析得太频繁了）：{do}过一个小时左右、换一个网络再试'),
+                            ('抖音主页暂时无法读取，请稍后重试',) * 2):
             self.assertNotIn('去验证', plain)
             self.assertEqual(e.offer(plain), said)
         self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
@@ -396,11 +561,12 @@ class VerifyWordsTest(_Clean):
         from app import explain as e
         self.enterContext(mock.patch.object(b, '_core', core))
         got = b._failed(e.Why('抖音要求人机验证', '怎么办', e.VERIFY, 'douyin.com', SHARE.format(1)), '原文', mock.Mock(warnings=[]))
-        self.assertEqual((got['act'], got['site']), ('verify', 'douyin.com'))
+        self.assertEqual((got['act'], got['site'], got['page']), ('verify', 'douyin.com', SHARE.format(1)))
         start = lambda site, url: json.loads(b.verify_start(site, url))         # noqa: E731
         self.assertEqual(start('douyin.com', 'https://v.douyin.com/a/')['page'], 'https://v.douyin.com/a/')
         human_check.met(SHARE.format(1))
-        self.assertEqual(start('douyin.com', 'https://v.douyin.com/a/')['page'], SHARE.format(1))
+        human_check.met(SHARE.format(2))
+        self.assertEqual([start('douyin.com', u)['page'] for u in ('https://v.douyin.com/a/', SHARE.format(1))], [SHARE.format(2), SHARE.format(1)])
         self.assertEqual(start('a.com', 'https://a.com/1'), {'page': 'https://a.com/1', 'look': e.gate_script()})
         self.assertIn(e._GATE_RE.pattern, e.gate_script())
 
@@ -413,13 +579,14 @@ class VerifyWordsTest(_Clean):
             for logged in (False, True):
                 rows = {'douyin.com': {'ttwid': 'a', 's_v_web_id': 'v', '__ac_nonce': 'n', 'UIFID': 'u', **({'sessionid': 'secret'} if logged else {})},
                         'iesdouyin.com': {'ttwid': 'b'}}
-                b.verified('douyin.com', json.dumps(rows))
+                self.assertEqual(json.loads(b.verified('douyin.com', json.dumps(rows))), {})
                 self.assertTrue(human_check.verified('douyin.com'))
                 names = {(c.domain, c.name) for c in human_check.cookies()}
                 self.assertEqual({n for _, n in names}, {'ttwid', 's_v_web_id'} | ({'UIFID'} if not logged else set()))
                 self.assertIn(('.iesdouyin.com', 'ttwid'), names)
             human_check.forget('douyin.com', 'ttwid')
-            b.verified('douyin.com', 'null')                    # 什么都没有拿到：也算做过了，再试一次
-            self.assertEqual(human_check.cookies(), ())
+            human_check.drop()
+            self.assertIn('没有读到', json.loads(b.verified('douyin.com', 'null'))['error'])       # 什么都没有拿到（网页没打开）：不能当成做过了
+            self.assertFalse(human_check.verified('douyin.com'))
         save.assert_not_called()
         self.assertGreater(time.time(), 0)

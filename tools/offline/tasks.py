@@ -300,6 +300,7 @@ class GalleryCancelTest(unittest.TestCase):
         from pathlib import Path
         self.dest = Path(tempfile.mkdtemp(dir=_TMP))
         self.text, self.bad, self.stop_at = b'old', (), 0       # text 为空：图里写的是哪一篇的
+        self.expired = ''                                       # 哪一篇的地址过期了
         self.asked, self.gate, self.lock, self.history = [], None, threading.Lock(), None
         self.manager = core.DownloadManager(core_settings, lambda t: None, lambda *_: None)
         self.enterContext(mock.patch.object(core, 'fetch_file', self.fetch))
@@ -310,7 +311,7 @@ class GalleryCancelTest(unittest.TestCase):
         self.asked.append(i)
         if self.gate:
             self.gate.wait(20)
-        if i in self.bad:
+        if i in self.bad or post == self.expired and i > 2:
             raise OSError('HTTP Error 404: Not Found')
         if self.stop_at and i >= self.stop_at:              # 前面几张都下好了，用户这时候点了取消
             until, new = time.monotonic() + 5, 0
@@ -372,6 +373,31 @@ class GalleryCancelTest(unittest.TestCase):
         self.text, self.stop_at = b'new', 6
         self.assertEqual(self.make(overwrite=True).status, core.CANCELED)
         self.assertEqual(self.left(), {1: 'new', 3: 'new', 4: 'new', 5: 'new', 6: 'old', 7: 'old', 8: 'old'})
+
+    def test_pictures_expired(self):
+        """图片地址过期了：和视频一样重新解析一次，用新地址接着下没下好的。原来只说失败，点「重试」还是拿旧地址去下。
+        重新解析后张数变了，分不清哪张是哪张：照实说"""
+        def again(task, old, _logger):
+            parsed.append(1)
+            if not count:
+                raise OSError('抖音要求人机验证（这个网络解析得太频繁了）')
+            task.video.info = {**old, 'vd_gallery': [{'url': f'https://example.invalid/new/{i}.jpg', 'ext': 'jpg'} for i in range(1, count + 1)]}
+            return task.video.info
+        self.enterContext(mock.patch.object(self.manager, '_reparse', again))
+        self.expired, page = 'g1', {'webpage_url': 'https://example.invalid/g1'}
+        for count, want in ((8, core.DONE), (7, core.FAILED), (0, core.FAILED)):
+            with self.subTest(count=count):
+                parsed = []
+                self.asked.clear()
+                info = {'id': 'g1', 'title': f'旅行{count}', **page, 'vd_gallery': [{'url': f'https://example.invalid/g1/{i}.jpg', 'ext': 'jpg'} for i in range(1, 9)]}
+                task = self.make(info=info)
+                self.assertEqual((task.status, parsed), (want, [1]))
+                self.assertEqual(sorted(self.asked), sorted([*range(1, 9), *(range(3, 9) if count == 8 else ())]))
+        self.assertIn('6 个文件下载失败：抖音要求人机验证', task.error)             # 说的是为什么没拿到新地址
+        self.expired, parsed = '', []
+        self.bad = (5,)
+        self.assertEqual(self.make(title='没有网页地址').status, core.FAILED)
+        self.assertEqual(parsed, [])
 
     def test_pictures_another_task_finished_with(self):
         """两个任务存进同一个文件夹，后一个用了前一个下好的图：它下完了，这几张就归它，前一个再取消也不能删"""

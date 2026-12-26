@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from . import browser, login_check, secure_store, fsutil
+from . import browser, human_check, login_check, secure_store, fsutil
 from .config import DATA
 from .login_check import main_domain
 from .login_check import match as _match
@@ -267,6 +267,7 @@ def ensure_fresh(url, force=False):
 
 def logout(site):
     """退出登录：删掉保存的 Cookie，并把内置浏览器里这个网站的 Cookie 也清掉（下次登录从头来）。"""
+    human_check.drop(site.key)
     name = browser_of(site.key)
     with _lock:
         secure_store.remove(path_of(site.key))

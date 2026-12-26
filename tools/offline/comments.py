@@ -728,7 +728,7 @@ class DouyinCommentTest(unittest.TestCase):
             with self.assertRaisesRegex(comments.CommentError, '要求人机验证') as e:
                 self.run_tab(tab, total=1)
             self.assertEqual((e.exception.verify, len(tab.got)), (self.URL, 1))         # 还歇着：没有去开网页
-            self.check.passed('douyin.com', [])
+            self.check.passed('douyin.com', [_cookie('ttwid', 'new')])
             r = self.run_tab(tab, total=1)
             self.assertEqual((r.n_main, r.stopped, r.verify), (1, '', ''))
         r = self.run_tab(_Tab(_Tab.page(_dy(1)), _Tab.raw('', 403, at=10)))

@@ -23,7 +23,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     返回 JSON：{files, subs, title, tag, index, fallback, ext, nodes, note} 或 {error}
       tag / index：实际下载的格式；fallback：换了格式时，原来选的清晰度；note：要告诉用户的话（「服务器上缺了 2 小段视频…」）
     """
-    from app import fastdl
+    from app import fastdl, human_check
     core = bridge._core
     callback = _SafeCallback(callback)
     info, options, index = results.selection(key, index)
@@ -36,7 +36,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     if opt.kind == 'gallery':
         chosen = tuple(int(x) for x in str(pick or '').split(',') if x.strip().isdigit()) or None
         try:
-            files, numbers = _download_gallery(info, opt, out_dir, callback, chosen)
+            files, numbers = _download_gallery(info, opt, out_dir, callback, chosen, renew=lambda: _refresh_gallery(key, callback))
         except _Cancelled:
             return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
         except Exception as e:  # noqa: BLE001
@@ -84,6 +84,10 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
                 except Exception as x:  # noqa: BLE001
                     why = x
+                    if human_check.asked(str(x), info.get('webpage_url')):      # 要用户自己去验证：马上停下，反复去问只会拦得更久。下好的留着
+                        _halfway[out_dir] = i, frag
+                        first_error = x
+                        break
                 else:
                     idle, reparsed = 1, reparsed + 1
                     info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
@@ -329,6 +333,29 @@ def _on_disk(fid, out_dir):
 _EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|收到的是一个网页|分片和上次的对不上', re.I)
 
 
+def _parse_again(url, callback, want=()):
+    from app import fastdl
+    core = bridge._core
+    o = dict(core.base_options(bridge._settings(), core._Logger()), vd_want=want,
+             writesubtitles=True)           # 和解析时一样把字幕列表也取回来（不会下载）
+    return core.yt().YoutubeDL.sanitize_info(fastdl.cancellable(
+        lambda: core.extract(o, url, again=lambda _text: not callback.is_cancelled()), callback.is_cancelled), True)
+
+
+def _refresh_gallery(key, callback):
+    """图片的地址过期了：重新解析一次，存回 _infos。返回新的，张数和原来不一样的照样返回，由 core.renewed_files 去说"""
+    from app import fastdl
+    old, options = results.video(key)
+    try:
+        new = _parse_again(old['webpage_url'], callback)
+    except fastdl.Cancelled:
+        raise _Cancelled() from None
+    if len(new.get('vd_gallery') or ()) == len(old['vd_gallery']):
+        new.update({k: old[k] for k in bridge._core._IDENTITY_KEYS if k in old})
+        results.refresh(key, new, options)
+    return new
+
+
 def _refresh_info(key, opt, callback, strict=False):
     """下载地址过期：用原网址重新解析，换上新的下载地址（和电脑版 core 的 _reparse 一样），存回 _infos。
     标题、ID 这些沿用原来的，文件名不变，才能接着已经下了一半的文件下；格式列表也沿用原来的（格式 ID 是网站给的，不会变），
@@ -341,11 +368,7 @@ def _refresh_info(key, opt, callback, strict=False):
     if not url:
         return None
     try:
-        o = core.base_options(bridge._settings(), core._Logger())
-        o['writesubtitles'] = True          # 和解析时一样把字幕列表也取回来（不会下载）
-        o['vd_want'] = [fid for fid, _ in opt.streams]
-        new = core.yt().YoutubeDL.sanitize_info(fastdl.cancellable(
-            lambda: core.extract(o, url, again=lambda _text: not callback.is_cancelled()), callback.is_cancelled), True)
+        new = _parse_again(url, callback, [fid for fid, _ in opt.streams])
         if new.get('_type') == 'playlist' or not new.get('formats'):
             return None
         if _fixed_quality(old):
@@ -355,6 +378,7 @@ def _refresh_info(key, opt, callback, strict=False):
                 return None
             new, _ = bridge._phone_options(new)
             if _signature(new, opt) != _signature(old, opt):    # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
+                core.need_verify(new)
                 return None
             new['_vd_restored'] = old.get('_vd_restored', False)
         else:
@@ -377,9 +401,9 @@ def _refresh_info(key, opt, callback, strict=False):
     return new if all(fid in have for fid, _ in opt.streams) else None
 
 
-def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, should_stop=None):
+def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, should_stop=None, renew=None):
     """图文：几张图同时下到 out_dir（「标题_01.jpg」…，实况视频和它那张图同名；帖子只有一张图时就叫「标题.jpg」）。
-    pick：只下这几张（保留原来的序号）。
+    pick：只下这几张（保留原来的序号）。renew()：地址过期了，重新解析一次（_refresh_gallery）。
     扩展名按文件真实格式纠正（core.fetch_file）。返回文件列表；取消抛 _Cancelled，有文件下载失败抛第一个错误。"""
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import nullcontext
@@ -402,7 +426,7 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
     n = len(jobs)
     lock = threading.Lock()
     got = {'bytes': 0, 'done': 0, 'last': 0.0}
-    results, errors = [None] * n, []
+    results = [None] * n
     t0 = time.monotonic()
 
     def report(force=False):
@@ -428,15 +452,27 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
                 results[i] = final
             report(force=True)
 
+        def rest(todo):
+            """下这几个。返回没下成的：[(第几个, 为什么)]"""
+            left = []
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for i, fut in [(i, pool.submit(one, i)) for i in todo]:
+                    try:
+                        fut.result()
+                    except core._Stopped:
+                        pass
+                    except Exception as e:  # noqa: BLE001 - 一张失败不影响别的，最后报第一个错误
+                        left.append((i, e))
+            return left
+
         report(force=True)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for fut in [pool.submit(one, i) for i in range(n)]:
-                try:
-                    fut.result()
-                except core._Stopped:
-                    pass
-                except Exception as e:  # noqa: BLE001 - 一张失败不影响别的，最后报第一个错误
-                    errors.append(e)
+        left = rest(range(n))
+        if renew and info.get('webpage_url') and not should_stop() and any(_EXPIRED_RE.search(str(e)) for _, e in left):
+            callback.say('下载地址过期，重新解析')
+            for (i, _), job in zip(left, core.renewed_files(info, renew(), [jobs[i] for i, _ in left], bridge._codec_pref)):
+                jobs[i] = job
+            left = rest([i for i, _ in left])
+        errors = [e for _, e in left]
     if should_stop() or (not errors and None in results):
         raise _Cancelled()
     if errors:

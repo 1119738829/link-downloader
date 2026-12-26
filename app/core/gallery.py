@@ -46,6 +46,15 @@ def gallery_files(info, with_live=True, pick=None, codec_pref='compat'):
     return out
 
 
+def renewed_files(old, new, jobs, codec_pref='compat'):
+    """图片的地址过期了（抖音、小红书的只管几个小时），重新解析了一次：jobs 里没下成的这几个换上新地址，按第几张、是不是实况视频对。
+    张数变了，分不清哪张是哪张：抛错"""
+    if len(new.get('vd_gallery') or ()) != len(old['vd_gallery']):
+        raise core.yt().DownloadError('这篇图文改过了，图片的张数和原来不一样：请重新解析一次再下载')
+    fresh = {(j[0], j[4]): j for j in gallery_files(new, True, None, codec_pref)}
+    return [fresh.get((j[0], j[4]), j) for j in jobs]
+
+
 def gallery_paths(ydl, info, title, outtmpl, jobs):
     """图文的保存位置。返回 (每个文件的路径, 任务的「文件」)：
     帖子里只有一张图（没有实况）→ 和视频一样按文件名模板存成一个文件；

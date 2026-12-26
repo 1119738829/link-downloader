@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 from testkit import needs, BRIDGE
 from app import core, fastdl
@@ -95,7 +96,6 @@ class PhoneCoreInfoTest(unittest.TestCase):
     """第一次导入必须在独立进程。使用本机依赖的副本或自制坏包，测试目录与登录资料隔离。"""
     def setUp(self):
         import importlib.util
-        from pathlib import Path
         from app import core_update as cu
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory(dir=_TMP)))
         self.root = self.data / 'VideoDownloader'
@@ -445,6 +445,55 @@ class VideoRestoreTest(unittest.TestCase):
             self.assertFalse(self.b._refresh_info(self.key, self.opts[0], self.cb))
         with mock.patch.object(self.b, '_phone_options', self.real_options):
             self.assertIn('没拿到原来的画质', self.restore(token)['error'])   # 解析是成功的，不能说成网络、登录的事
+
+    def test_needs_a_person(self):
+        """重新解析时网站要人机验证：照实说，任务上才有「去验证」。原来说成画质没有了、「请检查网络」"""
+        from app import human_check
+        from app.history import video_key
+        from yt_dlp.utils import DownloadError
+        self.i['webpage_url'] = 'https://www.douyin.com/video/812'
+        self.h.add_parse('video', video_key(self.i), 'Test', '', '', self.i['webpage_url'])
+        token = self.b.video_resume_token(self.key, self.choice)
+        core.extract.return_value = dict(self.i, vd_source_side=2160, formats=[dict(self.fs[1], width=1280, height=720, vd_unconfirmed='verify')])
+        with self.assertRaisesRegex(Exception, '抖音要求人机验证'):
+            self.b._refresh_info(self.key, self.opts[0], self.cb, True)
+        self.assertIsNone(self.b._refresh_info(self.key, self.opts[0], self.cb))
+        said = [self.restore(token)['error']]
+        core.extract.side_effect = DownloadError('ERROR: [douyin:share] 812: 抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试')
+        said.append(self.restore(token)['error'])
+        core.extract.side_effect = DownloadError('ERROR: [douyin:share] 812: timed out')
+        self.assertEqual([human_check.asked(x, self.i['webpage_url']) for x in (*said, self.restore(token)['error'])], ['douyin.com'] * 2 + [''])
+
+    def test_pictures_expired(self):
+        """图片地址过期了：和视频一样重新解析一次，用新地址接着下没下好的。原来只说失败，点「重试」还是拿旧地址去下"""
+        def pics(where, n=5):
+            return [{'url': f'https://example.invalid/{where}/{i}.jpg', 'ext': 'jpg'} for i in range(1, n + 1)]
+
+        def fetch(_ydl, urls, _headers, path, _on_bytes, _stopped):
+            where, i = urls[0].split('/')[-2:]
+            asked.append(f'{where}{i[0]}')
+            if where == 'old' and i > '2.jpg':
+                raise OSError('HTTP Error 403: Forbidden')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(where)
+            return 3, path
+        self.enterContext(mock.patch.object(core, 'fetch_file', fetch))
+        info = {'id': 'g', 'title': '旅行', 'webpage_url': 'https://www.douyin.com/note/812', 'vd_gallery': pics('old')}
+        for new, want in ((pics('new'), ''), (pics('new', 4), '图片的张数和原来不一样'), (None, '抖音要求人机验证')):
+            key = self.b.results.remember((dict(info), core.gallery_options(info)))
+            self.addCleanup(self.b.release_result, key)
+            core.extract.reset_mock()
+            core.extract.return_value = dict(info, vd_gallery=new)
+            core.extract.side_effect = None if new else OSError('抖音要求人机验证（这个网络解析得太频繁了）')
+            folder, asked = tempfile.mkdtemp(dir=self.d), []
+            with self.subTest(want=want):
+                got = json.loads(self.b.download(key, 0, folder, self.cb))
+                self.assertEqual(core.extract.call_count, 1)
+                self.assertIn(want, got.get('error', ''))
+                self.assertEqual(sorted(asked), sorted([f'old{i}' for i in range(1, 6)] + [f'new{i}' for i in (3, 4, 5) if not want]))
+                if not want:
+                    self.assertEqual([Path(p).read_text(encoding='utf-8') for p in got['files']], ['old'] * 2 + ['new'] * 3)
+                    self.assertIn('/new/', self.b.results.video(key)[0]['vd_gallery'][0]['url'])           # 卡片上的也换了，再下一次不用又解析
 
     def test_choice_and_identity(self):
         token = self.b.video_resume_token(self.key, self.choice)
@@ -864,12 +913,14 @@ class PhoneOfflineTest(unittest.TestCase):
             if self.said == self.back_after:
                 self.net.mode = ''
 
+    page = 'http://x/v'
+
     def run_phone(self, kind='direct', options=2, audio=False):
         size = self.net.SIZE if kind == 'direct' else self.net.SEGS * self.net.SEG
 
         def opt(tag, res, q):
             return core.QualityOption(tag, tag, q, 'video', res=res, streams=[(q, size)] + ([('a', size)] if audio else []))
-        self.b._infos['off'] = ({'id': 'v', 'title': 'v', 'extractor': 't', 'extractor_key': 'T', 'webpage_url': 'http://x/v',
+        self.b._infos['off'] = ({'id': 'v', 'title': 'v', 'extractor': 't', 'extractor_key': 'T', 'webpage_url': self.page,
                                  'duration': 4 * self.net.SEGS, 'formats': self.net.formats(kind)},
                                 [opt('1080p', 1080, 'hi'), opt('720p', 720, 'lo')][:options])
         self.addCleanup(self.b._infos.pop, 'off', None)
@@ -1066,6 +1117,20 @@ class PhoneOfflineTest(unittest.TestCase):
         self.assertIn('拦截了当前网络', r['error'])
         self.assertTrue(self.b._half_done(self.dir))
         before = self.net.sent['hi']
+        self.complete(self.again())
+        self.assertLess(self.net.sent['hi'] - before, 9_000_000)
+
+    def test_site_asks_for_a_person(self):
+        """地址给的变成了网页，重新解析时网站明说要人机验证：马上停下、留着进度。原来当成网络不好，三分钟里反复去问、去下"""
+        from yt_dlp.utils import DownloadError
+        calls = self.reparse(fails=[DownloadError('ERROR: [kuaishou:share] v: 快手要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试')])
+        self.page = 'https://www.kuaishou.com/short-video/3x'
+        self.net.at.append((8_000_000, lambda: setattr(self.net, 'soft', {'hi', 'lo'})))
+        self.stop = lambda: len(calls) > 3
+        r = self.run_phone()
+        self.assertIn('快手要求人机验证', r['error'], calls)
+        self.assertEqual((len(calls), self.b._half_done(self.dir)), (1, True))
+        self.net.soft, before = set(), self.net.sent['hi']          # 验证好了，接着下
         self.complete(self.again())
         self.assertLess(self.net.sent['hi'] - before, 9_000_000)
 

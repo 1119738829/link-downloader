@@ -182,7 +182,7 @@ def set_page_fetcher(f):
     from app import douyin_posts, sniffer
     douyin_posts.phone = f
     _core.page_fetch = lambda url, marks: f.fetch(url, '\n'.join(marks)) or None
-    _page_watch = lambda url, note=None: json.loads(f.watch(url, sniffer.AUTOPLAY_JS, 25000, note))
+    _page_watch = lambda url, note=None: json.loads(f.watch(url, sniffer.autoplay_js(), 25000, note))
 
 
 def set_show_hdr(on):

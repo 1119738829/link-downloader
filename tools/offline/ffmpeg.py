@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 from testkit import PROGRAMS, needs, needs_program
 from app import core, ffdl, ffprog, task_store
-from .support import _Server, core_settings
+from .support import _Server, _cookie, core_settings
 from . import _TMP
 
 
@@ -619,7 +619,7 @@ class LiveTest(unittest.TestCase):
             t.out_dir = out = tempfile.mkdtemp(dir=_TMP)
 
             class Ydl:
-                __enter__, __exit__ = lambda me: me, lambda me, *_a: False
+                __enter__, __exit__, cookiejar = lambda me: me, lambda me, *_a: False, ()
                 prepare_filename = staticmethod(lambda _i: os.path.join(out, 'a.ts'))
 
                 @staticmethod
@@ -939,7 +939,7 @@ class SectionTroubleTest(unittest.TestCase):
             self.hold.wait(1)
         h.wfile.write(data[a:z + 1])
 
-    def cut(self, how='', times=0, name='v.mp4', gone=(), section=(5, 18), audio='', length=20, convert=''):
+    def cut(self, how='', times=0, name='v.mp4', gone=(), section=(5, 18), audio='', length=20, convert='', change=lambda f: f):
         self.how, self.times, self.gone = how, times, gone
         self.asked.clear()
         base = f'http://127.0.0.1:{self.srv.port}/'
@@ -948,6 +948,7 @@ class SectionTroubleTest(unittest.TestCase):
         if audio:
             f.append({'format_id': 'y', 'url': base + audio, 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a', 'protocol': kind.get(audio[-4:], 'http'),
                       'manifest_stream_number': int(audio.endswith(('.mpd', '.m3u8')))})
+        f = [change(x) for x in f]
         info = {'id': 'v1', 'title': '测试', 'webpage_url': base + name, 'extractor': 'generic', 'extractor_key': 'Generic', 'duration': length, 'formats': f}
         opt = core.QualityOption('原画', '原画', '+'.join(x['format_id'] for x in f), 'audio' if convert else 'video', streams=[(x['format_id'], 0) for x in f], convert=convert)
         v = core.ParsedVideo(url=base + name, info=info, title='测试', platform='网页', duration=length, uploader='', options=[opt])
@@ -963,6 +964,22 @@ class SectionTroubleTest(unittest.TestCase):
             return task, b''
         with open(task.filepath, 'rb') as f:
             return task, f.read()
+
+    def test_nothing_private_on_the_command_line(self):
+        """剪一段由 ffmpeg 自己去下，Cookie 会写在它的启动参数里，别的程序看得到：用核实过的直接地址，访客编号不交给它"""
+        from app import human_check
+        real, seen = ffdl.subprocess.Popen.__init__, []
+
+        def start(p, args, *rest, **kw):
+            seen.append(args if isinstance(args, str) else ' '.join(map(str, args)))
+            return real(p, args, *rest, **kw)
+        c = _cookie('ttwid', 'secret-visitor', '127.0.0.1')
+        info = lambda f: {**f, 'url': f['url'].replace('v.mp4', 'entry'), 'vd_verified_url': f['url']}         # noqa: E731
+        with mock.patch.object(ffdl.subprocess.Popen, '__init__', start), mock.patch.object(human_check, 'cookies', lambda key='': (c,)):
+            task, data = self.cut(change=info)
+        self.assertEqual((task.status, len(data) > 500_000, 'entry' in self.asked), (core.DONE, True, False))
+        self.assertTrue(any('-ss' in x for x in seen))
+        self.assertNotIn('secret-visitor', ' '.join(seen))
 
     def test_whole_download_goes_on(self):
         """剪过一段以后，整个下载由 ffmpeg 下的（X 的 Space 回放）：断一下、缺几片，照样下完，说一声；这种没有人会从头再来，不能报失败"""

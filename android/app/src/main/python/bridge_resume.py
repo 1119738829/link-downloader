@@ -129,7 +129,7 @@ def _restart(info, opt, folder):
 
 
 def video_resume(token, out_dir, callback):
-    from app import fastdl
+    from app import fastdl, human_check
     from app.history import video_key
     core = bridge._core
     cancelled = json.dumps({'cancelled': True})
@@ -161,6 +161,7 @@ def video_resume(token, out_dir, callback):
         if callback.is_cancelled():
             return cancelled
         if not opt:
+            core.need_verify(info)
             return json.dumps({'error': '这次没拿到原来的画质或格式。已保留进度，请稍后重试。'}, ensure_ascii=False)
         restart = _restart(info, opt, out_dir)
         info['_vd_restored'] = True
@@ -168,9 +169,11 @@ def video_resume(token, out_dir, callback):
         return json.dumps(dict(key=key, choice=results._choice(opt), restart=restart))
     except fastdl.Cancelled:
         return cancelled
-    except Exception:  # noqa: BLE001 - 不把含临时地址的异常写进队列
-        return cancelled if callback.is_cancelled() else json.dumps(
-            {'error': '暂时没能重新解析，请检查网络和登录状态后重试。进度已保留。'}, ensure_ascii=False)
+    except Exception as e:  # noqa: BLE001 - 不把含临时地址的异常写进队列
+        if callback.is_cancelled():
+            return cancelled
+        text = core.friendly_error(e)[0] if human_check.asked(str(e), row[2]) else '暂时没能重新解析，请检查网络和登录状态后重试。进度已保留。'
+        return json.dumps({'error': text}, ensure_ascii=False)
 
 
 import android_bridge as bridge  # noqa: E402

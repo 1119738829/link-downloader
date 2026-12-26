@@ -42,8 +42,9 @@ def plan(urls, seconds):
 def turn(url, site, many, seconds, busy=0):
     """队里轮到这个链接了：还要等几秒。0 = 现在就开始（再下一个最早什么时候开始，这时候就定好了）。
     busy：这一队里正在解析的有几个，有一个完了会马上再来问"""
-    ex = sys.modules.get(__package__ + '.extractors') if site == DOUYIN else None
+    ex = sys.modules.get(__package__ + '.extractors')
     shut = ex and ex.shut(url)          # 正要人机验证，去问也是失败：马上说原因，不让用户看着它们隔几秒失败一个
+    ex = ex if site == DOUYIN else None
     light = ex and not seconds and not ex.needs_queue(url)      # 要用的都有了（合集里前一集带来的），不用打开抖音的网页
     if busy >= (3 if shut or light else 1):                     # 要打开网页的等前一个完了再开始：前一个带回来的，它就不用再去问了
         return 1

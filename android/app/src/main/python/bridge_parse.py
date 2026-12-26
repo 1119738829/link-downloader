@@ -110,7 +110,7 @@ def _failed(why, raw, logger):
     latest_error：查到已经是最新内核时换上的话（不再叫人去更新内核）；log：写进日志，出问题时好查"""
     from app import explain
     core = bridge._core
-    return {'error': why.head, 'body': why.body, 'act': why.act, 'site': why.site, 'dead': why.dead, 'help': why.help, 'raw': raw[:500],
+    return {'error': why.head, 'body': why.body, 'act': why.act, 'site': why.site, 'page': why.page, 'dead': why.dead, 'help': why.help, 'raw': raw[:500],
             'outdated': explain.outdated(why, raw), 'log': '\n'.join(w[:300] for w in logger.warnings),
             'latest_error': core.OUTDATED_LATEST_TEXT if why.head == core.OUTDATED_TEXT else ''}
 
@@ -385,7 +385,7 @@ def _video_card(key, info, options, url, col, locked, private=False):
         'duration': info.get('duration') or 0,
         'thumbnail': '' if private else _cover_url(info),
         'locked': locked,
-        'notice': explain.offer(core.preview_note(info)), 'unseen': core.unseen(info),
+        'notice': explain.offer(core.preview_note(info)), 'unseen': core.unseen(info), 'gate': core.gate(info),
         'subs': subs,
         'danmaku': core.has_danmaku(info),
         'comment_count': info.get('comment_count') or 0,

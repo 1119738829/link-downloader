@@ -6,7 +6,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from .. import collection, explain, core, pacing
+from .. import collection, explain, core, human_check, pacing
 
 
 @dataclass
@@ -31,15 +31,15 @@ def needs_queue(url):
 
 
 def try_now(urls):
-    """用户自己点了再试这几个：里面有抖音的，前面碰到人机验证、没拿到时歇着的就不接着歇（extractors.try_now）"""
+    """用户自己点了再试这几个：里面有抖音、快手的，前面碰到人机验证、没拿到时歇着的就不接着歇（extractors.try_now）"""
     ex = sys.modules.get('app.extractors')
-    if ex and any('douyin.com' in u for u in urls):
-        ex.try_now()
+    for key in {human_check.key_of(u) for u in urls} if ex else ():
+        ex.try_now(key)
 
 
 def verified(key, cookies, logged=False):
     """用户自己在网页里做完了人机验证（extractors.verified）"""
-    core.yt().extractors.verified(key, cookies, logged)
+    return core.yt().extractors.verified(key, cookies, logged)
 
 
 @dataclass

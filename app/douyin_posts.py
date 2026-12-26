@@ -35,14 +35,16 @@ def glide():
 
 
 def login_lines(cookies):
-    """软件里存的抖音登录 → 手机的网页组件认的写法（和网站发的 Set-Cookie 一样），一行一条，表示登录的那条排在最前。没登录就是空的"""
+    """软件里存的抖音登录 → 手机的网页组件认的写法（和网站发的 Set-Cookie 一样），一行一条，表示登录的那条排在最前。
+    没登录的：刚在分享页做过人机验证，就给那时候领到的访客编号；别的是空的"""
     from .login_check import SITES
     names, now = SITES['douyin.com'][2], time.time()
     # __ac_…、msToken 网站随时换新的，存下来的早就过时了
     rows = sorted((c for c in cookies or () if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com') and c.name and c.value
                    and not c.name.startswith(('__ac_', 'msToken'))), key=lambda c: c.name not in names)
     if not rows or rows[0].name not in names:
-        return ''
+        done = {(c.name, c.value) for c in human_check.cookies(human_check.DOUYIN) if c.name in human_check.VISITOR}
+        rows = sorted((c for c in rows if (c.name, c.value) in done), key=lambda c: human_check.VISITOR.index(c.name))
     return '\n'.join(f'{c.name}={c.value}; Path={c.path or "/"}' + (f'; Domain={c.domain}' if c.domain_specified else '') +
                      (f'; Max-Age={int(c.expires - now)}' if c.expires else '') + ('; Secure' if c.secure else '') +
                      ('; HttpOnly' if c.has_nonstandard_attr('HttpOnly') else '') for c in rows)

@@ -45,6 +45,30 @@ def pick_fast_urls(info, format_ids, ydl, is_cancelled=None):
 page_fetch = None       # 用真的浏览器打开网页拿源码的函数（见 extractors.page_fetch），启动时由界面放进来
 
 
+def _own_file(ydl, before, stopped):
+    """用户自己选的 cookies.txt，yt-dlp 关闭时会写回去：网站换了新的，下次还能用。我们另外放进会话的（软件里的登录、网页里验证来的）、
+    这一次特意不带的，都不能动到那个文件。stopped：迟到的旧会话，不能覆盖暂停后新导入的登录"""
+    jar = ydl.cookiejar
+
+    def spots(cookies):
+        return {(c.domain, c.path, c.name): c for c in cookies}
+    now = spots(jar)
+    ours = {k for k in {*before, *now} if before.get(k) is not now.get(k)}
+
+    def save():
+        if stopped and stopped():
+            return
+        out = type(jar)(jar.filename)
+        for c in {**spots(jar), **dict.fromkeys(ours), **{k: before[k] for k in ours if k in before}}.values():
+            if c is not None:
+                out.set_cookie(c)
+        try:
+            out.save()
+        except OSError as e:            # 只读的、正被别的程序占着：解析好的照样能用
+            logging.getLogger(__package__).warning('你选的 cookies.txt 写不回去：%s', type(e).__name__)
+    ydl.save_cookies = save
+
+
 def new_ydl(opts, cookies=()):
     """cookies：只给这一次用的额外 Cookie（网页嗅探到的资源，带着浏览器里那个页面的 Cookie）。"""
     y = core.yt()
@@ -56,15 +80,7 @@ def new_ydl(opts, cookies=()):
     from_browser = opts.pop(core._BROWSER_KEY, None)
     no_login = opts.pop(core._NO_LOGIN_KEY, ())
     ydl = y.YoutubeDL(opts, auto_init=False)
-    stopped = opts.get('vd_reparse_stop')
-    if stopped and opts.get('cookiefile'):
-        # yt-dlp 关闭时会回写文件。迟到的旧会话不能覆盖暂停后新导入的登录。
-        save = ydl.save_cookies
-
-        def save_if_current():
-            if not stopped():
-                save()
-        ydl.save_cookies = save_if_current
+    before = {(c.domain, c.path, c.name): c for c in ydl.cookiejar} if opts.get('cookiefile') else None
     try:
         if hasattr(y.extractors, 'check_patch'):
             y.extractors.check_patch('urlopen')
@@ -81,6 +97,8 @@ def new_ydl(opts, cookies=()):
         for c in core._site_cookies(ydl, no_login):
             ydl.cookiejar.clear(c.domain, c.path, c.name)
     human_check.fill(ydl.cookiejar)
+    if before is not None:
+        _own_file(ydl, before, opts.get('vd_reparse_stop'))
     return ydl
 
 

@@ -1266,6 +1266,22 @@ class SameNameTest(unittest.TestCase):
                 self.manager._reparse(task, old, core._Logger())
             self.assertIs(task.video.info, old)
 
+    def test_original_needs_a_person(self):
+        """4K 下到一半地址过期，重新解析只给了 1080p，说更高的要人机验证：照实说，任务上才有「去验证」。原来只说「没拿到原来的画质」"""
+        from unittest.mock import patch
+        from app import human_check
+        task = self.task(1, 'gate')
+        info = task.video.info
+        fmt = dict(format_id=task.option.format, url=info['webpage_url'], width=3840, height=2160, filesize=520)
+        info.update(extractor_key='DouyinShare', formats=[fmt])
+        task.option.streams = [(task.option.format, 0)]
+        for why, want in (('verify', '抖音要求人机验证'), ('timeout', '这次没拿到原来的抖音画质')):
+            less = dict(info, vd_source_side=2160, formats=[dict(fmt, format_id='1080p', height=1080, vd_unconfirmed=why)])
+            with patch.object(core, 'extract', return_value=less), self.assertRaisesRegex(Exception, want) as e:
+                self.manager._reparse(task, info, core._Logger())
+            self.assertEqual(human_check.asked(core.friendly_error(e.exception)[0], 'https://v.douyin.com/a/'), 'douyin.com' if why == 'verify' else '')
+        self.assertIs(task.video.info, info)
+
     def test_refresh_original(self):
         from unittest.mock import patch
         task = self.task(1, 'original')
