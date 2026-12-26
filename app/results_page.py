@@ -531,23 +531,24 @@ class ResultsPage:
             # 点过「解析新链接」：这是新的一批，清掉之前的解析结果（正在进行的下载不受影响）
             self._clear_results()
             self.fresh = False
-        existing = {(r.url, r.private_pick): r for r in self.rows.values() if r.state != 'error'}
-        tokens = []
+        existing = {(r.url, r.private_pick): r for r in sorted(self.rows.values(), key=lambda r: r.state != 'error')}
+        tokens, again = [], []
         for url in urls:
             private = url in private_urls
             row = existing.get((url, private))
             if not force and row is not None:
-                # 先停着的、主页和列表（从头再读，看看有没有新的）、连载小说：又粘贴一次就是要重新解析
-                if not (row.held or row.state == 'list' or row.state == 'ok' and row.video and row.video.platform == 'Pixiv' and
+                # 没解析成的、先停着的、主页和列表（从头再读，看看有没有新的）、连载小说：又粘贴一次就是要重新解析，还用原来那张卡片
+                if not (row.held or row.state in ('error', 'list') or row.state == 'ok' and row.video and row.video.platform == 'Pixiv' and
                         (from_collection or core.is_novel(row.video.info))):
                     continue
                 # 从主页再次勾选按整部重读，不能沿用单独选过的几页或上次的连载目录。
                 token = row.token
+                again.append(token)
                 row.pick = row.video = None
                 row.hist = []
             else:
                 # 新解析的放在最上面；一次加入多个时保持原来的先后顺序
-                token = self._new_row(url, at=len(tokens))
+                token = self._new_row(url, at=len(tokens) - len(again))
                 row = self.rows[token]
                 existing[url, private] = row
             row.auto_download, row.from_collection = auto_download, from_collection
@@ -555,10 +556,13 @@ class ResultsPage:
             row.private_account = private_urls.get(url, '')
             row.playlet = playlets.get(url) if playlets else None
             tokens.append(token)
+        core.try_now([self.rows[t].url for t in again])         # 和点「重试」一样
         self._start_many(tokens)
         if tokens:
             self._go('parse')
-            QTimer.singleShot(0, lambda: self.res_scroll.verticalScrollBar().setValue(0))
+            card = self.rows[tokens[0]].card if len(again) == len(tokens) else None
+            QTimer.singleShot(0, lambda: self.res_scroll.ensureWidgetVisible(card, 0, 40) if card and shiboken6.isValid(card)
+                              else self.res_scroll.verticalScrollBar().setValue(0))
         return len(tokens)
 
     def _new_row(self, url, after_token=None, at=None):

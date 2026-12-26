@@ -1847,6 +1847,20 @@ class CardTest(kit.Smoke):
             kit.spin(lambda: row.state == 'ok', why='视频')
             self.assertIsNone(row.collection)
 
+    def test_paste_a_failed_link_again(self):
+        """没解析成的又粘贴一次（换了网络、登录好了）：还是原来那张卡片，和点「重试」一样马上真的去试，不多出一张来"""
+        url, other = 'https://example.com/a', 'https://example.com/b'
+        with self.held_back() as calls, mock.patch.object(core, 'try_now') as now, kit.expect('解析失败'):
+            WIN._submit_urls([other, url])
+            row = next(r for r in WIN.rows.values() if r.url == url)
+            calls[1].bad()
+            kit.spin(lambda: row.state == 'error', why='没解析成')
+            now.reset_mock()
+            self.assertEqual(WIN._submit_urls([url, other, 'https://example.com/c']), 2)        # 还在解析的 b 不动
+            self.assertEqual([r.url[-1] for r in sorted(WIN.rows.values(), key=lambda r: WIN.res_list.indexOf(r.card))], ['c', 'b', 'a'])
+            now.assert_called_once_with([url])
+            self.assertEqual((row.state, [c.url[-1] for c in calls], calls[1].wanted(), calls[2].wanted()), ('parsing', ['b', 'a', 'a', 'c'], False, True))
+
     def test_retry_button_until_the_last_one(self):
         """顶上的重试：只剩一个没解析成、没查全画质的也在，点了又没成也在。原来剩一个就没了，几十张卡片里要一张张翻着找。
         只有一张卡片时不出来，卡片上自己就有"""

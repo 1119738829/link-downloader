@@ -686,7 +686,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 items.add(i, it)
             }
         }
-        parseAll(again + added)
+        parseAll(again + added, again.isNotEmpty())
         showBatch(batch) { it is VideoItem && it.url in asked }
         val n = submittedUrls(fresh, again.map { it.url })
         if (!quiet) toast(when {
