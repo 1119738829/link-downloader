@@ -191,6 +191,11 @@ def hdr_only(info):
     return bool(vids) and all((f.get('dynamic_range') or 'SDR').upper() != 'SDR' for f in vids)
 
 
+def needs_hdr(info, options, show):
+    """「显示 HDR」关着（show），视频又只有 HDR 的：列出来的只剩声音，要先说清楚"""
+    return not show and not any(o.kind == 'video' for o in options) and hdr_only(info)
+
+
 def _res_name(res):
     return '8K' if res >= 4320 else '4K' if res >= 2160 else '2K' if res >= 1440 else f'{res}P'
 

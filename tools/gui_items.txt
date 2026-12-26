@@ -423,6 +423,8 @@ VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经
 [CardTest.test_read_a_list_again]
 EpisodeDialog	下拉	投稿（N） ¦ 收藏（N）
 EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 解析完自动下载 ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频）
 EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频，N 个已失效）
 EpisodeDialog	文字	主页：新的名字 · 投稿 （共 N 个视频，N 个已失效）
 EpisodeDialog	文字	已选 N 个

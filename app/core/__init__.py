@@ -183,6 +183,7 @@ _fair_rate = _quality._fair_rate
 pick_format = _quality.pick_format
 HDR_ONLY_MSG = _quality.HDR_ONLY_MSG
 hdr_only = _quality.hdr_only
+needs_hdr = _quality.needs_hdr
 _res_name = _quality._res_name
 GALLERY_TAG = _quality.GALLERY_TAG
 is_gallery = _quality.is_gallery
@@ -270,7 +271,7 @@ __all__ = (
     'COOKIE_DIR', 'imported_plain', 'folder_cookies', 'cookie_file_names', 'SITE_PREFIX',
     'adopt_stray_cookie_files', 'ydl_opener', 'pick_fast_urls', 'page_fetch', 'new_ydl', 'tidy_live', 'secure_covers',
     'name_hls_audio', 'one_list', 'past_bot_check', 'extract', 'QualityOption', 'CODEC_PREFS', 'codec_family',
-    'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'GALLERY_TAG', 'is_gallery',
+    'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'needs_hdr', 'GALLERY_TAG', 'is_gallery',
     'is_novel', 'novel_saved', 'novel_summary', 'novel_tag',
     'gallery_summary', 'short_summary', 'preview_note', 'unseen', 'best_res', 'wants_more', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'SUB_ZH',
     'SUB_NAMES', 'LYRICS', 'sub_name', 'subs_label', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'ParsedVideo',

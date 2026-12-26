@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -43,7 +44,7 @@ if kit.HAVE_QT:
     from app import (
         ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
         episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, human_check, library_ui, login_check, login_ui,
-        pacing, pan, pan_ui, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
+        pacing, pan, pan_ui, result_store, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
         widgets,
     )
     from link_agent import workspace
@@ -1445,6 +1446,9 @@ class CardTest(kit.Smoke):
         with mock.patch.object(WIN, '_history_of', return_value=[dict(quality=tag, exists=True, ts=time.time(), filepath=task.filepath)]):
             WIN._on_task_updated(task)
             kit.spin(lambda: row.combo.currentText() == '能看的 2 章 TXT', why='卡片跟着改')
+            kit.spin()
+            WIN._kept_io.submit(int).result()
+            self.assertEqual(core.build_options(WIN._kept.one(row.sid)[1]['info'])[0].tag, tag)     # 存着的也跟着改，重开以后和记录对得上
             kit.spin(lambda: bool(row.hist), why='查到刚下的这一份')
             for view in (WIN.task_lines[task.id], WIN.task_views[task.id]):
                 view.refresh()
@@ -1843,9 +1847,28 @@ class CardTest(kit.Smoke):
             (old, body), = map(WIN._kept.one, WIN._kept.ids()[0])
             self.assertEqual((old['state'], body['col']['title']), ('list', '新的名字'))       # 存着的还是读到的那一份
             press('重试')()
-            calls[4].ok(video)                      # 这次给的是一个视频
+            empty = kit.collection_info(sources=True, entries=[], posts={'total': 9, 'next': 1, 'note': 'B站 说访问太频繁'})
+            with kit.expect('解析失败'):
+                calls[4].expand(empty)                          # 主页还有别的来源，所以算读成了，可是投稿一个也没给
+                kit.spin(lambda: row.state == 'error', why='没读成')
+            self.assertEqual((row.collection, row.why.head, row.why.body), (new, '这次没有读到作品', 'B站 说访问太频繁'))
+            kit.step(press('用原来的列表'), episode_dialog.EpisodeDialog)
+            with mock.patch.object(WIN._kept, 'put', wraps=WIN._kept.put) as put:
+                kit.step(press('选择视频…'), episode_dialog.EpisodeDialog)              # 看一眼就关掉：几千行的不用每次重新存
+                WIN._kept_io.submit(int).result()
+                self.assertFalse(put.called)
+                kit.step(press('选择视频…'), (episode_dialog.EpisodeDialog, lambda d: d.col['entries'].append(d.col['entries'][0])))
+                WIN._kept_io.submit(int).result()
+                self.assertEqual(put.call_count, 1)
+            press('重新解析')()
+            calls[5].ok(video)                      # 这次给的是一个视频
             kit.spin(lambda: row.state == 'ok', why='视频')
             self.assertIsNone(row.collection)
+            kit.reset()
+            WIN._submit_urls([row.url])
+            kit.step(lambda: calls[6].expand(empty), episode_dialog.EpisodeDialog)      # 第一次读就这样：照样能打开，换到别的来源
+            row, = WIN.rows.values()
+            self.assertEqual(row.state, 'list')
 
     def test_paste_a_failed_link_again(self):
         """没解析成的又粘贴一次（换了网络、登录好了）：还是原来那张卡片，和点「重试」一样马上真的去试，不多出一张来"""
@@ -1903,6 +1926,7 @@ class CardTest(kit.Smoke):
             WIN.hold_btn.click()
             kit.spin()
             self.assertEqual(([c.wanted() for c in calls], [r.held for r in rows]), ([True, False, False, False], [False, True, True, True]))
+            self.assertIs(calls[1].begin(), False)                      # 正好轮到它：已经停住了，不再去解析
             self.assertEqual((button(), WIN.res_label._full), ('继续解析 3 个', '0 / 4 个视频 · 正在解析 1 个 · 3 个先停着'))
             kit.look(WIN, 'parse-paused')
             calls[0].ok(video)
@@ -1940,6 +1964,16 @@ class CardTest(kit.Smoke):
             calls[0].begin()
             WIN._toggle_parse()
             self.assertEqual(([r.held for r in WIN.rows.values()], WIN._reparse_bilibili(), len(calls)), ([False, True], 1, 3))
+        kit.reset()
+        one, two = kit.parse('video', 'live')
+        before = one.video
+        with self.held_back() as calls, kit.expect('解析失败'):          # 登录了 B站，解析好的也重新解析：停下来、没解析成，原来的都还在
+            self.assertEqual(WIN._reparse_bilibili(), 2)
+            calls[1].begin()
+            WIN._toggle_parse()
+            calls[1].bad()
+            kit.spin(lambda: two.state != 'parsing', why='没解析成')
+        self.assertEqual((one.state, one.video is before, one.held, two.state), ('ok', True, False, 'ok'))
         kit.reset()
         with mock.patch.object(WIN.settings, 'parse_gap', 30), mock.patch.dict(pacing._lines, clear=True):      # 真的排一次队
             WIN._submit_urls([f'https://example.com/{i}/video' for i in range(3)])
@@ -3846,8 +3880,14 @@ class QuitTest(kit.Smoke):
 
     def test_restart_for_new_core(self):
         """「更新内核后重试」：重启以后，刚才像是内核过期的那几个链接自动重新解析，别的结果也还在"""
-        _other, row = kit.parse('page', 'video')
+        kit.parse('gallery')
+        self.restart()
+        _other, row, col = kit.parse('page', 'video', 'douyin')
         kit.fail(row, outdated=True)
+        col.state, col.video, col.collection = 'list', None, kit.collection_info(sources=True)      # 主页重新读没读成：存着的还是原来读到的那一份
+        WIN._keep_again(col)
+        kit.spin()
+        kit.fail(col, outdated=True)
         WIN._core_pending = True
         with mock.patch.object(gui.MainWindow, '_spawn_self', lambda self: kit.OPENED.append(('restart',))):
             kit.run_loop(WIN._update_core_and_retry)
@@ -3855,7 +3895,8 @@ class QuitTest(kit.Smoke):
         self.reopen()
         kit.spin(lambda: WIN.rows, why='自动重新解析')
         kit.parsed()
-        self.assertEqual([(r.url, r.state) for r in WIN.rows.values()], [('https://example.com/page', 'ok'), ('https://example.com/video', 'ok')])
+        self.assertEqual([(r.url, r.state) for r in WIN.rows.values()], [(f'https://example.com/{x}', 'ok') for x in ('page', 'video', 'douyin')])
+        self.assertEqual(WIN._kept_n, 1)                        # 一直没点「还有上次的」的那一个，照样折着
 
     def restart(self):
         WIN._force_quit = True                                  # 还有没下完的也不问
@@ -3975,6 +4016,8 @@ class QuitTest(kit.Smoke):
         kit.spin(lambda: not WIN._kept_opening and not WIN._kept_n, why='摆出来')
         kit.spin()
         self.assertFalse(WIN.rows)
+        self.restart()
+        self.assertEqual(WIN._kept_n, 0)                        # 硬盘上的也去掉了，不会下次又出来
         kit.parse('video')
         kit.run_loop(WIN._quit)
         path = os.path.join(kit.DATA, 'results.db')
@@ -3986,6 +4029,170 @@ class QuitTest(kit.Smoke):
         kit.parse('video')
         self.restart()
         self.assertEqual(WIN._kept_n, 1)
+
+    @staticmethod
+    def names():
+        return [r.url.rsplit('/', 1)[-1] for r in sorted(WIN.rows.values(), key=lambda r: WIN.res_list.indexOf(r.card))]
+
+    @staticmethod
+    def kept():
+        """都写完以后，存着的是什么：{链接的最后一段: (head, body)}"""
+        kit.spin()
+        WIN._kept_io.submit(int).result()
+        return {(one := WIN._kept.one(sid))[0]['url'].rsplit('/', 1)[-1]: one for ids in WIN._kept.ids() for sid in ids}
+
+    @staticmethod
+    def open_all():
+        WIN._open_kept()
+        kit.spin(lambda: not WIN._kept_opening and not WIN._render_queue, why='摆出来')
+
+    def test_private_ones_are_not_kept(self):
+        """自己的账号才看得到的，一刻也不写进硬盘：正等着写的时候切到了私密收藏，B站 的稍后再看、私密收藏夹。B站 的留着链接，重开以后照那时候的登录重新读。
+        网址里带着账号密码的、从网页里找到的，整张不留"""
+        row = kit.list_row()
+        row.video, col = None, row.collection
+        hold = threading.Event()
+        WIN._kept_io.submit(hold.wait, 10)                      # 前面还有很多等着写
+        WIN._keep_again(row)
+        kit.spin()
+        col.update(private=True, entries=[{'title': '私密的', 'url': 'https://example.com/x'}])      # 选集窗口里切过去，改的是同一份
+        hold.set()
+        WIN._kept_io.submit(int).result()
+        self.assertEqual(len(WIN._kept.one(row.sid)[1]['col']['entries']), 8)
+        WIN._keep_again(row)
+        self.assertEqual(self.kept(), {})
+        col.update(private=False, source='watchlater', sources=[{'key': 'watchlater', 'label': '稍后再看'}])
+        WIN._keep_again(row)
+        head, body = self.kept()['video']
+        self.assertEqual((head['state'], body), ('wait', {}))
+        kit.reset()
+        with mock.patch.object(WIN.parser, 'submit'):
+            WIN._submit_urls(['https://user:secret@example.com/a', 'https://example.com/b', 'https://example.com/c@d'])
+            next(r for r in WIN.rows.values() if r.url.endswith('b')).extra = {'title': '网页里找到的', 'headers': {}, 'cookies': []}
+            self.assertEqual(list(self.kept()), ['c@d'])
+
+    def test_cancelled_while_looking_again(self):
+        """等着查更高画质再下的，正在重新查就点了「全部取消」，接着关掉软件：下次打开，查到了也不自己下载。原来的结果还在"""
+        WIN._submit_urls(['https://example.com/unseen'], auto_download=True)
+        kit.parsed()
+        row, = WIN.rows.values()
+        self.assertIs(self.kept()['unseen'][0]['auto'], True)
+        with mock.patch.object(WIN.parser, 'submit'):
+            WIN._look_again(row.token)
+            kit.spin()
+            kit.step(WIN._cancel_all, (ui.Dialog, kit.agree))
+            head, body = self.kept()['unseen']
+        self.assertEqual((head['auto'], head['state'], bool(body['info'])), (False, 'ok', True))
+
+    def test_same_link_in_both(self):
+        """上次、上上次都解析过同一个：摆出来只有一张。一条推文里的几个视频共用一个链接，照样都在"""
+        row, = kit.parse('video')
+        video = row.video
+        self.restart()
+        with CardTest.held_back(self) as calls:
+            WIN._submit_urls(['https://example.com/video'])
+            for _ in range(2):
+                calls[0].ok(video)
+            kit.spin(lambda: len(WIN.rows) == 2, why='两个视频')
+        self.restart()
+        self.assertEqual(WIN._kept_n, 3)
+        self.open_all()
+        self.assertEqual((self.names(), WIN._kept_n), (['video', 'video'], 0))
+
+    def test_parsing_the_same_link_meanwhile(self):
+        """重开以后又粘贴了同一个链接，还在解析就接回上次的：这次没解析成，用的还是上次的；成了就用新的。排着队时停下来也一样"""
+        old, = kit.parse('video')
+        video = old.video
+        for how in ('bad', 'pause', 'ok'):
+            self.restart()
+            with self.subTest(how), CardTest.held_back(self) as calls:
+                WIN._submit_urls(['https://example.com/video'])
+                self.open_all()
+                row, = WIN.rows.values()
+                self.assertEqual((row.state, WIN._kept_n), ('parsing', 0))
+                if how == 'pause':
+                    WIN._toggle_parse()
+                elif how == 'ok':
+                    calls[0].ok(video)
+                else:
+                    with kit.expect('解析失败'):
+                        calls[0].bad()
+                        kit.spin(lambda: row.state != 'parsing', why='没解析成')
+                kit.spin()
+                self.assertEqual((row.state, row.video.title, row.held, row.video is video), ('ok', video.title, False, how == 'ok'))
+                self.assertEqual(self.kept()['video'][0]['state'], 'ok')
+
+    def test_busy_opening(self):
+        """上次的还在读：这时清空，不再往外摆，留着下次点；这时粘贴了新的、接着退出，新的和上次的都还在"""
+        kit.parse('video', 'page')
+        self.restart()
+        real, hold = WIN._kept.one, threading.Event()
+        with mock.patch.object(WIN._kept, 'one', lambda sid: hold.wait(10) and real(sid)), mock.patch.object(WIN.parser, 'submit'):
+            WIN._open_kept()
+            WIN._clear_results()
+            hold.set()
+            WIN._kept_io.submit(int).result()
+            kit.spin()
+            self.assertEqual((WIN.rows, WIN._kept_n), ({}, 2))
+            hold.clear()
+            WIN._open_kept()
+            WIN._submit_urls(['https://example.com/new'])
+            kit.spin()
+            threading.Timer(.3, hold.set).start()
+            self.restart()
+        self.assertEqual(WIN._kept_n, 3)
+        self.open_all()
+        self.assertEqual(self.names(), ['new', 'video', 'page'])
+
+    def test_one_broken_card(self):
+        """有一张读不出来、少了东西：别的照样摆出来，以后解析的也照样存"""
+        kit.parse('video', 'page', 'live', 'douyin')
+        kit.run_loop(WIN._quit)
+        db = sqlite3.connect(os.path.join(kit.DATA, 'results.db'))
+        with db:
+            ids = [cid for cid, in db.execute('SELECT id FROM cards ORDER BY place')]
+            for cid, head in zip(ids[1:], ('{', '{"url": "https://example.com/less", "state": "ok"}')):
+                db.execute('UPDATE cards SET head=? WHERE id=?', (head, cid))
+        db.close()
+        self.reopen()
+        self.assertEqual(WIN._kept_n, 4)
+        self.open_all()
+        self.assertEqual(self.names(), ['video', 'less', 'douyin'])
+        kit.parse('gallery')
+        self.assertEqual(list(self.kept()), ['gallery', 'video', 'less', 'douyin'])
+
+    def test_disk_was_busy(self):
+        """盘满了、文件正被别的程序占着：没写进去的，好了以后补上，移除了的不会又回来；打开时读不出来，不等于没有，不能当成不要的删掉"""
+        busy = lambda: mock.patch.object(result_store.ResultStore, '_open', side_effect=sqlite3.OperationalError('database is locked'))     # noqa: E731
+        first, _second = kit.parse('video', 'page')
+        self.assertEqual(list(self.kept()), ['video', 'page'])
+        with busy(), kit.expect('解析结果没存上'):
+            WIN._remove_result(first.token)
+            kit.parse('live')
+            WIN._kept_io.submit(int).result()
+        self.restart()
+        self.open_all()
+        self.assertEqual(self.names(), ['live', 'page'])
+        kit.run_loop(WIN._quit)
+        with busy(), kit.expect('解析结果没存上'):
+            self.reopen()
+        self.assertEqual(WIN._kept_n, 0)
+        kit.parse('gallery')
+        self.restart()
+        self.assertEqual(WIN._kept_n, 3)
+
+    def test_hdr_turned_off(self):
+        """只有 HDR 的视频，重开以后「显示 HDR」关着：和刚解析时一样要先说清楚，不能悄悄变成只下声音"""
+        hdr = {**kit.VIDEO, 'id': 'h', 'formats': [{**kit._format(1080), 'acodec': 'none', 'dynamic_range': 'HDR10'},
+                                                   {**kit._format(1080), 'format_id': 'a', 'vcodec': 'none', 'height': None, 'width': None}]}
+        with mock.patch.dict(kit.INFOS, hdr=hdr):
+            row, = kit.parse('hdr')
+            self.assertEqual(row.state, 'ok')
+            WIN.settings.show_hdr = False
+            self.restart()
+            self.open_all()
+            row, = WIN.rows.values()
+            self.assertEqual((row.state, row.held), ('parsing', True))
 
 
 START = '''

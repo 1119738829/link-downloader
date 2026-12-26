@@ -105,7 +105,7 @@ class Parser:
 
     def submit(self, url, on_result, on_error, on_expand=None, probe=True, on_status=None, extra=None, wanted=None, line=None, on_begin=None):
         """on_status(url, 文字)：解析前要等一会儿的准备工作（如第一次解析 YouTube 时下载组件）显示在卡片上。
-        wanted()：轮到它时还要不要（卡片可能已经被移除了）。on_begin()：轮到了，开始解析。on_error(链接, explain.Why, 原始报错)。
+        wanted()：轮到它时还要不要（卡片可能已经被移除了）。on_begin()：轮到了，开始解析，返回 False 是正好又不要了。on_error(链接, explain.Why, 原始报错)。
         line：一次加进来很多个时，排在哪个网站的队里、那一队有几个（pacing.plan 给的）；('', 0) 或 None 是不用排。
         extra：网页嗅探到的资源地址，解析 / 下载时要带上浏览器里那个页面的东西：
                {'headers': 请求头, 'cookies': [Cookie], 'title': 页面标题, 'page': 页面地址, 'id': 稳定的 ID}"""
@@ -129,8 +129,8 @@ class Parser:
         def run():
             if wanted and not wanted():
                 return
-            if on_begin:
-                on_begin()
+            if on_begin and on_begin() is False:
+                return
             if slow and on_status:
                 on_status(url, '')
             try:
@@ -231,7 +231,7 @@ class Parser:
                 info['vd_title'] = info['title']
             core._apply_sniff_hint(info, extra)
         video = self._make(url, core.yt().YoutubeDL.sanitize_info(info, True), settings, logger.locked_formats)
-        if not settings.show_hdr and not any(o.kind == 'video' for o in video.options) and core.hdr_only(video.info):
+        if core.needs_hdr(video.info, video.options, settings.show_hdr):
             on_error(url, core.HDR_ONLY_MSG, '')
             return
         if probe:      # 从选集里加入的视频不用再查一遍所属合集

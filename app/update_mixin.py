@@ -162,14 +162,15 @@ class UpdateMixin:
             return
 
         def again():
-            tokens = [token for token, row in self.rows.items() if row.state == 'error' and row.url in urls]
-            if tokens:
-                self._look_again(*tokens)
-            if tokens or self._submit_urls(urls):
-                self.notify(f'解析内核已更新到 {core_update.current_version(block=False)}，正在重新解析刚才失败的 {len(urls)} 个链接',
-                            'ok')
-        if self._kept_n:                # 重启前的结果都留着：在原来的卡片上重新解析
-            self._open_kept(again)
+            # 主页、收藏夹重新读没读成的，存着的是原来读到的那一份，摆出来是列表
+            tokens = [token for token, row in self.rows.items() if row.state in ('error', 'list') and row.url in urls]
+            have = {self.rows[token].url for token in tokens}
+            self._look_again(*tokens)
+            n = len(tokens) + (self._submit_urls([u for u in urls if u not in have]) or 0)
+            if n:
+                self.notify(f'解析内核已更新到 {core_update.current_version(block=False)}，正在重新解析刚才失败的 {n} 个链接', 'ok')
+        if self._kept_last:             # 重启前的结果都留着：在原来的卡片上重新解析
+            self._open_kept(again, older=False)
         else:
             again()
 

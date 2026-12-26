@@ -588,6 +588,15 @@ class ResultsPage:
         self._update_res_label()
         return token
 
+    def _render_later(self, rows):
+        """很多张一起变了：排着队分批画，界面不卡"""
+        for row in rows:
+            if not row.pending_render:
+                row.pending_render = True
+                self._render_queue.append(row.token)
+        if self._render_queue and not self._render_timer.isActive():
+            self._render_timer.start(0)
+
     def _render_batch(self):
         """一次加入很多链接（从合集里选几百个视频）时，卡片内容分批画：每轮最多 20 张，界面不会卡住一大下。"""
         n = 0
@@ -610,13 +619,14 @@ class ResultsPage:
         for token, line in zip(tokens, pacing.plan([self.rows[t].url for t in tokens], self.settings.parse_gap)):
             self._start_parse(token, line)
 
-    def _look_again(self, *tokens):
-        """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的，这次没成就留着原来的"""
+    def _look_again(self, *tokens, keep=False):
+        """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。
+        原来有结果、只是没查全清晰度的（keep：解析好了的都算），这次没成、停下来，就留着原来的"""
         core.try_now([self.rows[t].url for t in tokens])
         for token in tokens:
             row = self.rows[token]
             if row.state != 'parsing':          # 上一次「再查一次」还没回来又点的：要留的还是那一个
-                row.before = row.video if row.state == 'ok' and row.video and core.unseen(row.video.info) else None
+                row.before = row.video if row.state == 'ok' and row.video and (keep or core.unseen(row.video.info)) else None
         self._start_many(tokens)
 
     def _start_parse(self, token, line=None):
@@ -634,7 +644,10 @@ class ResultsPage:
             return lambda _url, *args: self.bridge.ui_call.emit(lambda: wanted() and how(token, *args))
 
         def begin():
-            row.begun = run
+            with self._parse_gate:
+                if not wanted():        # 正好点了暂停：已经停住了，不去解析
+                    return False
+                row.begun = run
             self.bridge.ui_call.emit(self._update_res_label)
         self.parser.submit(row.url, back(self._on_parsed), back(self._on_parse_failed), back(self._on_expanded), probe=not row.from_collection,
                            on_status=back(self._on_parse_status), extra=row.extra, wanted=wanted, line=line, on_begin=begin)
@@ -730,6 +743,10 @@ class ResultsPage:
         if row.state != 'parsing':          # 同一个链接已经解析出了视频（少见）：只弹选集
             self._choose_episodes(col)
             return
+        if (row.collection or {}).get('entries') and not col.get('entries') and (posts := col.get('posts') or {}).get('next'):
+            note = posts.get('note') or ''  # B站 主页还有别的来源可以看，所以算读成了，可是投稿被拦着一个也没给：别拿空的盖掉原来读到的
+            self._on_parse_failed(token, explain.Why('这次没有读到作品', note), note)
+            return
         row.state, row.collection = 'list', col
         if col.get('private') and col.get('public_url') and col.get('platform') == 'Pixiv':
             row.url = col['public_url']
@@ -755,11 +772,18 @@ class ResultsPage:
             row.state = 'list'
             self._render_result(row)
             self._update_res_label()
-        self._choose_episodes(row.collection)
+        col = row.collection
+
+        def look():
+            sources = [(s.get('count'), len(s.get('post_entries') or ())) for s in col.get('sources') or ()]
+            return col.get('source'), len(col.get('entries') or ()), dict(col.get('posts') or {}), sources
+        before = look()
+        self._choose_episodes(col)
         row = self.rows.get(token)
         if row is not None and row.state == 'list' and row.card is not None and shiboken6.isValid(row.card):
             self._render_result(row)
-            self._keep_again(row)           # 又读了几页、换了来源
+            if row.collection is not col or look() != before or row.kept is None:
+                self._keep_again(row)       # 又读了几页、换了来源
 
     def _choose_episodes(self, col):
         pixiv = col.get('platform') == 'Pixiv'
@@ -1209,7 +1233,7 @@ class ResultsPage:
             if keep_login and not row.private_pick and row.state == 'error' and row.why and row.why.act in (explain.LOGIN, explain.AGAIN):
                 continue
             self._remove_result(token)
-        self._drop_kept_pixiv(lambda: self.drop_pixiv_results(keep_login))
+        self._drop_kept_pixiv(keep_login, lambda: self.drop_pixiv_results(keep_login))
 
     def _remove_result(self, token):
         row = self.rows.pop(token, None)
@@ -1224,6 +1248,7 @@ class ResultsPage:
         self._update_res_label()
 
     def _clear_results(self):
+        self._stop_opening()
         for token in list(self.rows):
             self._remove_result(token)
         self._render_queue.clear()

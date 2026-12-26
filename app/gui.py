@@ -155,8 +155,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._kept: ResultStore
         self._kept_io: ThreadPoolExecutor
         self._kept_order: tuple | None
+        self._kept_bad: set
+        self._kept_again: float
         self._kept_opening: list
         self._kept_done: bool
+        self._parse_gate: threading.Lock
         self._kept_last: list
         self._kept_older: list
         self.res_list: QVBoxLayout
@@ -994,6 +997,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 if (r.video is task.video and r.combo is not None and core.is_novel(r.video.info)
                         and task.option not in map(r.combo.itemData, range(r.combo.count()))):
                     self._render_result(r)          # 能看的章数和解析时不一样了：不重画的话，和刚写的记录对不上
+                    self._keep_again(r)
                 else:
                     self._update_badge(r)
         self._refresh_sidebar(300)          # 一批任务同时完成：合并成一次刷新
@@ -1515,7 +1519,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         threads = [threading.Thread(target=finish, args=(fn,), daemon=True, name='shutdown') for fn in jobs]
         for thread in threads:
             thread.start()
-        finish(self._sync_kept)
+        finish(lambda: self._sync_kept(last=True))
         thread = threading.Thread(target=finish, args=(self._kept_stop,), daemon=True, name='shutdown')
         thread.start()
         threads.append(thread)

@@ -10,30 +10,34 @@ def kept_ids():
 
 
 def keep_order(ids, rest):
-    bridge._kept.arrange(json.loads(ids), json.loads(rest))
+    """返回存上了没有。没存上的 Kotlin 过一会儿再叫一次，keep_result 也一样"""
+    return bridge._kept.arrange(json.loads(ids), json.loads(rest))
 
 
 def keep_result(sid, head, whole, key='', sheet=''):
     """存一张卡片。head：Kotlin 记的（链接、解析成没有、怎么选的）。whole：解析出来的东西也变了，不只是改了选择；
     sheet：列表卡片在选集里已经读到的那些"""
     from app import pixiv_lists
-    from app.result_store import clean, slim
+    from app.result_store import clean, has_password, public, slim
     head, body = json.loads(head), None
-    if 'pixiv.net' in head['url'].lower() and pixiv_lists.is_private_tab((pixiv_lists.match(head['url']) or {}).get('tab')):
-        return              # 私密收藏：和解析记录一样，不存
+    if has_password(head['url']) or 'pixiv.net' in head['url'].lower() and pixiv_lists.is_private_tab(
+            (pixiv_lists.match(head['url']) or {}).get('tab')):
+        return True         # 网址里带着账号密码、私密收藏：不存
+    done = True
     if whole:
         body = {}
         try:
             info, col = results.video(key)[0], results.collection(key)
-            if info:
-                body = {'info': slim(info), 'col': clean(col)}
-            elif sheet:
-                body = {'col': clean({**(col or {}), **json.loads(sheet)}), 'more': bool(col)}
-        except Exception as e:  # noqa: BLE001 - 存不成整份的（正好别的地方在改它），至少把链接留下
+            if info and not bridge._core._sniffed(info):        # 从网页里找到的只留链接：地址带着签名，过期了也没法重新解析
+                body = {'info': slim(info), 'col': clean(public(col))}
+            elif sheet and (mine := public({**(col or {}), **json.loads(sheet)})):
+                body = {'col': clean(mine), 'more': bool(col)}
+        except Exception as e:  # noqa: BLE001 - 存不成整份的，至少把链接留下。正好别的地方在改它的，过一会儿再存
             print(f'这张卡片只留下了链接：{type(e).__name__}')
+            done = not isinstance(e, RuntimeError)
         if not body and head['state'] != 'error':
             head['state'] = 'wait'
-    bridge._kept.put(sid, head, body)
+    return bridge._kept.put(sid, head, body) and done
 
 
 def kept_open(sid):
@@ -59,15 +63,16 @@ def _card(head, body):
     if 'info' not in body:
         return {'playlist': bridge._list_sheet(col) if body['more'] else col}
     info, options = bridge._phone_options(body['info'])
-    if not options:             # 关掉了「显示 HDR」：这个视频一种能下的都没有了
+    if not options or bridge._core.needs_hdr(info, options, bridge._show_hdr):      # 关掉了「显示 HDR」：一种能下的都没有了，或者只剩声音
         raise ValueError
     return bridge._video_card(results.remember((info, options), col), info, options, head['url'], col, head.get('locked') or '')
 
 
 def kept_drop_pixiv():
-    """换了 Pixiv 账号：存着的也去掉，返回去掉了哪几张。没解析成的留着，登录好了可以重试"""
+    """换了 Pixiv 账号：存着的也去掉，返回去掉了哪几张。没解析成的留着，登录好了可以重试；从选集里勾的、说好自动下载的不留，不能转到另一个账号下"""
     from app.login_check import key_of
-    return json.dumps(bridge._kept.drop(lambda head: head['state'] != 'error' and key_of(head['url']) == 'pixiv.net'))
+    return json.dumps(bridge._kept.drop(
+        lambda head: key_of(head['url']) == 'pixiv.net' and (head.get('state') != 'error' or bool(head.get('listed')) or 'auto' in head)))
 
 
 import android_bridge as bridge  # noqa: E402

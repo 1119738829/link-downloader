@@ -4,12 +4,14 @@
 从列表里移除、清空时跟着删。重开以后先解析了别的，上次的那些排在 rest 里等着，点一下还能接上；再下一次还没点，才不要了。
 写坏了、版本对不上就整个不要：丢了也只是要重新解析一次。
 - 不存登录内容：yt-dlp 会把和视频地址同域名的 Cookie 放进每个格式里，存之前去掉（和 task_store.py 一样）。
-- Pixiv 私密收藏里的一张都不存（和解析记录一样），由两端自己不往这里放。
+- Pixiv 私密收藏里的一张都不存（和解析记录一样），网址里带着账号密码的、从网页里找到的也不存，由两端自己不往这里放。
+- B站 的稍后再看、私密收藏夹只留链接：换了账号再打开，照那时候的登录重新读（public）。
 - 视频的下载地址过几个小时会过期，下载时碰到了本来就会重新解析。
 """
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import zlib
@@ -29,6 +31,22 @@ def clean(value):
     if isinstance(value, (list, tuple)):
         return [clean(x) for x in value]
     return value
+
+
+def has_password(url):
+    """网址里带着账号密码：https://账号:密码@网站/…"""
+    return bool(re.match(r'(?i)https?://[^/?#]*@', url))
+
+
+def public(col):
+    """列表要存的样子。Pixiv 私密收藏，正看着 B站 的稍后再看、私密收藏夹：整份都不存（None）；别的来源里有它们的，只去掉那几个。
+    Pixiv 的来源里只有名字，读到的不放在里面，不用去"""
+    if not col or col.get('private'):
+        return None
+    gone = [s for s in col.get('sources') or () if s.get('key') == 'watchlater' or s.get('private') and s.get('kind') == '收藏夹']
+    if any(s['key'] == col.get('source') for s in gone):
+        return None
+    return {**col, 'sources': [s for s in col['sources'] if s not in gone]} if gone else col
 
 
 def slim(info):
@@ -52,12 +70,14 @@ def open_list(col):
 
 
 class ResultStore:
-    """用到时才打开文件。存不下、读不出来都不打扰用户：少的只是重开以后的这一份"""
+    """用到时才打开文件。存不下、读不出来都不打扰用户：少的只是重开以后的这一份。
+    put、arrange 返回存上了没有：没存上的（盘满了、正被别的程序占着）由两端过一会儿再存"""
 
     def __init__(self, path):
         self.path = path
         self._lock = threading.Lock()
         self._db = None
+        self._known = set()             # 这次打开以后见过的编号。读不出来时别的有没有都不知道，不能当成不要的删掉
 
     def _open(self):
         if self._db is None:
@@ -112,13 +132,13 @@ class ResultStore:
     def put(self, cid, head, body=None):
         """存一张。body 不给：只改 head，解析出来的东西不动"""
         head = json.dumps(head, ensure_ascii=False)
+        self._known.add(cid)
         if body is None:
-            self._run(lambda db: db.execute('UPDATE cards SET head=? WHERE id=?', (head, cid)))
-            return
+            return bool(self._run(lambda db: db.execute('UPDATE cards SET head=? WHERE id=?', (head, cid))))
         body = zlib.compress(json.dumps(body, ensure_ascii=False).encode('utf-8', 'surrogatepass'), 6)
-        self._run(lambda db: db.execute(
+        return bool(self._run(lambda db: db.execute(
             'INSERT INTO cards (id, head, body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET head=excluded.head, body=excluded.body',
-            (cid, head, body)))
+            (cid, head, body))))
 
     def _empty(self):
         return self._db is None and not os.path.exists(self.path)
@@ -127,18 +147,28 @@ class ResultStore:
         """只留这些。ids：摆着的，从上到下就是这个先后；rest：上次留下来、这次还没摆出来的"""
         place = {cid: n for n, cid in enumerate(ids)} | {cid: -1 - n for n, cid in enumerate(rest)}
         if not place and self._empty():
-            return
+            return True
 
         def work(db):
             old = dict(db.execute('SELECT id, place FROM cards'))
-            db.executemany('DELETE FROM cards WHERE id=?', [(cid,) for cid in old if cid not in place])
+            db.executemany('DELETE FROM cards WHERE id=?', [(cid,) for cid in old if cid not in place and cid in self._known])
             db.executemany('UPDATE cards SET place=? WHERE id=?', [(n, cid) for cid, n in place.items() if old.get(cid, n) != n])
-        self._run(work)
+            return True
+        return self._run(work, False)
+
+    @staticmethod
+    def _head(text):
+        """坏了的是 None"""
+        try:
+            head = json.loads(text)
+        except (TypeError, ValueError):
+            return None
+        return head if isinstance(head, dict) and isinstance(head.get('url'), str) else None
 
     def drop(self, test):
-        """head 符合 test 的删掉，返回删了哪几张"""
+        """head 符合 test 的、坏了的删掉，返回删了哪几张"""
         def work(db):
-            gone = [cid for cid, head in db.execute('SELECT id, head FROM cards') if test(json.loads(head))]
+            gone = [cid for cid, text in db.execute('SELECT id, head FROM cards') if (head := self._head(text)) is None or test(head)]
             db.executemany('DELETE FROM cards WHERE id=?', [(cid,) for cid in gone])
             return gone
         return [] if self._empty() else self._run(work, [])
@@ -147,16 +177,17 @@ class ResultStore:
         """(上次摆着的, 上次就没摆出来的)，都是从上到下的编号"""
         rows = [] if self._empty() else self._run(
             lambda db: db.execute('SELECT id, place FROM cards ORDER BY place<0, abs(place), rowid').fetchall(), [])
+        self._known.update(cid for cid, _ in rows)
         return [cid for cid, n in rows if n >= 0], [cid for cid, n in rows if n < 0]
 
     def one(self, cid):
-        """(head, body)，没有这一张是 None。解析出来的东西读不出来的，body 是空的（链接还在，再解析一次就行）"""
+        """(head, body)，没有这一张、坏了是 None。解析出来的东西读不出来的，body 是空的（链接还在，再解析一次就行）"""
         row = None if self._empty() else self._run(lambda db: db.execute('SELECT head, body FROM cards WHERE id=?', (cid,)).fetchone())
-        if row is None:
+        head = self._head(row[0]) if row else None
+        if head is None:
             return None
-        head, body = row
         try:
-            body = json.loads(zlib.decompress(body).decode('utf-8', 'surrogatepass')) if body else {}
+            body = json.loads(zlib.decompress(row[1]).decode('utf-8', 'surrogatepass')) if row[1] else {}
         except (ValueError, zlib.error):
             body = {}
-        return json.loads(head), body
+        return head, body

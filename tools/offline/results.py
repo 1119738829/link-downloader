@@ -95,6 +95,21 @@ class ResultStoreTest(unittest.TestCase):
         store.close()
         self.assertNotIn(b'private-link', self.raw())
 
+    def test_lists_only_i_can_see(self):
+        """登录了自己的账号才看得到的（私密收藏、稍后再看）不留：正看着它的整份都不留，藏在别的来源里的只去掉那一个"""
+        up, fav = {'key': 'up:1', 'kind': '投稿视频'}, {'key': 'fav:2', 'kind': '收藏夹', 'private': True, 'post_entries': [{'title': '私密的'}]}
+        later = {'key': 'watchlater', 'kind': '稍后再看'}
+        for col, want in ((None, None), ({'kind': '播放列表', 'entries': [1]}, {'kind': '播放列表', 'entries': [1]}),
+                          ({'source': 'up:1', 'sources': [up, fav, later]}, {'source': 'up:1', 'sources': [up]}),
+                          ({'source': 'fav:2', 'sources': [up, fav]}, None), ({'source': 'watchlater', 'sources': [later]}, None),
+                          ({'source': 'pixiv:1', 'sources': [], 'private': True}, None)):
+            self.assertEqual(result_store.public(col), want)
+
+    def test_links_with_a_password(self):
+        for url, want in (('https://user:pw@a.com/x', True), ('http://user@a.com', True), ('https://a.com/@user/1', False), ('https://a.com?x=a@b', False),
+                          ('https://a.com#a@b', False), ('magnet:?xt=a@b', False)):
+            self.assertEqual(result_store.has_password(url), want, url)
+
     def test_only_the_auto_subtitles_that_may_be_used(self):
         """YouTube 的自动字幕有一百多种语言，占了一大半。只留换哪种字幕设置都可能用到的，选出来的和原来一样"""
         subs = {x: [{'url': f'https://a/{x}?' + 'x' * 500, 'ext': 'vtt'}] for x in ['en-orig', 'en', 'zh-Hans', 'zh-Hant', 'ja', *(f'x{i}' for i in range(150))]}
@@ -156,11 +171,39 @@ class ResultStoreTest(unittest.TestCase):
         store = self.store()
         store.put('a', {'url': 'a'}, {})
         with mock.patch.object(store, '_open', side_effect=sqlite3.OperationalError('database or disk is full')), self.assertLogs('app.result_store', 'WARNING'):
-            store.put('b', {'url': 'b'}, {})
-            store.arrange(['b'])
+            self.assertFalse(store.put('b', {'url': 'b'}, {}))
+            self.assertFalse(store.arrange(['b']))
             self.assertEqual((store.ids(), store.one('a'), store.drop(bool)), (([], []), None, []))
-        store.put('c', {'url': 'c'}, {})
+        self.assertTrue(store.put('c', {'url': 'c'}, {}))
         self.assertEqual(store.ids(), (['a', 'c'], []))
+
+    def test_could_not_read_at_first(self):
+        """打开软件时读不出来（正被别的程序占着），不等于没有：后来存新的，不认识的那些不能当成不要的删掉，下次还在"""
+        store = self.store()
+        for cid in ('a', 'b'):
+            store.put(cid, {'url': cid}, {})
+        store = self.again(store)
+        with mock.patch.object(store, '_open', side_effect=sqlite3.OperationalError('database is locked')), self.assertLogs('app.result_store', 'WARNING'):
+            self.assertEqual(store.ids(), ([], []))
+        store.put('c', {'url': 'c'}, {})
+        store.put('d', {'url': 'd'}, {})
+        self.assertTrue(store.arrange(['c']))
+        store = self.again(store)
+        self.assertEqual(sorted(store.ids()[0]), ['a', 'b', 'c'])           # d 是这次存的，不要了就真的删
+        self.assertTrue(store.arrange(['c']))
+        self.assertEqual(self.again(store).ids(), (['c'], []))
+
+    def test_a_broken_head(self):
+        store = self.store()
+        for n in range(3):
+            store.put(f'c{n}', {'url': str(n)}, {})
+        store.close()
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE cards SET head='{' WHERE id='c1'")
+        db.close()
+        store = self.store()
+        self.assertEqual((store.ids()[0], store.one('c1'), store.one('c2')), (['c0', 'c1', 'c2'], None, ({'url': '2'}, {})))
+        self.assertEqual(store.drop(lambda head: head['url'] == '0'), ['c0', 'c1'])
 
 
 class PhoneResultsTest(unittest.TestCase):
@@ -194,9 +237,10 @@ class PhoneResultsTest(unittest.TestCase):
         self.b.release_result(key)
 
     def back(self, sid):
-        """重启手机再打开"""
+        """重启手机再打开：一打开就先看存着哪几张"""
         self.b._kept.close()
         self.b._kept = ResultStore(self.path)
+        self.b.kept_ids()
         return json.loads(self.b.kept_open(sid) or 'null')
 
     def test_the_same_card(self):
@@ -279,11 +323,57 @@ class PhoneResultsTest(unittest.TestCase):
         self.assertEqual(json.loads(self.b.kept_ids()), [['hdr', 'bad'], ['wait']])
 
     def test_private_and_changed_pixiv(self):
-        """私密收藏那一页不存；换了 Pixiv 账号，读到的作品去掉，没解析成的留着"""
-        url = 'https://www.pixiv.net/users/11/bookmarks/artworks'
-        for sid, link, state in (('private', url + '?rest=hide', 'wait'), ('public', url, 'wait'), ('failed', 'https://www.pixiv.net/artworks/1', 'error'),
-                                 ('other', 'https://a/1', 'wait')):
-            self.keep(sid, {'url': link, 'state': state})
-        self.assertEqual(json.loads(self.b.kept_ids())[0], ['public', 'failed', 'other'])
-        self.assertEqual(json.loads(self.b.kept_drop_pixiv()), ['public'])
+        """私密收藏那一页、网址里带着账号密码的不存；换了 Pixiv 账号，读到的作品去掉，没解析成的留着。
+        从选集里勾的、说好解析完就下载的不留：不能登录了另一个账号，重开以后自己下起来"""
+        url, work = 'https://www.pixiv.net/users/11/bookmarks/artworks', 'https://www.pixiv.net/artworks/1'
+        for sid, link, state, more in (('private', url + '?rest=hide', 'wait', {}), ('password', 'https://me:secret@a.com/1', 'wait', {}), ('public', url, 'wait', {}),
+                                       ('failed', work, 'error', {}), ('listed', work, 'error', {'listed': True}), ('auto', work, 'error', {'auto': 0}),
+                                       ('other', 'https://a/1', 'wait', {'auto': 1080})):
+            self.keep(sid, {'url': link, 'state': state, **more})
+        self.assertEqual(json.loads(self.b.kept_ids())[0], ['public', 'failed', 'listed', 'auto', 'other'])
+        self.assertEqual(json.loads(self.b.kept_drop_pixiv()), ['public', 'listed', 'auto'])
         self.assertEqual(json.loads(self.b.kept_ids())[0], ['failed', 'other'])
+
+    def test_only_the_link_of_these_is_left(self):
+        """从网页里找到的（地址带着签名，过期了也没法重新解析）、B站 的稍后再看和私密收藏夹（换了账号就不该看到）：只留链接。
+        藏在别的来源里的私密收藏夹，名字也不留"""
+        info = _video(id='sniff_1', extractor_key='Generic')
+        self.keep('sniff', {'url': info['webpage_url'], 'state': 'ok'}, self.parsed(info))
+        self.assertEqual(self.back('sniff'), {'head': {'url': info['webpage_url'], 'state': 'wait'}})
+        entries = [{'url': 'https://www.bilibili.com/video/BV1', 'title': '第 1 个'}]
+        sources = [{'key': 'up:1', 'kind': '投稿视频', 'label': '投稿视频', 'count': 9, 'mid': 1},
+                   {'key': 'fav:2', 'kind': '收藏夹', 'label': '收藏夹 · 悄悄看的', 'count': 3, 'id': 2, 'private': True},
+                   {'key': 'watchlater', 'kind': '稍后再看', 'label': '稍后再看', 'count': 4}]
+        head = {'url': 'https://space.bilibili.com/1', 'state': 'list'}
+        for now, kept in (('up:1', True), ('fav:2', False), ('watchlater', False)):
+            with self.subTest(now):
+                col = {'kind': '主页', 'title': '甲', 'platform': 'B站', 'uploader': '甲', 'entries': entries, 'source': 'up:1', 'sources': sources}
+                sheet = self.b._list_sheet(col)
+                self.keep(now, head, sheet, json.dumps({'kind': '主页', 'title': '甲', 'current': -1, 'entries': entries, 'source': now, 'posts': None}))
+                with open(self.path, 'rb') as f:
+                    self.assertNotIn('悄悄看的'.encode(), f.read())
+                back = self.back(now)
+                if not kept:
+                    self.assertEqual(back, {'head': {**head, 'state': 'wait'}})
+                    continue
+                got = back['result']['playlist']
+                self.assertEqual([s['key'] for s in got['sources']], ['up:1'])
+                self.b.release_result(got['key'])
+
+    def test_not_written(self):
+        """没写进去的要告诉界面，过一会儿再存"""
+        with mock.patch.object(self.b._kept, '_open', side_effect=sqlite3.OperationalError('disk is full')), self.assertLogs('app.result_store', 'WARNING'):
+            self.assertFalse(self.b.keep_result('a', json.dumps({'url': 'https://a/1', 'state': 'wait'}), True))
+            self.assertFalse(self.b.keep_order('["a"]', '[]'))
+        self.assertTrue(self.b.keep_result('a', json.dumps({'url': 'https://a/1', 'state': 'wait'}), True))
+        self.assertTrue(self.b.keep_order('["a"]', '[]'))
+
+    def test_only_hdr(self):
+        """只有 HDR 的视频，重开以后「显示 HDR」关着：和刚解析时一样要先说清楚，不能悄悄变成只下声音"""
+        hdr = {'format_id': '1', 'url': 'https://a/1', 'ext': 'mp4', 'vcodec': 'avc1', 'acodec': 'none', 'height': 1080, 'width': 1920, 'dynamic_range': 'HDR10'}
+        sound = {'format_id': '2', 'url': 'https://a/2', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 128}
+        got = self.parsed(_video(formats=[sound, hdr]))
+        self.assertIn('video', [o['kind'] for o in got['options']])
+        self.keep('hdr', {'url': got['url'], 'state': 'ok'}, got)
+        with mock.patch.object(self.b, '_show_hdr', False):
+            self.assertNotIn('result', self.back('hdr'))        # 界面看见没有结果，就当成还没解析

@@ -338,7 +338,7 @@ def _video_result(info, url, s, logger, probe=True, private=False):
     if info.get('is_live'):         # 手机上的 FFmpeg 不联网、只会换封装：直播录不了
         return {'error': '正在直播的在手机上录不了：等直播结束、有了回放再下载，或者用电脑版录（边播边录，存成 MP4）'}
     info, options = bridge._phone_options(info)
-    if not bridge._show_hdr and not any(o.kind == 'video' for o in options) and core.hdr_only(info):
+    if core.needs_hdr(info, options, bridge._show_hdr):
         return {'error': '这个视频只有 HDR / 杜比视界版本：在「下载选项」里打开「显示 HDR / 杜比视界版本」后可以下载'}
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
