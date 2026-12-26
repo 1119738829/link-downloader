@@ -29,9 +29,10 @@ internal class ParseLines(private val scope: CoroutineScope,
             val done = Channel<Unit>(Channel.CONFLATED)
             while (true) {
                 jobs.removeAll { !it.wanted() }         // 卡片移除了的不占时间
-                val next = jobs.firstOrNull() ?: break
-                val left = turn(next.url, site, next.many, busy)
-                if (left <= 0) {
+                val next = jobs.firstOrNull()
+                if (next == null && busy == 0) break    // 全部解析完了才散：最后一个还没完时又加进来的，也得等它
+                val left = next?.let { turn(it.url, site, it.many, busy) } ?: 1.0
+                if (next != null && left <= 0) {
                     jobs.removeFirst()
                     next.say("")
                     busy++

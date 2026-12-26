@@ -44,7 +44,8 @@ class ParseLinesTest {
         val lines = ParseLines(this) { _, _, _, busy -> if (busy > 0) 1.0 else 0.0 }
         fun job(name: String, run: suspend () -> Unit = {}) = ParseLines.Job(name, 2, { true }, {}) { run(); done.add(name) }
         lines.add("a.com", job("a1") { hold.await() })
-        lines.add("a.com", job("a2"))
+        repeat(20) { yield() }
+        lines.add("a.com", job("a2"))               // 队里没有人在等了，可是 a1 还没完：不能另起一队马上开始
         lines.add("b.com", job("b1"))
         repeat(20) { yield() }
         assertEquals(listOf("b1"), done)

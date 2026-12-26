@@ -64,7 +64,8 @@ class Parser:
         self._lines, self._lock = {}, threading.Lock()      # {网站: 排着的链接}，见 _line
 
     def _line(self, site, jobs):
-        """一次加进来很多个时，一个网站一队，隔一会儿轮到一个（隔多久、要不要等前一个完，见 pacing.py）。排完了就没有这条线程了"""
+        """一次加进来很多个时，一个网站一队，隔一会儿轮到一个（隔多久、要不要等前一个完，见 pacing.py）。
+        全部解析完了才没有这条线程：最后一个还没完时又加进来的，也得等它"""
         busy, done = 0, threading.Event()
 
         def run(job):
@@ -80,11 +81,11 @@ class Parser:
             with self._lock:
                 for job in [j for j in jobs if j.wanted and not j.wanted()]:        # 卡片移除了的不占时间
                     jobs.remove(job)
-                if not jobs:
+                if not jobs and not busy:
                     del self._lines[site]
                     return
-                job = jobs[0]
-            left = pacing.turn(job.url, site, job.many, self.get_settings().parse_gap, busy)
+                job = jobs[0] if jobs else None
+            left = pacing.turn(job.url, site, job.many, self.get_settings().parse_gap, busy) if job else 1
             with self._lock:
                 if not left:
                     jobs.popleft().say('')

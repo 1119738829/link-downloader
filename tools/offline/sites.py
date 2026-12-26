@@ -478,11 +478,19 @@ class DouyinEmptyPageTest(unittest.TestCase):
             for n in (4, 5):
                 hold.release()
                 self.assertTrue(until(lambda: len(began) == n), began)          # noqa: B023
+            # 队里没有人在等了，可是最后三个还没完：这时候又加进来的也得等，不能另起一队马上开始
+            time.sleep(.05)
+            parser.submit('5', lambda *a: got.release(), None, on_status=texts.__setitem__, line=('a.com', 5))
+            self.assertFalse(until(lambda: len(began) > 5), began)
+            self.assertEqual('排队中，前面还有 3 个' if texts['5'][-3] == '3' else '排队中，前面还有 1 个', texts['5'])
+            hold.release()
+            self.assertTrue(until(lambda: len(began) == 6), began)
             for _ in range(3):
                 hold.release()
-            for _ in range(5):
+            for _ in range(6):
                 self.assertTrue(got.acquire(timeout=5))
-        self.assertEqual((began[3:], set(texts.values()), parser._lines), (['3', '4'], {''}, {}))
+            self.assertTrue(until(lambda: not parser._lines))
+        self.assertEqual((began[3:], set(texts.values())), (['3', '4', '5'], {''}))
 
     def test_known_items(self):
         """合集列表里已经有视频的全部信息：公开免费的直接用，不再请求分享页"""
