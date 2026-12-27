@@ -615,7 +615,7 @@ class DouyinCommentTest(unittest.TestCase):
         self.enterContext(mock.patch.object(extractors, '_douyin_pace', self.pace))
         self.enterContext(mock.patch.object(webpage, 'available', lambda: True))
 
-    def run_tab(self, tab, login=True, total=100, **opts):
+    def run_tab(self, tab, login=True, total=100, took=0.0, **opts):
         """不开浏览器、不联网地走一遍完整流程"""
         o = comments.Options(**{'formats': ('csv',), 'images': False, 'avatars': False, 'sub_mode': 'none', **opts})
         o.out_root = tempfile.mkdtemp(dir=_TMP)
@@ -628,7 +628,7 @@ class DouyinCommentTest(unittest.TestCase):
             tab.now += sec
             if f.cancel.is_set():
                 raise comments.Canceled
-        with mock.patch.object(self.dc, '_work', lambda url, st: (dict(meta), [cookie])), mock.patch.object(self.dc, 'time', clock), \
+        with mock.patch.object(self.dc, '_work', lambda url, st: (dict(meta), [cookie], took)), mock.patch.object(self.dc, 'time', clock), \
                 mock.patch.object(self.web, 'PostsTab', lambda *a, **k: tab), mock.patch.object(f, '_sleep', nap):
             return f.fetch(self.URL)
 
@@ -737,11 +737,54 @@ class DouyinCommentTest(unittest.TestCase):
             self.check.passed('douyin.com', [_cookie('ttwid', 'new')])
             self.run_tab(_Tab(captcha=True))
         self.assertEqual((e.exception.verify, self.pace.blocked, self.check.verified('douyin.com')), (self.URL, 0, True))
+        with self.assertRaisesRegex(comments.CommentError, '人机验证'):         # 排队的时候做完的，打开网页带的已经是新的：它还要验证，就是不管用了，后面的歇着
+            self.run_tab(_Tab(captcha=True), took=2.0)
+        self.assertEqual((self.pace.blocked > 0, self.check.verified('douyin.com')), (True, False))
+        self.pace.blocked = 0
         self.at = -1.0
         self.check.passed('douyin.com', [_cookie('ttwid', 'new')])
         r = self.run_tab(_Tab(_Tab.page(_dy(1)), _Tab.raw('', 403, at=10)))
         self.assertEqual((r.n_main, r.verify, r.need_login, self.check.verified('douyin.com')), (1, self.URL, False, False))
         self.assertIn('点「去验证」', r.stopped)
+
+    def test_moved_before_the_next_page(self):
+        """看着评论的时候换了网络，再往下滚、再点开回复才被拦：说的是现在这个网络，后面的要歇着。滚了、点了以后才换的不算"""
+        class Moves(_Tab):
+            def look(tab):
+                if tab.when(tab) and not tab.done:
+                    tab.done, self.at = True, tab.now + .1
+                    self.check.moved()
+
+            def next(tab, timeout):
+                tab.look()
+                return super().next(timeout)
+
+            def readPosts(tab, key, js):
+                got = super().readPosts(key, js)
+                if 'tooltip_' in js:            # 去看有没有「展开」可点的时候
+                    tab.look()
+                return got
+        first, shut = _Tab.page(_dy(1), at=0), _Tab.raw('', 403, at=10)
+        many = _Tab.page(_dy(1, reply_comment_total=9), more=0, total=10)
+        for name, when, rests, got, opts in (
+                ('滚之前换的', lambda t: t.now >= 1 and not t.scrolled, True, [first, *[None] * 8, shut], {}),
+                ('滚了才换的', lambda t: t.scrolled, False, [first, *[None] * 8, shut], {}),
+                ('点开回复之前换的', lambda t: t.looks and not t.pressed, True, [many], {'sub_mode': 'all'}),
+                ('点了才换的', lambda t: t.pressed, False, [many], {'sub_mode': 'all'})):
+            with self.subTest(name):
+                self.check.drop()
+                self.check._moved, self.pace.blocked = float('-inf'), 0
+                tab = Moves(*got, under={1: ['']})
+                tab.when, tab.done = when, False
+                tab.REPLY, press = _Tab.REPLY, tab.press
+
+                def refuse(*spot, tab=tab, press=press):       # 点了以后网页问回来的是 403
+                    press(*spot)
+                    url, _status, _body = tab.got.pop()
+                    tab.got += [None, (url, 403, '')]
+                tab.press = refuse
+                r = self.run_tab(tab, total=10, **opts)
+                self.assertEqual((r.n_main, r.verify, tab.done, self.pace.blocked > 0), (1, self.URL, True, rests))
 
     def test_whose_login(self):
         """没登录的、登录过期的，抖音只给看十来条：说清楚去哪登录，再标出来（手机上靠它给登录按钮）。
@@ -978,7 +1021,7 @@ class DouyinCommentTest(unittest.TestCase):
         r = self.run_tab(tab)
         self.assertEqual((r.n_main, r.stopped, tab.closed), (1, '已停止', 1))
         # 还没打开网页就点了停止：不用再去打开
-        with mock.patch.object(self.dc, '_work', lambda url, st: self.f.cancel.set() or ({'video_id': '812', 'reply_total': 9, 'url': url}, [])), \
+        with mock.patch.object(self.dc, '_work', lambda url, st: self.f.cancel.set() or ({'video_id': '812', 'reply_total': 9, 'url': url}, [], 0.0)), \
                 mock.patch.object(self.web, 'PostsTab') as opened, self.assertRaisesRegex(comments.CommentError, '已停止'):
             self.f.cancel.clear()
             self.f.fetch(self.URL)
@@ -1091,7 +1134,7 @@ class DouyinPhoneTest(unittest.TestCase):
         o.out_root = tempfile.mkdtemp(dir=_TMP)
         meta = {'platform': '抖音', 'video_id': '812', 'title': '标题', 'owner': '作者', 'cover': '', 'reply_total': 100, 'url': DouyinCommentTest.URL}
         clock = SimpleNamespace(monotonic=lambda: phone.now, time=lambda: 1700000000, sleep=phone.sleep)
-        with mock.patch.object(dc, '_work', lambda url, st: (meta, list(cookies))), mock.patch.object(dc, 'time', clock), \
+        with mock.patch.object(dc, '_work', lambda url, st: (meta, list(cookies), 0.0)), mock.patch.object(dc, 'time', clock), \
                 mock.patch.multiple(douyin_posts, phone=phone, time=clock), mock.patch.object(extractors, '_douyin_pace', extractors._Pace(20, 4)), \
                 mock.patch.object(comments.Fetcher, '_sleep', lambda _self, sec: phone.sleep(sec)):
             return comments.Fetcher(o).fetch(DouyinCommentTest.URL)

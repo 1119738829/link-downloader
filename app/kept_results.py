@@ -24,6 +24,7 @@ class _Stop:
     gate: bool              # 要人机验证，不然是说太频繁
     url: str
     why: explain.Why
+    at: float               # 什么时候停住的
     told: bool = False      # 提示过了：用户自己关掉的，个数再变也不弹回来
 
 
@@ -39,7 +40,7 @@ class KeptResults:
         self._parse_gate = threading.Lock()     # 轮到了、开始解析，和点「暂停解析」，只算一个
         self._asked = 0                 # 一共去解析过多少个
         self._busy_run, self._passed = Counter(), {}    # {网站: 连着几个说太频繁}；{网站: 用户什么时候做完验证、说要接着来的}
-        self._stopped, self._stop_note = {}, ''         # {网站: 停住的那一次}，后停住的在后面；提示条上怎么说的
+        self._stopped, self._stop_note = {}, ''         # {(网站, 是不是要人机验证): 停住的那一次}，后停住的在后面；提示条上怎么说的
         self._kept_last, self._kept_older = self._kept.ids()        # 还没摆出来的：上次摆着的、上次就没摆出来的
 
     @property
@@ -105,6 +106,11 @@ class KeptResults:
                 row.state, row.held = 'parsing', True
         self._update_res_label()
 
+    def _stop_of(self, row, site):
+        """这一张是哪一次停住以前就加进来的，照后停住的算。后来新加的、停住以后用户做完验证或者说过要接着来的，都没有"""
+        return next((stop for (at, _gate), stop in reversed(self._stopped.items())
+                     if at == site and row.asked <= stop.upto and stop.at > self._passed.get(site, -1)), None)
+
     def _stop_rest(self, row, why):
         """这一张没解析成。是因为网站要人机验证（连着两个说太频繁也算）的话，后面排着的再去问也一样：都先停着，不让用户看着几十张一起失败。
         返回后面停住了几个。None = 这一张自己也算先停着：一起加进来的里面，已经有一张写着要验证了"""
@@ -112,11 +118,12 @@ class KeptResults:
         self._busy_run[site] += level == 1
         if not (site and level) or level == 1 and self._busy_run[site] < 2:
             return 0
-        gate, stop = level == 2, self._stopped.get(site)
-        late = stop and row.asked <= stop.upto and (stop.gate or not gate)      # 停住以前就问出去的，这时候才回话：还算那一次，后来新加的不跟着停
+        gate, stop = level == 2, self._stop_of(row, site)
+        late = stop and (stop.gate or not gate)         # 停住以前就加进来的，这时候才没成：还算那一次，后来新加的不跟着停
         if not late:
-            self._stopped.pop(site, None)
-            stop = self._stopped[site] = _Stop(self._asked, gate, row.url, why)
+            for kind in {gate, False}:          # 早先因为说太频繁停住的，也改成等验证（_hold_queued）；等着验证的不因为后来说太频繁就算了
+                self._stopped.pop((site, kind), None)
+            stop = self._stopped[site, gate] = _Stop(self._asked, gate, row.url, why, time.monotonic())
         n = self._hold_queued(site, stop.gate, core.at_hand(row.url), stop.upto)        # 信息在手里的也没成，别的在手里的也一样
         if late and n:                  # 先停住了一小批，这时候剩下的也停了：要再说一次
             stop.told = False
@@ -124,21 +131,23 @@ class KeptResults:
 
     def _stop_again(self):
         """上次的摆出来了，里面有停在人机验证上的：那条提示也摆出来。停着的全是解析好的、读过的列表时，别处没有「去验证」可点"""
-        for site in {r.gate for r in self.rows.values()} - {'', *self._stopped}:
-            rows = [r for r in self.rows.values() if r.gate == site or r.state == 'error' and r.why.act == explain.VERIFY and pacing.site(r.url) == site]
-            row = next((r for r in rows if r.why), rows[0])
-            self._stopped[site] = _Stop(self._asked, True, row.url, row.why or explain.Why(f'{login_check.name_of(site)}要求人机验证'))
+        for site in {r.gate for r in self.rows.values()} - {'', *(site for site, gate in self._stopped if gate)}:
+            rows = list(self.rows.values())         # 拦人的是哪个网页：说要验证的那一张上记着；「再查一次」时碰到的，原来的结果还在，也记着
+            row = next((r for r in rows if r.state == 'error' and r.why.act == explain.VERIFY and pacing.site(r.url) == site), None) or \
+                next((r for r in sorted(rows, key=lambda r: r.gate != '') if r.state == 'ok' and self._at_gate(r, site)), None) or next(r for r in rows if r.gate == site)
+            why = row.why or explain.Why(f'{login_check.name_of(site)}要求人机验证', page=core.gate(row.video and row.video.info))
+            self._stopped[site, True] = _Stop(0, True, row.url, why, time.monotonic())         # 只管摆出来的这些：重开以后先粘贴的不算
 
     def _tell_stopped(self):
         """停住了：提示条上写着现在停着几个（正在解析的那一两个随后没成，也算进来）。都接着来了、移除了就收起来，用户自己关掉的不再弹。
-        几个网站都停着的，先说后停住的那个，它好了再说前面的"""
+        停着好几次的（几个网站，或者同一个网站先要验证、后来的又说太频繁），先说后停住的那个，它好了再说前面的"""
         last = None
-        for site, stop in list(self._stopped.items()):
+        for (site, gate), stop in list(self._stopped.items()):
             rows = [r for r in self.rows.values() if r.asked <= stop.upto]
-            if n := sum((r.gate if stop.gate else r.held and r.busy) == site for r in rows):
+            if n := sum((r.gate if gate else r.held and r.busy) == site for r in rows):
                 last = site, stop, n
             elif stop.told or not any(r.state == 'parsing' and not r.held and pacing.site(r.url) == site for r in rows):
-                del self._stopped[site]
+                del self._stopped[site, gate]
         up = self._stop_note and not self.notice.isHidden() and self.notice.label.text() == self._stop_note
         if last and (up or not last[1].told):
             site, stop, n = last

@@ -43,11 +43,25 @@ internal class ParseStops(private val items: List<VideoItem>) {
         busy.remove(site)
     }
 
-    /** 用户自己要 [list] 接着来、再试一次（「继续解析」「重试」） */
-    fun again(list: List<VideoItem>) = list.map { it.site }.toSet().forEach(::verified)
+    /** 用户自己要 [list] 接着来、再试一次（「继续解析」「重试」）。[at]：什么时候说的，刚刚说的不用写。返回是什么时候：
+     *  有的还不知道是哪个网站的，认出来以后带着它再叫一次。那以后问出去的照样算数，已经从头数过的不再从头数 */
+    fun again(list: List<VideoItem>, at: Long = ++count): Long {
+        for (site in list.map { it.site }.toSet()) if ((passed[site] ?: 0) < at) {
+            passed[site] = at
+            busy.remove(site)
+        }
+        return at
+    }
 
     /** [item] 是用户做完验证、说要接着来以前就问出去的，这时候才回话说要验证、说太频繁：不算，再问一次 */
     fun early(item: VideoItem, level: Int) = level > 0 && item.sent <= (passed[item.site] ?: 0)
+
+    /** [early] 的那一个，要再问的时候这个网站又停住了：和别的一起先停着，不去撞。返回停住了没有 */
+    fun join(item: VideoItem): Boolean = now(item.site)?.let { item.hold(it.why) } != null
+
+    /** [site] 现在停着的那一次。说过了、停着的也都接着来了的，停住以后用户做完验证、说过要接着来的，已经过去了 */
+    private fun now(site: String) =
+        halts[site]?.takeUnless { h -> h.upto < (passed[site] ?: 0) || h.told && items.none { it.stop === h.why } }
 
     /** [item] 没解析成。[level]：2 = 网站要人机验证，1 = 说太频繁、不给数据，0 = 只是这一个的事（app/explain.py 的 stops）。
      *  [atHand] 这几个链接的信息已经在手里，照样解析得出来，不跟着停（PyBridge.atHand）。
@@ -56,8 +70,8 @@ internal class ParseStops(private val items: List<VideoItem>) {
         val site = item.site
         if (level == 1) busy.merge(site, 1, Int::plus)
         if (site.isEmpty() || level == 0 || level == 1 && busy.getValue(site) < 2) return 0
-        val old = halts[site]?.takeUnless { h -> h.told && items.none { it.stop === h.why } }      // 说过了，停着的也都接着来了：再停住是新的一次
-        // 停住以前就问出去的，这时候才回话：还算那一次，后来新加的不跟着停
+        val old = now(site)
+        // 停住以前就加进来的，这时候才没成：还算那一次，后来新加的不跟着停
         val late = old != null && item.asked <= old.upto && (old.why.gate || level == 1)
         val halt = if (late) old else Halt(why, count).also { halts[site] = it }
         val now = halt.why
@@ -84,14 +98,20 @@ internal class ParseStops(private val items: List<VideoItem>) {
 internal fun List<VideoItem>.stopped(): Stop? {
     val stops = mapNotNull { x -> x.stop?.takeIf { it.gate || x.state == "paused" } }
     val stop = stops.firstOrNull { it.gate } ?: return stops.firstOrNull()
-    // 重开以后不知道是哪个网页拦的：说要验证的那一张上记着
-    val first = if (stop.page.isEmpty()) firstOrNull { it.state == "error" && it.act == "verify" && it.loginSite == stop.site } else null
+    if (stop.page.isNotEmpty()) return stop
+    // 重开以后不知道是哪个网页拦的：说要验证的那一张上记着；「再查一次」时碰到的，原来的结果还在，也记着
+    val first = firstOrNull { it.state == "error" && it.act == "verify" && it.loginSite == stop.site }
+        ?: filter { it.state == "ok" && it.gate.isNotEmpty() && it.afterVerify(stop.site) }.let { met -> met.firstOrNull { it.stop == null } ?: met.firstOrNull() }
     return first?.run { Stop(stop.head, stop.site, true, url, gate) } ?: stop
 }
 
-/** 「再查一次」没查成（[level] 见 failed，[rest]：后面停住了几个）：弹的那一句。要人机验证、停住了别的，刚说过「剩下的 N 个先停着」，做完了会接着查：不盖掉它 */
-internal fun lookedInVain(error: String, level: Int, rest: Int) =
-    if (level == 2 && rest > 0) "" else "这次没查成：$error" + if (rest > 0) "，剩下的 $rest 个先不查了" else ""
+/** 「再查一次」没查成（[level] 见 failed，[rest]：后面停住了几个，[waiting]：里面有没有在等验证的）：弹的那一句。
+ *  要人机验证的，刚说过「剩下的 N 个先停着」，做完了会接着查：不盖掉它。停住的原来就都查全了、没有在等的，那一句没有说过 */
+internal fun lookedInVain(error: String, level: Int, rest: Int, waiting: Boolean) = when {
+    level != 2 -> "这次没查成：$error" + if (rest > 0) "，剩下的 $rest 个先不查了" else ""
+    waiting -> ""
+    else -> "这次没查成：$error"
+}
 
 /** 做完了 [key] 这个网站的人机验证，这张要不要接着来 */
 internal fun VideoItem.afterVerify(key: String) = waitsFor(key) ||

@@ -115,8 +115,8 @@ def _emoji(body):
     return out
 
 
-def pages(tab, aid, sleep, emoji):
-    """网页加载到一页评论就给一页：(从第几条开始, 内容)。不给了抛 Blocked。sleep 会被「停止」打断。
+def pages(tab, aid, sleep, emoji, act=lambda: None):
+    """网页加载到一页评论就给一页：(从第几条开始, 内容)。不给了抛 Blocked。sleep 会被「停止」打断。act：往下滚之前叫一声，网页这就要去问了。
     内容没留住的（网页那边来不及取）给一个空页：少那几条，但从哪里开始还是知道的"""
     due, tries = time.monotonic() + 6, 0        # 到这个时候还没有新的一页，就往下滚一次
     while True:
@@ -139,12 +139,13 @@ def pages(tab, aid, sleep, emoji):
                 raise Blocked('timeout')
             # 直接跳的，每次都先退一点：新的一页加载好以后常常还停在最底下，再跳一次等于没动
             glide = douyin_posts.glide()
+            act()
             tab.readPosts('', SCROLL % (glide, 400 if tries or glide == 'instant' else 0))
             tries += 1
             due = now + 6
 
 
-def _unfold(tab, cid, sleep, again=0):
+def _unfold(tab, cid, sleep, again=0, act=lambda: None):
     """在网页里点一下这条主评论下面的「展开 N 条回复」「展开更多」。again：没看到要点的，隔一会儿再看几次（网页说还有，可能还没画出来）。
     点了返回空的。没有要点的（都展开了、网页里没有这条）返回 None。没点成的返回原因：covered 一直被别的窗口挡着，replies 网页不回话"""
     rested, left, layers = False, 6, 0
@@ -162,6 +163,7 @@ def _unfold(tab, cid, sleep, again=0):
             if block == 'login' or block and rested:
                 raise Blocked(block)
             if rested and ready:
+                act()
                 tab.press(*spot)
                 return ''
             if hid and layers < 5:                              # 底下可能还盖着一层：多看一次
@@ -192,14 +194,14 @@ def _answer(tab, cid, sleep, emoji):
     return None
 
 
-def threads(tab, tops, want_of, sleep, emoji):
-    """把每条主评论下面的回复一层一层点开，网页要到一批就给一批：(主评论的编号, 回复, '')。
+def threads(tab, tops, want_of, sleep, emoji, act=lambda: None):
+    """把每条主评论下面的回复一层一层点开，网页要到一批就给一批：(主评论的编号, 回复, '')。act：点之前叫一声，见 pages。
     这一层没点开的，最后那个是原因：covered 被别的窗口挡着，replies 没有动静。不给了抛 Blocked"""
     silent, pressed = [], 0
     for c in tops:
         cid, want, seen, empty, more = str(c['cid']), want_of(c), set(), 0, 0
         while len(seen) < want and empty < 3:
-            miss = _unfold(tab, cid, sleep, more)
+            miss = _unfold(tab, cid, sleep, more, act)
             if miss is None:
                 break
             pressed += not miss
@@ -320,7 +322,7 @@ def _verify_at(msg, url):
 
 
 def _work(url, settings):
-    """链接 → (作品的情况, 抖音的登录信息)。和解析时走的是同一条路：不用登录的分享页"""
+    """链接 → (作品的情况, 抖音的登录信息, 它是什么时候拿的)。和解析时走的是同一条路：不用登录的分享页"""
     from . import core
     from .config import Settings
     from .extractors import DouyinShareIE
@@ -344,7 +346,7 @@ def _work(url, settings):
                 'owner': author.get('nickname') or '', 'owner_mid': author.get('sec_uid') or '', 'cover': cover or '',
                 'pubdate': item.get('create_time') or 0, 'reply_total': (item.get('statistics') or {}).get('comment_count'),
                 'url': f'https://www.douyin.com/{"note" if images else "video"}/{aid}'}
-        return meta, ydl.cookiejar.get_cookies_for_url(meta['url'])
+        return meta, ydl.cookiejar.get_cookies_for_url(meta['url']), ydl.cookiejar.filled       # 排队的时候用户才做完验证的，已经换上新的了（human_check.sent）
 
 
 def fetch(f, url):
@@ -364,8 +366,7 @@ def fetch(f, url):
 def _fetch(f, url):
     from .extractors import _douyin_pace
     f._report(stage='start')
-    taken = time.monotonic()                    # Cookie 是这以后拿的：排队的时候用户才做完验证的，后面说要验证不算
-    meta, cookies = f._ask(lambda u: _work(u, f.settings), url)       # 网络卡住时点了停止：不等它
+    meta, cookies, took = f._ask(lambda u: _work(u, f.settings), url)       # 网络卡住时点了停止：不等它
     if meta['reply_total'] == 0:                # 没有评论的作品，网页不会去要评论，等也等不来
         raise comments.CommentError('这个作品还没有评论', fatal=True)
     meta['reply_total'] = meta['reply_total'] or 0
@@ -385,12 +386,19 @@ def _fetch(f, url):
         """网页说还有、却不给了：没登录的、登录过期的，抖音只给看一两页。都拿到了的不算"""
         have = len(tops) + sum(c.get('reply_comment_total') or 0 for c in tops)
         return (not tops or have < meta['reply_total']) and (not login or len(tops) < 30)
+
+    def act():
+        nonlocal asked
+        asked = time.monotonic()                # 最近一次有回话、让网页接着去问是什么时候：说要验证的，是这以后问出去的
+    asked = 0.0
     try:
         _douyin_pace.wait(page=True)
         f._sleep(0)                             # 排队的时候点了停止：不用再打开网页
+        act()
         tab = open_tab(meta['url'], cookies)
         try:
-            for start, data in pages(tab, meta['video_id'], f._sleep, emoji):
+            for start, data in pages(tab, meta['video_id'], f._sleep, emoji, act):
+                act()
                 meta['reply_total'] = data.get('total') or meta['reply_total']
                 book.add(start, data)
                 n = len(book.rows)
@@ -410,11 +418,11 @@ def _fetch(f, url):
                 clicks += _clicks(goal[cid])
             each, at = 4.5, time.monotonic()                        # 点一下先算四五秒，再照真的快慢改
             f._report(stage='sub', sub_target=sum(goal.values()), left=_left(clicks * each))
-            for cid, page, miss in threads(tab, tops, count, f._sleep, emoji):
+            for cid, page, miss in threads(tab, tops, count, f._sleep, emoji, act):
                 subs.setdefault(cid, {}).update((str(r['cid']), r) for r in page)
                 if miss:
                     shut[cid] = miss
-                now = time.monotonic()
+                now = asked = time.monotonic()
                 each, at = each + (min(now - at, 15) - each) / 20, now
                 clicks = after[cid] + (0 if miss else _clicks(goal[cid] - len(subs[cid])))
                 f._report(sub=sum(min(len(v), goal[k]) for k, v in subs.items()), left=_left(clicks * each))
@@ -422,7 +430,7 @@ def _fetch(f, url):
         result.stopped = '已停止'
     except Blocked as e:
         why = e.args[0]
-        if why == 'verify' and human_check.refused(meta['url'], taken):        # 说太频繁、空白的不算：排着解析的会跟着停住，「去验证」打开又没有东西可点
+        if why == 'verify' and human_check.refused(meta['url'], asked, took):        # 说太频繁、空白的不算：排着解析的会跟着停住，「去验证」打开又没有东西可点
             _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     except Exception as e:  # noqa: BLE001 - 浏览器打不开、中途关了；解析那边刚碰到验证
         if not book.rows and not book.early:

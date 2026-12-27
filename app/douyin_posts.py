@@ -62,7 +62,8 @@ class _Page:
     def __init__(self, key, uid, cookies):
         self.key, self.uid = key, uid
         self.lock = threading.Lock()
-        self.last, self.data, self.opened = 0, {}, time.monotonic()
+        self.last, self.data = 0, {}
+        self.opened = self.asked = time.monotonic()     # 什么时候打开的；最近一次往下翻是什么时候
         url = HOME + uid
         if phone is None:
             from . import webpage
@@ -94,6 +95,9 @@ class _Page:
             if number > 1:
                 from .extractors import _douyin_pace
                 _douyin_pace.wait(page=True)
+            before = self.asked
+            if number > 1:
+                self.asked = time.monotonic()
             js = POLL.replace('__PAGE__', str(number)).replace('__GLIDE__', glide())
             left, data = 22, {'block': 'timeout'}
             while left > 0:
@@ -102,7 +106,7 @@ class _Page:
                 if raw:
                     data = json.loads(raw)
                     if isinstance(data, dict):
-                        data['opened'] = self.opened
+                        data.update(opened=self.opened, asked=before if data.get('early') else self.asked)
                         break
                 time.sleep(0.2 if number > 1 else 0.4)
                 left -= min(time.monotonic() - start, 4)        # 手机切到后台，网页和这里会一起停住：停住的那段不算
@@ -175,7 +179,7 @@ def _parse(uid, key, pn, data, seen, total=0):
         total = data['total']
     block = data.get('block')
     note = _MESSAGES.get(block, _MESSAGES['failed'] if block else '')
-    if block == 'verify' and human_check.refused(HOME + uid, data.get('opened')):       # 说太频繁、空白的不算：排着的会跟着停住，「去验证」打开又没有东西可点
+    if block == 'verify' and human_check.refused(HOME + uid, data.get('asked'), data.get('opened')):       # 说太频繁、空白的不算：排着的会跟着停住，「去验证」打开又没有东西可点
         from .extractors import _douyin_pace
         _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     count = len(seen) + len(rows)
@@ -322,7 +326,7 @@ POLL = r"""
   if (block || page) {
     const dom = window.__ldRows ||= {seen:new Set(), moved:1};
     for (const item of page?.items || []) dom.seen.add(item.id);
-    return JSON.stringify({items:page?.items || [], more:page?.more, total:state?.total,
+    return JSON.stringify({items:page?.items || [], more:page?.more, total:state?.total, early:n > (state || dom).moved,    // 还没往下滚就拦着：是早先的事
       name:state?.name || document.querySelector('[data-e2e=user-info] h1')?.innerText, block});
   }
   const pager = state || window.__ldRows;

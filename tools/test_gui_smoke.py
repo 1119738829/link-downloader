@@ -2257,6 +2257,31 @@ class CardTest(kit.Smoke):
             kit.spin(lambda: old[1].held, why='随后没成的')
             self.assertEqual(([r.held for r in WIN.rows.values() if r not in old], WIN.notice.label.text()), ([False, False], '抖音要求人机验证，剩下的 3 个先停着'))
 
+    def test_gate_again_after_going_on(self):
+        """第一张说要验证时，别的信息都在手里，没有停。用户做完了，先前就排着的那些又说要验证：是新的一次，后来加的也停，「去验证」打开的是这一次的网页"""
+        from app import extractors as ex
+        page = 'https://aweme.snssdk.com/aweme/v1/play/?video_id=1'
+        video = kit.parse('video')[0].video
+        kit.reset()
+        with (self.held_back() as calls, kit.expect('解析失败'), mock.patch.object(ex, '_known_douyin_item', {str(n): dict(video={}) for n in range(1, 7)}.get),
+              mock.patch.object(login_ui, 'verify', return_value=True) as verify):
+            WIN._submit_urls([f'https://www.douyin.com/video/{n}' for n in range(4)])
+            first, *rest = WIN.rows.values()
+            calls[0].bad(self.GATE)
+            kit.spin(lambda: first.state == 'error', why='第一张')
+            self.assertEqual([r.held for r in rest], [False] * 3)
+            WIN.verify_for_url(first.url, self.PAGE)
+            calls[4].ok(video)
+            WIN._submit_urls([f'https://www.douyin.com/video/{n}' for n in range(4, 7)])
+            calls[1].begin()
+            with mock.patch.object(ex._douyin_pace, 'entry', time.monotonic() + 90):
+                calls[1].bad(dataclasses.replace(self.GATE, page=page))
+                kit.spin(lambda: rest[1].held, why='又停住')
+            self.assertEqual(([(r.state, r.held) for r in WIN.rows.values()][1:], WIN.notice.label.text()),
+                             ([('error', False)] + [('parsing', True)] * 5, '抖音要求人机验证，剩下的 5 个先停着'))
+            WIN.notice.btn.click()
+            self.assertEqual(verify.call_args.args[2], page)
+
     def test_retry_one_while_others_wait(self):
         """还有好些排着队，用户点了一张红卡的「重试」：排着的是在那以后才去问的，说太频繁照样算数，不会每个都问两遍"""
         with self.held_back() as calls, kit.expect('解析失败'):
@@ -2355,6 +2380,29 @@ class CardTest(kit.Smoke):
                     calls[8].bad(self.GATE)
                     kit.spin(lambda: rows[1].state == 'error', why='又被拦')       # noqa: B023
                     self.assertEqual([r.held for r in rows], [True, False, True, True, True])
+
+    def test_old_reply_while_stopped_again(self):
+        """用户说接着来以后，网站又停住了。更早问出去的那个这时候才回话说要验证、太频繁：和别的一起先停着，不再去撞一次"""
+        for why, done in ((self.GATE, 1), (self.BUSY, 2)):
+            kit.reset()
+            with self.subTest(why.head), self.held_back() as calls, kit.expect('解析失败'):
+                WIN._submit_urls([f'https://www.douyin.com/video/{n}' for n in range(done + 4)])
+                rows = list(WIN.rows.values())
+                old = calls[done]
+                old.begin()
+                for c in calls[:done]:
+                    c.bad(why)
+                kit.spin(lambda: rows[-1].held, why='停住')           # noqa: B023
+                WIN._look_again(*[r.token for r in rows if r is not rows[done]])
+                self.assertFalse(rows[-1].held)
+                for c in calls[-(done + 3):][:done]:
+                    c.bad(why)
+                kit.spin(lambda: rows[-1].held, why='又停住')          # noqa: B023
+                n = len(calls)
+                old.bad(why)
+                kit.spin(lambda: rows[done].held, why='更早问出去的那个')        # noqa: B023
+                self.assertEqual(len(calls), n)
+                self.assertIn('剩下的 4 个先停着', WIN.notice.label.text())
 
     def test_mine_and_theirs_apart(self):
         """用户自己暂停的，和网站说太频繁才停住的分开算：提示条上只数后一种，点它的「继续解析」也只接着来后一种。
@@ -4724,10 +4772,33 @@ class QuitTest(kit.Smoke):
         self.restart()
         WIN._open_kept()
         kit.spin(lambda: len(WIN.rows) == 3, why='摆出来')
-        with CardTest.held_back(self) as calls, mock.patch.object(login_ui, 'verify', lambda *_a: True):
+        with CardTest.held_back(self) as calls, mock.patch.object(login_ui, 'verify', return_value=True) as verify:
             kit.spin(lambda: said() == ('抖音要求人机验证，剩下的 2 个先停着', '去验证'), why='有地方点')
             WIN.notice.btn.click()
+            self.assertEqual(verify.call_args.args[2], CardTest.PAGE)       # 打开的是刚才拦人的那一页，不是没轮到的那几个的
             self.assertEqual(len(calls), 3)
+        kit.reset()
+        rows = kit.parse('1/unseen', '2/unseen', '3/unseen')            # 头一个拦人的已经移除了：同时在查、也被拦的那个，自己也停着，记着是哪一页
+        for i, r in enumerate(rows):
+            r.url = f'https://www.douyin.com/video/{i}'
+        for f in rows[1].video.info['formats']:
+            if f.get('vd_unconfirmed'):
+                f['vd_unconfirmed'], rows[1].kept = 'timeout', None
+        with CardTest.held_back(self) as calls, kit.expect('解析失败'):
+            WIN._look_again(rows[0].token, rows[2].token, rows[1].token)
+            for c in calls[:2]:
+                c.begin()
+            for c in calls[:2]:
+                c.bad(CardTest.GATE)
+            kit.spin(lambda: all(r.state == 'ok' for r in rows), why='都变回原来的')
+            WIN._remove_result(rows[0].token)
+        self.restart()
+        WIN._open_kept()
+        kit.spin(lambda: len(WIN.rows) == 2, why='摆出来')
+        with CardTest.held_back(self), mock.patch.object(login_ui, 'verify', return_value=True) as verify:
+            kit.spin(lambda: said() == ('抖音要求人机验证，剩下的 2 个先停着', '去验证'), why='有地方点')
+            WIN.notice.btn.click()
+            self.assertEqual(verify.call_args.args[2], CardTest.PAGE)
         kit.reset()
         with CardTest.held_back(self) as calls, kit.expect('解析失败'):         # 说太频繁停住的也记着：和用户自己暂停的不一样
             WIN._submit_urls([f'https://www.douyin.com/video/{n}' for n in range(3)])
@@ -4739,6 +4810,63 @@ class QuitTest(kit.Smoke):
         WIN._open_kept()
         kit.spin(lambda: len(WIN.rows) == 3, why='摆出来')
         self.assertEqual([(r.held, r.busy) for r in WIN.rows.values()], [(False, '')] * 2 + [(True, 'douyin.com')])
+
+    def test_old_stop_is_only_theirs(self):
+        """上次有等着验证的。重开以后先粘贴了新的，再把上次的摆出来：新的这一批说太频繁，是它们自己的事，不算到上次头上"""
+        url = 'https://www.douyin.com/video/{}'.format
+        with CardTest.held_back(self) as calls, kit.expect('解析失败'):
+            WIN._submit_urls(map(url, range(3)))
+            calls[0].bad(CardTest.GATE)
+            kit.spin(lambda: [r.held for r in WIN.rows.values()] == [False, True, True], why='后面的停住')
+        self.restart()
+        with CardTest.held_back(self) as calls, kit.expect('解析失败'):
+            WIN._submit_urls(map(url, range(5, 9)))
+            new = list(WIN.rows.values())
+            for c in calls[:2]:
+                c.begin()
+            WIN._open_kept()
+            kit.spin(lambda: len(WIN.rows) == 7, why='摆出来')
+            for c in calls[:2]:
+                c.bad(CardTest.BUSY)
+            kit.spin(lambda: new[3].held, why='新的停住')
+            self.assertEqual([(r.state, r.gate, r.busy) for r in new], [('error', '', '')] * 2 + [('parsing', '', 'douyin.com')] * 2)
+            self.assertIn('剩下的 2 个先停着，过几分钟再点', WIN.notice.label.text())
+            old = [r for r in WIN.rows.values() if r not in new]
+            self.assertEqual([r.gate for r in old], ['', 'douyin.com', 'douyin.com'])
+            WIN._go_on('douyin.com')
+            kit.spin(lambda: '去验证' == WIN.notice.btn.text() and WIN.notice.isVisible(), why='新的接着来了，前面等着验证的再说一次')
+            self.assertEqual(([r.held for r in new], [r.held for r in old]), ([False] * 4, [False, True, True]))
+            self.assertIn('抖音要求人机验证，剩下的 2 个先停着', WIN.notice.label.text())
+
+    def test_old_stop_stays(self):
+        """上次有等着验证的，摆出来以后，新的说太频繁、后面没有可停的：「去验证」还在。
+        用户重试过、更早问出去的那个这时候才回话：它不是上次那一批的，再问一次，不跟着等验证"""
+        url = 'https://www.douyin.com/video/{}'.format
+        video = kit.parse('video')[0].video
+        kit.reset()
+        with CardTest.held_back(self) as calls, kit.expect('解析失败'):
+            WIN._submit_urls(map(url, range(3)))
+            calls[0].bad(CardTest.GATE)
+            kit.spin(lambda: [r.held for r in WIN.rows.values()] == [False, True, True], why='后面的停住')
+        self.restart()
+        with CardTest.held_back(self) as calls, kit.expect('解析失败'):
+            WIN._submit_urls(map(url, (5, 6, 7)))
+            one, two, late = new = list(WIN.rows.values())
+            for c in calls[:3]:
+                c.begin()
+            WIN._look_again(one.token, two.token)
+            WIN._open_kept()
+            kit.spin(lambda: len(WIN.rows) == 6, why='摆出来')
+            calls[2].bad(CardTest.BUSY)
+            kit.spin(lambda: len(calls) == 6, why='更早问出去的那个再问一次')
+            self.assertEqual((late.held, late.gate), (False, ''))
+            calls[5].ok(video)
+            for c in calls[3:5]:
+                c.bad(CardTest.BUSY)
+            kit.spin(lambda: [r.state for r in new] == ['error', 'error', 'ok'], why='新的都有结果了')
+            kit.spin(least=100)
+            self.assertEqual((WIN.notice.isVisible(), WIN.notice.btn.text()), (True, '去验证'))
+            self.assertIn('抖音要求人机验证，剩下的 2 个先停着', WIN.notice.label.text())
 
     def test_kept_results_are_careful(self):
         """存着的那一份：Pixiv 私密收藏的不存，换了账号 Pixiv 的不留；接在后面的不丢掉上次的；文件坏了照样打开"""

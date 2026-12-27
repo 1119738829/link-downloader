@@ -755,8 +755,12 @@ class ResultsPage:
             self._remove_result(token)
             self.sniff_start(row.url, at=max(0, at))
             return
-        if explain.stops(why) and row.sent <= self._passed.get(pacing.site(row.url), -1):
-            self._start_many([token])           # 用户做完验证、说要接着来以前就问出去的，这时候才回话说要验证、太频繁：不算，再问一次
+        site = pacing.site(row.url)
+        if explain.stops(why) and row.sent <= self._passed.get(site, -1):       # 用户做完验证、说要接着来以前就问出去的，这时候才回话说要验证、太频繁：不算，再问一次
+            if stop := self._stop_of(row, site):
+                self._hold([row], site, stop.gate)          # 这个网站又停住了：和别的一起先停着，不去撞
+            else:
+                self._start_many([token])
             return
         why = replace(why, head=logsafe.redact(why.head), body=logsafe.redact(why.body))
         raw = logsafe.redact(raw)
@@ -765,7 +769,7 @@ class ResultsPage:
             if row.before:
                 core.mark_gate(row.before.info, why.page)
                 row.kept = None
-            self._hold([row], pacing.site(row.url), True)
+            self._hold([row], site, True)
             return
         before, row.before = row.before, None
         if before:                  # 「再查一次」没查成：原来的结果还能用

@@ -691,7 +691,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 items.add(i, it)
             }
         }
-        parseAll(again + added, again.isNotEmpty())
+        parseAll(again + added, again)
         showBatch(batch) { it is VideoItem && it.url in asked }
         val n = submittedUrls(fresh, again.map { it.url })
         if (!quiet) toast(when {
@@ -706,16 +706,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { runCatching { PyBridge.turn(url, site, many, busy) }.getOrDefault(0.0) }
     }
 
-    /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines） */
-    fun parseAll(list: List<VideoItem>, again: Boolean = false) {
-        if (again) stops.again(list)
+    /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines）。[again]：里面用户自己要再试一次的，不是新加的 */
+    fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList()) {
+        val at = stops.again(again)
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
         viewModelScope.launch(Dispatchers.IO) {
-            if (again) runCatching { PyBridge.tryNow(list.map { it.url }) }
+            if (again.isNotEmpty()) runCatching { PyBridge.tryNow(again.map { it.url }) }
             val plan = runCatching { PyBridge.planBatch(list.map { it.url }) }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
                 list.zip(plan) { item, (_, _, site) -> item.site = site }
-                if (again) stops.again(list)            // 重开以后才摆出来的，这时候才知道是哪个网站的
+                stops.again(again, at)                  // 重开以后才摆出来的，这时候才知道是哪个网站的
                 stops.begin(list)
             }
             runs.forEachIndexed { i, (item, generation, privatePick) ->
@@ -740,7 +740,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun lookAgain(list: List<VideoItem>, keep: Boolean = false) = kept.whenShown {
         val all = list.withStopped(items)
         all.forEach { it.keepForNow(keep) }
-        parseAll(all, again = true)
+        parseAll(all, all)
     }
 
     /** 排着队、还没轮到的有几个；先停着的有几个 */
@@ -761,12 +761,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val level = r.optInt("stop")
         val head = r.getString("error")
         val why = if (level == 2) Stop(head, item.site, true, item.url, r.optString("page")) else Stop(head, item.site, false)
-        return stops.failed(item, level, why, atHand).also {
-            if (level > 0) stops.tell(item.site) { said, news ->
-                if (news) toast(said)                           // 人可能在「下载」页，也可能往下翻着
-                Notifier.parseStopped(getApplication(), item.site, said, news)
-            }
-        }
+        return stops.failed(item, level, why, atHand).also { if (level > 0) tellStopped(item.site) }
+    }
+
+    private fun tellStopped(site: String) = stops.tell(site) { said, news ->
+        if (news) toast(said)                           // 人可能在「下载」页，也可能往下翻着
+        Notifier.parseStopped(getApplication(), site, said, news)
     }
 
     /** 点了通知「解析先停住了」：回到解析结果的最上面，那里写着怎么办。软件被系统收走过的，把当时的摆出来 */
@@ -860,7 +860,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.removedDuringParse = emptySet()
         val r = item.sheet?.takeIf { item.keepOld }?.orBlocked(got) ?: got
         if (stops.early(item, r.optInt("stop"))) {
-            parse(item)
+            if (stops.join(item)) tellStopped(item.site) else parse(item)
             return
         }
         val rest = stopRest(item, r, atHand)
@@ -876,7 +876,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val less = gotLess(item.options, r)
             if (less || r.has("error")) {
                 item.state = "ok"
-                val said = if (less) "这次还是没查到更高的清晰度，原来的结果留着" else lookedInVain(r.getString("error"), r.optInt("stop"), rest)
+                val said = if (less) "这次还是没查到更高的清晰度，原来的结果留着" else lookedInVain(r.getString("error"), r.optInt("stop"), rest, items.any { it.waitsFor(item.site) })
                 if (said.isNotEmpty()) toast(said)
                 gateOf(r).takeIf { it.isNotEmpty() }?.let { markGate(item, it) }
                 return

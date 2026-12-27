@@ -780,8 +780,8 @@ class DouyinShareIE(InfoExtractor):
             return result
         return lower[1] if lower else (None, b'', None)
 
-    def _page_formats(self, aweme_id, seconds, above, want):
-        """分享页给的没有原片清楚（above 是给到了多少）：看作品的网页给不给更高的，一档一档核实过才列。want：原来选的那几档，也要。
+    def _page_formats(self, aweme_id, seconds, above, want, part):
+        """分享页给的没有原片清楚（above 是给到了多少，part：播放入口没有都答上来）：看作品的网页给不给更高的，一档一档核实过才列。want：原来选的那几档，也要。
         返回 (各档, 没查成的原因)：verify、timeout，查过了、没法查的是空的"""
         if not page_fetch:
             return [], ''
@@ -825,7 +825,7 @@ class DouyinShareIE(InfoExtractor):
                 lost.append(min(g['width'], g['height']))
         out = []
         while True:
-            gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more)
+            gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more, part)
             lost.clear()
             with ThreadPoolExecutor(3) as pool:
                 out = [f for f in pool.map(check, gears) if f] or out
@@ -873,8 +873,8 @@ class DouyinShareIE(InfoExtractor):
             except _Captcha as e:
                 if not self._page_open():
                     raise
-                shut = e                        # 各档都用作品网页给的
-                break
+                shut = shut or e                # 用作品网页给的。列表自带的那份已经核实过了，留着
+                continue
             if not head:
                 continue
             told = told or ratio not in given
@@ -904,17 +904,20 @@ class DouyinShareIE(InfoExtractor):
         have = max((min(f['width'] or 0, f['height'] or 0) for f in formats), default=0)
         # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
         want = {i for i in self.get_param('vd_want') or () if re.search(r'-h26[45](-hdr)?$', i)}
-        why = ''
+        why, part = '', bool(shut or self._lost or not told)
         if source_side > have or want or shut:
-            higher, why = self._page_formats(aweme_id, seconds, have, want)
+            higher, why = self._page_formats(aweme_id, seconds, have, want, part)
             formats += higher
             left = set(self.get_param('vd_want') or ()) - {f['format_id'] for f in formats}
             if why == 'verify' and want & left:         # 原来选的那一档只有网页才给：说清楚是要验证，才有「去验证」
                 _douyin_pace.captcha()
             if shut and left:           # 是播放入口才给的，也一样
                 raise shut
-        # 手里只有列表自带的那份低清的，播放入口一次都没答，网页也没给更高的：不能当成解析好了，不然几十集悄悄都下成 576p，后面排着的也停不住
-        if not formats or given and not told and len(formats) == len(given) and not 0 < source_side <= have:
+        # 手里只有列表自带的那份低清的，播放入口一次都没答：作者传的就这么大、网页列着没有更高的了，才算解析好，不然几十集悄悄都下成 576p，后面排着的也停不住
+        only = given and not told and all(f['format_id'] in given for f in formats)
+        if not formats or only and not (0 < source_side <= have or not why and douyin_detail.listed(aweme_id, seconds, have, part)):
+            if why == 'verify' and not shut and (not self._lost or 0 < getattr(self._lost.cause, 'status', 0) < 500):     # 作品的网页在等验证，做完就有了：说这个，才有「去验证」。断了网、服务器出错的会自己再试
+                _douyin_pace.captcha()
             raise shut or self._lost or ExtractorError('无法获取视频地址', expected=True)
         for f in formats:
             f['quality'] = (min(f['width'], f['height']) if f.get('width') and f.get('height') else 0)
@@ -924,7 +927,7 @@ class DouyinShareIE(InfoExtractor):
         for f in formats:
             if f['quality'] == best[0] and source_side > best[0]:
                 f['vd_unconfirmed'] = why or True       # 写着原因的，再查一次可能就有了（quality.unseen）
-                f['vd_all_there_is'] = not why and douyin_detail.listed(aweme_id, seconds, best[0])       # 作品的网页列着有哪几档：没有更高的了，不是没查成
+                f['vd_all_there_is'] = not why and douyin_detail.listed(aweme_id, seconds, best[0], part)       # 作品的网页列着有哪几档：没有更高的了，不是没查成
                 if why == 'verify':                     # 拦人的是哪个网页，跟着这张卡片走
                     f['vd_gate'] = human_check.page(human_check.DOUYIN, 'https://www.douyin.com/video/' + aweme_id)
             if f['format_note'] and (rank(f) < best or f['quality'] < source_side):
@@ -1135,14 +1138,18 @@ class KuaishouShareIE(InfoExtractor):
 
     def _from_mobile(self, photo_id):
         url = f'https://m.gifshow.com/fw/photo/{photo_id}'
-        page, sent = Request(url, extensions={'timeout': 8}), human_check.sent(self.cookiejar)
-        webpage = self._patiently(lambda: self._download_webpage(page, photo_id, '下载手机分享页', headers=self._MOBILE_HEADERS))
+        page, sent = Request(url, extensions={'timeout': 8}), []
+
+        def ask():                      # 没连上再试的，算那一次问的：中间换了网络、做完了验证
+            sent[:] = [human_check.sent(self.cookiejar)]
+            return self._download_webpage(page, photo_id, '下载手机分享页', headers=self._MOBILE_HEADERS)
+        webpage = self._patiently(ask)
         state = self._search_json(r'window\.INIT_STATE\s*=', webpage, 'init state', photo_id, default={})
         photo = next((v['photo'] for v in state.values() if isinstance(v, dict)
                       and isinstance(v.get('photo'), dict) and v['photo'].get('photoId')), None)
         if not photo:
             if 'captcha' in webpage.lower():
-                _kuaishou_pace.captcha(url, sent)
+                _kuaishou_pace.captcha(url, *sent)
             raise ExtractorError('快手未返回视频数据（可能已删除或设为私密）', expected=True)
         text = (photo.get('caption') or '').strip()
         meta = {

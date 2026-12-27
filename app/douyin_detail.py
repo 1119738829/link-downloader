@@ -19,7 +19,7 @@ _DETAIL = '/aweme/v1/web/aweme/detail/'
 _LISTS = '/aweme/v1/web/series/aweme/', '/aweme/v1/web/mix/aweme/'
 _REST, _KEEP = 1800, 9000
 _lock = threading.Lock()        # 一次只开一个网页
-_seen = {}                      # {作品编号: (什么时候记下的, 长几秒, 各档)}：合集后面几集、重试、刷新下载地址时不用再打开
+_seen = {}                      # {作品编号: (什么时候记下的, 长几秒, 各档, 是不是它自己的网页说的)}：合集后面几集、重试、刷新下载地址时不用再打开
 _fails, _again, _why = 0, 0.0, ''       # 连着几次没拿到；到什么时候才再打开；为什么歇着
 _none = False                   # 打不开网页：没有浏览器，或者手机的网页组件太旧。查不了，不算没查到
 _asked = 0.0                    # 用户上一次点「再查一次」是什么时候
@@ -56,23 +56,27 @@ def keep(item, own=False):
     video = item.get('video') or {}
     locked = any(video.get(k) for k in ('is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'))
     gears, aid = [] if locked else _gears(video), str(item.get('aweme_id'))
-    if own or gears and _top(gears) >= _top((known(aid) or (0, 0, []))[2]):
+    old = known(aid) or (0, 0, [], False)
+    if own or gears and _top(gears) >= _top(old[2]):
         _seen.pop(aid, None)
         while len(_seen) >= 1000:
             _seen.pop(next(iter(_seen)))
-        _seen[aid] = time.time(), (video.get('duration') or 0) / 1000, gears
+        _seen[aid] = time.time(), (video.get('duration') or 0) / 1000, gears, own or old[3]
 
 
 def known(aweme_id):
-    """这个作品的各档，记着的 → (什么时候记下的, 长几秒, 各档)，没有是 None"""
+    """这个作品的各档，记着的 → (什么时候记下的, 长几秒, 各档, 是不是它自己的网页说的)，没有是 None"""
     row = _seen.get(aweme_id)
     return row if row and time.time() - row[0] <= _KEEP else None
 
 
-def listed(aweme_id, seconds, best=float('inf')):
-    """这个作品有哪几档，网页列给过我们，最清楚的也不过短边 best。长短对不上的不是同一个片子，不算"""
+def listed(aweme_id, seconds, best, part=False):
+    """这个作品有哪几档，网页列给过我们，最清楚的也不过短边 best。一档也没列的说明不了什么；长短对不上的不是同一个片子，不算。
+    列表里写的可能不全，和手里的一样清楚才信；part：手里的也不全，只认作品自己的网页说的"""
     row = known(aweme_id)
-    return bool(row) and abs(row[1] - seconds) <= 1 and all(min(g['width'], g['height']) <= best for g in row[2])
+    if not row or not row[2] or abs(row[1] - seconds) > 1:
+        return False
+    return _top(row[2]) <= best if row[3] else _top(row[2]) == best and not part
 
 
 def forget(aweme_id):
@@ -85,7 +89,7 @@ def _look(aweme_id, more):
     """打开作品的网页，等它请求到这个作品的详情，记下来（作品本身的情况也记，分享页拦着时用得到）。网页不给，返回 False。
     more：后面还有别的要解析。作品在合集里的话多等几秒，后面几集的也记下来"""
     from .extractors import _keep_douyin_item
-    page, sent = 'https://www.douyin.com/video/' + aweme_id, time.monotonic()
+    page, sent, had = 'https://www.douyin.com/video/' + aweme_id, time.monotonic(), known(aweme_id)
     tab = douyin_comments.open_tab(page, human_check.cookies(human_check.DOUYIN), (_DETAIL, *_LISTS))
     found = False
     try:
@@ -104,7 +108,8 @@ def _look(aweme_id, more):
                     rows = [a for a in data.get('aweme_list') or [] if isinstance(a, dict)]
                     for a in rows:
                         keep(a)
-                    if any(str(a.get('aweme_id')) == aweme_id for a in rows) and known(aweme_id):
+                    row = any(str(a.get('aweme_id')) == aweme_id for a in rows) and known(aweme_id)
+                    if row and (row[3] or not had or _top(row[2]) > _top(had[2])):      # 早就知道列表里是这么写的：来看它自己的详情，接着等
                         return True
                 elif not found and parse_qs(url.query).get('aweme_id', [aweme_id]) == [aweme_id]:
                     item = data.get('aweme_detail')
@@ -190,12 +195,13 @@ def visit(aweme_id):
         return _open(aweme_id, False)
 
 
-def higher(aweme_id, seconds, above, want=(), more=False):
+def higher(aweme_id, seconds, above, want=(), more=False, part=False):
     """比短边 above 更清楚的各档，还有 want 里的那几档，从低到高；以及没查成的原因：verify 要人机验证，timeout 一时没拿到，空的 = 查到了。
-    more：一口气解析很多个，一时没拿到的隔几秒再试一次。没有浏览器的查不了，再查也一样，不算没查成"""
+    more：一口气解析很多个，一时没拿到的隔几秒再试一次。没有浏览器的查不了，再查也一样，不算没查成。part：播放入口没有都答上来，above 可能不是它最高的那一档"""
     with _lock:
         row, why = known(aweme_id), ''
-        if not row:
+        # 列表里写着的可能不全：没有更高的，又比手里的还差，或者手里的也不全，要看作品自己的网页
+        if not row or not row[3] and (_top(row[2]) < above or part and _top(row[2]) == above):
             why = _open(aweme_id, more)
             if why == 'timeout' and more and time.monotonic() >= _again:
                 time.sleep(random.uniform(4, 8))
@@ -203,4 +209,4 @@ def higher(aweme_id, seconds, above, want=(), more=False):
             row = known(aweme_id)
         if why or not row:
             return [], '' if why == 'none' else why or 'timeout'
-    return [g for g in row[2] if min(g['width'], g['height']) > above or g['format_id'] in want] if listed(aweme_id, seconds) else [], ''
+    return [g for g in row[2] if min(g['width'], g['height']) > above or g['format_id'] in want] if abs(row[1] - seconds) <= 1 else [], ''

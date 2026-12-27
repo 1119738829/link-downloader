@@ -169,10 +169,11 @@ class ParseStopsTest {
 
     /** 「再查一次」没查成，弹的那一句。要人机验证、停住了别的：刚说过「剩下的 N 个先停着」，做完了会接着查，不能盖成「先不查了」 */
     @Test fun lookedInVain() {
-        assertEquals("这次没查成：太频繁", lookedInVain("太频繁", 1, 0))
-        assertEquals("这次没查成：太频繁，剩下的 3 个先不查了", lookedInVain("太频繁", 1, 3))
-        assertEquals("这次没查成：抖音要求人机验证", lookedInVain("抖音要求人机验证", 2, 0))
-        assertEquals("", lookedInVain("抖音要求人机验证", 2, 3))
+        assertEquals("这次没查成：太频繁", lookedInVain("太频繁", 1, 0, false))
+        assertEquals("这次没查成：太频繁，剩下的 3 个先不查了", lookedInVain("太频繁", 1, 3, false))
+        assertEquals("这次没查成：抖音要求人机验证", lookedInVain("抖音要求人机验证", 2, 0, false))
+        assertEquals("停住的原来就都查全了，顶上什么也没写：要说", "这次没查成：抖音要求人机验证", lookedInVain("抖音要求人机验证", 2, 3, false))
+        assertEquals("", lookedInVain("抖音要求人机验证", 2, 3, true))
     }
 
     /** 停住以前就问出去的，这时候才说要验证：只算原来那一批的。后来新粘贴的照常去试，不跟着停，说的个数对得上 */
@@ -225,8 +226,70 @@ class ParseStopsTest {
         assertEquals(gate, items.stopped())
         ok.stop = Stop("抖音要求人机验证", "douyin.com", true, ok.url)        // 重开以后，不知道是哪个网页拦的：说要验证的那一张上记着
         assertEquals(ok.url to "", items.stopped()?.run { url to page })
+        mine.apply { state = "ok"; unseen = "verify"; gate = "https://a/again" }        // 「再查一次」时碰到的，原来的结果还在
+        assertEquals(mine.url to "https://a/again", items.stopped()?.run { url to page })
         first.apply { state = "error"; act = "verify"; loginSite = "douyin.com"; gate = "https://a/verify" }
         assertEquals(first.url to "https://a/verify", items.stopped()?.run { url to page })
+    }
+
+    /** 第一个说要验证时，别的信息都在手里，没有停。用户做完了，先前就排着的又说要验证：是新的一次，后来加的也停，打开的是这一次的网页 */
+    @Test fun gateAgainAfterGoingOn() {
+        val old = add(4)
+        val known = old.map { it.url }.toSet()
+        begin(old[0])
+        assertEquals(0, stops.failed(old[0].apply { state = "error" }, 2, gate, known - old[0].url))
+        stops.verified("douyin.com")
+        start(old[0])
+        val new = add(3)
+        begin(old[1])
+        val entry = Stop("抖音要求人机验证", "douyin.com", true, old[1].url, "https://a/play")
+        assertEquals("照实报", 6, stops.failed(old[1], 2, entry))
+        assertEquals("parsing parsing paused paused paused paused paused".replaceFirst("parsing", "paused"), states)
+        assertEquals("https://a/play", new.last().stop?.page)
+        assertEquals("抖音要求人机验证，剩下的 6 个先停着" to true, told("douyin.com"))
+    }
+
+    /** 点了「重试」，后台还在认是哪个网站的，这时候排着的下一张已经问出去了：它说太频繁照样算数，不会再多问一次。
+     *  重开以后才摆出来的，这时候才认出来，也从点的那一下算起 */
+    @Test fun retryCountsOnce() {
+        val (one, two, old) = add(5)
+        val bili = add(1, "bilibili.com").single()
+        val late = add(1, "").single()
+        begin(one, old, bili)
+        stops.failed(one.apply { state = "error" }, 0, none)
+        val at = stops.again(listOf(one, late))
+        start(one, late)
+        begin(two)
+        late.site = "bilibili.com"
+        assertEquals(0, stops.failed(two.apply { state = "error" }, 1, none))
+        assertFalse(stops.early(bili, 1))
+        stops.again(listOf(one, late), at)
+        assertTrue("点之前问出去的，不算", stops.early(old, 1) && stops.early(bili, 1))
+        begin(one, late)
+        assertFalse("点了以后才问出去的，都算数", listOf(one, two, late).any { stops.early(it, 1) })
+        assertEquals("连着第二个了：后面两个停住", 2, stops.failed(one, 1, none))
+    }
+
+    /** 用户说接着来以后，网站又停住了。更早问出去的那个这时候才回话说要验证、太频繁：和别的一起先停着，不再去撞一次 */
+    @Test fun oldReplyWhileStoppedAgain() {
+        for ((why, level, n) in listOf(Triple(gate, 2, 1), Triple(none, 1, 2))) {
+            items.clear()
+            val all = add(n + 4)
+            val old = all[n]
+            begin(*all.take(n + 1).toTypedArray())
+            all.take(n).forEach { stops.failed(it, level, why) }
+            assertEquals("paused", all.last().state)
+            stops.again(all)
+            assertFalse("都接着来了，照样再问一次", stops.join(old))
+            val going = all - old
+            start(*going.toTypedArray())
+            begin(*going.take(n).toTypedArray())
+            going.take(n).forEach { stops.failed(it, level, why) }
+            told("douyin.com")
+            assertTrue(stops.early(old, level) && stops.join(old))
+            assertEquals("paused" to going.last().stop, old.state to old.stop)
+            assertEquals("只是个数变了", false, told("douyin.com")?.second)
+        }
     }
 
     /** 「再查一次」的和新粘贴的一起停住，新粘贴的是用户自己停的也一样：点「继续解析」都接着来，不然新的都好了，上面还写着等验证 */

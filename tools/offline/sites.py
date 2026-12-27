@@ -419,7 +419,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
                 return [n for n in range(5) if not pacing._lines.clear() and pacing.turn(dy[7], site, 80, seconds, n) == 0]
             self.assertTrue(8 < each(0) < 12)
             self.assertEqual((busy(0), busy(9), busy(9, 'bilibili.com')), ([0], [0], [0]))      # 要打开网页的，等前一个完了再开始
-            dd._seen['7'] = time.time(), 82, []
+            dd._seen['7'] = time.time(), 82, [], False
             self.assertEqual((busy(0), busy(9)), ([0, 1, 2], [0]))      # 要用的都有了：可以同时来三个，网络慢的时候不用一个等一个
             self.assertTrue(2 < each(0) < 4)
             self.assertTrue(16 < each(20) < 24)
@@ -836,6 +836,14 @@ class DouyinDetailTest(unittest.TestCase):
         self.dd._seen.clear()                                       # 列表一直不来：最多多等几秒，这一集的照样有
         self.got, start = [mine], self.clock.now
         self.assertEqual((ids('812', more=True), self.clock.now - start < 5), (full, True))
+        low, full_list = self.list_of(self.GEARS[-1:], '812', '813'), self.list_of(self.GEARS, '812', '813')
+        for more in (False, True):                                  # 列表里写的早就知道了，是来看它自己的详情的：列表先到，也接着等
+            for got, opened in (([low, None, mine, low], True), ([full_list], False)):          # 列表里就写着更高的：够了
+                self.dd._seen.clear()
+                self.dd.keep(json.loads(low[2])['aweme_list'][0])
+                self.got, start = got, self.clock.now
+                gears, why = self.dd.higher('812', 82, 720, more=more, part=True)
+                self.assertEqual(([g['format_id'] for g in gears][-1:], why, self.dd.known('812')[3], self.clock.now - start < 3), (['2160p60-h265'], '', opened, True))
         self.dd._seen.clear()                                       # 列表里没有写各档的、加密的不能当成「没有更高的」
         self.got = [mine, self.list_of([], '813')]
         ids('812', more=True)
@@ -2073,6 +2081,29 @@ class DouyinPostsTest(unittest.TestCase):
                                     big_thumbs=['x' * 999], bit_rate=[
                                         dict(format='mp4', FPS=60, bit_rate=9000, is_bytevc1=1, gear_name='x' * 99, play_addr=addr(3840, 2160, 9000, '4k')),
                                         dict(format='dash', FPS=60, bit_rate=9100, is_bytevc1=1, play_addr=addr(3840, 2160, 9100, 'dash'))])), **kw)
+
+    @needs_program('node')
+    def test_blocked_before_turning(self):
+        """往下翻之前网页就已经说要验证：说一声是早先的事，不算这一次问出去的。滚下去以后才拦着的，算这一次"""
+        from app import douyin_posts as posts
+        js = r"""global.location = {hostname: 'www.douyin.com', pathname: '/user/fake_writer'};
+          global.window = global;
+          global.performance = {now: () => 9000};
+          global.getComputedStyle = () => ({visibility: 'visible', overflowY: 'visible'});
+          const root = {lastElementChild: {}, innerText: '', scrollHeight: 9, clientHeight: 1, querySelectorAll: () => []};
+          global.document = {title: '主页 - 抖音', body: {innerText: ''}, scrollingElement: {scrollHeight: 9, scrollTo() {}},
+            querySelector: s => /post-list/.test(s) ? root : null};
+          const old = {items: [{id: '1'}], more: true, at: 0};
+          const poll = () => { const got = POLL; return got && JSON.parse(got); };
+          window.__ldPosts = {pages: [old], name: '', total: 0, moved: 1, block: 'verify'};
+          const before = poll();
+          window.__ldPosts = {pages: [old], name: '', total: 0, moved: 1};
+          const first = poll();
+          window.__ldPosts.block = 'verify';
+          const after = poll();
+          console.log(JSON.stringify([before.block, before.early, first, after.block, after.early]));""".replace('POLL', posts.POLL.replace('__PAGE__', '2').replace('__GLIDE__', 'instant').strip())
+        out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual((out.stderr, json.loads(out.stdout or '0')), ('', ['verify', True, '', 'verify', False]))
 
     @needs_program('node')
     def test_list_has_everything(self):
