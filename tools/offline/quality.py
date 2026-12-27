@@ -14,7 +14,7 @@ import typing
 import unittest
 from unittest import mock
 
-from app import config, core, fastdl, human_check, task_store
+from app import config, core, douyin_source, fastdl, human_check, task_store
 from testkit import BRIDGE, needs
 from . import _TMP
 from .sites import _gear
@@ -31,11 +31,12 @@ PAGE = ('自己', '自己', '列表 自己', '自己 列表', '列表', '列表 
         '加密', '列表 加密', '自己别的', '列表 自己别的', '自己别的 列表', '别人 自己', '别人不给看 自己', '空列表 自己', '读不出 自己', '列表 别人的列表', '什么也没有', '列表 什么也没有')
 OWN = '自己', '空的', '不给看', '加密', '自己别的'               # 它自己的网页说的，写没写各档都算
 BLANK = '空白', '什么也没有'
+HOSTS = {'': 'v5-a', '不许带': 'v96-hcc', '要带': 'v26-web'}         # 下载服务器认不认来源（Referer），一台一个脾气（WEB-59）
 
 
-def allowed(rule, headers):
-    """这台下载服务器给不给：rule 是它认不认来源"""
-    return rule != {True: '不许带', False: '要带'}['Referer' in headers]
+def allowed(url, headers):
+    """这个地址的那台下载服务器，带着这样的请求头给不给"""
+    return not url.startswith(f'https://{HOSTS["不许带" if "Referer" in headers else "要带"]}.')
 
 
 def tier(side):
@@ -50,10 +51,17 @@ class Gear(typing.NamedTuple):
     fps: int = 30
     hdr: int = 0
     low: int = 0            # 同一档的另一份文件，编号一样：1 码率低一些，-1 就是作者传的原片，最大
+    dumb: int = 0           # 网页一直没说它是 60 帧、HDR：软件只能当成普通的，叫的也是普通的名字
+
+    @property
+    def fast(self):
+        """软件知道的：是不是 60 帧，是不是 HDR"""
+        return (False, False) if self.dumb else (self.fps > 32, self.hdr > 0)
 
     @property
     def id(self):
-        return f'{self.side}p{self.fps if self.fps > 32 else ""}-h26{4 + self.h265}{"-hdr" * self.hdr}'
+        fast, hdr = self.fast
+        return f'{self.side}p{self.fps if fast else ""}-h26{4 + self.h265}{"-hdr" * hdr}'
 
     @property
     def file(self):
@@ -63,11 +71,12 @@ class Gear(typing.NamedTuple):
     @property
     def grade(self):
         """多清楚；一样清楚的，60 帧、HDR 是另外一种"""
-        return self.side, self.fps > 32 or self.hdr > 0
+        return self.side, any(self.fast)
 
     @property
     def tag(self):
-        return f'{tier(self.side)}p{self.fps if self.fps > 32 else ""}{"HDR" * self.hdr}'
+        fast, hdr = self.fast
+        return f'{tier(self.side)}p{self.fps if fast else ""}{"HDR" * hdr}'
 
     def row(self, version, tall=False, kinds='', quiet=False, mute=False):
         got = _gear(*(self.side * 16 // 9, self.side)[::-1 if tall else 1], self.fps, self.h265, self.file[2] // 10, **({('HDR_type', 'HDR_bit')[tall]: '10'} if self.hdr and not mute else {}), **({'FPS': 0} if quiet or mute else {}))
@@ -80,7 +89,7 @@ ALL = [Gear(*x) for x in ((576,), (720,), (720, 1, 60), (1080,), (1080, 0, 60), 
 ORIGINALS = [Gear(side, int(side > 1080), fps, 0, -1) for side in (720, 1080, 2160) for fps in (30, 60)]         # 作者的原片，网页的单子里有时候也有它
 BOTH = [*ALL, *(g._replace(low=1) for g in ALL), *ORIGINALS]
 NAMES = {g.row(0)['gear_name']: g for g in BOTH}
-IDS = {g.id for g in BOTH}
+IDS = {x.id: (g.side, g.h265) for g in BOTH for x in (g, g._replace(dumb=1))}          # 网页那几份的叫法 → 去掉几帧、HDR，是哪一种
 
 
 class Case:
@@ -91,15 +100,16 @@ class Case:
         pick, self.seed = r.choice, seed
         # 作者传的原片，短边多少；分享页写着多少（0 是没写）。编码要凑成 16 的倍数，1080 的写着 1088；剪辑软件凑出来的 1072，原片真的就是 1072
         self.source, self.written = pick((*((x, x) for x in (720, 1080, 2160) * 3), (1080, 1088), (2160, 2176), (716, 716), (1072, 1072), (2152, 2152), (pick((720, 1080, 2160)), 0)))
+        self.full = self.written or self.source                     # 要是写了，写的是多少
         self.entry = pick((*ENTRY, ''.join(pick('.......fF534dbxhrg') for _ in RATIOS)))
         self.smooth = r.random() < .3                               # 作者传的是 60 帧的：入口的 1080p 压过，也还是 60 帧
         could = [g for g in ALL if g.side <= self.source and not (g.hdr and self.smooth)]
         self.default = pick(('原片', '原片', '1080p', *(g for g in could if g.fps > 32), *could))        # 入口的 default 给的是哪一份
         self.near = self.smooth and getattr(self.default, 'fps', 60) > 32 and r.random() < .2       # 压过的那份矮一点点，菜单里还是 1080p
         if like:
-            self.source, self.written, self.smooth, self.near = like.source, like.written, like.smooth, like.near
+            self.source, self.full, self.smooth, self.near = like.source, like.full, like.smooth, like.near
             self.default = like.default if r.random() < .8 else pick(('1080p', *(g for g in ALL if g.side <= self.source and not (g.hdr and self.smooth))))         # 有时候给的换成了另一份
-            self.written *= r.random() < .9                         # 有时候这一次没写原片多大
+            self.written = self.full * (r.random() < .9)            # 写没写原片多大，每次各是各的
         self.verified, self.more, self.turn = r.random() < .5, r.random() < .5, 0            # turn：同一个作品第几次解析，地址每次都不一样
         self.browser, self.off = r.random() < .92, r.random() < .04         # 有没有浏览器；设置里关掉了「抖音高清和实况图」
         # 下载时重新解析的，原来选的是哪一档：都是一个一个来
@@ -130,24 +140,28 @@ class Case:
                      for v in range(6) for g in BOTH for sign in (False, True) for x in [r.random()]}
         self.now, self.plays, self.gates, self.good, self.asked = 1e5, collections.Counter(), set(), collections.Counter(), collections.Counter()
         # 要过验证的：{哪一种: 哪个网页}；每次打开的网页，什么时候开的、关的；打得开的：{地址: 哪一份}；回过的话
-        self.walls, self.stays, self.files, self.replies, self.bare, self.rules = {}, [], {}, [], False, {}          # rules：打得开的那几个，认不认来源
+        self.walls, self.stays, self.files, self.replies, self.bare = {}, [], {}, [], False
         # 竖屏的；大小写在 Content-Range 里的（真的抖音就是）；画面信息在文件最后、要再要一段的；网页说加密了，写在哪一项里；原画给的比原片小会补问一次，两次给的不一样
         self.tall, self.part, self.tail = like.tall if like else r.random() < .5, r.random() < .5, r.random() < .3
-        # 下载服务器认不认来源（Referer）：播放入口转去的，有的看到就不给；网页给的，多半没有就不给，也有看到就不给的。各处各用各的
+        # 哪一份在哪一台下载服务器上，那台认不认来源。expired：打不开的地址里，哪些是过期了（怎么要都回 403），别的是连不上
         fussy = random.Random(seed * 7 + 3)
-        self.fussy = {**{ratio: fussy.choice(('', '不许带')) for ratio in RATIOS}, 'given': fussy.choice(('', '要带', '不许带')),
+        self.fussy = {**{ratio: fussy.choice(('', '不许带', '不许带', '要带')) for ratio in RATIOS}, 'given': fussy.choice(('', '要带', '不许带')),
                       **{key: fussy.choice(('要带', '要带', '', '不许带')) for key in self.ways}}
+        self.expired = {key for key in ('given', *self.ways) if fussy.random() < .6}
+        self.landed, self.knocks = {}, collections.Counter()        # 播放入口转去的地址：{地址: 哪一份}；知道一台的脾气以前，在它那里碰过几次钉子
         self.lock, self.twice = pick(('is_drm_source', 'is_drm', 'is_encrypted', 'drm_type')), pick(('', '', '低 高', '高 低', '高 没有', '低 验证', '高 验证'))
         self.kinds = pick(('', '', '', '直接', '签名'))              # 网页给的每一档，只有直接的地址、只有带签名的入口，还是两种都有
         few = pick((0, 0, 0, .6))
-        self.mute, self.quiet = set(), {(g, version, own) for g in BOTH if g.fps == 30 for version in range(6) for own in (False, True) if r.random() < few or g in mine and self.smooth}       # 网页没写它是几帧的：第几次、是不是它自己的详情，各写各的
-        if self.row and self.row[0] in ('列表', '自己') and not {'加密', '自己别的'} & {what for visit in self.visits for what, _ in visit}:         # 早先写着 60 帧、HDR 的，后来没写：还是知道
-            self.mute = {(g, version, own) for g in self.row[1] if g.fps > 32 or g.hdr for version in range(1, 6) for own in (False, True) if r.random() < few}
+        self.quiet = {(g, version, own) for g in BOTH if g.fps == 30 for version in range(6) for own in (False, True) if r.random() < few or g in mine and self.smooth}       # 网页没写它是几帧的：第几次、是不是它自己的详情，各写各的
+        # 60 帧、HDR 的，也是有时候写、有时候不写：先后哪一次写了都知道；一直没写的，软件只能当成普通的
+        most = fussy.choice((0, 0, 0, .4, .8, 1))
+        self.mute = {(g, version, own) for g in BOTH if g.grade[1] for version in range(6) for own in (False, True) if fussy.random() < most}
         self.files_of = [g for g in BOTH if g.low >= 0 or g in mine]
         self.told = []              # 告诉过软件、它没有忘掉的：[(谁说的, 哪几档, 第几次的地址)]
         self.rounds = [[]]          # 忘掉一次算一轮，每一轮打开了几次网页：[(打开以前知道什么, 这次说了什么)]
         self.dropped = []           # 每次忘掉的时候：[(知道什么, 已经核实好了哪几档, 抖音的网页要没要验证)]
-        self.ex = core.yt().extractors
+        from yt_dlp.networking import Response, exceptions
+        self.ex, self.net, self.reply_of = core.yt().extractors, exceptions, Response
 
     def __repr__(self):
         name = lambda g: g.id + {0: '', 1: '（低）', -1: '（原片）'}[g.low]         # noqa: E731
@@ -169,69 +183,80 @@ class Case:
         return Gear(1072 if self.near and side == 1080 else side, 0, 60 if self.smooth and side == 1080 else 30).file
 
     def request(self, req, *_a, **_k):
+        """解析时问一个地址。和软件里一样，隔着 douyin_source 去要"""
+        try:
+            return douyin_source.wrap(self.serve)(req)
+        except self.net.RequestError as e:
+            raise self.ex.ExtractorError(f'HTTP Error: {e}', cause=e, expected=True) from None
+
+    def serve(self, req):
+        """假的播放入口和下载服务器。入口自己不管来源，每次转到一台下载服务器的一个新地址，给不给是那一台说了算"""
         self.bare |= not {'User-Agent', 'Range'} <= {*req.headers} or req.extensions.get('timeout', 99) > 15
+        at, whole = req.url, req.headers['Range'] == 'bytes=0-65535'            # whole：从头要的，别的是再要后面那一段
 
         def reply(h, codec, size, body=b'....ftyp', odd=''):
-            info, url, media = json.dumps([*(h * 16 // 9, h)[::-1 if self.tall else 1], codec]).encode(), req.url, body == b'....ftyp'
-            if after:
-                body, span = info.ljust(100), f'bytes 100-199/{size}'
-            else:
+            info, media = json.dumps([*(h * 16 // 9, h)[::-1 if self.tall else 1], codec]).encode(), body == b'....ftyp'
+            if whole:
                 body += b'' if media and self.tail else info
                 span = f'bytes 0-{len(body) - 1}/{size}'
                 if media:
-                    url = f'https://cdn.example.invalid/{self.turn}-{len(self.files)}' if '/aweme/v1/play/' in url else url          # 入口每次转到新的地址
-                    self.files[url], self.rules[url] = (h, codec, size), rule
+                    self.files[at] = h, codec, size
+            else:
+                body, span = info.ljust(100), f'bytes 100-199/{size}'
             got = io.BytesIO(body)
-            got.url, got.status, got.headers = url, 200, {'Content-Length': str(size)}
-            if after or odd or media and self.part:
+            got.url, got.status, got.headers = at, 200, {'Content-Length': str(size)}
+            if not whole or odd or media and self.part:
                 got.status, got.headers = 206, {'Content-Length': str(len(body)), 'Content-Range': span}
             if odd == '一半':
                 got.headers['Content-Range'] = f'bytes 0-{len(body) + 9}/{size}'
             elif odd == '没说':
                 del got.headers['Content-Range']
             elif odd == '断了':
-                got.read = mock.Mock(side_effect=self.ex.TransportError('断了'))
+                got.read = mock.Mock(side_effect=self.net.TransportError('断了'))
             self.replies.append(got)
             return got
 
         def wall(who):
             self.gates.add(who)
-            self.walls[who] = req.url
+            self.walls[who] = at
             return reply(0, '', 99, GATE)
 
-        def lost(status):
-            raise self.ex.ExtractorError('HTTP Error', cause=mock.Mock(status=status), expected=True)
+        def lost(status=0):
+            raise self.net.HTTPError(self.reply_of(io.BytesIO(), at, {}, status)) if status else self.net.TransportError('没连上')
 
-        def refuse(which):
-            """转到的那台服务器不给：带着它不认的来源，或者没有带"""
-            nonlocal rule
-            rule = which
-            if not allowed(rule, req.headers):
-                lost(403)
-        rule = self.rules.get(req.url, '')
-        if after := req.url in self.files and req.headers['Range'] != 'bytes=0-65535':          # 再要后面那一段：向刚才转到的那个地址要，不算又问了一次入口
-            refuse(rule)
-            return reply(*self.files[req.url])
-        if 'given' in req.url:
+        def arrive(rule, *what, own=None):
+            """到了一台下载服务器。它不认这样的来源就不给，换一种直接来要，给的还是这一份 what。own：网页列着的是哪一份"""
+            nonlocal at
+            if '/aweme/v1/play/' in at:
+                at = f'https://{HOSTS[rule]}.douyinvod.com/{self.turn}-{len(self.landed)}'
+                self.landed[at] = rule, what, own
+            if not allowed(at, req.headers):
+                self.knocks[at not in self.landed and rule] += 1
+                self.replies.append(io.BytesIO())           # 换一种再要之前，这一个要关掉
+                raise self.net.HTTPError(self.reply_of(self.replies[-1], at, {}, 403))
+            if own and whole:
+                self.good[own] += 1
+            return reply(*(what if whole else what[:3]))
+        if at in self.landed:
+            rule, what, own = self.landed[at]
+            return arrive(rule, *what, own=own)
+        if 'given' in at:
             h, codec, size = Gear(self.given).file
-            if self.given_bad not in ('打不开', '要验证'):
-                refuse(self.fussy['given'])
-            return (lost(0) if self.given_bad == '打不开' else reply(0, '', 99, GATE) if self.given_bad == '要验证' else
-                    reply(h, 'h265' if self.given_bad == '编码不一样' else codec, size + (self.given_bad == '大小不一样')))
-        if 'snssdk' not in req.url:
-            name, version = re.search(r'(\d+-\d+-\d-\d+-mp4).*ver=(\d)', req.url).groups()
-            g, sign = NAMES[name], '/aweme/v1/play/' in req.url
-            self.asked[int(version), g, sign] += 1
+            if self.given_bad == '打不开':
+                lost(403 if 'given' in self.expired else 0)
+            return (reply(0, '', 99, GATE) if self.given_bad == '要验证' else
+                    arrive(self.fussy['given'], h, 'h265' if self.given_bad == '编码不一样' else codec, size + (self.given_bad == '大小不一样')))
+        if 'snssdk' not in at:
+            name, version = re.search(r'(\d+-\d+-\d-\d+-mp4).*ver=(\d)', at).groups()
+            g, sign = NAMES[name], '/aweme/v1/play/' in at
+            self.asked[int(version), g, sign] += whole
             if sign and self.sign_gate:
                 return wall('sign')
             way = self.ways[int(version), g, sign]
             if way == 'dead':
-                lost(0)
-            refuse(self.fussy[int(version), g, sign])
-            if way == 'ok':
-                self.good[g] += 1
-            return reply(g.side, g.file[1], g.file[2] + (way == 'other'))
-        ratio = re.search(r'ratio=(\w+)', req.url)[1]
+                lost(403 if (int(version), g, sign) in self.expired else 0)
+            return arrive(self.fussy[int(version), g, sign], g.side, g.file[1], g.file[2] + (way == 'other'), own=g if way == 'ok' else None)
+        ratio = re.search(r'ratio=(\w+)', at)[1]
         how = self.entry[[*RATIOS].index(ratio)]
         self.plays[ratio] += 1
         if how in '534d' or how == 'f' and self.plays[ratio] == 1:
@@ -242,8 +267,17 @@ class Case:
         if what == '验证' and not (how == 'F' and self.plays[ratio] == 1):
             return wall('entry')
         odd = {'h': '一半', 'r': '没说', 'b': '断了', 'F': '断了' if self.plays[ratio] == 1 else ''}.get(how, '')
-        refuse(self.fussy[ratio])
-        return lost(0) if what == '没有' and not odd else reply(*(self.file(ratio) if what == '高' else self.lower()), b'....nope' if how == 'x' else b'....ftyp', odd)
+        if what == '没有' and not odd:
+            lost()
+        return arrive(self.fussy[ratio], *(self.file(ratio) if what == '高' else self.lower()), b'....nope' if how == 'x' else b'....ftyp', odd)
+
+    def fetch(self, url, headers):
+        """下载的时候照这样的请求头去要，给不给"""
+        from yt_dlp.networking import Request
+        try:
+            return self.request(Request(url, headers={**headers, 'Range': 'bytes=0-65535'}))
+        except self.ex.ExtractorError:
+            return None
 
     def lower(self):
         """原画补问的那两次，给得低的那次是哪一份。两次一样的、不补问的是空的"""
@@ -252,8 +286,14 @@ class Case:
 
     def item(self, gears, version, own, seconds=82, **play):
         w, h = (self.written * 16 // 9, self.written)[::-1 if self.tall else 1]
-        return {'aweme_id': AID, 'mix_info': {'mix_id': '7'}, 'video': {'width': w, 'height': h, 'duration': seconds * 1000 + 34, 'play_addr': {'uri': 'v', **play},
-                                                                       'bit_rate': [g.row(f'{version}&turn={self.turn}', self.tall, self.kinds, *((g, version, own) in few for few in (self.quiet, self.mute))) for g in gears]}}
+        return {'aweme_id': AID, 'mix_info': {'mix_id': '7'}, 'video': {'width': w, 'height': h, 'duration': seconds * 1000 + 34, 'play_addr': {'uri': 'v', **play}, 'bit_rate': [
+            self.at(self.fussy[version, g, False], g.row(f'{version}&turn={self.turn}', self.tall, self.kinds, *((g, version, own) in few for few in (self.quiet, self.mute)))) for g in gears]}}
+
+    @staticmethod
+    def at(rule, row):
+        """这一档直接的地址，在认不认来源是 rule 的那台下载服务器上"""
+        row['play_addr']['url_list'] = [re.sub(r'v\d\.example\.invalid', f'{HOSTS[rule]}.douyinvod.com', u) for u in row['play_addr']['url_list']]
+        return row
 
     def tab(self, page, _cookies, watch):
         from app import douyin_comments
@@ -304,7 +344,7 @@ class Case:
             return done
         ie, self.info = ex.DouyinShareIE(ydl), None
         ydl.params.update(vd_more=self.more, vd_want=[self.want] if self.want else [])
-        with mock.patch.multiple(dd, _seen={}, _told={}, _fails=0, _again=0.0, _why='', _none=False, _asked=0.0, time=clock, forget=forgetting), \
+        with mock.patch.dict(douyin_source._wants, clear=True), mock.patch.multiple(dd, _seen={}, _told={}, _fails=0, _again=0.0, _why='', _none=False, _asked=0.0, time=clock, forget=forgetting), \
                 mock.patch.multiple(human_check, _page={}, _done={}, _jar={}, _moved=float('-inf'), time=clock), mock.patch.object(douyin_comments, 'open_tab', self.tab), \
                 mock.patch.multiple(ex, time=clock, _douyin_pace=pace, _entry_pace=ex._Pace(99, 0), page_fetch=None if self.off else lambda *_a: None, _douyin_items={},
                                     mp4_info_range=lambda head, _size: (100, 199) if head == b'....ftyp' else None,
@@ -324,7 +364,7 @@ class Case:
             self.now += 5
             if self.entry == 'ssss':
                 pace.entry = self.now + 60
-            mine = Gear(self.given).row(0, self.tall)['play_addr'] if self.given else None
+            mine = self.at(self.fussy['given'], Gear(self.given).row(0, self.tall))['play_addr'] if self.given else None
             work = self.item([], 0, True, **{**mine, 'uri': 'v', 'url_list': [mine['url_list'][0] + 'given']} if mine else {})
             try:
                 with mock.patch.object(ie, '_fetch_item', return_value=work), mock.patch.object(ex, '_look_around'):
@@ -333,7 +373,7 @@ class Case:
             except ex.ExtractorError as e:
                 return None, str(e)
             finally:
-                self.tired = dd._fails
+                self.tired, self.wants = dd._fails, dict(douyin_source._wants)
                 self.resting_now = pace.entry > 0, dd._why == 'verify' and dd._again > self.now         # 播放入口、抖音的网页，记没记着要歇
 
     def whole(self, ydl):
@@ -385,66 +425,79 @@ class Case:
         page_only, sign = self.want in IDS, not (self.sign_gate or gated)           # 原来选的是不是网页才给的；带签名的入口能不能用
         look = not self.off and not stop and bool(page_only or not done and (side or gated))         # 用不用得着网页给的。不知道原片多大的，入口拦着才去看
 
-        # 二、网页给过什么：哪几档有用，打不打得开
+        # 二、网页给过什么：哪几档有用，打不打得开。past：早先写过、后来忘掉了的，哪一份是几帧、是不是 HDR 还记着
+        past = [[*ago, *(row for rows, *_ in self.dropped[:n] for row in rows)] for n in range(len(self.dropped) + 1)]
+
+        def spoken(rows, but=self.quiet | self.mute):
+            """[(写着的每一份, 说没说它是几帧)]。几帧、是不是 HDR，照文件认：长短对不上的那份列表里写的也算"""
+            return [(g, (g, version, what in OWN) not in but) for what, gears, version in rows if what != '加密' for g in gears]
+
+        def names(*told):
+            """网页这样说过以后，每一份软件当它是什么：没说过是 60 帧、HDR 的，就是普通的"""
+            known = {g.file for rows in told for g, said in spoken(rows, self.mute) if said}
+            return lambda g: g if g.file in known or not g.grade[1] else g._replace(dumb=1)
+
+        def wanted(g):
+            return IDS[g.id] == IDS.get(self.want)          # 原来选的那一种：这次写没写它是 60 帧、HDR，叫法会变，都要核实一下，是不是同一份照文件认
+
         def matters(g):
-            return g.file not in hand and (g.id == self.want or not done and g.grade > (have, sure))         # 入口没答全：一样清楚的 60 帧、HDR 也要；入口已经给了的同一份，不用再问
+            return g.file not in hand and (wanted(g) or not done and g.grade > (have, sure))         # 入口没答全：一样清楚的 60 帧、HDR 也要；入口已经给了的同一份，不用再问
 
         def wrote(rows):
-            """[(写着的每一份, 第几次的地址)]。它自己的详情说是加密的、长短对不上的，前面写的都不要了；列表里长短对不上的不算，和它自己的详情对不上的也不算"""
+            """[(写着的每一份, 第几次的地址, 写到这里为止)]。它自己的详情说是加密的、长短对不上的，前面写的都不要了；列表里长短对不上的不算，和它自己的详情对不上的也不算"""
             got, off = [], False
-            for what, gears, version in rows:
+            for n, (what, gears, version) in enumerate(rows, 1):
                 if what in ('加密', '自己别的'):
                     got = []
                 off = what == '自己别的' or off and what not in ('自己', '空的', '加密')
-                got += [(g, version) for g in gears if what == '自己' or what == '列表' and not off]
+                got += [(g, version, rows[:n]) for g in gears if what == '自己' or what == '列表' and not off]
             return got
 
-        def spoken(rows):
-            """[(写着的每一份, 说没说它是几帧)]。几帧、是不是 HDR，照文件认：长短对不上的那份列表里写的也算"""
-            return [(g, (g, version, what in OWN) not in self.quiet | self.mute) for what, gears, version in rows if what != '加密' for g in gears]
-
-        def union(rows):
+        def union(rows, past):
             """{哪一档: 最后一次是第几次的地址}。同一档给过两份文件的，是大的那份，谁先来都一样"""
-            best = {}
-            for g, version in wrote(rows):
-                if g.low <= best.get(g.id, (g,))[0].low:
+            best, call = {}, names(past, rows)
+            for g, version in ((call(g), version) for g, version, _ in wrote(rows)):
+                if g.file[2] >= best.get(g.id, (g,))[0].file[2]:
                     best[g.id] = g, version
             return dict(best.values())
 
         def way(g, version):
-            """这一档的地址：打得开、打得开可是内容不一样、都打不开"""
-            got = self.kinds != '签名' and self.ways[version, g, False], self.kinds != '直接' and sign and self.ways[version, g, True]
-            return 'ok' if 'ok' in got else 'other' if 'other' in got else 'dead'
+            """这一档的地址：打得开、打得开可是内容不一样、都打不开。入口要验证的也算打不开：做完了，它给的也许就是对的"""
+            g = g._replace(dumb=0)
+            got = self.kinds != '签名' and self.ways[version, g, False], self.kinds != '直接' and (self.ways[version, g, True] if sign else '要验证')
+            return 'ok' if 'ok' in got else 'other' if 'other' in got and '要验证' not in got else 'dead'
 
-        def missed(g, good, told):
+        def missed(g, good, *told):
             """g 没连上，用户是不是少看见一种，或者只有码率低的那一份。播放入口已经给了的（网页写过它是几帧）也算有。关掉了 HDR 的，只看普通的里面最清楚的；开着的，看最清楚的那一档有没有 HDR 的"""
-            got = [(have, sure, 0), *((o.side, o.fps > 32, o.hdr) for o in [*(o for o in good if matters(o)), *(o for rows in told for o, _ in spoken(rows) if o.file in hand)] if o.id != g.id or o.low <= g.low)]
-            if not g.hdr:
-                return (g.side, g.fps > 32) > max((side, high) for side, high, hdr in got if not hdr)
+            call, (fast, hdr) = names(*told), g.fast
+            got = [(have, sure, 0), *((o.side, *o.fast) for o in (*filter(matters, good), *(call(o) for rows in told for o, _ in spoken(rows) if o.file in hand)) if o.id != g.id or o.file[2] >= g.file[2])]
+            if not hdr:
+                return (g.side, fast) > max((side, high) for side, high, hdr in got if not hdr)
             top = max(side for side, *_ in got)
-            return g.side > top or g.side == top and not any(side == top and hdr and high >= (g.fps > 32) for side, high, hdr in got)
+            return g.side > top or g.side == top and not any(side == top and hdr and high >= fast for side, high, hdr in got)
 
-        def lost(rows, good, *before):
-            """写着、一个地址也没连上的：原来选的那一档，或者用户因此少看见一种的。before：忘掉以前写过的，哪一份是几帧还记着"""
-            seen = {g: version for g, version in union(rows).items() if matters(g) and g not in good} if look else {}
-            return [g for g in seen if way(g, seen[g]) == 'dead' and (g.id == self.want or missed(g, good, (ago, *before, rows)))]
+        def lost(rows, good, past):
+            """写着、一个地址也没连上的：原来选的那一档，或者用户因此少看见一种的。good：核实好了的"""
+            good = {*map(names(past, rows), good)}
+            seen = {g: version for g, version in union(rows, past).items() if matters(g) and g not in good} if look else {}
+            return [g for g in seen if way(g, seen[g]) == 'dead' and (wanted(g) or missed(g, good, past, rows))]
 
-        def enough(rows):
-            """这些够不够用，不用再打开网页：它自己的网页说过了；或者列表里写着更清楚的，和手里一样清楚、入口又都答了"""
-            seen = union(rows)
-            top = max((g.side for g in seen), default=0)
-            return any(what in OWN for what, *_ in rows) or (not page_only or self.want in {g.id for g in seen}) and (done or top > have or top == have > 0 and sure)
+        def enough(rows, past):
+            """这些够不够用，不用再打开网页：它自己的网页说过了；或者列表里写着更清楚的，和手里一样清楚、入口又都答了。原来选的那一档，照记下的时候的叫法找"""
+            seen = {g.file: (g, names(past, until)(g).id) for g, _, until in wrote(rows)}.values()
+            top = max((g.side for g, _ in seen), default=0)
+            return any(what in OWN for what, *_ in rows) or (not page_only or self.want in {name for _, name in seen}) and (done or top > have or top == have > 0 and sure)
 
-        def came(visit):
+        def came(visit, past):
             """这一次打开有结果：它自己的网页说了；或者只等来列表，够用，也没有弹验证"""
             before, said = visit
             kinds = [what for what, *_ in said]
-            return any(what in OWN for what in kinds) or '列表' in kinds and '验证' not in kinds and enough([*before, *said])
+            return any(what in OWN for what in kinds) or '列表' in kinds and '验证' not in kinds and enough([*before, *said], past)
 
         # 三、网页该打开几次
         for n, visits in enumerate(self.rounds):
-            can = look and self.browser and not self.resting and not (self.dropped[n - 1][2] if n else enough(early))        # 带签名的入口也在抖音的网站上：要验证了，就不再打开
-            asks_again = visits and self.more and not came(visits[0]) and '验证' not in [what for what, *_ in visits[0][1]]         # 一口气解析很多个，一时没拿到的隔几秒再试一次
+            can = look and self.browser and not self.resting and not (self.dropped[n - 1][2] if n else enough(early, ago))        # 带签名的入口也在抖音的网站上：要验证了，就不再打开
+            asks_again = visits and self.more and not came(visits[0], past[n]) and '验证' not in [what for what, *_ in visits[0][1]]         # 一口气解析很多个，一时没拿到的隔几秒再试一次
             need(len(visits) == (0 if not can else 2 if asks_again else 1), f'网页打开的次数不对（第 {n + 1} 轮）')
             tabs = self.stays[sum(map(len, self.rounds[:n])):][:len(visits)]
             need(all(b[0] - a[1] >= 4 for a, b in zip(tabs, tabs[1:])), '没拿到的马上又去开，没有隔几秒')
@@ -454,23 +507,26 @@ class Case:
             until = next((n for n, what in enumerate(kinds) if what in (*OWN, *BLANK) and not self.more), len(kinds))
             need([what for what, *_ in said] == kinds[:until + 1], '网页正要给的，没有等')
         last = opened[-1] if opened else None
-        first, failed = (look and self.browser and not (came(self.rounds[n][-1]) if self.rounds[n] else enough([] if self.dropped and n else early)) for n in (0, -1))      # 没看成
-        need(bool(self.tired) == bool(last and not came(last) and '验证' not in [what for what, *_ in last[1]]), '网页没拿到，要记着歇一会儿；拿到了、要验证的不算')
-        known, good, _ = self.dropped[0] if self.dropped else (self.told, set(self.good), False)
-        old = self.age > 600 and any(union(known)[g] == 0 for g in lost(known, good))               # 打不开的里面有早先记着的，换新的也许就好了
+        first, failed = (look and self.browser and not (came(self.rounds[n][-1], past[n]) if self.rounds[n] else enough([] if self.dropped and n else early, past[n])) for n in (0, -1))      # 没看成
+        need(bool(self.tired) == bool(last and not came(last, past[-1 if self.rounds[-1] else 0]) and '验证' not in [what for what, *_ in last[1]]), '网页没拿到，要记着歇一会儿；拿到了、要验证的不算')
+        known, good, _ = self.dropped[0] if self.dropped else (self.told, {*+self.good}, False)
+        old = self.age > 600 and any(union(known, ago)[g] == 0 for g in lost(known, good, ago))               # 打不开的里面有早先记着的，换新的也许就好了
         need(len(self.dropped) == bool(old and not first), '早先记着的打不开，要忘掉、换新的；刚拿到的、没看成网页的不用')
         # 四、网页给的地址：用得着的才去核实，一个地址最多问两次，核实好了不再问
-        need(all(matters(g) for _, g, _ in self.asked) and (look or not self.asked), '用不着的那几档也去核实了')
-        ever = {(g, version) for rows in (early, *(known for known, *_ in self.dropped), self.told) for g, version in union(rows).items()}
-        need({(g, version) for version, g, _ in self.asked} <= ever, '长短对不上的、加密的，也去核实了')
+        call = names(past[-1], self.told)
+        need(all(matters(call(g)) for _, g, _ in self.asked) and (look or not self.asked), '用不着的那几档也去核实了')
+        ever = {(g.file, version) for rows, gone in zip([known for known, *_ in self.dropped] + [self.told], past) for g, version in union(rows, gone).items()}
+        need({(g.file, version) for version, g, _ in self.asked} <= ever, '长短对不上的、加密的，也去核实了')
         need(max(self.asked.values(), default=0) <= 2 and max(self.good.values(), default=0) <= 1, '同一个地址问多了')
-        need(all(n == 1 for key, n in self.asked.items() if self.ways[key] != 'dead' and self.fussy[key] != '不许带' and not (key[2] and self.sign_gate)), '网页给的地址没带来源去问，多问了一次')
+        need(all(n == 1 for key, n in self.asked.items() if self.ways[key] != 'dead' and not (self.sign_gate if key[2] else self.fussy[key] == '不许带')), '网页给的地址没带来源去问，或者入口转去的不给、又回头问入口，多问了一次')
+        need(not self.knocks['要带'] and self.knocks['不许带'] <= 3, '同一台下载服务器，知道它的脾气了还去碰钉子')           # 三个一起问的，才会一起碰
         need(not self.more or self.kinds or not any(s and self.ways[version, g, False] == 'ok' for version, g, s in self.asked), '一口气解析很多个，直接的地址打得开，还去问了入口')
         need(not gated or not any(s for *_, s in self.asked), '播放入口拦着，还去问带签名的入口')
 
         # 五、最后列出来的。同一档先后核实过两份文件的，列大的那份
-        best_of = {g for g in self.good if not any(o.id == g.id and o.low < g.low for o in self.good)}
-        seen, left = union(self.told), lost(self.told, set(self.good), *(rows for rows, *_ in self.dropped))
+        good = {*map(call, +self.good)}
+        best_of = {g for g in good if not any(o.id == g.id and o.file[2] > g.file[2] for o in good)}
+        seen, left = union(self.told, past[-1]), lost(self.told, {*+self.good}, past[-1])
         usable = {g for g, version in seen.items() if look and matters(g) and way(g, version) == 'ok'}
         top, own = max((g.side for g in seen), default=0), any(what == '自己' and gears for what, gears, _ in self.told)
         why = ''                                    # 网页这边没查成的原因
@@ -492,7 +548,7 @@ class Case:
         need(self.info['vd_shut'] == self.blocked, '有没有哪里要人机验证，记得不对')            # 接着下的，原来选的那一份没找到时要说
         file = lambda f: (min(f['width'], f['height']), f['vcodec'], f['filesize'])         # noqa: E731
         got, ids = collections.Counter(map(file, out)), [f['format_id'] for f in out]
-        need(all(file(f) in ({g.file for g in BOTH if g.id == i} if i in IDS else given if i == low else {answered.get('default' if i == 'original' else i)}) for i, f in zip(ids, out)), '叫的是这一档，给的是别的文件')
+        need(all(file(f) in ({g.file for g in map(call, BOTH) if g.id == i} if i in IDS else given if i == low else {answered.get('default' if i == 'original' else i)}) for i, f in zip(ids, out)), '叫的是这一档，给的是别的文件')
         best = max(h for h, *_ in got)
         rows = [o for o in core.build_options({'formats': out, 'extractor_key': 'DouyinShare', 'duration': 82}) if o.kind == 'video']
         menu, first_hand = [o.tag for o in rows], [file(f) for f in out if f['format_note']]            # first_hand：原画那一份
@@ -503,19 +559,17 @@ class Case:
         picked = [f for o in rows for f in out if f['format_id'] == o.streams[0][0]]
         need(all(f['filesize'] == max(x['filesize'] for x in out if line(x) == line(f)) for f in picked), '同一行有两份文件，菜单指的是小的那份')
         need(hand | {g.file for g in best_of} == {*got}, '核实好的丢了，或者列了没有核实过的')
-        need(all(any(o.id == g.id and o.low <= g.low for o in best_of) for g in usable), '网页给的打得开，却没列上')
+        need(all(any(o.id == g.id and o.file[2] >= g.file[2] for o in best_of) for g in usable), '网页给的打得开，却没列上')
         need({*got.values()} == {1}, '同一份列了两遍')
         need(len({*ids}) == len(ids), '编号重了')
         need(all((f['ext'], f['acodec'], bool(f['http_headers'])) == ('mp4', 'aac', True) for f in out), '少写了格式、声音或者请求头')
         need(all(f.get('fps') in (None, real.get(file(f))) for f in out), '帧数写错了')
         need(all(f.get('fps') or file(f) not in said for f in out), '网页说过是几帧的，没有写上')
-        shown = {*best_of, *(g for g, *_ in listed if g.file in got and not g.hdr)}          # 播放入口给的，网页说过它是几帧的也算
+        shown = {*best_of, *(call(g) for g, *_ in listed if g.file in got and not g.hdr)}          # 播放入口给的，网页说过它是几帧的也算
         need(all(any(tag.endswith(g.tag) for tag in menu) for g in shown), '列上了，菜单里却选不到')
         need(all(tag[-1] == 'p' or tag.endswith(tuple(g.tag for g in self.files_of if g.file in got)) for tag in menu), '菜单里写着 60 帧、HDR，其实不是')
         need(all(self.files.get(f['vd_verified_url'] or f['url']) == file(f) for f in out), '下载时先用的那个地址，没有核实过')
-        need(all(allowed(self.rules.get(f['vd_verified_url'] or f['url'], ''), f['http_headers']) for f in out), '照列出来的请求头去下，那台服务器不给')
-        need(all(allowed(self.fussy[re.search(r'ratio=(\w+)', f['url'])[1]], f['http_headers']) or self.fussy['given'] == '要带' for f in out if 'given' in (f['vd_verified_url'] or '')),
-             '列表自带的过期以后退回播放入口，用的还是那份请求头：那台服务器不给')
+        need(all(allowed(f['vd_verified_url'] or f['url'], f['http_headers']) for f in out), '照列出来的请求头去下，那台服务器不给')
         # 六、「原画未确认」「抖音只给到这档」
         why = why or ('verify' if gated else '' if 'default' in answered else 'timeout')
         says = {(f.get('vd_unconfirmed'), bool(f.get('vd_all_there_is'))) for f in out if file(f)[0] == best}
@@ -531,6 +585,12 @@ class Case:
                 need(not (sign and gated) and (sign or not self.more or self.kinds or gated or 'sign' in self.gates) and (not sign or f['vd_verified_url']), '网页给的，记下的地址用不了')
             ratio = re.search(r'ratio=(\w+)', f['url'])         # 播放入口的：记的是问它要这一档的地址，低档的入口下次可能给另一份
             need('ver=' in f['url'] and not ratio if f['format_id'] in IDS else ratio and ratio[1] == {'original': 'default'}.get(f['format_id'], f['format_id']), '记下的地址不是这一档的')
+        # 八、下载：先用核实过的那个地址，过期了退回入口。网都好好的，照列出来的请求头去要，两个都要给；软件重开过、不记得哪一台是什么脾气了，也一样
+        later = copy.copy(self)
+        vars(later).update(entry='....', given_bad='', sign_gate=False, twice='', ways=collections.defaultdict(lambda: 'ok'))
+        for wants in (self.wants, {}):
+            with mock.patch.dict(douyin_source._wants, wants, clear=True):
+                need(all(later.fetch(url, f['http_headers']) for f in out for url in (f['vd_verified_url'], f['url']) if url), '照列出来的请求头去下，有一个地址不给')
         return bad
 
 
@@ -612,6 +672,10 @@ class Resume:
         def address(f):
             return f.get('url'), f.get('vd_verified_url'), f.get('http_headers')
 
+        def coded(fid):             # 编号里写着的：是不是原画、HDR，几帧
+            fast = re.match(r'\d+p(\d+)-', fid)
+            return '原画' if fid == 'original' else None, 'HDR10' if fid.endswith('-hdr') else 'SDR', int(fast[1]) if fast else None
+
         def menu(info, **how):
             return {o.tag: o.streams[0][0] for o in core.build_options(info, how['_codec_pref'], hdr=how['_show_hdr']) if o.kind == 'video' and o.streams}
         one = Case(seed)
@@ -633,7 +697,7 @@ class Resume:
         self.said = [f'第一次 {one!r}\n  菜单 {[o.tag for o in options]} {now}']
         old = {'电脑': first, '手机': info}
         for n in range(2):                  # 同一张卡片先后下两种，后一种用的是前一种重新解析以后的那份信息
-            opt = pick(rows)
+            opt, stale = pick(rows), r.random() < .5
             fid, choice = opt.streams[0][0], b.results._choice(opt)
             two = Case(seed * 4 + n, like=one)
             two.want, two.more, two.given, two.turn = fid, False, 0, n + 1
@@ -646,13 +710,14 @@ class Resume:
             for who in ('电脑', '电脑重开', '手机', '手机重开'):
                 task = self.task(old['电脑'], opt, saved if who == '电脑重开' else '')
                 was, mine, legacy = old['手机'] if who == '手机' else task.video.info, files(first)[fid], who == '电脑重开' and saved == '2.9.0'
-                bare = who == '电脑重开' and saved[0] == '2'          # 以前的版本留下的：那一行怎么写，照这一次的
+                bare = who == '电脑重开' and saved == '2.9.8'         # 以前的版本留下的，只有编号里还写着
                 have = again and (mine in files(again).values() if not blank else files(again).get(fid) == mine)
                 if legacy:
                     have = again and (fid in files(again) or fid in two.answered and fid != 'default')
                 try:
                     with self.answer(again, error), mock.patch.multiple(b, **now):
-                        got = self.manager._reparse(task, was, core._Logger()) if '电脑' in who else b._refresh_info(key, opt, self.stop, True) if who == '手机' else self.reopened(token, choice)
+                        # 电脑：排着队的任务，手里拿的是它开始时的那份，这中间同一张卡片别的任务先换过了。接在卡片现在的那份后面
+                        got = self.manager._reparse(task, first if who == '电脑' and stale else was, core._Logger()) if '电脑' in who else b._refresh_info(key, opt, self.stop, True) if who == '手机' else self.reopened(token, choice)
                     text = '' if got else '没有接上'
                 except AssertionError as e:
                     got, text = None, str(e)
@@ -671,10 +736,9 @@ class Resume:
                 fresh, before = {which(f): f for f in again['formats']}, {f['format_id']: f for f in was.get('formats') or ()}
                 need(all(address(f) == address(fresh.get(which(f)) or before.get(f['format_id'], {})) for f in got['formats']), f'{who}：接上以后用的不是这次的地址')
                 need(who == '手机重开' or all(got.get(k) == was.get(k) for k in core._IDENTITY_KEYS), f'{who}：标题、作者变了，下了一半的文件名对不上')
-                labels = [written(again)[i][:2] for i, x in files(again).items() if x == mine] if bare else [written(first)[fid][:2]]
-                need(legacy or fid not in new or written(got)[fid][:2] in labels, f'{who}：是不是原画、HDR，和选的时候不一样了')        # 文件名、「详细信息」里要写
-                known = () if bare or who == '手机重开' and fid not in IDS else (first if who == '手机重开' else old.get(who[:2]))['formats']         # 手机重开以后，几帧只有写在编号里的还知道
-                rate = {which(f): f['fps'] for f in (*again['formats'], *(f for f in known if '重开' not in who or f['format_id'] == fid)) if f.get('fps')}       # 是几帧：先后两次，哪一次知道都算
+                need(legacy or fid not in new or written(got)[fid][:2] == (coded(fid) if bare else written(first)[fid])[:2], f'{who}：是不是原画、HDR，和选的时候不一样了')        # 文件名、「详细信息」里要写
+                known = [{**f, 'fps': coded(fid)[2]} for f in first['formats']] if bare or who == '手机重开' else () if legacy else old['电脑' if '电脑' in who else '手机']['formats']         # 只剩编号的，几帧也只有写在编号里的还知道
+                rate = {which(f): f['fps'] for f in (*(f for f in known if '重开' not in who or f['format_id'] == fid), *again['formats']) if f.get('fps')}       # 是几帧：先后两次，哪一次知道都算
                 need(all((f.get('fps') or 30) == rate.get(which(f), 30) for f in got['formats']), f'{who}：几帧写得不对')
                 if '重开' in who:           # 只剩正在下的这一种，没有卡片
                     continue
@@ -685,7 +749,8 @@ class Resume:
                 then, this = (min(says(x), key=str) for x in (was, again))
                 # 这次最清楚的和原来的一档重名，没有列出来的：再查一次就看得到，要这么说
                 top, gave = side(*got['formats']), side(*again['formats'])
-                need(says(got) == {('timeout', None, None) if gave > top else this if top > side(*was['formats']) or gave == top and then[0] and not then[1] and this[0] else then}, f'{who}：「原画未确认」「抖音只给到这档」写得不对，或者两行说法打架')
+                unsure = then[0] and not then[1] or not then[0] and not was.get('vd_source_side')           # 原来没查全；或者不知道作者传的有多清楚，谈不上全不全
+                need(says(got) == {('timeout', None, None) if gave > top else this if top > side(*was['formats']) or gave == top and unsure and this[0] else then}, f'{who}：「原画未确认」「抖音只给到这档」写得不对，或者两行说法打架')
                 need(('没查到' in core.preview_note(got) or '没有给' in core.preview_note(got)) == any(isinstance(x[0], str) for x in says(got)), f'{who}：卡片上那句话，和清晰度后面写的对不上')
                 need(not any(isinstance(x[0], str) for x in says(got)) or (got['vd_source_side'] or 0) > top, f'{who}：说作者传的更清楚，写的却不比列着的大（或者是 0P）')
                 for how in (dict(_show_hdr=x, _codec_pref=now['_codec_pref']) for x in (True, False)):
@@ -771,12 +836,16 @@ class EveryQualityTest(unittest.TestCase):
                 ('入口已经给了 720p60，网页里它的地址过期了：不算没查到，不用再打开网页', dict(source=1080, entry='..5.', default=fast, row=('自己', [*low, fast]), visits=[[('验证', [])]]), {'720p', 'default'}, 0),
                 ('入口已经给了 1080p60，网页里过期的是另一种编码的 1080p60：一样清楚，也不用再打开网页', dict(entry='..3.', default=smooth, row=('自己', [*low, Gear(1080, 0, 60), smooth]), visits=[[('验证', [])]]), {'720p', 'default'}, 0),
                 ('原画是 720p60，早先写着；地址过期了，去换新的又要验证', dict(entry='..5.', default=fast, row=('自己', [*low, fast, uhd]), visits=[[('验证', [])]]), {'720p', 'default'}, 1),
+                ('第二次打开的网页才写明是 HDR：还是那一份，不列成两行', dict(entry='..33', row=('列表', [hdr, uhd]), dead=[uhd], mute={(hdr, 0, False)}, visits=[[('自己', [hdr, uhd])]]), {'1080p-h265-hdr', '2160p-h265'}, 1),
+                ('长短对不上的那份列表先写明是 HDR，自己的详情没写：照知道的叫，菜单里才选得到', dict(entry='..33', visits=[[('自己', [hdr, uhd]), ('别的', [hdr])]], mute={(hdr, 1, True)}), {'1080p-h265-hdr', '2160p-h265'}, 1),
+                ('接着下 1080p，这次才写明它是 60 帧，入口又一样清楚：还是要拿来', dict(source=1080, more=False, want='1080p-h265', visits=[[('自己', [smooth])]]), {'1080p60-h265'}, 1),
+                ('带签名的入口要验证，直接的地址给的是别的文件：说的是要验证', dict(sign_gate=True, other=[uhd], visits=[[('自己', [uhd])]]), {'default'}, 1),
                 ('60 帧的过期了，HDR 的还打得开', dict(source=1080, entry='..33', row=('自己', [smooth, hdr]), dead=[smooth], visits=[[('自己', [smooth, hdr])]]), {'1080p60-h265', '1080p-h265-hdr'}, 1),
                 ('接着下 1080p，这次原画正好是同一份：还叫 1080p，2.9.0 留下的只认得名字', dict(source=1080, more=False, want='1080p', visits=[]), {'1080p'}, 0),
                 ('作者传的就 720p，那次只有 1080p 的入口答上来；这次几档都给了这一份，照样叫 1080p', dict(source=720, more=False, want='1080p', visits=[]), {'1080p'}, 0)):
-            case, stale = Case(0), change.pop('dead', [g for g in BOTH if g.id != change.get('want')])
+            case, stale, odd = Case(0), change.pop('dead', [g for g in BOTH if g.id != change.get('want')]), change.pop('other', [])
             change.setdefault('written', change.get('source', 2160))
-            vars(case).update({**usual, **change}, ways=collections.defaultdict(lambda: 'ok', {(0, g, s): 'dead' for g in stale for s in (False, True)}))
+            vars(case).update({**usual, **change}, ways=collections.defaultdict(lambda: 'ok', {**{(0, g, s): 'dead' for g in stale for s in (False, True)}, **{(1, g, False): 'other' for g in odd}}))
             with self.subTest(name):
                 self.assertEqual((case.broken(self.ydl), sum(map(len, case.rounds))), ([], opened))
                 self.assertLessEqual(ids or set(), {f['format_id'] for f in case.out or ()})

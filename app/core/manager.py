@@ -1088,8 +1088,6 @@ class DownloadManager:
         try:
             jobs = core.renewed_files(info, self._reparse(task, info, logger), [job for job, *_ in left], self.get_settings().codec_preference)
         except Exception as e:  # noqa: BLE001
-            with self._lock:
-                task.video.info = info              # 图片改过了的，还照原来那一份
             left[:] = [(job, path, e) for job, path, _ in left]
             return []
         return [(job, path) for job, (_, path, _e) in zip(jobs, left)]
@@ -1138,15 +1136,19 @@ class DownloadManager:
         douyin = old.get('extractor_key') == 'DouyinShare'
         if (task.refresh_source or douyin) and expected is not None and str(new.get('id')) != str(expected):
             raise y.DownloadError('重新解析得到的作品与原任务不同，已保留旧文件，请重新选择')
-        if douyin:
+        same_song(old, new)
+        with self._lock:
+            now = task.video.info           # 等着解析的时候，同一张卡片的别的任务也许先换过了，用户又从新列出来的里面挑了一档：接在现在这份后面，不接出发时那份
+            if core.is_gallery(now) and len(new.get('vd_gallery') or ()) != len(now['vd_gallery']):
+                if task.option.kind == 'gallery':
+                    core.renewed_files(now, new, ())        # 分不清哪张是哪张：照实说，卡片还照原来的
+                new['vd_gallery'] = now['vd_gallery']       # 只要声音的不受影响
             # 2.9.0 存下的失败任务没有画质记录：这次给的都算多出来的，只核对作品和格式编号，不然永远重试不了
-            if new.get('extractor_key') != 'DouyinShare' or not {fid for fid, _ in task.option.streams} <= core.renewed_formats(old, new):
+            if douyin and (new.get('extractor_key') != 'DouyinShare' or not {fid for fid, _ in task.option.streams} <= core.renewed_formats(now, new)):
                 core.need_verify(new)
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
-        same_song(old, new)
-        new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
-        new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})
-        with self._lock:
+            new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
+            new.update({k: now[k] for k in _IDENTITY_KEYS if k in now})
             if task._stop:
                 raise fastdl.Cancelled()
             task.video.info = new

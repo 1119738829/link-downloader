@@ -114,6 +114,14 @@ class IwaraQualityTest(unittest.TestCase):
             combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
             ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: preset), types.SimpleNamespace(combo=combo))
             self.assertEqual(opts[picked[0]].format, want, preset)
+        # 都比要的高：最低的那一档，默认排在前面的那一行。原来取的是最后一行，选成了压过的 60 帧
+        one = {'url': 'https://example.invalid/v', 'ext': 'mp4', 'vcodec': 'h264', 'acodec': 'aac', 'width': 1920, 'height': 1080, 'filesize': 300}
+        opts = core.build_options({'extractor_key': 'DouyinShare', 'formats': [{**one, 'format_id': 'original', 'format_note': '原画', 'fps': 30}, {**one, 'format_id': '1080p60-h264', 'fps': 60},
+                                                                              {**one, 'format_id': '2160p-h265', 'width': 3840, 'height': 2160, 'vcodec': 'h265'}]})
+        self.assertEqual([o.format for o in opts if o.kind == 'video'], ['2160p-h265', 'original', '1080p60-h264'])
+        combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
+        ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: 720), types.SimpleNamespace(combo=combo))
+        self.assertEqual(opts[picked[-1]].format, 'original')
 
     def test_audio(self):
         info = self.info()
@@ -568,6 +576,22 @@ class ClipTest(unittest.TestCase):
         with self.assertRaises(OSError):
             r.open()
         self.assertEqual(len(asked), 3)
+
+    def test_range_reader_remembers_where_it_landed(self):
+        """抖音的播放入口每次都转去下载服务器。以前剪一段，每一块都重新问一次入口，一秒几十次，很快就要人机验证"""
+        r, asked, _said = self.reader([403, {'url': 'cdn1'}], urls=['old', 'entry'])
+        self.assertEqual(r.open(), 5000)
+        for a in (0, 1000, 2000):
+            self.assertEqual(len(r.read(a, a + 1000)), 1000)
+        self.assertEqual(asked, ['old', 'entry', 'cdn1', 'cdn1', 'cdn1'])
+        # 转去的也过期了：再去问入口，不用重新解析
+        r, asked, _said = self.reader([{'url': 'cdn1'}, 'ok', 403], urls=['entry'])
+        r.open(), r.read(0, 100), r.read(100, 200), r.read(200, 300)
+        self.assertEqual(asked, ['entry', 'cdn1', 'cdn1', 'entry', 'entry'])
+        # 没有转的，地址还是那几个
+        r, asked, _said = self.reader([{'url': 'u1'}], urls=['u1', 'u2'])
+        r.open(), r.read(0, 100)
+        self.assertEqual((asked, r.urls), (['u1', 'u1'], ['u1', 'u2']))
 
     def test_range_reader_expired(self):
         new = []
@@ -1441,6 +1465,24 @@ class SameNameTest(unittest.TestCase):
         with patch.object(core, 'extract', return_value=dict(info, formats=[new(low, width=1920, height=1080, filesize=200)])), \
                 self.assertRaisesRegex(core.yt().DownloadError, '没拿到原来的抖音画质'):
             self.manager._reparse(task, got, core._Logger())
+
+    def test_two_refreshes_of_one_card(self):
+        """同一张卡片的两个任务先后重新解析：先回来的多给了 1080p，卡片上列了出来，用户又挑了它；后回来的那次，同一个入口给的是 720p。1080p 那一行不能换掉。
+        原来后回来的接在它出发时的那份后面，排着队的 1080p 悄悄下成了 720p"""
+        from unittest.mock import patch
+        task = self.task(1, 'late')
+        info, fid = task.video.info, task.option.format
+
+        def one(i, side, size):
+            return dict(format_id=i, url=f'{info["webpage_url"]}{i}{side}', width=side * 16 // 9, height=side, vcodec='h265', acodec='aac', ext='mp4', filesize=size, quality=side)
+        low = one(fid, 576, 50)
+        task.option.streams = [(fid, 50)]
+        info.update(extractor_key='DouyinShare', formats=[low], vd_source_side=2160)
+        for side, size in ((1080, 300), (720, 90)):             # 后一次出发的时候，手里拿的还是最早的那份
+            with patch.object(core, 'extract', return_value=dict(info, formats=[low, one('default', side, size)])):
+                self.manager._reparse(task, info, core._Logger())
+        self.assertEqual([(f['format_id'], f['height']) for f in task.video.info['formats']], [(fid, 576), ('default', 1080)])
+        self.assertEqual([o.res for o in task.video.options if o.kind == 'video'], [1080, 576])
 
     def test_refresh_after_restart(self):
         from pathlib import Path

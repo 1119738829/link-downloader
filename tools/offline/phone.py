@@ -542,6 +542,20 @@ class VideoRestoreTest(unittest.TestCase):
             core.extract.return_value = dict(self.i, formats=[now])
             with self.subTest(now['ext']):
                 self.assertEqual((bool(self.b._refresh_info(key, opts[0], self.cb)), self.restore(token).get('choice') == choice), (same, same))
+        # 下着图片，图片的地址过期、重新解析了一次：配乐那一行还是原来的 M4A。原来换成了这次的 MP3，再点「仅音频 · M4A」，下到的是 MP3
+        info, opts = self.real_options(dict(self.i, formats=[m4a], vd_gallery=[{'url': 'https://example.invalid/old.jpg', 'ext': 'jpg'}]))
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+        core.extract.return_value = dict(self.i, formats=[mp3], vd_gallery=[{'url': 'https://example.invalid/new.jpg', 'ext': 'jpg'}])
+        import bridge_download
+        bridge_download._refresh_gallery(key, self.cb)
+        now = self.b.results.video(key)[0]
+        self.assertEqual((now['vd_gallery'][0]['url'], [(f['ext'], f['acodec'], f['url']) for f in now['formats']]),
+                         ('https://example.invalid/new.jpg', [('m4a', 'aac', 'https://example.invalid/a.m4a')]))
+        # 反过来，下着配乐时重新解析，图片这次多了一张：配乐照样接着下，卡片上还是原来那几张
+        core.extract.return_value = dict(self.i, formats=[{**m4a, 'url': 'https://example.invalid/b.m4a'}], vd_gallery=[{'url': f'https://example.invalid/{n}.jpg', 'ext': 'jpg'} for n in range(2)])
+        got = self.b._refresh_info(key, next(o for o in opts if o.kind == 'audio'), self.cb)
+        self.assertEqual((got['formats'][0]['url'], [x['url'] for x in got['vd_gallery']]), ('https://example.invalid/b.m4a', ['https://example.invalid/new.jpg']))
 
     def test_expired_and_not_given_again(self):
         """没关过软件的，地址过期、重新解析成功了，这次却没给原来那一份：和重开以后、和电脑一样照实说。
@@ -558,9 +572,55 @@ class VideoRestoreTest(unittest.TestCase):
             core.extract.return_value = dict(info, formats=[other, self.fs[1]])
             key = self.b.results.remember((info, self.opts))
             self.addCleanup(self.b.release_result, key)
-            with self.subTest(site, error=str(error)), mock.patch.object(self.b, '_download_option', side_effect=error):
+            with self.subTest(site, error=str(error)), mock.patch.object(self.b, '_download_option', side_effect=error) as tried, mock.patch.object(self.b, '_answers') as asked:
                 said = json.loads(self.b.download(key, self.choice, self.d, self.cb))['error']
                 self.assertEqual(('没拿到原来的画质' in said, core.extract.call_count), (True, 1), said)
+                self.assertEqual((tried.call_count, asked.call_count), (1, 0))          # 马上停下。原来拿着旧的地址又试了几十次、三分钟，最后还说成是公共 Wi-Fi
+
+    def test_two_jobs_of_one_card(self):
+        """同一张卡片下着两种，地址都过期了，先后各自重新解析：后回来的接在先回来的后面，不把它换好的又换回去；各自都还是原来那一份"""
+        given, opts = self.fs, self.opts
+        hi, lo = ({**f, 'filesize': self.net.SIZE - n, 'width': 1920 - n, 'height': 1080 - n} for n, f in enumerate(given[:2]))
+        info = dict(self.i, formats=[hi, lo])
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+
+        def answer(which, tag):         # 这一次只给了其中一种，地址是新的
+            return dict(self.i, formats=[{**which, 'url': f'https://example.invalid/{tag}'}])
+
+        def slow(*_a, **_k):            # 前一个还在等网站回话的时候，后一个先回来了
+            core.extract.side_effect, core.extract.return_value = None, answer(lo, 'lo2')
+            self.assertTrue(self.b._refresh_info(key, opts[1], self.cb))
+            return answer(hi, 'hi2')
+        core.extract.side_effect = slow
+        got = self.b._refresh_info(key, opts[0], self.cb)
+        self.assertEqual({f['format_id']: f['url'] for f in got['formats']}, {'hi': 'https://example.invalid/hi2', 'lo': 'https://example.invalid/lo2'})
+        self.assertIs(self.b.results.video(key)[0], got)
+        self.b.release_result(key)          # 等的时候卡片移除了：不再塞回去
+        core.extract.side_effect, core.extract.return_value = None, answer(hi, 'hi3')
+        self.assertIsNone(self.b._refresh_info(key, opts[0], self.cb))
+
+    def test_only_one_address(self):
+        """有的网站整个视频只给一个地址，不分各档（内核里写在最外面，没有 formats）：下得了，剪得了，过期了也换得到新的。原来手机上一点下载就说「没有找到视频格式」"""
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        f = self.net.formats('direct')[0]
+        one = dict(self.i, extractor_key='Small', webpage_url=self.url, format_id='0', url=f['url'], ext='mp4', protocol='http', http_headers={'User-Agent': 'UA'}, thumbnails=[{'url': 'x'}])
+        del one['formats']
+        info, opts = self.real_options(one)
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+        self.assertEqual([(x['format_id'], x['url'], x['http_headers']) for x in info['formats']], [('0', f['url'], {'User-Agent': 'UA'})])
+        got = json.loads(self.b.download(key, 0, tempfile.mkdtemp(dir=self.d), self.cb))
+        self.assertEqual(Path(got['files'][0]).read_bytes() if 'files' in got else got, self.net.data['hi'])
+        cut = json.loads(self.b.clip_prepare(key, 0, 10, 20, self.d, self.cb))
+        for s in cut.get('streams') or ():
+            self.addCleanup(self.b.clip_close, s['id'])
+        self.assertEqual([s['size'] for s in cut.get('streams') or ()], [self.net.SIZE], cut)
+        core.extract.return_value = {**one, 'url': 'https://example.invalid/new'}
+        self.assertEqual(self.b._refresh_info(key, opts[0], self.cb)['formats'][0]['url'], 'https://example.invalid/new')
+        restored = self.b.results.remember((dict(one, formats=self.fs, _vd_restored=True), self.opts))          # 原来有好几档的，这次只给了一个地址、不是那一份：说没拿到，不说要登录
+        self.addCleanup(self.b.release_result, restored)
+        self.assertRaisesRegex(Exception, '没拿到原来的画质', self.b._refresh_info, restored, self.opts[0], self.cb, True)
 
     def test_codec_switched(self):
         """下到一半改了「编码偏好」：重开以后照样接着下。照新的偏好，同一个清晰度列的是另一种编码，原来那一份网站明明还在给"""
@@ -657,6 +717,7 @@ class VideoRestoreTest(unittest.TestCase):
                 f.write(where)
             return 3, path
         self.enterContext(mock.patch.object(core, 'fetch_file', fetch))
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
         info = {'id': 'g', 'title': '旅行', 'webpage_url': 'https://www.douyin.com/note/812', 'vd_gallery': pics('old')}
         for new, want in ((pics('new'), ''), (pics('new', 4), '图片的张数和原来不一样'), (None, '抖音要求人机验证')):
             key = self.b.results.remember((dict(info), core.gallery_options(info)))

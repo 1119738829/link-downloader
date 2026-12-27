@@ -144,17 +144,14 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
         import uuid
         tmp += '.' + uuid.uuid4().hex
     clean = {k: v for k, v in (headers or {}).items() if k.lower() not in ('cookie', 'range')}
-    bare = {k: v for k, v in clean.items() if k.lower() != 'referer'}
     last = None
     pixiv_image = getattr(ydl, 'vd_pixiv_images', False) is True
     if pixiv_image:
         from .. import pixiv
-    for url, sent in ((url, sent) for url in urls for sent in (clean, bare)):
-        if sent is bare and (bare == clean or fastdl._http_code(last) != 403):      # 抖音的实况视频转去的服务器，有的看到 Referer 就不给：不带再要一次
-            continue
+    for url in urls:
         n = 0
         try:
-            resp = ydl.urlopen(Request(url, headers=sent))
+            resp = ydl.urlopen(Request(url, headers=clean))
             try:
                 if pixiv_image:
                     size = pixiv.check_image_response(url, resp)

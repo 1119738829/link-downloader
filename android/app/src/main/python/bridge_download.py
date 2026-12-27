@@ -85,12 +85,11 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
                 except Exception as x:  # noqa: BLE001
                     why = x
-                    if human_check.asked(str(x), info.get('webpage_url')):      # 要用户自己去验证：马上停下，反复去问只会拦得更久。下好的留着
+                    # 要用户自己去验证的，反复去问只会拦得更久；解析成功了、只是没给原来那一份的，旧地址再试多少次也一样。马上停下，下好的留着
+                    if str(x) == GONE or human_check.asked(str(x), info.get('webpage_url')):
                         _halfway[out_dir] = i, frag
                         first_error = x
                         break
-                    if str(x) == GONE:                  # 解析是成功的，只是没给原来那一份：再解析也一样，不反复去问
-                        idle, reparsed, first_error = 1, reparsed + 1, x
                 else:
                     idle, reparsed = 1, reparsed + 1
                     info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
@@ -354,44 +353,67 @@ def _refresh_gallery(key, callback):
     except fastdl.Cancelled:
         raise _Cancelled() from None
     if len(new.get('vd_gallery') or ()) == len(old['vd_gallery']):
-        new.update({k: old[k] for k in bridge._core._IDENTITY_KEYS if k in old})
-        results.refresh(key, new, options)
+        new, _ = bridge._phone_options(new)
+        with _merging:
+            old, options = results.video(key)
+            if old:
+                _merge(old, new)
+                results.refresh(key, new, options)
     return new
 
 
+_merging = threading.Lock()
+
+
+def _merge(old, new):
+    """重新解析出来的 new 接在原来的 old 后面用。标题、ID 这些不变，文件名才不变，能接着已经下了一半的文件下；界面上列着的各档还照原来的，
+    new 里没有的留着旧的：选项还能点，再过期时再解析一次，说不定又有了。返回这次有新地址的是哪几档"""
+    core = bridge._core
+    if core.is_gallery(old) and len(new.get('vd_gallery') or ()) != len(old['vd_gallery']):
+        new['vd_gallery'] = old['vd_gallery']       # 图片改过了，这次又只要声音：界面上还是原来那几张
+    if old.get('extractor_key') == 'DouyinShare':   # 照文件认：名字一样的不一定还是那一份（配乐都叫 music，这次给的也许是 MP3）
+        given = core.renewed_formats(old, new)
+    else:                                           # 别的网站，格式 ID 是网站给的，不会变
+        given = {f.get('format_id') for f in new['formats']}
+    new.update({k: old[k] for k in core._IDENTITY_KEYS if k in old})
+    have = {f.get('format_id') for f in new['formats']}
+    new['formats'] += [f for f in old.get('formats') or [] if f.get('format_id') not in have]
+    return given
+
+
 def _refresh_info(key, opt, callback, strict=False):
-    """下载地址过期：用原网址重新解析，换上新的下载地址（和电脑版 core 的 _reparse 一样），存回 _infos。
-    标题、ID 这些沿用原来的，文件名不变，才能接着已经下了一半的文件下；格式列表也沿用原来的（格式 ID 是网站给的，不会变），
-    界面上记着的选项序号照样能用。这个格式在新的解析结果里还在就返回新 info，没有了、解析不了返回 None。
+    """下载地址过期：用原网址重新解析，换上新的下载地址（和电脑版 core 的 _reparse 一样），存回 _infos（见 _merge）。
+    选项的列表不变，界面上记着的序号照样能用。这个格式在新的解析结果里还在就返回新 info，没有了、解析不了返回 None。
     strict：没解析成时抛出原因（断网，还是网站不给；只能接着下原来那一份的，这次没给也是），点了取消抛 _Cancelled"""
     core = bridge._core
     from app import fastdl
-    old, options = results.video(key)
+    old = results.video(key)[0]
     url = old and (old.get('webpage_url') or old.get('original_url'))
     if not url:
         return None
     try:
         new = _parse_again(url, callback, [fid for fid, _ in opt.streams])
-        if new.get('_type') == 'playlist' or not new.get('formats'):
+        if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
             return None
-        if _fixed_quality(old):
-            from app.history import video_key
-            from bridge_resume import GONE, _signature
-            if video_key(new) != video_key(old):
+        new, _ = bridge._phone_options(new)
+        core.same_song(old, new)
+        with _merging:
+            old, options = results.video(key)       # 等着解析的时候，同一张卡片的别的任务也许先换过了：接在现在这份后面
+            if not old:                             # 卡片不要了
                 return None
-            new, _ = bridge._phone_options(new)
-            if old.get('extractor_key') == 'DouyinShare':
-                same = {fid for fid, _ in opt.streams} <= core.renewed_formats(old, new)
-            else:           # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
-                same = _signature(new, opt) == _signature(old, opt)
-            if not same:
+            fixed = _fixed_quality(old)
+            if fixed:
+                from app.history import video_key
+                from bridge_resume import GONE, _signature
+                if video_key(new) != video_key(old):
+                    return None
+                new['_vd_restored'] = old.get('_vd_restored', False)
+                kept = _signature(new, opt) == _signature(old, opt)         # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
+            given = {fid for fid, _ in opt.streams} <= _merge(old, new)
+            if fixed and not (given if old.get('extractor_key') == 'DouyinShare' else kept):
                 core.need_verify(new)
                 raise core.yt().DownloadError(GONE)
-            new['_vd_restored'] = old.get('_vd_restored', False)
-        else:
-            new, _ = bridge._phone_options(new)
-        core.same_song(old, new)
-        new.update({k: old[k] for k in core._IDENTITY_KEYS if k in old})
+            return new if results.refresh(key, new, options) and given else None
     except fastdl.Cancelled:
         if strict:
             raise _Cancelled() from None
@@ -400,13 +422,6 @@ def _refresh_info(key, opt, callback, strict=False):
         if strict:
             raise
         return None
-    have = {f.get('format_id') for f in new['formats']}
-    # 新的里没有的格式留着旧的：界面上的选项还能点，再过期时再解析一次，说不定又有了
-    was = {f.get('format_id'): f for f in old.get('formats') or []}
-    new['formats'] += [f for fid, f in was.items() if fid not in have]
-    if not results.refresh(key, new, options):
-        return None
-    return new if all(fid in have for fid, _ in opt.streams) else None
 
 
 def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, should_stop=None, renew=None):

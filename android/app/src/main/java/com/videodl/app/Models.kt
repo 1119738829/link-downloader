@@ -34,11 +34,12 @@ internal fun pickAudio(opts: List<QualityOpt>): Int {
 internal val VIDEO_RESOLUTIONS = mapOf(0 to "最高", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
 internal fun savedResolution(value: Int) = value.takeIf { it in VIDEO_RESOLUTIONS } ?: 0
 
-/** 0 = 最高。优先选不超过该档位的最高画质，都超过时取最低一档。 */
+/** 0 = 最高。优先选不超过该档位的最高画质，都超过时取最低一档。同一档有好几行的，都是第一行（原画排在压过的 60 帧前面）。 */
 internal fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
     if (res <= 0 || opts.firstOrNull()?.kind in listOf("image", "gallery")) return 0
     val videos = opts.withIndex().filter { it.value.kind == "video" && !it.value.preview }
-    return videos.firstOrNull { it.value.res in 1..res }?.index ?: videos.lastOrNull()?.index ?: 0
+    val lowest = videos.lastOrNull() ?: return 0
+    return (videos.firstOrNull { it.value.res in 1..res } ?: videos.first { it.value.res == lowest.value.res && lowest.value.res > 0 || it === lowest }).index
 }
 
 /** 选集自动下载按这次在面板上选的档位。普通解析先看「仅音频」，没有声音可选时仍按默认清晰度。小说看设置里默认存成哪一种。 */

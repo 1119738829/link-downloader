@@ -1944,6 +1944,55 @@ class CardTest(kit.Smoke):
                 WIN._kept_io.submit(int).result()
                 self.assertEqual(len(WIN._kept.one(row.sid)[1]['info']['formats']), 3 if found else 2)      # 存着的也跟着变
 
+    def test_reason_changed_while_downloading(self):
+        """下载时重新解析，清晰度一样，只有「为什么没查到更高的」变了：那句话、「去验证」跟着变。原来不变，这时点「再查一次」又没连上，好好的结果变成了「解析失败」"""
+        info, asks = kit.fresh_info('unseen'), lambda: [b.text() for b in row.card.body.findChildren(QPushButton) if b.text() in ('去验证', '再查一次')]        # noqa: E731
+
+        def said(why, page='', **kw):
+            return {**info, 'formats': [{**f, 'quality': f['height'], **({'vd_unconfirmed': why, 'vd_gate': page, **kw} if f['height'] == 1080 else {})} for f in info['formats']]}
+        gate = ('verify', 'https://www.douyin.com/video/814')
+        for was, now, buttons in ((gate, ('timeout',), ['再查一次']), (('timeout',), gate, ['去验证', '再查一次']), (gate, None, [])):
+            kit.reset()
+            with mock.patch.dict(kit.INFOS, unseen=said(*was)):
+                row, = kit.parse('unseen')
+            self.assertTrue(WIN._download_row(row.token))
+            task, = WIN.manager.tasks
+            old = next(b for b in row.card.body.findChildren(QPushButton) if b.text() == '再查一次')
+            with self.subTest(was=was, now=now), self.held_back() as calls:
+                with mock.patch.object(core, 'extract', return_value=said(*now) if now else said(True, vd_all_there_is=True)):
+                    WIN.manager._reparse(task, task.video.info, core._Logger())
+                old.click()                     # 卡片还没来得及跟着变，就点了「再查一次」，又没连上：原来的结果还在
+                with kit.expect('解析失败'):
+                    calls[0].bad(explain.Why('连不上抖音'))
+                self.assertEqual((row.state, [o.res for o in row.video.options if o.kind == 'video'], asks()), ('ok', [1080, 720], buttons))
+                body = row.card.body
+                WIN._on_task_updated(task)
+                self.assertIs(row.card.body, body)          # 画着的已经是现在的，不用再画一遍
+                with mock.patch.object(core, 'extract', return_value=said(*was)):           # 这回没点别的，只是下载时又变了
+                    WIN.manager._reparse(task, task.video.info, core._Logger())
+                WIN._on_task_updated(task)
+                self.assertEqual(asks(), buttons if now is None else ['去验证', '再查一次'] if was == gate else ['再查一次'])
+
+    def test_picked_sound_while_downloading(self):
+        """自己选好了「提取 M4A」「转为 MP3」，下载时重新解析多出来一份更小的视频，改成从它里面取声音：选着的还是那一种。原来变回了第一行，下成了视频"""
+        info = {**kit.fresh_info('unseen'), 'formats': [{**kit._format(h), 'quality': h} for h in (720, 1080)]}
+        more = {**info, 'formats': [{**kit._format(360), 'quality': 360}, *info['formats']]}
+        with mock.patch.dict(kit.INFOS, unseen=info):
+            for sound in ('m4a', 'mp3'):
+                kit.reset()
+                row, = kit.parse('unseen')
+                self.assertTrue(WIN._download_row(row.token))
+                task, = WIN.manager.tasks
+                at = next(i for i in range(row.combo.count()) if row.combo.itemData(i) is not None and row.combo.itemData(i).convert == sound)
+                row.combo.setCurrentIndex(at)
+                row.combo.activated.emit(at)
+                was = row.combo.currentData().selection
+                with self.subTest(sound), mock.patch.object(core, 'extract', return_value=json.loads(json.dumps(more))):
+                    WIN.manager._reparse(task, task.video.info, core._Logger())
+                    WIN._on_task_updated(task)
+                    now = row.combo.currentData()
+                    self.assertEqual((now.convert, now.selection == was, row.picked), (sound, False, now.selection))         # 真的换了一份来取，记着的也跟着换
+
     def test_quality_not_seen(self):
         """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""
         url, full = 'https://example.com/unseen', {**kit.VIDEO, 'id': 'u', 'formats': [kit._format(720), kit._format(2160)]}

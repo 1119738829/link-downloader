@@ -612,32 +612,33 @@ class DouyinEmptyPageTest(unittest.TestCase):
         self.assertEqual(got[-1]['vd_verified_url'], Reply.url)
 
     def test_servers_that_mind_the_source(self):
-        """播放入口转去的下载服务器，有的看到 Referer 就回 403（真的碰到过：720p、原画都没拿到，写成「原画未确认」），有的也许没有它才回 403。
-        都要拿得到；下载的时候照拿到的那次带"""
-        import io
+        """播放入口转去的下载服务器，有的看到来源（Referer）就回 403（真的碰到过：720p、原画都没拿到，写成「原画未确认」），有的没有它才回 403。
+        都要拿得到；入口每一档只问一次；下载时先用哪个地址，请求头就照那一台的写。走的是真的下载通道，只有最里面联网的那一层是假的"""
+        from app import douyin_source
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
         ex = core.yt().extractors
-        sides, asked = {'540p': 576, '720p': 720, '1080p': 1080, 'default': 2160}, []
-        minds = {'540p': None, '720p': True, '1080p': False, 'default': True}            # 哪一种要回 403：带着的、没带的
+        lands, asked = {'540p': ('v5-a', 576), '720p': ('v96-hcc', 720), '1080p': ('v26-web', 1080), 'default': ('v96-hcc', 2160)}, []
+        minds = {'v96-hcc': True, 'v26-web': False}             # 带着来源的不给、没有来源的不给
 
-        def request(req, *_a, **_k):
-            ratio, sent = re.search(r'ratio=(\w+)|invalid/(\w+)', req.url), 'Referer' in req.headers
-            ratio = ratio[1] or ratio[2]
-            asked.append((ratio, sent, req.headers['Range']))
-            if minds[ratio] is sent:
-                raise ex.ExtractorError('HTTP Error 403: Forbidden', cause=mock.Mock(status=403), expected=True)
-            r = io.BytesIO(b'....ftyp' if 'snssdk' in req.url else str(sides[ratio]).encode())
-            r.status, r.url = 206, 'https://media.invalid/' + ratio
-            r.headers = {'Content-Range': f'bytes 0-7/{sides[ratio]}' if 'snssdk' in req.url else f'bytes 100-199/{sides[ratio]}'}
-            return r
-        ie = ex.DouyinShareIE(mock.Mock(params={}))
-        with mock.patch.object(ie, '_request_webpage', request), mock.patch.object(ex, 'mp4_info_range', lambda *_a: (100, 199)), \
+        def send(req):
+            ratio = re.search(r'ratio=(\w+)|douyinvod.com/(\w+)', req.url)
+            ratio, sent = ratio[1] or ratio[2], 'Referer' in req.headers
+            server, side = lands[ratio]
+            at, first = f'https://{server}.douyinvod.com/{ratio}', req.headers['Range'] == 'bytes=0-65535'
+            asked.append((ratio, req.url.split('/')[2].partition('.')[0], sent, first))
+            if minds.get(server) is sent:
+                raise HTTPError(Response(io.BytesIO(), at, {}, 403))
+            body = b'....ftyp' if first else str(side).encode()
+            return Response(io.BytesIO(body), at, {'Content-Range': f'bytes 0-7/{side}' if first else f'bytes 100-199/{side}'}, 206)
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, mock.patch.dict(douyin_source._wants, clear=True), mock.patch.object(ex, 'mp4_info_range', lambda *_a: (100, 199)), \
                 mock.patch.object(ex, 'probe_mp4_header', lambda head: (int(head[8:]) * 16 // 9, int(head[8:]), 'h264') if head[8:] else (0, 0, None)):
-            got = ie._extract_formats('1', dict(width=3840, height=2160, play_addr={'uri': 'v'}))
+            ydl._request_director.send = send
+            got = ex.DouyinShareIE(ydl)._extract_formats('1', dict(width=3840, height=2160, play_addr={'uri': 'v'}))
         self.assertEqual([(f['format_id'], f['height'], 'Referer' in f['http_headers']) for f in got],
                          [('540p', 576, False), ('720p', 720, False), ('1080p', 1080, True), ('original', 2160, False)])
-        head, rest = 'bytes=0-65535', 'bytes=100-199'
-        self.assertEqual(asked, [(r, s, x) for r in ('540p', '720p') for s, x in ((False, head), (False, rest))] +
-                         [('1080p', False, head), ('1080p', True, head), ('1080p', True, rest), ('default', False, head), ('default', False, rest)])
+        self.assertEqual(asked, [('540p', 'aweme', False, True), ('540p', 'v5-a', False, False), ('720p', 'aweme', False, True), ('720p', 'v96-hcc', False, False),
+                                 ('1080p', 'aweme', False, True), ('1080p', 'v26-web', True, True), ('1080p', 'v26-web', True, False), ('default', 'aweme', False, True), ('default', 'v96-hcc', False, False)])
 
     def test_original_reply_is_a_lower_rendition(self):
         import io

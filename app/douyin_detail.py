@@ -8,6 +8,7 @@
 import json
 import logging
 import random
+import re
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
@@ -30,6 +31,11 @@ _asked = 0.0                    # 用户上一次点「再查一次」是什么�
 def rank(g):
     """各档从低到高怎么排：短边、60 帧、编码、HDR"""
     return min(g['width'], g['height']), (g['fps'] or 0) > 32, g['vcodec'] == 'h265', g['dynamic_range'] != 'SDR'
+
+
+def _order(g):
+    """同一个编号有好几份文件的，大的排后面：留下的是它"""
+    return rank(g), g['filesize']
 
 
 def grade(g):
@@ -68,7 +74,12 @@ def _gears(video):
     return out
 
 
-def _named(aweme_id, g):
+def plain(fid):
+    """编号里去掉几帧、是不是 HDR：这两样网页有时候不写，同一份文件前后两次就不是一个叫法"""
+    return re.sub(r'(?<=p)\d+(?=-)|-hdr$', '', fid)
+
+
+def named(aweme_id, g):
     """记下 g 写着是几帧、是不是 HDR。同一份文件写过好几次的，哪一次写了都算：列表里、它自己的详情里写的不一定一样全。编号是照这两样叫的"""
     told = _told.get(aweme_id, {})
     fps, hdr = told.get(which(g), (None, False))
@@ -90,13 +101,13 @@ def keep(item, own=False):
     video = item.get('video') or {}
     locked = any(video.get(k) for k in ('is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'))
     aid, seconds, now = str(item.get('aweme_id')), (video.get('duration') or 0) / 1000, time.time()
-    gears = [] if locked else [_named(aid, g) for g in _gears(video)]
+    gears = [] if locked else [named(aid, g) for g in _gears(video)]
     _, length, old, said = known(aid) or (0, 0, [], 0)
     same = not length or abs(length - seconds) <= 1 or own and not seconds       # 不给看的，没写多长
     if own or gears and same:
         every = {which(g): g for g in old if same and not locked}
         every.update((which(g), {**g, 'at': now}) for g in gears)
-        rows = sorted(every.values(), key=lambda g: (rank(g), g['filesize']))
+        rows = sorted(every.values(), key=_order)
         _seen.pop(aid, None)
         for past in _seen, _told:
             while len(past) >= 1000:
@@ -282,4 +293,6 @@ def higher(aweme_id, seconds, above, want=(), more=False, part=False):
         return [], why
 
     # 同一档有好几份的只要最大的（真的抖音上，最大的都是码率最高的）。编号是一样的，换成了另一份，下到一半的就接不上了
-    return [*{g['format_id']: g for g in row[2] if g['format_id'] in want or above is not None and grade(g) > (above, not part)}.values()], why
+    same = {*map(plain, want)}          # 原来选的那一份，这次写明了是 60 帧、HDR 的也要拿来：是不是同一份，最后照文件认
+    return [*{g['format_id']: g for g in sorted((named(aweme_id, g) for g in row[2]), key=_order)
+              if plain(g['format_id']) in same or above is not None and grade(g) > (above, not part)}.values()], why

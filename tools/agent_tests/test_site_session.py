@@ -11,7 +11,7 @@ from yt_dlp.networking import Request, Response
 from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.utils import ExtractorError
 
-from app import bilibili
+from app import bilibili, douyin_source
 from link_agent import sites
 from link_agent.inspect import Inspector
 from link_agent.network import NO_MEDIA
@@ -230,23 +230,29 @@ class Session(TestCase):
             with self.assertRaisesRegex(Problem, '429'):
                 reader.urlopen(Request(stream.url + '2', headers=stream.headers))
 
-    def test_entry_is_asked_again_with_the_other_headers(self):
-        """播放入口转到哪台服务器就照哪台的规矩：不带来源回 403 的，带着再问一次；两种都不给的，不再问"""
+    def test_entry_leads_to_a_server_with_the_other_rule(self):
+        """播放入口转到哪台服务器就照哪台的规矩：不带来源不给的，带着直接向那台再要一次，不回头问入口；两种都不给的，不再问"""
+        def go(host):
+            self.wire.queue(302, [f'Location: https://{host}.example.com/a/1.mp4'])
+        go('web')
         self.wire.queue(403)
-        self.wire.queue(200, data=b'x' * 32)
+        self.wire.queue(206, ['Content-Range: bytes 0-31/99'], b'x' * 32)
+        go('gone')
         self.wire.queue(403)
         self.wire.queue(403)
-        with Reader(self.insp, '抖音') as reader:
+        asked = []
+        with mock.patch.dict(douyin_source._wants, clear=True), Reader(self.insp, '抖音') as reader, \
+                mock.patch.object(self.insp.net, 'connection', lambda u: asked.append(u.hostname.split('.')[0]) or self.wire):
             for ratio, given in (('1', True), ('2', False), ('2', False)):
-                for headers in ({}, {'Referer': 'https://www.douyin.com/'}):
-                    ask = Request(f'https://aweme.snssdk.com/aweme/v1/play/?ratio={ratio}', headers=headers)
-                    if given and headers:
-                        self.assertEqual(reader.urlopen(ask).status, 200)
-                        continue
-                    ask.headers['Range'] = 'bytes=0-31'
-                    with self.assertRaises(HTTPError):
-                        reader.urlopen(ask)
-        self.assertEqual(['Referer' in sent for sent in self.wire.sent], [False, True, False, True])
+                ask = Request(f'https://aweme.snssdk.com/aweme/v1/play/?ratio={ratio}', headers={'Referer': 'https://www.douyin.com/', 'Range': 'bytes=0-31'})
+                if given:
+                    self.assertEqual(reader.urlopen(ask).url, 'https://web.example.com/a/1.mp4')
+                    continue
+                with self.assertRaises(HTTPError) as got:
+                    reader.urlopen(ask)
+                self.assertEqual(got.exception.status, 403)
+        self.assertEqual([*zip(asked, ('Referer' in sent for sent in self.wire.sent))],
+                         [('aweme', False), ('web', False), ('web', True), ('aweme', False), ('gone', False), ('gone', True)])
 
     def test_server_that_refuses_the_source(self):
         """抖音的播放入口有时转到一台看到 Referer 就回 403 的下载服务器，网页给的地址又非要它不可（WEB-59）：

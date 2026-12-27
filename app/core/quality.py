@@ -308,6 +308,13 @@ def which_file(f):
     return got if all(got) else (*got, f.get('format_id'), f.get('acodec'))
 
 
+def called(f, fid):
+    """f 照原来的编号 fid 来叫：是不是原画、几帧、是不是 HDR，抖音的编号里都写着（见 douyin_detail.named）"""
+    fast = re.match(r'\d+p(\d+)-', fid)
+    return {**f, 'format_id': fid, 'format_note': '原画' if fid == 'original' else None, 'dynamic_range': 'HDR10' if fid.endswith('-hdr') else 'SDR',
+            'fps': f.get('fps') or fast and int(fast[1])}
+
+
 _UNSURE = 'vd_unconfirmed', 'vd_all_there_is', 'vd_gate'        # 「原画未确认」「抖音只给到这档」，为什么，去哪里验证
 
 
@@ -322,6 +329,8 @@ def renewed_formats(old, new):
 
     def row(f):
         now = fresh.get(which_file(f), f)
+        if not f.get('url'):            # 2.9.8 存下的失败任务连几帧、是不是 HDR 都没记，编号里有
+            now = called(now, f['format_id'])
         return {**now, **{k: f.get(k) for k in ('format_id', 'format_note', 'dynamic_range') if k in f or f.get('url')}, 'fps': f.get('fps') or now.get('fps')}
 
     def says(formats):          # 最清楚的那几行怎么说的
@@ -333,8 +342,8 @@ def renewed_formats(old, new):
     new['vd_source_side'] = new.get('vd_source_side') or old.get('vd_source_side') or (top if top > best else 0)       # 「作者传的是 4K，这次没查到」：这次没写的，照原来的说
     if top > best:          # 这次更清楚的那份和原来的一档重名，没有列：再查一次就看得到
         said = {'vd_unconfirmed': 'timeout'}
-    elif now and not said.get('vd_all_there_is') and (said or not any((f.get('quality') or 0) == best for f in was)):
-        said = now
+    elif now and not said.get('vd_all_there_is') and (said or not old.get('vd_source_side') or not any((f.get('quality') or 0) == best for f in was)):
+        said = now              # 原来没说作者传的有多清楚，谈不上查全了
     new['formats'] = [{**{k: v for k, v in f.items() if k not in _UNSURE}, **(said if (f.get('quality') or 0) == best else {})} for f in rows]        # 这次多了更清楚的，下面的就不再写「原画未确认」
     return {f.get('format_id') for f in (*(f for f in was if which_file(f) in fresh), *more)}
 

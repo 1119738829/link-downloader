@@ -911,10 +911,15 @@ class ResultsPage:
         """下载时才知道的，卡片跟着变：小说能看的章数和解析时不一样了；抖音的地址过期、重新解析，这次查到了更高的清晰度。
         后一种不变的话，卡片还写着没查到，「去验证」「再查一次」却当成已经查全了"""
         row = self.rows.get(self.task_row.get(task.id))
-        if row and row.state == 'ok' and row.video is task.video and row.listed is not row.video.options:
+        if row and row.state == 'ok' and row.video is task.video and row.listed != self._listed(row.video):
             self._render_result(row)
             self._keep_again(row)
             self._autodownload_ready(row)       # 等着查到更高的再下的
+
+    @staticmethod
+    def _listed(video):
+        """卡片上写着的、下载时会跟着变的：各档清晰度，还有没查到更高的那句话（为什么没查到）"""
+        return video.options, core.preview_note(video.info)
 
     def _render_result(self, row):
         if row.pending_render:          # 还在排队：轮到它时按那时候的状态画
@@ -951,7 +956,7 @@ class ResultsPage:
 
     def _render_video(self, row, token, cover, col):
         v = row.video
-        row.listed = v.options
+        row.listed = self._listed(v)
         cover.set_placeholder(v.platform)
         pm = self.thumbs.get(row.cover_url)
         if pm:
@@ -1049,7 +1054,7 @@ class ResultsPage:
                 more.addWidget(hint, 1)
                 if core.unseen(v.info) == 'verify':
                     more.addWidget(button('去验证', lambda: self.verify_for_url(v.info.get('webpage_url') or row.url, core.gate(v.info)), 'link', explain.VERIFY_TIP, 'user'), 0, Qt.AlignTop)
-                more.addWidget(button('再查一次', lambda: self._look_again(token), 'link', '再看一次抖音给不给更高的清晰度', 'refresh'), 0, Qt.AlignTop)
+                more.addWidget(button('再查一次', lambda: self._look_again(token, keep=True), 'link', '再看一次抖音给不给更高的清晰度', 'refresh'), 0, Qt.AlignTop)
                 col.addLayout(more)
             else:
                 col.addWidget(hint)
@@ -1078,10 +1083,12 @@ class ResultsPage:
         row.combo = combo
         self._apply_preset(row)
         if row.picked:          # 改了编码偏好 / HDR / 字幕语言后卡片重画：手动选好的清晰度还在列表里就选回去
-            keep = next((i for i in range(combo.count())
-                         if combo.itemData(i) is not None and combo.itemData(i).selection == row.picked), -1)
-            if keep >= 0:
-                combo.setCurrentIndex(keep)
+            left = {combo.itemData(i).selection: i for i in reversed(range(combo.count())) if combo.itemData(i) is not None}
+            if row.picked not in left and isinstance(row.picked, tuple):        # 提取声音的，这次换了一份更小的视频来取：要的还是那一种
+                same = [x for x in left if isinstance(x, tuple) and x[1:] == row.picked[1:]]
+                row.picked = same[0] if len(same) == 1 else None
+            if row.picked in left:
+                combo.setCurrentIndex(left[row.picked])
             else:
                 row.picked = None
 
@@ -1473,8 +1480,8 @@ class ResultsPage:
             fit = [(i, o) for i, o in videos if o.res and o.res <= preset]
             if fit:
                 idx = fit[0][0]
-            elif videos:
-                idx = videos[-1][0]
+            elif videos:            # 都比它高：最低的那一档，默认选的那一行（原画排在压过的 60 帧前面）
+                idx = next(i for i, o in videos if o.res == videos[-1][1].res) if videos[-1][1].res else videos[-1][0]
         combo.setCurrentIndex(idx)
 
     def _apply_preset_all(self):

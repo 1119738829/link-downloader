@@ -3,7 +3,6 @@ import hashlib
 import itertools
 import json
 import os
-import re
 import parse_results as results
 
 GONE = '这次没拿到原来的画质或格式。已保留进度，请稍后重试。'        # 解析是成功的，不能说成网络、登录的事
@@ -165,9 +164,7 @@ def video_resume(token, out_dir, callback):
         for f in info.get('formats') or [] if want and not opt else ():
             # 列表里没有列它（同样分辨率的这次多了更合适的编码），或者同一份文件这次从别的播放入口拿到、换了叫法：一份一份照原来的叫，看哪一份是它
             fid = want[0][0]
-            fast = re.match(r'\d+p(\d+)-', fid)         # 网页里那几份的名字，写着几帧、是不是 HDR
-            mine = f if f.get('format_id') == fid else dict(f, format_id=fid, format_note='原画' if fid == 'original' else None, dynamic_range='HDR10' if fid.endswith('-hdr') else 'SDR',
-                                                            fps=f.get('fps') or fast and int(fast[1]))
+            mine = f if f.get('format_id') == fid else core.called(f, fid)
             if core.which_file(f) != core.which_file(mine):         # 没说有多大的，换了叫法就分不出是不是同一份
                 continue
             one, more = bridge._phone_options(dict(info, formats=[mine]), hdr=True)

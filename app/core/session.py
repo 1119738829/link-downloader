@@ -6,7 +6,7 @@ import os
 import re
 import time
 import urllib.parse
-from .. import bilibili, fastdl, fragfix, human_check, core
+from .. import bilibili, douyin_source, fastdl, fragfix, human_check, core
 
 
 def ydl_opener(ydl):
@@ -164,7 +164,7 @@ def _patch_urlopen(ydl):
     send = ydl.urlopen
     if not callable(send):
         raise TypeError('urlopen 不可用')
-    send = _bili_name(send)
+    send = douyin_source.wrap(_bili_name(send))
     asked = collections.Counter()
     downloading = ydl.params.get('vd_frag') is not None
     stop = ydl.params.get('vd_cancel')

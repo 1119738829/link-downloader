@@ -23,7 +23,8 @@ def _phone_formats(info):
     """去掉这台手机合并不了 / 播放不了的 AV1、VP9 视频流，其余标上合并成哪种文件。
     VP9 只能合并成 WebM（配 Opus 音频），在 _phone_options 里另外列出。"""
     core = bridge._core
-    formats = info.get('formats') or []
+    # 整个网站只给一个地址的，内核不另外列出各档：它自己就是一档，不写出来，下载时就说「没有找到视频格式」
+    formats = info.get('formats') or ([{k: v for k, v in info.items() if k == 'http_headers' or not isinstance(v, (dict, list))}] if info.get('url') else [])
     has_opus = any(_is_opus(f) and f.get('vcodec') == 'none' for f in formats)
     cache, keep = {}, []
     for f in formats:

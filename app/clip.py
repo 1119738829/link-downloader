@@ -179,7 +179,7 @@ class RangeReader:
         self.total = 0
         self.closed = False
         self.error = None               # 试到最后还是不行的那个错误
-        self._good = ''                 # 上次读成的那个地址
+        self._good = self._at = ''      # 上次读成的那个地址；它转到了哪里
         self._lock = threading.Lock()
 
     def open(self):
@@ -187,6 +187,8 @@ class RangeReader:
         self.read(0, 1024, refused=3)
         if not self.total:
             raise fastdl.RangeUnsupported('服务器没有告诉文件有多大')
+        if self._at not in self.urls:       # 转过去的（抖音的播放入口 → 下载服务器）：后面的直接去那里要，不用每一块都问一次入口
+            self.urls, self._good = [self._at, *self.urls], self._at
         return self.total
 
     def read(self, start, end, refused=TRIES):
@@ -240,6 +242,7 @@ class RangeReader:
             fastdl._check_range(resp, start, self.total)
             if m and m.group(3) != '*':
                 self.total = int(m.group(3))
+            self._at = getattr(resp, 'url', None) or url
             want = (min(end, self.total) if self.total else end) - start
             got = []
             while want > 0:
