@@ -2105,6 +2105,13 @@ class PhoneOfflineTest(unittest.TestCase):
                     self.net.gone.clear()
                 self.complete(self.again(), 'hls')
             self.b._clear_dir(self.dir)
+        # 重新解析的那一下连不上，等一会儿再来：那几片已经记着了，不用再一遍遍去问，照旧换低一档
+        self.net.denied.update(f'hi/s{i}' for i in range(self.net.SEGS))
+        from yt_dlp.networking.exceptions import TransportError
+        with mock.patch.object(core, 'extract', side_effect=TransportError('getaddrinfo failed')) as asked:
+            r = self.run_phone('hls')
+            self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
+            self.assertLessEqual(asked.call_count, 2)
 
 
 class HistoryBatchTest(unittest.TestCase):

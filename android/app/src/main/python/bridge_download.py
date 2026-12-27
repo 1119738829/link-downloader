@@ -80,7 +80,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                 idle = 0 if callback.top else idle
                 got, tries, stuck, since = callback.top, 0, 0, now
             why, gone = None, False         # 地址过期了，重新解析又没成功：为什么；是不是解析成功了，只是没给原来那一份
-            if (isinstance(e, fastdl.ChangedStream) or _EXPIRED_RE.search(str(e))) and not idle and reparsed < 20:
+            if ((isinstance(e, fastdl.ChangedStream) or _EXPIRED_RE.search(str(e))) and not idle and reparsed < 20
+                    and not (frag.over and tries)):         # 刚才去要新地址没连上，又说缺得太多：不再一遍遍去问
                 if not core._sniffed(info):         # 从网页里找到的不去解析（见 _refresh_info）
                     callback.say('下载地址过期，重新解析')
                 try:
