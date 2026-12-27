@@ -46,18 +46,18 @@ def _phone_formats(info):
     return {**info, 'formats': keep}
 
 
-def _vp9_first(main, vp9):
-    """同一个清晰度既有 MP4 能装的格式 main，又有 VP9（只能存成 WebM）时，按编码偏好该不该选 VP9。"""
-    if bridge._codec_pref == 'best':
+def _vp9_first(main, vp9, codec):
+    """同一个清晰度既有 MP4 能装的格式 main，又有 VP9（只能存成 WebM）时，按编码偏好 codec 该不该选 VP9。"""
+    if codec == 'best':
         return bridge._core._fair_rate(vp9) > bridge._core._fair_rate(main) > 0
-    if bridge._codec_pref == 'quality':         # 体积优先：VP9 比 H.264 小，和 H.265 / AV1 差不多
+    if codec == 'quality':         # 体积优先：VP9 比 H.264 小，和 H.265 / AV1 差不多
         return bridge._core.codec_family(main.get('vcodec')) in ('h264', None)
-    return bridge._codec_pref == 'vp9'
+    return codec == 'vp9'
 
 
-def _phone_options(info, hdr=None):
-    """手机版的清晰度列表：VP9（WebM）的选项把音频换成 Opus，其余和电脑版一样配 AAC。hdr：列不列 HDR 的，不写照设置里的"""
-    hdr = bridge._show_hdr if hdr is None else hdr
+def _phone_options(info, hdr=None, codec=None):
+    """手机版的清晰度列表：VP9（WebM）的选项把音频换成 Opus，其余和电脑版一样配 AAC。hdr 列不列 HDR 的、codec 偏好哪种编码，不写照设置里的"""
+    hdr, codec = bridge._show_hdr if hdr is None else hdr, codec or bridge._codec_pref
     core = bridge._core
     if core.is_novel(info):
         return info, core.build_options(info)
@@ -67,17 +67,17 @@ def _phone_options(info, hdr=None):
     main = [f for f in formats if f.get(bridge._CONTAINER) != 'webm']
     # MP4 只能装 AAC：合并视频只用 AAC 音轨；没有 AAC 时不限制（如单文件视频的网站）
     aac_only = _is_aac if any(_is_aac(f) and f.get('vcodec') == 'none' for f in formats) else None
-    options = core.build_options({**info, 'formats': main}, bridge._codec_pref, merge_audio=aac_only, hdr=hdr)
+    options = core.build_options({**info, 'formats': main}, codec, merge_audio=aac_only, hdr=hdr)
     # VP9（WebM）另列：2K / 4K 和 AV1 并列给用户选（VP9 码率更高、文件更大）；
     # 1080p 及以下已有 H.264，只在这一档没有别的选择、或者编码偏好该选 VP9 时才列
     vp9_formats = _only_audio([f for f in formats if f.get(bridge._CONTAINER) == 'webm' or f.get('vcodec') == 'none'], _is_opus)
-    vp9 = [o for o in core.build_options({**info, 'formats': vp9_formats}, bridge._codec_pref, hdr=hdr)
+    vp9 = [o for o in core.build_options({**info, 'formats': vp9_formats}, codec, hdr=hdr)
            if o.kind == 'video' and len(o.streams) == 2]
     fmts = {f.get('format_id'): f for f in formats}
     for o in vp9:
         same = [i for i, x in enumerate(options) if x.kind == 'video' and x.tag == o.tag]
         if same:
-            if _vp9_first(fmts.get(options[same[0]].streams[0][0]) or {}, fmts.get(o.streams[0][0]) or {}):
+            if _vp9_first(fmts.get(options[same[0]].streams[0][0]) or {}, fmts.get(o.streams[0][0]) or {}, codec):
                 options.insert(same[0], o)
             elif o.res >= 1440:
                 options.insert(same[-1] + 1, o)

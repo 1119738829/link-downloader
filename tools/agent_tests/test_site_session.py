@@ -230,6 +230,51 @@ class Session(TestCase):
             with self.assertRaisesRegex(Problem, '429'):
                 reader.urlopen(Request(stream.url + '2', headers=stream.headers))
 
+    def test_entry_is_asked_again_with_the_other_headers(self):
+        """播放入口转到哪台服务器就照哪台的规矩：不带来源回 403 的，带着再问一次；两种都不给的，不再问"""
+        self.wire.queue(403)
+        self.wire.queue(200, data=b'x' * 32)
+        self.wire.queue(403)
+        self.wire.queue(403)
+        with Reader(self.insp, '抖音') as reader:
+            for ratio, given in (('1', True), ('2', False), ('2', False)):
+                for headers in ({}, {'Referer': 'https://www.douyin.com/'}):
+                    ask = Request(f'https://aweme.snssdk.com/aweme/v1/play/?ratio={ratio}', headers=headers)
+                    if given and headers:
+                        self.assertEqual(reader.urlopen(ask).status, 200)
+                        continue
+                    ask.headers['Range'] = 'bytes=0-31'
+                    with self.assertRaises(HTTPError):
+                        reader.urlopen(ask)
+        self.assertEqual(['Referer' in sent for sent in self.wire.sent], [False, True, False, True])
+
+    def test_server_that_refuses_the_source(self):
+        """抖音的播放入口有时转到一台看到 Referer 就回 403 的下载服务器，网页给的地址又非要它不可（WEB-59）：
+        不给的，不带再要一次，记住是哪一台。真的过期了的，不当成它嫌这个；别的网站的不多问"""
+        entry, web, note = 'https://aweme.snssdk.com/aweme/v1/play/?ratio=720p', 'https://v26-web.douyinvod.com/a/1.mp4', 'https://sns-video.xhscdn.com/1.mp4'
+        picky, douyin, red = ['Location: https://v96-hcc.douyinvod.com/a/1.mp4'], 'https://www.douyin.com/', 'https://www.xiaohongshu.com/'
+        for url, ref, answers, sent in (
+                (entry, douyin, ((302, picky), (403, ()), (200, ())), [True, True, False]),
+                (entry, douyin, ((302, picky), (200, ())), [True, False]),
+                (web, douyin, ((200, ()),), [True]),
+                (web, douyin, ((403, ()), (403, ())), [True, False]),
+                (web, douyin, ((200, ()),), [True]),
+                (entry, douyin, ((302, picky), (403, ())), [True, False]),
+                (note, red, ((403, ()),), [True])):
+            self.wire.sent.clear()
+            for code, headers in answers:
+                self.wire.queue(code, headers)
+            with self.subTest(url, answers=answers):
+                if answers[-1][0] == 200:
+                    with self.insp.net.open(url, referer=ref) as (response, _):
+                        self.assertEqual(response.status, 200)
+                else:
+                    with self.assertRaisesRegex(Problem, '403'), self.insp.net.open(url, referer=ref):
+                        pass
+                self.assertEqual(['Referer' in x for x in self.wire.sent], sent)
+                self.assertEqual(self.wire.responses, [])
+                self.assertEqual({'LinkDownloader' in x['User-Agent'] for x in self.wire.sent}, {False})
+
     def test_bili_tiers_with_same_dimensions_and_no_invented_upgrade(self):
         formats = [dict(width=1920, height=1080, quality=tier, fps=60 if tier == 116 else 30,
                         url=f'https://test.bilivideo.com/{tier}', format='untrusted')

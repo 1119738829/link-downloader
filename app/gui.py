@@ -729,6 +729,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             token = self.task_row.get(task.id)
             if token in self.rows and task.id not in self.task_lines:
                 self._add_task_line(task, self.rows[token])
+        self._follow(task)
         task_events.advance(self._prev_status, task, self._on_status_changed)
         if task.id in self._dropping and task.status not in (core.QUEUED, core.PAUSED, core.RUNNING, core.MERGING):
             self._dropping.discard(task.id)
@@ -1000,12 +1001,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         key = video_key(task.video.info)
         for r in self.rows.values():
             if r.video and video_key(r.video.info) == key:
-                if (r.video is task.video and r.combo is not None and core.is_novel(r.video.info)
-                        and task.option not in map(r.combo.itemData, range(r.combo.count()))):
-                    self._render_result(r)          # 能看的章数和解析时不一样了：不重画的话，和刚写的记录对不上
-                    self._keep_again(r)
-                else:
-                    self._update_badge(r)
+                self._update_badge(r)
         self._refresh_sidebar(300)          # 一批任务同时完成：合并成一次刷新
         if self.page == 'history':
             self._refresh_history()
@@ -1191,7 +1187,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if key in ('codec_preference', 'show_hdr'):
             for row in self.rows.values():
                 if video := row.before or row.state == 'ok' and row.video:          # 正在「再查一次」的，原来的那一份也要重新列：没查成还要用
-                    video.options = core.build_options(video.info, s.codec_preference, hdr=s.show_hdr) or video.options         # 只有 HDR 的，关掉了也没有别的可以列
+                    core.relist(video, s)
                 if row.state == 'ok':
                     self._render_result(row)
         elif key == 'sub_langs':

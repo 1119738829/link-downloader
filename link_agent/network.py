@@ -177,6 +177,7 @@ class Network:
         self.interruptible = check is not None
         self._private = set()
         self._media_ids = {}
+        self.no_referer = set()         # 抖音的下载服务器里，看到 Referer 就回 403 的那几台
 
     def protect(self, value, site='', name=''):
         # 防止服务端把登录值回显到跳转、媒体 URL、文件名或结果。
@@ -337,6 +338,7 @@ class Network:
             if not re.fullmatch(r'bytes=[0-9]{1,15}-[0-9]{0,15}', span):
                 raise Problem('range', '不支持这个媒体区间。')
             sent['Range'] = span
+        refused = ''
         for hop in range(6):
             self.check()
             with self.budget_lock:
@@ -355,7 +357,10 @@ class Network:
                     extra['Referer'] = ref
                 if site_session and metadata_limit and not span and method != 'HEAD':
                     extra['Accept-Encoding'] = 'gzip, deflate'
-                conn.request(method, target, body=data, headers={**sent, **extra})
+                extra = {**sent, **extra}
+                if u.hostname == refused or u.hostname in self.no_referer:
+                    extra.pop('Referer', None)
+                conn.request(method, target, body=data, headers=extra)
                 response = conn.getresponse()
             except Problem:
                 if conn:
@@ -384,6 +389,11 @@ class Network:
                         method, data = 'GET', None
                         sent.pop('Content-Type', None)
                     continue
+                if response.status == 403 and extra.get('Referer') == 'https://www.douyin.com/' and not site_session:
+                    refused = u.hostname        # 播放入口转去的，有一台看到 Referer 就不给；作品网页给的地址又非要它不可。不带再要一次
+                    continue
+                if refused == u.hostname and response.status in (200, 206):
+                    self.no_referer.add(refused)
                 if response.status in ACCESS_DENIED:
                     # 即使拒绝页内容过长或用了不支持的编码，也只报告明确状态，不读取或回显拒绝页。
                     if raw_status:

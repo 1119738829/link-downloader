@@ -24,6 +24,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
       tag / index：实际下载的格式；fallback：换了格式时，原来选的清晰度；note：要告诉用户的话（「服务器上缺了 2 小段视频…」）
     """
     from app import fastdl, human_check
+    from bridge_resume import GONE
     core = bridge._core
     callback = _SafeCallback(callback)
     info, options, index = results.selection(key, index)
@@ -88,6 +89,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                         _halfway[out_dir] = i, frag
                         first_error = x
                         break
+                    if str(x) == GONE:                  # 解析是成功的，只是没给原来那一份：再解析也一样，不反复去问
+                        idle, reparsed, first_error = 1, reparsed + 1, x
                 else:
                     idle, reparsed = 1, reparsed + 1
                     info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
@@ -360,7 +363,7 @@ def _refresh_info(key, opt, callback, strict=False):
     """下载地址过期：用原网址重新解析，换上新的下载地址（和电脑版 core 的 _reparse 一样），存回 _infos。
     标题、ID 这些沿用原来的，文件名不变，才能接着已经下了一半的文件下；格式列表也沿用原来的（格式 ID 是网站给的，不会变），
     界面上记着的选项序号照样能用。这个格式在新的解析结果里还在就返回新 info，没有了、解析不了返回 None。
-    strict：没解析成时抛出原因（断网，还是网站不给），点了取消抛 _Cancelled"""
+    strict：没解析成时抛出原因（断网，还是网站不给；只能接着下原来那一份的，这次没给也是），点了取消抛 _Cancelled"""
     core = bridge._core
     from app import fastdl
     old, options = results.video(key)
@@ -373,16 +376,17 @@ def _refresh_info(key, opt, callback, strict=False):
             return None
         if _fixed_quality(old):
             from app.history import video_key
-            from bridge_resume import _signature
+            from bridge_resume import GONE, _signature
             if video_key(new) != video_key(old):
                 return None
             new, _ = bridge._phone_options(new)
             if old.get('extractor_key') == 'DouyinShare':
-                if not {fid for fid, _ in opt.streams} <= core.renewed_formats(old, new):
-                    core.need_verify(new)
-                    return None
-            elif _signature(new, opt) != _signature(old, opt):    # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
-                return None
+                same = {fid for fid, _ in opt.streams} <= core.renewed_formats(old, new)
+            else:           # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
+                same = _signature(new, opt) == _signature(old, opt)
+            if not same:
+                core.need_verify(new)
+                raise core.yt().DownloadError(GONE)
             new['_vd_restored'] = old.get('_vd_restored', False)
         else:
             new, _ = bridge._phone_options(new)

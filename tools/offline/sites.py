@@ -611,6 +611,34 @@ class DouyinEmptyPageTest(unittest.TestCase):
         self.assertTrue(all(r.closed and r.limited for r in made))
         self.assertEqual(got[-1]['vd_verified_url'], Reply.url)
 
+    def test_servers_that_mind_the_source(self):
+        """播放入口转去的下载服务器，有的看到 Referer 就回 403（真的碰到过：720p、原画都没拿到，写成「原画未确认」），有的也许没有它才回 403。
+        都要拿得到；下载的时候照拿到的那次带"""
+        import io
+        ex = core.yt().extractors
+        sides, asked = {'540p': 576, '720p': 720, '1080p': 1080, 'default': 2160}, []
+        minds = {'540p': None, '720p': True, '1080p': False, 'default': True}            # 哪一种要回 403：带着的、没带的
+
+        def request(req, *_a, **_k):
+            ratio, sent = re.search(r'ratio=(\w+)|invalid/(\w+)', req.url), 'Referer' in req.headers
+            ratio = ratio[1] or ratio[2]
+            asked.append((ratio, sent, req.headers['Range']))
+            if minds[ratio] is sent:
+                raise ex.ExtractorError('HTTP Error 403: Forbidden', cause=mock.Mock(status=403), expected=True)
+            r = io.BytesIO(b'....ftyp' if 'snssdk' in req.url else str(sides[ratio]).encode())
+            r.status, r.url = 206, 'https://media.invalid/' + ratio
+            r.headers = {'Content-Range': f'bytes 0-7/{sides[ratio]}' if 'snssdk' in req.url else f'bytes 100-199/{sides[ratio]}'}
+            return r
+        ie = ex.DouyinShareIE(mock.Mock(params={}))
+        with mock.patch.object(ie, '_request_webpage', request), mock.patch.object(ex, 'mp4_info_range', lambda *_a: (100, 199)), \
+                mock.patch.object(ex, 'probe_mp4_header', lambda head: (int(head[8:]) * 16 // 9, int(head[8:]), 'h264') if head[8:] else (0, 0, None)):
+            got = ie._extract_formats('1', dict(width=3840, height=2160, play_addr={'uri': 'v'}))
+        self.assertEqual([(f['format_id'], f['height'], 'Referer' in f['http_headers']) for f in got],
+                         [('540p', 576, False), ('720p', 720, False), ('1080p', 1080, True), ('original', 2160, False)])
+        head, rest = 'bytes=0-65535', 'bytes=100-199'
+        self.assertEqual(asked, [(r, s, x) for r in ('540p', '720p') for s, x in ((False, head), (False, rest))] +
+                         [('1080p', False, head), ('1080p', True, head), ('1080p', True, rest), ('default', False, head), ('default', False, rest)])
+
     def test_original_reply_is_a_lower_rendition(self):
         import io
         ex = core.yt().extractors
@@ -637,7 +665,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
     def test_default_does_not_keep_wrong_address(self):
         ex = core.yt().extractors
         ie = ex.DouyinShareIE()
-        ie._probe = lambda aid, url, ratio, side: (8, b'x', None) if ratio in ('1080p', 'default') else (None, b'', None)
+        ie._probe = lambda aid, url, ratio, side, **_k: (8, b'x', None) if ratio in ('1080p', 'default') else (None, b'', None)
         with mock.patch.object(ex, 'probe_mp4_header', return_value=(1920, 1080, 'h264')):
             f, = ie._extract_formats('1', dict(play_addr={'uri': 'v'}))
         self.assertIn('ratio=default', f['url'])
@@ -660,7 +688,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
 
         def rows(**by_ratio):
             with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, \
-                    mock.patch.object(ex.DouyinShareIE, '_probe', lambda _s, _a, _u, ratio, _side: (lambda v: (v[3], v[:3], None) if v else (None, b'', None))(by_ratio.get('r' + ratio))), \
+                    mock.patch.object(ex.DouyinShareIE, '_probe', lambda _s, _a, _u, ratio, _side, **_k: (lambda v: (v[3], v[:3], None) if v else (None, b'', None))(by_ratio.get('r' + ratio))), \
                     mock.patch.object(ex, 'probe_mp4_header', lambda head: head):
                 return [(f['format_id'], f['format_note']) for f in ex.DouyinShareIE(ydl)._extract_formats('1', {'play_addr': {'uri': 'v'}})]
         self.assertEqual(rows(r720p=mid, r1080p=small, rdefault=big), [('720p', None), ('1080p', None), ('original', '原画')])
@@ -721,7 +749,7 @@ class DouyinDetailTest(unittest.TestCase):
         pace.wait = mock.Mock()
         for p in (mock.patch.object(douyin_comments, 'open_tab', Tab), mock.patch.object(self.ex, '_douyin_pace', pace),
                   mock.patch.object(self.ex, 'page_fetch', lambda *a: None), mock.patch.object(self.ex, '_entry_pace', self.ex._Pace(99, 0)),
-                  mock.patch.multiple(douyin_detail, _seen={}, _fails=0, _again=0.0, _why='', _none=False, _asked=0.0, time=types.SimpleNamespace(
+                  mock.patch.multiple(douyin_detail, _seen={}, _told={}, _fails=0, _again=0.0, _why='', _none=False, _asked=0.0, time=types.SimpleNamespace(
                       monotonic=lambda: clock.now, time=lambda: clock.now, sleep=lambda s: setattr(clock, 'now', clock.now + s)))):
             p.start()
             self.addCleanup(p.stop)
@@ -931,6 +959,10 @@ class DouyinDetailTest(unittest.TestCase):
                                ('1080p', '1080p60', False), ('1080p', '1080pHDR', True), ('1080pHDR 1080p', '1080p60HDR 1080p', False),
                                ('原画1080p 1080p', '1080p', True), ('1080p60 720p60', '1080p60 720p', False), ('1080p', '音频', True), ('音频', '1080p', False)):
             self.assertEqual(core.got_less(opts(old), opts(new)), less, (old, new))
+        # 设置里关掉了 HDR 再查：原来的 HDR 那几行不算，不能因为少了它就留着旧的。别的照旧
+        for old, new, less in (('1080pHDR 1080p', '1080p 720p', False), ('1440pHDR 1080p', '1080p', False), ('1080p60HDR 1080p60 1080p', '1080p', True),
+                               ('1080pHDR', '720p 音频', False), ('1080pHDR 1080p', '720p', True)):
+            self.assertEqual(core.got_less(opts(old), opts(new), False), less, (old, new, '关掉了 HDR'))
 
     def test_line_waits_once(self):
         """一口气解析很多个，网页一直打不开（网站不给、网络不通）：排着的只陪着等一次，不能越等越久。先给分享页的，写明没查到；歇够了再试一次网页"""
@@ -1034,18 +1066,22 @@ class DouyinDetailTest(unittest.TestCase):
         big, small, other = self.dd._gears({'bit_rate': [_gear(1920, 1080, 60, *x) for x in ((1, 3000), (1, 1900), (0, 900))]})
         self.assertEqual([self.dd.covered(g, [o]) for g, o in ((big, small), (small, big), (big, big), (big, other))], [False, True, True, True])
 
-    def test_frame_rate_is_kept(self):
-        """同一份文件，一处写着是 60 帧、一处没写：记着是 60 帧，先来后到都一样；地址用后来的。长短对不上的不是同一个片子，不拿它来认"""
-        def row(fps, where):
-            g = _gear(1920, 1080, fps, 1, 1900)
-            return {**g, 'play_addr': {**g['play_addr'], 'url_list': [f'https://{where}.example.invalid/x']}}
-        for first in (60, 0):
-            self.dd._seen.clear()
-            for fps, where in ((first, 'old'), (60 - first, 'new')):
-                self.dd.keep({'aweme_id': '812', 'video': {'duration': 82034, 'bit_rate': [row(fps, where)]}})
-            g, = self.dd.known('812')[2]
-            self.assertEqual((g['format_id'], g['fps'], g['urls']), ('1080p60-h265', 60, ['https://new.example.invalid/x']))
-            self.assertEqual([self.dd.frames('812', x) for x in (82, 90)], [{self.dd.which(g): 60}, {}])
+    def test_labels_are_kept(self):
+        """同一份文件，一处写着是 60 帧、HDR，一处没写：写过的都算，先来后到都一样；地址用后来的。忘掉了、过期了，再给一次也还知道（中间先来了别的几档也一样）"""
+        def tell(where, *said):
+            for more in said:
+                g = _gear(1920, 1080, 0, 1, 1900)
+                self.dd.keep({'aweme_id': '812', 'video': {'duration': 82034, 'bit_rate': [{**g, **more, 'play_addr': {**g['play_addr'], 'url_list': [f'https://{where}.example.invalid/x']}}]}})
+            g, = [g for g in self.dd.known('812')[2] if g['width'] == 1920]
+            return g['format_id'], g['fps'], g['dynamic_range'], g['urls'][0][8:11], self.dd.frames('812') == {self.dd.which(g): 60}
+        for said in (({'FPS': 60, 'HDR_type': '10'}, {}), ({}, {'FPS': 60, 'HDR_bit': '10'}), ({'FPS': 60}, {'HDR_type': '10'}), ({'HDR_type': '10'}, {'FPS': 60})):
+            for memory in self.dd._seen, self.dd._told:
+                memory.clear()
+            self.assertEqual(tell('new', *said), ('1080p60-h265-hdr', 60, 'HDR10', 'new', True))
+            for gone in (lambda: self.dd._seen.clear(), lambda: setattr(self.clock, 'now', self.clock.now + 9999)):
+                gone()
+                self.dd.keep({'aweme_id': '812', 'video': {'duration': 82034, 'bit_rate': [_gear(1280, 720, 0, 0, 0.5)]}})
+                self.assertEqual(tell('now', {}), ('1080p60-h265-hdr', 60, 'HDR10', 'now', True))
 
     def test_late_detail(self):
         """列表先到、写的不够用（或者是别的作品的），它自己的详情过了七秒才来：等得到"""
@@ -2619,13 +2655,45 @@ class SeveralVideosTest(unittest.TestCase):
         settings = core_settings()
         settings.show_hdr = False
         parser = core.Parser(lambda: settings, lambda *a: None)
-        for kinds, want in (('SDR', 'HDR10'), (['0'], [])), (('HDR10', 'HDR10'), ([], [core.HDR_ONLY_MSG])):
+        for kinds, want in ((('SDR', 'HDR10'), (['0'], [])), (('HDR10', 'SDR'), (['1'], [])), (('HDR10', 'HDR10'), ([], [core.HDR_ONLY_MSG])),
+                            (('HDR10',), ([], [core.HDR_ONLY_MSG])), (('SDR',), (['0'], []))):
             info = {'_type': 'playlist', 'id': 'p', 'title': 't', 'entries': [{'id': str(i), 'title': 't', 'formats': [
                 {'format_id': '1', 'url': f'https://a.invalid/{i}.mp4', 'ext': 'mp4', 'width': 1920, 'height': 1080, 'vcodec': 'h264', 'acodec': 'aac', 'dynamic_range': dr}]} for i, dr in enumerate(kinds)]}
             got, said = [], []
+            if len(kinds) == 1:             # 链接里就这一个，不是一串
+                info = {**info['entries'][0], 'webpage_url': 'https://a.invalid/post/1'}
             with self.subTest(kinds), mock.patch.multiple(core, extract=lambda *_a: info, ensure_js_runtime=lambda *_a: None):
                 parser._run('https://a.invalid/post/1', lambda _url, video: got.append(video.info['id']), lambda _url, msg, _raw: said.append(msg), None)
                 self.assertEqual((got, said), want)
+
+
+@needs('yt_dlp')
+class SeveralLinksTest(unittest.TestCase):
+    """后面还有没有别的要解析（vd_more）：有的话，抖音那边每个作品少问几次播放入口、没拿到的隔几秒再试。
+    一次加进来很多个、排着队的算，从合集、主页里勾的也算；单独粘贴一个的不算。软件传没传对，两端都看"""
+
+    URL, INFO = 'https://a.invalid/1', {'id': '1', 'title': 't', 'webpage_url': 'https://a.invalid/1', 'formats': [
+        {'format_id': '1', 'url': 'https://a.invalid/1.mp4', 'ext': 'mp4', 'width': 1920, 'height': 1080, 'vcodec': 'h264', 'acodec': 'aac'}]}
+
+    def test_computer(self):
+        for line, probe, want in ((None, True, False), (('', 0), True, False), (('douyin.com', 80), True, True), (None, False, True), (('douyin.com', 80), False, True)):
+            told, done = [], threading.Event()
+            parser = core.Parser(core_settings, lambda *a: None)
+            with self.subTest(line=line, probe=probe), mock.patch.multiple(core, extract=lambda opts, *_a: (told.append(opts['vd_more']), dict(self.INFO))[1], ensure_js_runtime=lambda *_a: None), \
+                    mock.patch('app.collection.probe', return_value=None), mock.patch('app.pacing.turn', return_value=0):
+                parser.submit(self.URL, lambda *_a: done.set(), lambda *_a: done.set(), probe=probe, line=line)
+                self.assertTrue(done.wait(10))
+                self.assertEqual(told, [want])
+
+    def test_phone(self):
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as b
+        for more, probe, want in ((False, True, False), (True, True, True), (False, False, True), (True, False, True)):
+            told = []
+            with self.subTest(more=more, probe=probe), mock.patch.multiple(b, _core=core, _video_result=lambda *_a: {}), mock.patch.multiple(
+                    core, extract=lambda opts, *_a, **_k: (told.append(opts['vd_more']), dict(self.INFO))[1]):
+                self.assertEqual(json.loads(b.parse(self.URL, probe, None, '', '', more)), {})
+                self.assertEqual(told, [want])
 
 
 class AndroidMultiVideoTest(unittest.TestCase):

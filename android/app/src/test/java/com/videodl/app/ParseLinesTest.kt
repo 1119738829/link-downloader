@@ -98,7 +98,8 @@ class ParseLinesTest {
             Triple("原画1080p 1080p", "1080p", true), Triple("1080p60 720p60", "1080p60 720p", false), Triple("1080p", "音频", true), Triple("音频", "1080p", false)))
             assertEquals("$old → $new", less, less(old, new, true))
         // 设置里关掉了 HDR 再查：原来的 HDR 那几行不算，不能因为少了它就留着旧的。别的照旧
-        for ((old, new, less) in listOf(Triple("1080pHDR 1080p", "1080p 720p", false), Triple("1440pHDR 1080p", "1080p", false), Triple("1080p60HDR 1080p60 1080p", "1080p", true)))
+        for ((old, new, less) in listOf(Triple("1080pHDR 1080p", "1080p 720p", false), Triple("1440pHDR 1080p", "1080p", false), Triple("1080p60HDR 1080p60 1080p", "1080p", true),
+            Triple("1080pHDR", "720p 音频", false), Triple("1080pHDR 1080p", "720p", true)))
             assertEquals("$old → $new", less, less(old, new, false))
         // 一条推文里有好几个视频、变成了列表、没成：里面没有清晰度，不能因为这个闪退
         for (r in listOf("""{"videos": []}""", """{"playlist": {}}""", """{"error": "没有网络"}""")) assertFalse(gotLess(opts, org.json.JSONObject(r), true))

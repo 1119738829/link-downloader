@@ -64,6 +64,7 @@ class ResultRow:
         self.pick = None             # 图文帖：只下其中几张（第几张的元组）；None = 全部
         self.auto_download = False   # 从选集加入：解析完自动下载
         self.auto_first = False      # 这个链接的第一个视频是不是自动下载的：里面还有别的视频的，跟着它
+        self.listed = None           # 现在画着的是哪几个选项：下载时又变了的，要重画（见 _follow）
         self.before = None           # 「再查一次」之前的结果（ParsedVideo）：这次没查成就用回它
         self.from_collection = False
         self.private_pick = False    # 从 Pixiv 私密收藏加入，不记录解析历史，不缓存封面到磁盘

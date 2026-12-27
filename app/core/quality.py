@@ -187,15 +187,27 @@ def pick_format(formats, codec_pref, duration=None):
 HDR_ONLY_MSG = '这个视频只有 HDR / 杜比视界版本：打开输入框下方的「HDR」开关（或 设置 → 下载 里的「显示 HDR / 杜比视界版本」）后可以下载'
 
 
+def _listed(info):
+    """各档。只有一个地址、没有分档的，就是它自己"""
+    return info.get('formats') or ([info] if info.get('url') else [])
+
+
 def hdr_only(info):
     """视频只有 HDR 版本（没有普通 SDR 画面）"""
-    vids = [f for f in info.get('formats') or [] if _is_video(f)]
+    vids = [f for f in _listed(info) if _is_video(f)]
     return bool(vids) and all((f.get('dynamic_range') or 'SDR').upper() != 'SDR' for f in vids)
 
 
 def needs_hdr(info, options, show):
     """「显示 HDR」关着（show），视频又只有 HDR 的：列出来的只剩声音，要先说清楚"""
     return not show and not any(o.kind == 'video' for o in options) and hdr_only(info)
+
+
+def relist(video, settings):
+    """卡片上的清晰度照现在的设置、现在的 info 重新列一遍。关掉了「显示 HDR」、视频又只有 HDR 的，照旧列着：不能只剩下声音那几行"""
+    options = build_options(video.info, settings.codec_preference, hdr=settings.show_hdr)
+    if options != video.options and not needs_hdr(video.info, options, settings.show_hdr):
+        video.options = options
 
 
 def _res_name(res):
@@ -291,26 +303,39 @@ def need_verify(info):
 
 
 def which_file(f):
-    """是哪一份文件：长宽、编码、大小都一样的就是同一份。有一样没说的，名字也要一样"""
+    """是哪一份文件：长宽、编码、大小都一样的就是同一份。有一样没说的，名字、声音的编码也要一样（图文的配乐都叫 music，这次给的也许是 MP3，上次是 M4A）"""
     got = tuple(f.get(k) for k in ('width', 'height', 'vcodec', 'filesize'))
-    return got if all(got) else (*got, f.get('format_id'))
+    return got if all(got) else (*got, f.get('format_id'), f.get('acodec'))
 
 
 _UNSURE = 'vd_unconfirmed', 'vd_all_there_is', 'vd_gate'        # 「原画未确认」「抖音只给到这档」，为什么，去哪里验证
-_ROW = 'format_id', 'format_note', 'fps', 'dynamic_range', *_UNSURE        # 菜单里那一行怎么写
 
 
 def renewed_formats(old, new):
-    """抖音的地址过期、重新解析以后，new 里的各档改成：原来列着的照旧（叫什么、是不是原画、几帧），同一份文件用这次的地址；多出来的接在后面。返回这次有地址的是哪几档。
+    """抖音的地址过期、重新解析以后，new 里的各档改成：原来列着的照旧（叫什么、是不是原画、HDR），同一份文件用这次的地址；多出来的接在后面。返回这次有地址的是哪几档。
     照文件认，不照名字：1080p 和原画常常是同一份，这次从哪个播放入口拿到的，就叫哪个。
     这次没给的、名字没变给的却是别的文件的，留着原来的：同一张卡片的别的任务轮到时自己再核对，不能悄悄下成另一种。
     失败以后重开过的，存盘时连地址都去掉了，只记着叫什么、哪一份：别的用这次的"""
     was, fresh = old.get('formats') or [], {which_file(f): f for f in new.get('formats') or []}
     files, names = {*map(which_file, was)}, {f.get('format_id') for f in was}
     more = [f for k, f in fresh.items() if k not in files and f.get('format_id') not in names]
-    rows = [{**fresh.get(which_file(f), f), **{k: f.get(k) for k in _ROW if k in f or f.get('url')}} for f in was if which_file(f) in fresh or f.get('url')] + more
+
+    def row(f):
+        now = fresh.get(which_file(f), f)
+        return {**now, **{k: f.get(k) for k in ('format_id', 'format_note', 'dynamic_range') if k in f or f.get('url')}, 'fps': f.get('fps') or now.get('fps')}
+
+    def says(formats):          # 最清楚的那几行怎么说的
+        return next(({k: f[k] for k in _UNSURE if f.get(k)} for f in formats if (f.get('quality') or 0) == best), {})
+    rows = [row(f) for f in was if which_file(f) in fresh or f.get('url')] + more
     best = max((f.get('quality') or 0 for f in rows), default=0)
-    new['formats'] = [f if (f.get('quality') or 0) == best else {k: v for k, v in f.items() if k not in _UNSURE} for f in rows]        # 这次多了更清楚的，下面的就不再写「原画未确认」
+    # 一样清楚的几行只能有一种说法。以前没查全的，照这次说的：查全了就不再写没查到，做完验证的不再叫人去验证。以前查全了的，这次没查全也不算
+    said, now, top = says(was), says(new.get('formats') or []), max((f.get('quality') or 0 for f in fresh.values()), default=0)
+    new['vd_source_side'] = new.get('vd_source_side') or old.get('vd_source_side') or (top if top > best else 0)       # 「作者传的是 4K，这次没查到」：这次没写的，照原来的说
+    if top > best:          # 这次更清楚的那份和原来的一档重名，没有列：再查一次就看得到
+        said = {'vd_unconfirmed': 'timeout'}
+    elif now and not said.get('vd_all_there_is') and (said or not any((f.get('quality') or 0) == best for f in was)):
+        said = now
+    new['formats'] = [{**{k: v for k, v in f.items() if k not in _UNSURE}, **(said if (f.get('quality') or 0) == best else {})} for f in rows]        # 这次多了更清楚的，下面的就不再写「原画未确认」
     return {f.get('format_id') for f in (*(f for f in was if which_file(f) in fresh), *more)}
 
 
@@ -318,11 +343,12 @@ def best_res(options):
     return max((o.res for o in options if o.kind == 'video' and o.res), default=0)
 
 
-def got_less(old, new):
-    """重新解析还是没查全的，给的是不是比原来少：最高的低了；或者一样高，原来有的 60 帧、HDR、原画那一行没了。多了 60 帧的不算少"""
+def got_less(old, new, hdr=True):
+    """重新解析还是没查全的，给的是不是比原来少：最高的低了；或者一样高，原来有的 60 帧、HDR、原画那一行没了。多了 60 帧的不算少。
+    hdr：设置里还列不列 HDR 的。关掉以后，原来的 HDR 那几行不算"""
     best = best_res(new)
     have = {tag for o in new for tag in (o.tag, re.sub(r'(?<=p)\d+', '', o.tag))}
-    return any(o.kind == 'video' and (o.res > best or o.res == best and o.tag not in have) for o in old)
+    return any(o.kind == 'video' and (hdr or 'HDR' not in o.tag) and (o.res > best or o.res == best and o.tag not in have) for o in old)
 
 
 def wants_more(info, options, preset):
@@ -339,7 +365,7 @@ def preview_note(info):
         return f'有 {n} 章当前账号看不了（作者没有公开，或者账号没打开 R-18 显示），下载时跳过' if n else ''
     if why := unseen(info):
         return f'作者传的是 {_res_name(short_side({"height": info.get("vd_source_side")}))}，' + (
-            '抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查' if why == 'verify' else '抖音的网页这次没有给，可以再查一次')
+            '抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查' if why == 'verify' else '抖音这次没有给，可以再查一次')
     text = next((f['vd_preview'] for f in (info or {}).get('formats') or [] if f.get('vd_preview')), '')
     part, _, full = text.removeprefix('试听 ').partition(' / 整首 ')
     return f'这首歌要会员才能听整首，下载下来只有一段试听：{part}（整首 {full}）' if full else ''
@@ -403,7 +429,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         return gallery_options(info, codec_pref, merge_audio, hdr)
     if info.get('vd_gif'):
         return gif_options(info)
-    formats = info.get('formats') or ([info] if info.get('url') else [])
+    formats = _listed(info)
     duration = info.get('duration')
 
     images = [f for f in formats if f.get('vcodec') == 'none' and f.get('acodec') == 'none'
@@ -466,7 +492,8 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     options = []
     def video_key(item):
         (res, level, dr, note, variant), _ = item
-        return _video_order(res, variant), level, bool(dr), note, variant
+        # 有原画的，同一档里它排最前（默认选的就是第一行）。抖音的原画常常不知道是几帧，不能让压过的 60 帧排到前面
+        return _video_order(res, variant), bool(res and note == '原画'), level, bool(dr), note, variant
 
     for (_, fps_tag, dr, _note, variant), f in sorted(groups.items(), key=video_key, reverse=True):
         fam = codec_family(f.get('vcodec'))

@@ -279,7 +279,7 @@ class VerifiedParseTest(_Clean):
                   mock.patch.object(self.ex.DouyinShareIE, '_download_webpage', webpage), mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', request),
                   mock.patch.object(self.ex.DouyinShareIE, '_download_webpage_handle', short),
                   mock.patch.object(self.ex, 'probe_mp4_header', lambda head: json.loads(head[8:]) if head[4:8] == b'ftyp' else (0, 0, None)),
-                  mock.patch.multiple(douyin_detail, _seen={}, _fails=0, _again=0.0, _why='', _none=False, _asked=0.0, time=clock)):
+                  mock.patch.multiple(douyin_detail, _seen={}, _told={}, _fails=0, _again=0.0, _why='', _none=False, _asked=0.0, time=clock)):
             self.enterContext(p)
 
     def item(self, aid):

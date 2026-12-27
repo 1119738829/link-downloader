@@ -712,7 +712,7 @@ class ResultsPage:
                 self._on_parse_failed(token, explain.Why(msg), msg)
                 return
             video.title = video.info['title']
-        if row.before and core.unseen(video.info) and core.got_less(row.before.options, video.options):
+        if row.before and core.unseen(video.info) and core.got_less(row.before.options, video.options, self.settings.show_hdr):
             core.mark_unseen(row.before.info, core.unseen(video.info), core.gate(video.info))
             row.kept = None             # 存着的那一份也要改
             video = row.before              # 「再查一次」还是没查到，给的又比原来少
@@ -767,15 +767,13 @@ class ResultsPage:
         if rest is None:            # 这一张自己也算先停着
             if row.before:
                 core.mark_unseen(row.before.info, 'verify', why.page)
-                row.kept = None
             self._hold([row], site, True)
             return
         before, row.before = row.before, None
         if before:                  # 「再查一次」没查成：原来的结果还能用
             if why.act == explain.VERIFY:
                 core.mark_unseen(before.info, 'verify', why.page)
-                row.kept = None
-            row.state, row.video = 'ok', before
+            row.state, row.video, row.kept = 'ok', before, None         # 存着的也重写：为什么没查到改了，这期间下载时也许又查到了更高的
             self.notify(f'这次没查成：{why.head}' + (f'，剩下的 {rest} 个先不查了' if rest and why.act != explain.VERIFY else ''), 'error')
         else:
             row.state, row.why, row.error, row.error_raw = 'error', why, why.text, raw
@@ -909,6 +907,15 @@ class ResultsPage:
             self._keep_again(row)
         self._choose_episodes(col)
 
+    def _follow(self, task):
+        """下载时才知道的，卡片跟着变：小说能看的章数和解析时不一样了；抖音的地址过期、重新解析，这次查到了更高的清晰度。
+        后一种不变的话，卡片还写着没查到，「去验证」「再查一次」却当成已经查全了"""
+        row = self.rows.get(self.task_row.get(task.id))
+        if row and row.state == 'ok' and row.video is task.video and row.listed is not row.video.options:
+            self._render_result(row)
+            self._keep_again(row)
+            self._autodownload_ready(row)       # 等着查到更高的再下的
+
     def _render_result(self, row):
         if row.pending_render:          # 还在排队：轮到它时按那时候的状态画
             return
@@ -944,6 +951,7 @@ class ResultsPage:
 
     def _render_video(self, row, token, cover, col):
         v = row.video
+        row.listed = v.options
         cover.set_placeholder(v.platform)
         pm = self.thumbs.get(row.cover_url)
         if pm:

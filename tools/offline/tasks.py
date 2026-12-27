@@ -930,6 +930,40 @@ class PictureInUseTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 2)
 
 
+@needs('yt_dlp')
+class RefererTest(unittest.TestCase):
+    """抖音的实况视频转去的下载服务器，有的看到 Referer 就回 403，有的没有它才回 403（真的碰到过）：两种都要下得到"""
+
+    def fetch(self, *servers, headers=None):
+        """servers：每个地址带 Referer、不带的时候各回什么，200 是给。返回 (每次带没带, 存下来的是第几个给的)"""
+        import io
+        dest, asked = os.path.join(tempfile.mkdtemp(dir=_TMP), '实况_01.mp4'), []
+
+        def urlopen(req):
+            at, sent = int(req.url[-1]), 'Referer' in req.headers
+            asked.append((at, sent))
+            if (code := servers[at][not sent]) != 200:
+                raise type('Refused', (Exception,), {'status': code})()
+            r = io.BytesIO(b'\0\0\0\x18ftypisom' + bytes([at]))
+            r.headers = {'Content-Type': 'video/mp4'}
+            return r
+        headers = {'User-Agent': 'UA', 'Referer': 'https://www.douyin.com/'} if headers is None else headers
+        try:
+            _size, path = core.fetch_file(types.SimpleNamespace(urlopen=urlopen), [f'https://example.invalid/{n}' for n in range(len(servers))], headers, dest)
+            with open(path, 'rb') as f:
+                return asked, f.read()[-1]
+        except Exception as e:  # noqa: BLE001
+            return asked, f'没下成 {e.status}'
+
+    def test_both_kinds(self):
+        self.assertEqual(self.fetch((200, 200), (200, 200)), ([(0, True)], 0))
+        self.assertEqual(self.fetch((200, 403), (200, 200)), ([(0, True)], 0))
+        self.assertEqual(self.fetch((403, 200), (200, 200)), ([(0, True), (0, False)], 0))            # 不带就给
+        self.assertEqual(self.fetch((403, 403), (200, 403)), ([(0, True), (0, False), (1, True)], 1))      # 过期了的：换下一个，照样先带着
+        self.assertEqual(self.fetch((404, 200), (500, 200)), ([(0, True), (1, True)], '没下成 500'))       # 不是因为这个的，不多问
+        self.assertEqual(self.fetch((200, 403), (200, 200), headers={'User-Agent': 'UA'}), ([(0, False), (1, False)], 1))         # 本来就没带的
+
+
 class DriveTokenTest(unittest.TestCase):
     """谷歌云盘令牌：手机上以前是明文 JSON，现在和 B站登录一样加密；旧文件读出来就换成新格式"""
 

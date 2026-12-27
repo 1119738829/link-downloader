@@ -102,7 +102,7 @@ def _snapshot(tasks):
                     f.get('url') == info['webpage_url'] for f in info.get('formats', ())):
                 info = {k: info[k] for k in (*core._IDENTITY_KEYS, 'vd_source_id', 'ext', 'duration') if k in info}
                 if info.get('extractor_key') == 'DouyinShare':
-                    keys = ('format_id', 'width', 'height', 'vcodec', 'acodec', 'filesize')
+                    keys = ('format_id', 'format_note', 'width', 'height', 'vcodec', 'acodec', 'filesize', 'fps', 'dynamic_range')
                     info['formats'] = [{k: f[k] for k in keys if k in f} for f in slim[1].get('formats', [])]
                 refresh = True
         items.append({

@@ -79,7 +79,8 @@ class Reader(YoutubeDL):
         elif req.data is not None:
             raise Problem('method', NO_INFO)
         span = req.headers.get('Range', '')
-        if req.url in self.rejected:
+        asked = req.url, req.headers.get('Referer', '')         # 换一种请求头再问的，不算重复
+        if asked in self.rejected:
             raise HTTPError(Response(io.BytesIO(), req.url, {}, 403, 'Forbidden'))
         # 合并内置默认头和提取器自己的请求头，网络层再逐跳按白名单选择。
         headers = self.params['http_headers'].copy()
@@ -97,7 +98,7 @@ class Reader(YoutubeDL):
                         and host == 'aweme.snssdk.com' and urlsplit(req.url).path == '/aweme/v1/play/'):
                     # 原提取器用 fatal=False 逐档探测。跳过被拒的可选档，重复调用就地失败。
                     # 作品页拒绝、登录、验证、限流等仍立即停止。
-                    self.rejected.add(req.url)
+                    self.rejected.add(asked)
                     raise HTTPError(Response(io.BytesIO(), req.url, {}, 403, 'Forbidden'))
                 raise self.last_issue
             cap = 256 * 1024 if r.status >= 400 else MAX_PAGE

@@ -1,4 +1,5 @@
 """手机版断网、恢复和取消。"""
+import copy
 import itertools
 import json
 import os
@@ -512,6 +513,80 @@ class VideoRestoreTest(unittest.TestCase):
         core.extract.return_value = {**{k: v for k, v in self.i.items() if k != 'formats'}, 'vd_gallery': [{'url': 'https://example.invalid/1.jpg'}]}       # 这次成了图文
         self.assertIn('没拿到原来的画质', self.restore(token)['error'])
 
+    def test_same_file_written_as_hdr(self):
+        """网页里写着 HDR 的那一份，这次是从播放入口拿到的（入口不说是不是 HDR），反过来也一样：重开以后接得上，那一行照选的时候写的"""
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+
+        def one(fid):
+            return dict(self.fs[0], format_id=fid, url=f'https://example.invalid/{fid}', vcodec='h265', filesize=300, format_note='原画' if fid == 'original' else None,
+                        dynamic_range='HDR10' if fid.endswith('-hdr') else 'SDR')
+        for was, now in (('2160p-h265-hdr', 'original'), ('original', '2160p-h265-hdr')):
+            info, opts = self.real_options(dict(self.i, formats=[one(was)]))
+            key, choice = self.b.results.remember((info, opts)), self.b.results._choice(opts[0])
+            self.addCleanup(self.b.release_result, key)
+            core.extract.return_value = dict(self.i, formats=[one(now)])
+            with self.subTest(was):
+                again = self.restore(self.b.video_resume_token(key, choice))
+                self.assertEqual(again.get('choice'), choice)
+                self.assertEqual(self.b.results.selection(again['key'], choice)[0]['formats'][0], {**self.b.results.video(key)[0]['formats'][0], 'url': one(now)['url'], 'fps': None})
+
+    def test_refresh_changed_music(self):
+        """图文的配乐都叫 music，也不说有多大：原来选的是 M4A，这次给的是 MP3，不当成同一份。电脑上是 media.py 里同名的那条"""
+        m4a, mp3 = (dict(format_id='music', url=f'https://example.invalid/a.{ext}', ext=ext, vcodec='none', acodec=codec) for ext, codec in (('m4a', 'aac'), ('mp3', 'mp3')))
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        info, opts = self.real_options(dict(self.i, formats=[m4a]))
+        key, choice = self.b.results.remember((info, opts)), self.b.results._choice(opts[0])
+        self.addCleanup(self.b.release_result, key)
+        token = self.b.video_resume_token(key, choice)
+        for now, same in ((m4a, True), (mp3, False)):
+            core.extract.return_value = dict(self.i, formats=[now])
+            with self.subTest(now['ext']):
+                self.assertEqual((bool(self.b._refresh_info(key, opts[0], self.cb)), self.restore(token).get('choice') == choice), (same, same))
+
+    def test_expired_and_not_given_again(self):
+        """没关过软件的，地址过期、重新解析成功了，这次却没给原来那一份：和重开以后、和电脑一样照实说。
+        原来说的是「服务器拒绝访问 (403)…登录这个网站」，抖音下载不用登录，照着做没有用。再解析也是一样的，只解析这一次，网络又断断续续的也不反复去问"""
+        from yt_dlp.networking.exceptions import TransportError
+        from yt_dlp.utils import DownloadError
+        flaky = fastdl.ChangedStream('返回的文件大小与所选画质不符')
+        flaky.__context__ = TransportError('断了')
+        self.enterContext(mock.patch.object(core, '_retry_sleep', return_value=0))
+        other = dict(self.fs[0], width=1920, height=1080, filesize=self.net.SIZE - 1)
+        for site, error in itertools.product(('DouyinShare', 'Youtube'), (DownloadError('ERROR: unable to download video data: HTTP Error 403: Forbidden'), flaky)):
+            info = dict(self.i, extractor_key=site, _vd_restored=site == 'Youtube')
+            core.extract.reset_mock()
+            core.extract.return_value = dict(info, formats=[other, self.fs[1]])
+            key = self.b.results.remember((info, self.opts))
+            self.addCleanup(self.b.release_result, key)
+            with self.subTest(site, error=str(error)), mock.patch.object(self.b, '_download_option', side_effect=error):
+                said = json.loads(self.b.download(key, self.choice, self.d, self.cb))['error']
+                self.assertEqual(('没拿到原来的画质' in said, core.extract.call_count), (True, 1), said)
+
+    def test_codec_switched(self):
+        """下到一半改了「编码偏好」：重开以后照样接着下。照新的偏好，同一个清晰度列的是另一种编码，原来那一份网站明明还在给"""
+        def one(fid, vcodec, rate, **more):
+            return dict(format_id=fid, url=f'https://example.invalid/{fid}', width=1920, height=1080, fps=30, vcodec=vcodec, acodec='none', ext='mp4', tbr=rate, protocol='https', **more)
+        sound = [dict(format_id=fid, url=f'https://example.invalid/{fid}', vcodec='none', acodec=codec, ext=ext, abr=rate, tbr=rate) for fid, codec, ext, rate in (('140', 'mp4a.40.2', 'm4a', 129), ('251', 'opus', 'webm', 140))]
+        tube = [one('137', 'avc1.640028', 3500), one('399', 'av01.0.08M.08', 1500), {**one('248', 'vp09.00.40.08', 2500), 'ext': 'webm'}, *sound]
+        bili = [one(f'3008{n}', codec, rate, quality=80, format='1080P 高清') for n, codec, rate in ((0, 'avc1.640032', 2000), (1, 'hev1.1.6.L150.90', 1100), (2, 'av01.0.09M.08', 1000))] + sound[:1]
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        self.enterContext(mock.patch.object(self.b, '_media_caps', mock.Mock(**{'container_for.side_effect': lambda fam, *_: 'webm' if fam == 'vp9' else 'mp4'})))
+        for site, formats in (('Youtube', tube), ('BiliBili', bili)):
+            core.extract.return_value = info = dict(self.i, extractor_key=site, duration=240, formats=formats)
+            self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
+            picked = set()
+            for was, now in itertools.product(core.CODEC_PREFS, core.CODEC_PREFS):
+                with mock.patch.object(self.b, '_codec_pref', was):
+                    given, opts = self.real_options(copy.deepcopy(info))
+                key = self.b.results.remember((given, opts))
+                self.addCleanup(self.b.release_result, key)
+                for opt in opts:
+                    choice = self.b.results._choice(opt)
+                    picked.add(opt.streams[0][0])
+                    with self.subTest(site, was=was, now=now, opt=opt.label), mock.patch.object(self.b, '_codec_pref', now):
+                        self.assertEqual(self.restore(self.b.video_resume_token(key, choice)).get('choice'), choice)
+            self.assertLessEqual({f['format_id'] for f in formats}, picked)           # 每一种编码都有人选过，这一条才有用
+
     def test_nothing_to_list(self):
         """一个格式也没有的：一行也不列，手机上照实说处理不了，不当场出错"""
         self.assertEqual(self.real_options({'formats': []})[1], [])
@@ -530,6 +605,25 @@ class VideoRestoreTest(unittest.TestCase):
             core.extract.return_value = dict(info, formats=[now])
             with self.subTest(site, now=now['format_id']), mock.patch.object(self.b, '_show_hdr', False):
                 self.assertEqual(self.restore(token).get('choice'), choice)
+
+    def test_only_the_sound(self):
+        """提取声音的，挑的是列着的里面最小的那份视频：选的时候列没列 HDR，挑的不是同一份。开关后来改没改过，重开以后都照样接着下（不是抖音的也一样）"""
+        plain, dolby = (dict(format_id=fid, url=f'https://example.invalid/{fid}', width=1920, height=1080, vcodec=vcodec, acodec='mp4a.40.2', ext='mp4', tbr=rate, dynamic_range=dr)
+                        for fid, vcodec, rate, dr in (('plain', 'avc1.640028', 4000, 'SDR'), ('dolby', 'dvh1.05.06', 3000, 'DV')))
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        for was in (False, True):
+            with mock.patch.object(self.b, '_show_hdr', was):
+                info, opts = self.real_options(dict(self.i, extractor_key='Generic', duration=120, formats=[plain, dolby]))
+            opt = next(o for o in opts if o.convert == 'm4a')
+            self.assertEqual(opt.format, 'dolby' if was else 'plain')
+            self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
+            key, choice = self.b.results.remember((info, opts)), self.b.results._choice(opt)
+            self.addCleanup(self.b.release_result, key)
+            token = self.b.video_resume_token(key, choice)
+            core.extract.return_value = dict(info, formats=[plain, dolby])
+            for show in (False, True):
+                with self.subTest(was=was, show=show), mock.patch.object(self.b, '_show_hdr', show):
+                    self.assertEqual(self.restore(token).get('choice'), choice)
 
     def test_needs_a_person(self):
         """重新解析时网站要人机验证：照实说，任务上才有「去验证」。原来说成画质没有了、「请检查网络」"""
@@ -722,6 +816,39 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertTrue(self.restore(token)['restart'])
         self.assertEqual(video.read_bytes(), b'other')
 
+
+    def test_frames_not_written_this_time(self):
+        """先前写着 60 帧，软件关掉再打开，网站这次没写是几帧：同一份文件，下完了还没存的、下到一半的都照样接着用"""
+        from pathlib import Path
+        self.net.data['a'] = self.net.data['lo']
+        self.opts[0].streams.append(('a', self.net.SIZE))
+        self.choice = self.b.results._choice(self.opts[0])
+        self.fs[0]['fps'] = 60
+        self.fs.append(dict(self.fs[1], format_id='a', url=self.fs[1]['url'].replace('lo', 'a'), fps=60))
+        self.i['formats'] = self.fs
+        self.key = self.b.results.remember((self.i, self.opts))
+        self.addCleanup(self.b.release_result, self.key)
+        (Path(self.d) / '.job-owner').write_bytes(b'our job')
+        token, stop = self.b.video_resume_token(self.key, self.choice), threading.Event()
+        self.cb.on_progress.side_effect = lambda done, *_: stop.set() if done > self.net.SIZE else None
+        self.cb.is_cancelled.side_effect = stop.is_set
+        with mock.patch.object(self.b, '_connections', 1):
+            self.assertTrue(json.loads(self.b.download(self.key, self.choice, self.d, self.cb, False))['cancelled'])
+        stop.clear()
+        self.assertEqual({p.name for p in Path(self.d).iterdir()},
+                         {'.job-owner', 'video.hi.mp4.part', 'video.hi.mp4.part.vdready', 'video.a.mp4.part', 'video.a.mp4.part.vdstate'})
+        core.extract.return_value = dict(self.i, formats=[{k: v for k, v in f.items() if k != 'fps'} for f in self.fs])
+        self.assertIs(self.restore(token)['restart'], False)
+
+    def test_still_the_same_one_later(self):
+        """重开以后接上的，哪个网站的都一样：地址又过期、又换了一次，下不成也只认原来那一种，不能悄悄换成低一档的"""
+        self.i['extractor_key'] = 'Youtube'
+        self.rid = self.h.add_parse('video', self.video_key(self.i), 'Test', '', '', self.url)
+        r = self.restore(self.b.video_resume_token(self.key, self.choice))
+        self.assertTrue(self.b._refresh_info(r['key'], self.opts[0], self.cb))
+        with mock.patch.object(self.b, '_download_option', side_effect=ValueError('bad data')) as fetch:
+            self.assertIn('error', json.loads(self.b.download(r['key'], r['choice'], self.d, self.cb)))
+        self.assertEqual({c.args[1].res for c in fetch.call_args_list}, {2160})
 
     def test_phone_without_hard_links(self):
         from pathlib import Path
@@ -1501,6 +1628,13 @@ class PhoneOfflineTest(unittest.TestCase):
         self.assertEqual((r['error'][:8], r['whole']), ('抖音要求人机验证', False))
         with mock.patch.object(self.b, '_refresh_info', side_effect=self.b._Cancelled):
             self.assertTrue(cut()['cancelled'])
+        # 重新解析成功了，这次却没给这一档：照实说。原来说的是 403，还当成服务器不让只读一段，改成下整个视频
+        dead.update(size)
+        with mock.patch.object(core, 'extract', return_value={**info, 'formats': [{**f, 'format_id': '1080p', 'filesize': 900_000}]}):
+            r = cut()
+        self.assertEqual(('没拿到原来的画质' in r['error'], r['whole']), (True, False), r)
+        dead.clear()
+        dead.add('/good')
         f.pop('vd_verified_url')            # 入口自己就给文件，没有转到别的地址：大小照样核实过，也要对得上
         with mock.patch.object(self.b, '_refresh_info', return_value=fresh) as again:
             r = cut()

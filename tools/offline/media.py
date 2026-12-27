@@ -91,8 +91,17 @@ class IwaraQualityTest(unittest.TestCase):
         for opts in (core.build_options(info, hdr=False), self.b._phone_options(info)[1]):
             self.assertEqual([o.format for o in opts if o.kind == 'video'], ['540', '360', 'preview'])
         info['formats'] = info['formats'][-1:]          # 只有 HDR 的：一行也不列，照实说只有 HDR。原来写成「默认」，悄悄下成 HDR
-        for opts in (core.build_options(info, hdr=False), self.b._phone_options(info)[1]):
-            self.assertEqual((opts, core.needs_hdr(info, opts, False)), ([], True))
+        alone = {**info, **info['formats'][0], 'formats': None}         # 只有一个地址、没有分档的也一样
+        for info in (info, alone):
+            for opts in (core.build_options(info, hdr=False), self.b._phone_options(info)[1]):
+                self.assertEqual((opts, core.needs_hdr(info, opts, False)), ([], True))
+        self.assertEqual([o.kind for o in core.build_options(alone)][:1], ['video'])
+        sound = {'format_id': 'a', 'url': 'https://example.invalid/a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 128}
+        for info in (alone, {**alone, 'formats': [{**alone, 'acodec': 'none'}, sound]}):          # 列着的时候才关掉的，照旧列着：声音单独放的，原来只剩下声音
+            video = types.SimpleNamespace(info=info, options=core.build_options(info))
+            was = video.options
+            core.relist(video, types.SimpleNamespace(codec_preference='compat', show_hdr=False))
+            self.assertIs(video.options, was)
 
     @needs('PySide6')
     def test_presets(self):
@@ -1237,6 +1246,28 @@ class SameNameTest(unittest.TestCase):
                     self.assertEqual(Path(task.filepath).parent, self.dest)
                     self.assertEqual(Path(task.filepath).suffix, '.gif' if step == 'gif' else '.mp4')
 
+    def test_retry_after_another_was_renewed(self):
+        """同一张卡片下了两种：一种下完了、最后放进文件夹时盘满了，另一种地址过期、重新解析过。腾出空间点重试，不用再下。
+        原来说「来源或选择已变化」，点多少次都一样，下好的一直放在临时文件夹里。2.9.8 存下来的也认；真的换成了别的作品的还是不认"""
+        for renewed, saved, again in ((None, '现在', True), ('1', '现在', True), ('1', '2.9.8', True), ('2', '现在', False)):
+            with self.subTest(renewed=renewed, saved=saved):
+                task = self.task(1, f'盘满 {renewed} {saved}')
+                info = task.video.info
+                if saved == '2.9.8':
+                    info['vd_source_id'] = renewed          # 重新解析过才下完的，那时候的算法把这一项也算进去
+                with mock.patch('app.task_files._move_new', side_effect=OSError(28, 'No space left on device')):
+                    self.manager._download(task)
+                self.assertEqual(task.status, core.FAILED)
+                if saved == '2.9.8':
+                    task.recovery['source'] = self.manager._source(task, old=True)
+                    self.assertNotEqual(task.recovery['source'], self.manager._source(task))
+                    task, = self.restart(task)
+                elif renewed:
+                    task.video.info = {**info, 'vd_source_id': renewed}
+                hits = self.srv.count
+                self.manager._download(task)
+                self.assertEqual((task.status, self.srv.count - hits), (core.DONE if again else core.FAILED, 0), task.error)
+
     def test_retry_does_not_claim_neighbors(self):
         from pathlib import Path
         from unittest.mock import patch
@@ -1367,6 +1398,25 @@ class SameNameTest(unittest.TestCase):
                     self.assertEqual({f['format_id']: f['url'] for f in got}, {i: info['webpage_url'] + x for i, x in (('540p', '540p'), (was, where))})
                 else:
                     self.assertRaisesRegex(core.yt().DownloadError, '没拿到原来的抖音画质', self.manager._reparse, task, info, core._Logger())
+
+    def test_refresh_changed_music(self):
+        """图文的配乐都叫 music，也不说有多大：原来选的是 M4A，这次给的是 MP3，不当成同一份。没关过软件的、失败以后重开的都一样。手机上是 VideoRestoreTest 里同名的那条"""
+        from unittest.mock import patch
+        m4a, mp3 = (dict(format_id='music', url=f'https://example.invalid/a.{ext}', ext=ext, vcodec='none', acodec=codec) for ext, codec in (('m4a', 'aac'), ('mp3', 'mp3')))
+        for again in (False, True):
+            for now in (m4a, mp3):
+                task = self.task(1, 'music')
+                task.video.info.update(extractor_key='DouyinShare', webpage_url='https://www.douyin.com/note/1', formats=[m4a])
+                task.option.streams = [('music', 0)]
+                if again:
+                    task.status = core.FAILED
+                    task, = self.restart(task)
+                info = task.video.info
+                with self.subTest(again=again, now=now['ext']), patch.object(core, 'extract', return_value=dict(info, formats=[dict(now, url=now['url'] + '?new')])):
+                    if now is m4a:
+                        self.assertEqual([f['url'] for f in self.manager._reparse(task, info, core._Logger())['formats']], [m4a['url'] + '?new'])
+                    else:
+                        self.assertRaisesRegex(core.yt().DownloadError, '没拿到原来的抖音画质', self.manager._reparse, task, info, core._Logger())
 
     def test_refresh_leaves_the_others(self):
         """同一张卡片下两种清晰度，原画的地址过期、重新解析：另一种这次给的是别的文件（编号没变）的话，留着原来那一份。

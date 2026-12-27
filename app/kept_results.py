@@ -98,7 +98,7 @@ class KeptResults:
         for row in rows:
             row.gate, row.busy = (site, '') if gate else ('', site)
             if row.before:              # 「再查一次」的：原来的结果还在
-                row.state, row.video, row.before = 'ok', row.before, None
+                row.state, row.video, row.before, row.kept = 'ok', row.before, None, None
                 if not core.unseen(row.video.info):         # 原来就查全了的（重开以后同一批又粘贴了一遍）：不用再去问
                     row.gate = row.busy = ''
             elif row.collection:

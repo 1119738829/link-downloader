@@ -1546,12 +1546,12 @@ class CardTest(kit.Smoke):
         first, second = WIN.manager.tasks
         self.assertEqual(['txt', 'epub'], [first.option.format, second.option.format])
         with mock.patch.object(WIN, '_render_result') as render:
-            WIN._download_recorded(first)           # 章数没有变的，卡片不用重画
+            WIN._on_task_updated(first)             # 章数没有变的，卡片不用重画
             render.assert_not_called()
         info = core.novel_saved(book.info, [2])
         book.info, book.options = info, core.build_options(info)
         first.option = book.options[0]
-        WIN._download_recorded(first)
+        WIN._on_task_updated(first)
         self.assertEqual('EPUB · 2 章（共 3 章）', row.combo.currentData().tag)
         WIN.settings.novel_epub = False
         WIN.setting_changed('novel_epub')
@@ -1894,6 +1894,55 @@ class CardTest(kit.Smoke):
             calls[0].bad(explain.Why('连不上抖音'))
             self.assertEqual((row.state, tags(row.video)), ('ok', ['1080pHDR']))
         WIN.setting_changed('show_hdr')
+
+    def test_hdr_off_keeps_the_picture(self):
+        """只有 HDR、声音单独放的，关掉「显示 HDR / 杜比视界版本」：原来只剩下声音那几行，点「全部下载」下到的是一个 m4a，什么也没说"""
+        sound = {'format_id': 'a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'ext': 'm4a', 'abr': 128, 'url': 'https://a/a', 'protocol': 'https'}
+        with mock.patch.dict(kit.INFOS, page={**kit.fresh_info('page'), 'formats': [{**kit._format(1080), 'acodec': 'none', 'dynamic_range': 'HDR10'}, sound]}):
+            row, = kit.parse('page')
+        self.assertEqual(row.combo.currentData().tag, '1080pHDR')
+        for on in (False, True):
+            with mock.patch.object(WIN.settings, 'show_hdr', on):
+                WIN.setting_changed('show_hdr')
+                self.assertEqual(row.combo.currentData().tag, '1080pHDR')
+
+    def test_found_while_downloading(self):
+        """写着「原画未确认」的，点了下载，地址过期、重新解析，这次查到了更高的，或者查全了、抖音就给到这档：卡片跟着变。
+        原来不变：做完「去验证」也不再查，「再查一次」没成时原来好好的结果就没了，再查一次给得少的反而换上了"""
+        asks = lambda: [b.text() for b in row.card.body.findChildren(QPushButton) if b.text() in ('去验证', '再查一次')]        # noqa: E731
+        sharp = lambda formats, **kw: [dict(f, quality=f['height'], **kw) for f in formats]          # noqa: E731
+        less = {**kit.fresh_info('unseen'), 'formats': sharp(kit.fresh_info('unseen')['formats'])}
+        more = {**less, 'formats': sharp([*kit.fresh_info('douyin')['formats'][2:], kit._format(2160)], url='https://a/new')}
+        sure = {**less, 'formats': [{**f, 'vd_unconfirmed': f.get('vd_unconfirmed') and True, 'vd_all_there_is': bool(f.get('vd_unconfirmed')), 'vd_gate': ''} for f in less['formats']]}
+        for new, picked, look in ((less, False, ''), (more, False, ''), (more, True, ''), (more, False, 'bad'), (more, False, 'less'), (sure, False, ''), (sure, True, '')):
+            kit.reset()
+            with mock.patch.dict(kit.INFOS, unseen=json.loads(json.dumps(less))):
+                row, = kit.parse('unseen')
+            if picked:
+                row.combo.activated.emit(row.combo.currentIndex())
+            self.assertTrue(WIN._download_row(row.token))
+            task, = WIN.manager.tasks
+            body, found, told = row.card.body, new is more, new is sure
+            with self.subTest(found=found, told=told, picked=picked, look=look), self.held_back() as calls:
+                if look:                    # 正在「再查一次」的时候
+                    WIN._look_again(row.token)
+                with mock.patch.object(core, 'extract', return_value=json.loads(json.dumps(new))):
+                    WIN.manager._reparse(task, task.video.info, core._Logger())
+                WIN._on_task_updated(task)
+                if look == 'bad':
+                    with kit.expect('解析失败'):
+                        calls[0].bad(explain.Why('连不上抖音'))
+                elif look:
+                    calls[0].ok(core.Parser._make(row.url, json.loads(json.dumps(less)), WIN.settings))
+                kit.spin(lambda: row.state == 'ok', why='用回原来的')
+                self.assertEqual(([o.res for o in row.video.options if o.kind == 'video'], asks(), len(WIN._unseen_cards())),
+                                 ([2160, 1080, 720], [], 0) if found else ([1080, 720], *(([], 0) if told else (['去验证', '再查一次'], 1))))
+                self.assertEqual([x in row.combo.itemText(0) for x in ('抖音只给到这档', '原画未确认')], [told, not (told or found)])
+                self.assertEqual(row.combo.currentData().res, 2160 if found and not picked else 1080)      # 自己选过的不变
+                self.assertEqual(row.card.body is body, not (found or told))          # 没有变化的不重画
+                kit.spin()
+                WIN._kept_io.submit(int).result()
+                self.assertEqual(len(WIN._kept.one(row.sid)[1]['info']['formats']), 3 if found else 2)      # 存着的也跟着变
 
     def test_quality_not_seen(self):
         """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""
@@ -2768,6 +2817,17 @@ class CardTest(kit.Smoke):
             WIN._look_again(row.token)
             kit.parsed()
             self.assertEqual(row.combo.currentData().res, 720)
+            kit.INFOS['unseen'] = {**less, 'formats': [{**kit._format(1080), 'dynamic_range': 'HDR10', 'vd_unconfirmed': 'timeout'}]}
+            kit.reset()
+            row, = kit.parse('unseen')                          # 只有 HDR 的，查的时候关掉了「显示 HDR」：这次给了普通的，低一些也用这次的
+            kit.INFOS['unseen'] = less
+            with mock.patch.object(WIN.settings, 'show_hdr', False):
+                WIN.setting_changed('show_hdr')
+                self.assertTrue(row.video.options)
+                WIN._look_again(row.token)
+                kit.parsed()
+                self.assertEqual([o.tag for o in row.video.options if o.kind == 'video'], ['720p'])
+            WIN.setting_changed('show_hdr')
             kit.reset()
             kit.INFOS['unseen'] = less                          # 头一次就这么少：有多少列多少
             row, = kit.parse('unseen')

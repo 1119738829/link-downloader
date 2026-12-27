@@ -522,11 +522,15 @@ class DownloadManager:
     _LOCKED_RE = re.compile(r'WinError 32|being used by another process|另一个程序正在使用此文件|processing:.*Permission denied', re.I)
 
     @staticmethod
-    def _source(task):
+    def _source(task, old=False):
+        """下的是哪个作品的哪一种：下完以后只差处理的，重试时靠它核对。old：2.9.8 的算法"""
         import hashlib
         import json
         info = task.video.info
-        key = [task.video.url, info.get('id'), info.get('vd_source_id'), info.get('webpage_url'),
+        again = info.get('vd_source_id')
+        if not old and str(again) == str(info.get('id')):      # 同一张卡片的别的任务重新解析过，就多了这一项。作品没有变
+            again = None
+        key = [task.video.url, info.get('id'), again, info.get('webpage_url'),
                task.option.selection, task.pick, task.section]
         return hashlib.sha256(json.dumps(key, default=str).encode()).hexdigest()
 
@@ -575,7 +579,7 @@ class DownloadManager:
     def _retry_local(self, task, logger):
         rec = task.recovery
         try:
-            if rec['source'] != self._source(task):
+            if rec['source'] not in (self._source(task), self._source(task, old=True)):
                 raise OSError('来源或选择已变化，已保留原文件，请重新解析')
             task.files.reopen(rec['path'], [p for p in (rec['burned'], rec['xml'], *rec['attachments']) if p])
             task.filepath, task.burned_path, task.danmaku_xml = rec['path'], rec['burned'], rec['xml']
@@ -1146,6 +1150,8 @@ class DownloadManager:
             if task._stop:
                 raise fastdl.Cancelled()
             task.video.info = new
+            if douyin:                  # 这次也许查到了更高的清晰度：列着的也跟着变（卡片见 results_page._follow）
+                core.relist(task.video, settings)
         return new
 
     @staticmethod

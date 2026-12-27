@@ -478,6 +478,7 @@ class DouyinShareIE(InfoExtractor):
         (?:www\.|m\.)?(?:ies)?douyin\.com/(?:share/)?user/[^/?#]+/?\?(?:[^#]*&)?(?:aweme|modal)_id=(?P<work>\d+)(?=[&#]|$)
     )'''
     _HEADERS = {'User-Agent': MOBILE_UA, 'Referer': 'https://www.douyin.com/'}
+    _BARE = {'User-Agent': MOBILE_UA}           # 播放入口转去的下载服务器，有一家（v96-hcc）看到 Referer 就回 403；作品网页给的地址正好相反，没有它才回 403
     # 由低到高探测；ratio=default 多数时候是作者上传的原始文件
     _RATIOS = ('540p', '720p', '1080p', 'default')
 
@@ -694,6 +695,11 @@ class DouyinShareIE(InfoExtractor):
         raise ExtractorError(f'抖音未返回作品数据{"：" + reason if reason else "（可能已删除或设为私密）"}',
                              expected=True)
 
+    def _as(self, url):
+        """问 url、从 url 下载，带哪些请求头：核实的时候带着哪些拿到的，就照样带着"""
+        return self._took.get(url) or (self._BARE if '//aweme.snssdk.com/' in url else self._HEADERS)
+
+    _took = {}              # {打得开的地址: 带着哪些请求头拿到的}
     _sent = None            # 短链接、分享页是什么时候问出去的
     _lost = None            # 播放入口没连上、说太频繁：一档都没有时照实说，断了网的才会自己再试
     _silent = ()            # 播放入口最后也没有答上来的是哪几档
@@ -706,10 +712,11 @@ class DouyinShareIE(InfoExtractor):
         if not page and getattr(e.cause, 'status', 0) != 403:
             self._lost = e
 
-    def _probe(self, aweme_id, play_url, ratio, source_side=0, page=False):
+    def _probe(self, aweme_id, play_url, ratio, source_side=0, page=False, lower=None):
         """只读有限的头尾数据。大文件的 moov 常在末尾，不能把验证页或空响应当作视频。
-        page：作品网页给的地址。它要人机验证时抛 _Verify，不影响分享页。播放入口正拦着的不去问，抛 _Captcha"""
-        lower = None
+        page：作品网页给的地址。它要人机验证时抛 _Verify，不影响分享页。播放入口正拦着的不去问，抛 _Captcha。
+        lower：原画头一次给的没有原片清楚，先放在这里，再问一次。再问的时候才要验证的，头一次给的还在"""
+        lower, headers = [] if lower is None else lower, self._as(play_url)
         for _ in range(3 if ratio == 'default' else 2):
             if '/aweme/v1/play/' in play_url:
                 if self.get_param('vd_more'):       # 单独粘贴的、下载时重新解析的不陪着等，也不记：记了，后面整批要替它们等
@@ -719,10 +726,12 @@ class DouyinShareIE(InfoExtractor):
             sent = human_check.sent(self.cookiejar)
             try:
                 h = self._request_webpage(
-                    Request(play_url, headers={**self._HEADERS, 'Range': 'bytes=0-65535'}, extensions={'timeout': 8}),
+                    Request(play_url, headers={**headers, 'Range': 'bytes=0-65535'}, extensions={'timeout': 8}),
                     aweme_id, f'探测清晰度 {ratio}')
             except ExtractorError as e:
                 self._cut(e, page)
+                if getattr(e.cause, 'status', 0) == 403:            # 这台服务器的规矩也许正好相反
+                    headers = self._HEADERS if headers is self._BARE else self._BARE
                 continue
             if not h:
                 continue
@@ -748,7 +757,7 @@ class DouyinShareIE(InfoExtractor):
             if rest:
                 try:
                     more = self._request_webpage(
-                        Request(final, headers={**self._HEADERS, 'Range': f'bytes={rest[0]}-{rest[1]}'},
+                        Request(final, headers={**headers, 'Range': f'bytes={rest[0]}-{rest[1]}'},
                                 extensions={'timeout': 8}), aweme_id, f'读取 {ratio} 的画面信息')
                 except ExtractorError as e:
                     self._cut(e, page)
@@ -774,16 +783,17 @@ class DouyinShareIE(InfoExtractor):
             dims = probe_mp4_header(head)[:2]
             if not all(dims):
                 continue
+            self._took[play_url] = self._took[final] = headers
             result = size, head, final if final.startswith('https://') and final != play_url else None
             if ratio == 'default' and min(dims) < source_side:
-                if lower is None:
+                if not lower:
                     # 同一个入口有时先给较低档。至多补问一次，仍不可用就列出核实过的档位。
-                    lower = min(dims), result
+                    lower.append((min(dims), result))
                     continue
-                return lower[1] if lower[0] > min(dims) else result
+                return lower[0][1] if lower[0][0] > min(dims) else result
             return result
         if lower:
-            return lower[1]
+            return lower[0][1]
         if not page:
             self._silent = *self._silent, ratio
         return None, b'', None
@@ -827,22 +837,22 @@ class DouyinShareIE(InfoExtractor):
                     if more and entry and not shut:
                         url, verified = entry, verified or url
                     return {**{k: v for k, v in g.items() if k not in ('urls', 'at')}, 'url': url, 'vd_verified_url': verified,
-                            'format_note': None, 'ext': 'mp4', 'acodec': 'aac', 'http_headers': self._HEADERS}
+                            'format_note': None, 'ext': 'mp4', 'acodec': 'aac', 'http_headers': self._as(verified or url)}
                 reached = reached or bool(head)
             if not reached:
                 lost.append(g)
         out = {}                                # 核实好的。早先记着的打不开、换了新的再来一遍时也留着，不再问；换来的是更大的一份，才再核实
         while True:
             gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more, part)
-            fps.update(douyin_detail.frames(aweme_id, seconds))
+            fps.update(douyin_detail.frames(aweme_id))
             lost.clear()
             gears = [g for g in gears if douyin_detail.which(g) not in seen and g['filesize'] > out.get(g['format_id'], {'filesize': 0})['filesize']]
             with ThreadPoolExecutor(3) as pool:
                 out.update((f['format_id'], f) for f in pool.map(check, gears) if f)
             got = [*out.values(), *({**f, 'fps': fps[k], 'dynamic_range': 'SDR'} for k, f in seen.items() if k in fps)]
             miss = [g for g in lost if g['format_id'] in want or not douyin_detail.covered(g, got)]     # 最清楚的、原来选的没连上，也是没查到
-            if why or not douyin_detail.forget(aweme_id, miss):
-                return sorted(out.values(), key=douyin_detail.rank), why or miss and ('verify' if shut else 'timeout') or ''
+            if why or not douyin_detail.forget(aweme_id, miss):         # 入口说了要验证的先说这个：做完就拿得到，网页这次没有给也一样
+                return sorted(out.values(), key=douyin_detail.rank), 'verify' if miss and shut else why or ('timeout' if miss else '')
 
     def _at_hand(self, aweme_id, video):
         """一口气解析很多个时：合集、主页的列表里写着一个直接的地址（540p 或 720p），和播放入口给的是同一个文件（真的抖音上一个个对过大小）。
@@ -854,6 +864,8 @@ class DouyinShareIE(InfoExtractor):
         url = next((u for u in own.get('url_list') or () if '/aweme/v1/play/' not in u and url_or_none(u)), '')
         if not (ratio and url and size) or max(w, h) * 9 > min(w, h) * 16.1:         # 比 16:9 还扁的，各档不是照短边分的
             return {}
+        if '.douyinvod.com/' not in url:         # 合集列表给的带不带来源都行：不带。过期以后退回播放入口，用的还是这份请求头
+            self._took[url] = self._BARE
         try:
             got, head, verified = self._probe(aweme_id, url, ratio, page=True)
         except _Verify:
@@ -862,7 +874,7 @@ class DouyinShareIE(InfoExtractor):
 
     def _extract_formats(self, aweme_id, video):
         from . import douyin_detail
-        self._silent, self._shut = (), False
+        self._silent, self._shut, self._took = (), False, {}
         uri = traverse_obj(video, ('play_addr', 'uri'))
         src_w, src_h = int_or_none(video.get('width')), int_or_none(video.get('height'))
         if not uri:
@@ -870,36 +882,38 @@ class DouyinShareIE(InfoExtractor):
             if not play:
                 raise ExtractorError('没有找到视频地址', expected=True)
             return [{'url': play.replace('/playwm/', '/play/'), 'format_id': 'default', 'ext': 'mp4',
-                     'width': src_w, 'height': src_h, 'http_headers': self._HEADERS}]
+                     'width': src_w, 'height': src_h, 'http_headers': self._as(play)}]
 
         formats, seen_sizes, shut, told, picked = [], {}, None, False, self.get_param('vd_want') or ()          # picked：重新解析的，原来选的是哪几档
         source_side, seconds = _source_side(video), (int_or_none(video.get('duration')) or 0) / 1000
         given = self._at_hand(aweme_id, video) if self.get_param('vd_more') else {}
         for ratio in self._RATIOS:
-            play_url = f'https://aweme.snssdk.com/aweme/v1/play/?video_id={uri}&ratio={ratio}&line=0'
+            play_url, lower, name = f'https://aweme.snssdk.com/aweme/v1/play/?video_id={uri}&ratio={ratio}&line=0', [], 'original' if ratio == 'default' else ratio
             try:
                 if ratio not in given and time.monotonic() < _douyin_pace.entry:       # 解析前一个作品时刚被它拦过：不再去问
                     _douyin_pace.captcha()
-                size, head, verified = given.get(ratio) or self._probe(aweme_id, play_url, ratio, source_side)
+                size, head, verified = given.get(ratio) or self._probe(aweme_id, play_url, ratio, source_side, lower=lower)
             except _Captcha as e:
-                if not (self._page_open() or picked and formats):
+                if not (self._page_open() or picked and (formats or lower)):
                     raise
                 shut = shut or e                # 用作品网页给的。列表自带的那份已经核实过了，留着。重新解析的，原来选的那一份也许已经拿到了
-                continue
+                if not lower:
+                    continue
+                size, head, verified = lower[0][1]
             if not head:
                 continue
             told = told or ratio not in given
             width, height, vcodec = probe_mp4_header(head)
             identity = size, width, height, vcodec
             if size and identity in seen_sizes:
-                if ratio == 'default' and seen_sizes[identity]['format_id'] not in picked:
+                if seen_sizes[identity]['format_id'] not in picked and (ratio == 'default' or name in picked):
                     # 同一份文件也必须换成原画入口，低档地址下次可能返回另一份。正接着下的照原来的叫：2.9.0 留下的任务只记着叫什么
-                    seen_sizes[identity].update(format_note='原画', format_id='original', url=play_url, vd_verified_url=verified)
+                    seen_sizes[identity].update(format_note='原画' if ratio == 'default' else None, format_id=name, url=play_url, vd_verified_url=verified, http_headers=self._as(verified or play_url))
                 continue
             fmt = {
                 'url': play_url,
                 'vd_verified_url': verified,
-                'format_id': 'original' if ratio == 'default' else ratio,
+                'format_id': name,
                 'format_note': '原画' if ratio == 'default' else None,
                 'ext': 'mp4',
                 'width': width,
@@ -907,7 +921,7 @@ class DouyinShareIE(InfoExtractor):
                 'vcodec': vcodec,
                 'acodec': 'aac',
                 'filesize': size,
-                'http_headers': self._HEADERS,
+                'http_headers': self._as(verified or play_url),
             }
             formats.append(fmt)
             if size:
@@ -916,7 +930,7 @@ class DouyinShareIE(InfoExtractor):
         done = 0 < source_side <= have
         # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
         want = {i for i in picked if re.search(r'-h26[45](-hdr)?$', i)}
-        why, part, new, fps = '', bool(shut or {'1080p', 'default'} & set(self._silent)), [], douyin_detail.frames(aweme_id, seconds)         # part：播放入口最清楚的是哪一份，这次没有都问到。new：网页另外给的
+        why, part, new, fps = '', bool(shut or {'1080p', 'default'} & set(self._silent)), [], douyin_detail.frames(aweme_id)         # part：播放入口最清楚的是哪一份，这次没有都问到。new：网页另外给的
         if (want or not done and (source_side or shut)) and (not shut or self._page_open()):
             new, why = self._page_formats(aweme_id, seconds, None if done else have, want, part, seen_sizes, fps)
             formats += new
@@ -942,10 +956,9 @@ class DouyinShareIE(InfoExtractor):
                     f['vd_gate'] = human_check.page(human_check.DOUYIN, 'https://www.douyin.com/video/' + aweme_id)
             if f['format_note'] and (rank(f) < best or f['quality'] < source_side):
                 f.update(format_note=None, format_id='default')
-        # 播放入口没说是几帧。网页里写着的，同一份文件就补上：60 帧的在菜单里才单独一行。原画不知道是几帧的，菜单里和它同一档的也不写：不然压过的那一份排到它前面，默认选的就不是原画了
-        blind = {short_side(f) for f in formats if f['format_note'] and douyin_detail.which(f) not in fps}
+        # 播放入口没说是几帧。网页里写着的，同一份文件就补上：60 帧的在菜单里才单独一行
         for f in formats:
-            if short_side(f) not in blind and douyin_detail.which(f) in fps:
+            if douyin_detail.which(f) in fps:
                 f['fps'] = fps[douyin_detail.which(f)]
         return formats
 
