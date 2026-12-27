@@ -116,9 +116,11 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
             ids += item.sid
             val old = looks[item.sid]
             val head = old?.head
-            // 正在重新解析的、列表这次没读成的，存着的还是原来那一份。只有取消了自动下载要跟着改，不然下次打开又自己下起来
+            // 正在重新解析的、列表这次没读成的，存着的还是原来那一份。只有取消了自动下载、接着读过了的要跟着改，不然下次打开又自己下起来、又说它先停着
             if (head != null && head.getString("state") != "wait" && (item.state == "parsing" || item.state == "error" && item.sheet != null)) {
-                if (old.stale || head.opt("auto") != item.autoRes) write(item, head.put("auto", item.autoRes), old.stale)
+                val waits = head.optBoolean("again")
+                val again = waits && item.state == "parsing"
+                if (old.stale || head.opt("auto") != item.autoRes || again != waits) write(item, head.put("auto", item.autoRes).put("again", again), old.stale)
                 old.stale = false
                 continue
             }

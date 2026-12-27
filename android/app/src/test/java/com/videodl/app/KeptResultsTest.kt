@@ -605,6 +605,23 @@ class KeptResultsTest {
         two.open()
         assertEquals(listOf("ok", "ok"), two.items.map { it.state })
         assertEquals(listOf("a"), two.items.toGoOn().map { it.url })
+        // 列表接着读，这次没读成就关掉了：摆出来的还是原来读到的，不再说它先停着
+        val list = two.add("https://a/user", "list").apply { sheet = EpisodeSheet("主页", "甲", -1, listOf(Episode(0, "a", "作品", 0.0))) }
+        list.keepForNow()
+        list.state = "parsing"
+        list.pause()
+        two.sync()
+        assertTrue(shelf.head(list).getBoolean("again"))
+        list.keepForNow()
+        list.again = false          // 和 ParseStops.start 一样
+        for ((state, waits) in listOf("parsing" to true, "error" to false)) {
+            list.state = state
+            two.sync()
+            assertEquals(waits, shelf.head(list).getBoolean("again"))
+        }
+        val three = start()
+        three.open()
+        assertEquals(listOf("list" to false), three.items.filter { it.url == list.url }.map { it.state to it.again })
     }
 
     /** 主页、收藏夹又读了一次没读成：存着的、重开以后摆出来的还是读到过的那一份 */

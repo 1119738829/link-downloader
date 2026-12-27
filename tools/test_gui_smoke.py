@@ -5507,6 +5507,28 @@ class QuitTest(kit.Smoke):
             self.open_all()
             self.assertEqual(now(), {'video': ('720p', '720'), 'book': ('TXT · 3 章', None)})
         video = next(r for r in WIN.rows.values() if r.url.endswith('video')).video
+        # 图片怎么存、X 的动图存成什么，和清晰度没有关系：摆着的、还没摆出来的都照自己挑的。换成「仅音频」才跟着换
+        song = {'format_id': 'music', 'url': 'https://a/m.m4a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a', 'filesize': 9000}
+        with mock.patch.dict(kit.INFOS, gif={**kit.INFOS['page'], 'vd_gif': True, 'formats': [{**kit._format(480), 'acodec': 'none'}]},
+                             photos={**kit.INFOS['gallery'], 'formats': [song], 'vd_gallery': [{**p, 'live': {'url': 'https://a/live.mp4', 'ext': 'mp4'}} for p in kit.PICTURES[:3]]}):
+            kit.reset()
+            for row, n in zip(kit.parse('gif', 'photos'), (2, 1)):
+                row.combo.setCurrentIndex(n)
+                row.combo.activated.emit(n)
+            mine = now()
+            self.assertEqual({k: tag for k, (tag, _) in mine.items()}, {'gif': '动图', 'photos': '图文'})
+            self.assertEqual(mine['photos'][1], 'gallery')
+            WIN._set_preset('720')
+            self.assertEqual(now(), mine)
+            self.restart()
+            WIN._set_preset('480')
+            self.open_all()
+            self.assertEqual(now(), mine)
+            WIN._set_preset('audio')
+            photos = next(r for r in WIN.rows.values() if r.url.endswith('photos'))
+            self.assertEqual((photos.combo.currentData().tag, [r.picked for r in WIN.rows.values()]), ('音频', [None, None]))
+            WIN._set_preset(preset)
+            self.assertEqual({k: tag for k, (tag, _) in now().items()}, {'gif': 'GIF', 'photos': '图文'})
         last_time('video', n=3)
         with CardTest.held_back(self) as calls:
             WIN._submit_urls(['https://example.com/video'], auto_download=True)
@@ -5541,6 +5563,22 @@ class QuitTest(kit.Smoke):
         self.open_all()
         row, = WIN.rows.values()
         self.assertEqual((row.held, WIN.hold_btn.text(), WIN.res_label._full), (True, '继续解析 1 个', '0 / 1 个视频 · 1 个先停着'))
+        # 接着读，这次没读成，没点重试就关掉了：摆出来的还是原来读到的，可是不再说有 1 个先停着
+        kit.reset()
+        row = kit.list_row()
+        with CardTest.held_back(self) as calls:
+            WIN._look_again(row.token)
+            kit.toggle_parse()
+            kit.spin()
+            WIN._sync_kept(last=True)
+            self.assertTrue(row.kept[0]['again'])
+            kit.toggle_parse()
+            with kit.expect('解析失败'):
+                calls[-1].bad()
+            self.assertEqual(row.state, 'error')
+        self.restart()
+        self.open_all()
+        self.assertEqual(([(r.state, r.again) for r in WIN.rows.values()], WIN.hold_btn.isVisibleTo(WIN)), ([('list', False)], False))
 
     def test_history_already_here(self):
         """历史记录里选了一个，它已经在列表里了：只回到解析结果。上次留下来、还没摆出来的不跟着出来，不然「全部下载」会多下"""

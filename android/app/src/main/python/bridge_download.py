@@ -51,6 +51,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     cands = [opt] if _fixed_quality(info) else [opt] + _fallback_options(options, opt)
     left = _halfway.pop(out_dir, None)
     i, frag = left if left and _half_done(out_dir) else (0, core.fragfix.FragState())       # 分片下载里哪几片下不下来，见 app/fragfix.py
+    renew = frag.dead and frag.waited
     first_error = None          # 换了别的清晰度也都不行时，告诉用户的是最先选的那个为什么不行
     reparsed = 0
     got = -1                    # 一共下到过多少。又下到了新的数据，下面这几个就重新算：
@@ -58,10 +59,13 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     speeds = {}                 # 各个下载节点测出来的速度（B站）
     while i < len(cands):
         cand = cands[i]
-        frag.next_round()
         try:
             if callback.is_cancelled():
                 raise _Cancelled()
+            if renew:
+                renew = ''
+                raise core.yt().DownloadError(frag.waited)          # 上次停下来就是因为它：不拿旧的地址去试，先重新要
+            frag.next_round()
             files, nodes = bridge._download_option(info, cand, out_dir, callback, frag, plain=stuck > 1, known=speeds)
         except _Cancelled:
             _halfway[out_dir] = i, frag
@@ -95,7 +99,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
                     if new is not None:
                         continue            # 同一个格式用新地址再下：已经下了的部分留着，接着下
-            if frag.can_skip() and (not gone or frag.waited):
+            short = frag.can_skip()
+            if short and (not gone or frag.waited):
                 continue                    # 就差几片一直下不下来：再来一轮，还是不行就跳过它们（和电脑版一样）。这次没给原来那一份的，过一会儿也许能下全：先停一回，点「重试」还是没给再跳
             half = _half_done(out_dir)
             # 换网络时地址失效，重新解析的这一下又没连上：别的清晰度的地址多半也失效了，等网络好了再来
@@ -118,11 +123,11 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                         time.sleep(0.2)
                     tries += 1
                     continue
-            elif why is not None and (_half_done(out_dir, 1 << 20) if gone else half):
+            elif why is not None and (_half_done(out_dir, 1 << 20) if gone and not short and i + 1 < len(cands) else half):
                 # 网站不肯再给地址（YouTube 要验证「不是机器人」、登录失效了、这次没给原来那一份）：已经下好的留着，处理好了点「重试」接着下。
-                # 没给原来那一份、又才下了一点点的，没有什么好留的：换低一档
-                if gone and not frag.waited:
-                    frag.dead, frag.waited = {}, True
+                # 没给原来那一份、又才下了一点点的，没有什么好留的：还有低一档的就换（只差几片的不换）
+                if short:
+                    frag.waited = str(e)
                 _halfway[out_dir] = i, frag
                 first_error = why
                 break

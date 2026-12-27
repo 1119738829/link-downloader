@@ -217,9 +217,9 @@ class KeptResults:
         """关掉软件以后还留着的"""
         return not (self._is_private(row) or row.extra or has_password(row.url))
 
-    def _mine(self, head):
+    def _mine(self, head, video):
         """上次自己挑的是哪一种。后来换过「清晰度」、小说存成哪一种的，和已经摆着的一样，照新换的选"""
-        return None if ('text' if head['picked'] in ('txt', 'epub') else 'video') in self._repicked else head['picked']
+        return None if self._ruled_by(head['picked'], video) in self._repicked else head['picked']
 
     @staticmethod
     def _kept_head(row):
@@ -252,7 +252,8 @@ class KeptResults:
             ids.append(row.sid)
             old = row.kept
             if old and old[0]['state'] != 'wait' and (row.state == 'parsing' and not row.held or row.state == 'error' and row.collection):
-                head, video, col = dict(old[0], auto=row.auto_download), *old[1:]       # 正在重新解析、列表这次没读成：存着的还是原来那一份。取消了自动下载要跟着改
+                head, video, col = {**old[0], 'auto': row.auto_download, 'again': old[0]['again'] and row.state == 'parsing'}, *old[1:]
+                # 正在重新解析、列表这次没读成：存着的还是原来那一份。取消了自动下载、接着读过了的要跟着改
             else:
                 head, video, col = self._kept_head(row), row.video, row.collection
             same = old and old[1] is video and old[2] is col and row.sid not in bad
@@ -350,7 +351,7 @@ class KeptResults:
                 return False
             if wait:
                 row.sid, row.kept, row.before, row.collection = sid, (head, video, col), video, col
-                row.pick, row.picked = head['pick'], None if row.auto_download else self._mine(head)        # 这次又从选集里勾了自动下载的，照这次的来
+                row.pick, row.picked = head['pick'], None if row.auto_download else self._mine(head, video)        # 这次又从选集里勾了自动下载的，照这次的来
                 return True
             self._remove_result(before.pop(head['url']).token)
         self._show_kept(sid, head, video, col, why)
@@ -383,7 +384,7 @@ class KeptResults:
             row.state, row.held = 'parsing', True
         row.from_collection, row.playlet, row.extra = head['listed'], head['playlet'], head['extra']
         row.gate, row.busy, row.again, row.pick, row.auto_download = (head[k] for k in ('gate', 'busy', 'again', 'pick', 'auto'))
-        row.picked = self._mine(head)
+        row.picked = self._mine(head, video)
         if video and not self._held(row):       # 已经解析好的不接着自动下载，只有「等查到更高的再下」的还等着
             row.auto_download = False
         if why:

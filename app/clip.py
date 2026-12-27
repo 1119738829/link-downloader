@@ -211,7 +211,7 @@ class RangeReader:
                     self.error = e
                     raise
                 no = code in (403, 404, 410) or isinstance(e, (fastdl.ChangedStream, fastdl.RangeUnsupported))
-                if no or landed and url in lost and not code:           # 转去的那台接连两次没有反应（不是说太忙）：不再等它，别的也不给的话就重新解析
+                if no or landed and url in lost and code != 429 and (code or 0) < 500:         # 转去的那台接连两次都不行（不是说太忙）：不再等它，别的也不给的话就重新解析
                     gone.add(url)
                     spurned = spurned or landed
                     if not set(self._order(urls)) - gone:

@@ -1628,21 +1628,29 @@ class PhoneOfflineTest(unittest.TestCase):
                 self.complete(self.again())
                 self.assertLess(self.net.sent['hi'] - before, 9_000_000)
                 self.b._clear_dir(self.dir)
-        for back in (True, False):          # 点「重试」先再问一次地址：给了就下全。还是没给，和原来一样跳过那一片、写明缺了多少，不能一直停在 99%
-            with self.subTest('就差一片', back=back), mock.patch.object(core, 'extract', side_effect=extract) as asked:
-                self.net.denied = {'s40'}
-                r = self.run_phone('hls', options=1)
+        # 点「重试」先再要一次地址，不拿旧的去试（一片要等七十几秒）：给了就下全。还是没给，和原来一样再试一下就跳过那一片、写明缺了多少，不能一直停在 99%。
+        # 才下了不到 1 MB 也一样，下面还有低一档的也不换
+        for (piece, bad), back, options in itertools.product((('s40', self.net.denied), ('s12', self.net.gone)), (True, False), (1, 2)):
+            def tried(piece=piece):
+                return sum(name == piece for _q, name, _r in self.net.asked)
+
+            def now(*_a, back=back, bad=bad, **_k):
+                left.append(tried())
+                return bad.clear() or {**extract(None, self.page), 'url': None, 'formats': self.net.formats('hls')} if back else extract(None, self.page)
+            with self.subTest('就差一片', piece=piece, back=back, options=options), mock.patch.object(core, 'extract', side_effect=extract) as asked:
+                bad.add(piece)
+                r = self.run_phone('hls', options=options)
                 self.assertEqual(('没拿到原来的画质' in r.get('error', ''), self.b._half_done(self.dir)), (True, True), r)
-                asked.reset_mock()
-                if back:
-                    asked.side_effect = lambda *_a, **_k: self.net.denied.clear() or {**extract(None, self.page), 'url': None, 'formats': self.net.formats('hls')}
+                asked.side_effect, left, before = now, [], tried()
                 r = self.again()
-                self.assertEqual(asked.call_count, 1)
+                self.assertEqual((left, tried() - before), ([before], 1 if back else 2))
                 if back:
                     self.complete(r, 'hls')
                 else:
-                    self.assertIn('一直下不下来，已跳过', r.get('note', ''), r)
+                    self.assertRegex(r.get('note', ''), '1 小段视频.*已跳过', r)
+                    self.assertEqual((r['tag'], r['fallback']), ('1080p', ''))
                 self.b._clear_dir(self.dir)
+            bad.clear()
         with self.subTest('刚开了个头'), mock.patch.object(core, 'extract', side_effect=extract):          # 才几十 KB，没有什么好留的：照旧换低一档
             self.net.tail_cut = 'hi'
             self.net.at.append((60_000, lambda: self.net.soft.add('hi')))
@@ -1659,6 +1667,15 @@ class PhoneOfflineTest(unittest.TestCase):
             r = self.again()
             self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
             self.assertLess(self.net.sent['lo'] - before, 9_000_000)
+            self.b._clear_dir(self.dir)
+        with self.subTest('已经换到最后一档，才下了几十 KB'), mock.patch.object(core, 'extract', side_effect=extract):         # 没有再低的了：也留着，不回头从高的重来
+            self.net.at.append((sum(self.net.sent.values()) + 60_000, lambda: setattr(self.net, 'ip', 1)))
+            r = self.run_phone()
+            self.assertEqual(('没拿到原来的画质' in r.get('error', ''), self.b._half_done(self.dir)), (True, True), r)
+            self.net.ip = 0
+            self.net.asked.clear()
+            r = self.again()
+            self.assertEqual((r.get('tag'), r.get('fallback'), {q for q, *_ in self.net.asked}), ('720p', '1080p', {'lo'}), r)
 
     def test_every_quality_is_gone_after_parsing_again(self):
         """重新解析以后原来的清晰度一个都没有了：换哪一档都下不了，已经下好的要留着"""

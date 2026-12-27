@@ -299,7 +299,7 @@ class HistoryPage:
         if not self.history or not video:
             return []
         try:
-            return self.history.lookup(video.info, [o.tag for o in video.options])
+            return self.history.lookup(video.info, video.options)
         except Exception as fallback:  # noqa: BLE001
             logging.getLogger(__name__).info('读取下载历史失败：%s', type(fallback).__name__)
             return []

@@ -1499,14 +1499,21 @@ class ResultsPage:
                 idx = videos[-1][0]
         combo.setCurrentIndex(idx)
 
+    def _ruled_by(self, picked, video):
+        """自己挑的这一种归哪个设置管：'text' 小说存成哪一种，'video' 清晰度。图片怎么存、X 的动图存成什么，清晰度管不着（换成「仅音频」的除外），是空的"""
+        if picked in ('txt', 'epub'):
+            return 'text'
+        picture = str(picked).startswith('gallery') or video and video.info.get('vd_gif')
+        return '' if picture and self.settings.preset not in AUDIO_PRESETS else 'video'
+
     def _apply_preset_all(self, redraw=False):
-        """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。小说存成什么和它没有关系。redraw：下拉框里要不要列视频变了，整张重画"""
+        """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。小说、图片、X 的动图存成什么和它没有关系（见 _ruled_by）。redraw：下拉框里要不要列视频变了，整张重画"""
         self._repicked.add('video')
         for row in self.rows.values():
-            if row.picked in ('txt', 'epub'):         # 正在重新解析的小说也是
-                continue
-            row.picked = None
-            if row.state == 'ok' and not core.is_novel(row.video.info):
+            mine = row.picked and self._ruled_by(row.picked, row.video or row.before) != 'video'        # 正在重新解析的也是
+            if not mine:
+                row.picked = None
+            if row.state == 'ok' and not core.is_novel(row.video.info) and (redraw or not mine):
                 (self._render_result if redraw else self._apply_preset)(row)
         self._update_res_label()
 

@@ -659,6 +659,9 @@ class ClipTest(unittest.TestCase):
         for code in (429, 503):
             r, asked, said = self.reader([{'url': 'cdn1'}, code, code, code, {'url': 'cdn2'}], urls=['entry'], renew=lambda: ['new'])
             self.assertEqual((r.open(), len(r.read(0, 100)), asked, len(said)), (5000, 100, ['entry', 'cdn1', 'entry', 'cdn1', 'entry'], 3))
+        # 说的是别的（401、400）：不是忙，等也没用。它和入口都不给了就重新解析
+        r, asked, said = self.reader([{'url': 'cdn1'}, 401, 403, 401], urls=['entry'], renew=lambda: ['new'])
+        self.assertEqual((r.open(), len(r.read(0, 100)), asked, len(said)), (5000, 100, ['entry', 'cdn1', 'entry', 'cdn1', 'new'], 1))
         # 只是断了一下的，不用重新解析
         r, asked, _said = self.reader([{'url': 'cdn1'}, OSError('断开'), 403], urls=['entry'], renew=lambda: ['new'])
         self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100)], asked), (5000, [100] * 2, ['entry', 'cdn1', 'entry', 'cdn1', 'cdn1']))
@@ -1698,6 +1701,8 @@ class SameNameTest(unittest.TestCase):
                                         ('过期时间叫 exp，照样认得出', one('page-2', 'play?video_id=b&sig=0&exp=1798400000'), (one('page-1', 'play?video_id=a&sig=1&exp=1798403600'), one('page-2', 'play?video_id=b&sig=1&exp=1798403600')), True),
                                         ('? 后面的换了先后，还是那几样', one('page-2', 'play?id=b&q=1080&sign=1'), (one('page-1', 'play?sign=2&q=1080&id=a'), one('page-2', 'play?sign=2&q=1080&id=b')), True),
                                         ('照作者、从第几秒开始分得出', one('page-2', 'play?author_id=2&start_time=30&wsTime=1'), (one('page-1', 'play?author_id=1&start_time=30&wsTime=2'), one('page-2', 'play?author_id=2&start_time=30&wsTime=2')), True),
+                                        ('签名叫 authCode、auth_info', one('page-2', 'play?id=b&authCode=1&auth_info=1'), (one('page-1', 'play?id=a&authCode=2&auth_info=2'), one('page-2', 'play?id=b&authCode=2&auth_info=2')), True),
+                                        ('同一个名字写了两遍，换了先后', one('page-2', 'play?part=a&part=b'), (one('page-1', 'play?part=a&part=c'), one('page-2', 'play?part=b&part=a')), False),
                                         ('作者换了', one('page-2', 'play?author_id=2&auth_key=1'), (one('page-1', 'play?author_id=3&auth_key=2'), one('page-2', 'play?author_id=4&auth_key=2')), False),
                                         ('只有签名不一样，分不清', one('page-2', 'play?token=a'), (one('page-1', 'play?token=b'), one('page-2', 'play?token=c')), False),
                                         ('没有原来的地址', dict(one('page-2', 's/b.mp4'), formats=[{**b['formats'][0], 'url': None}]), (a, b), False),

@@ -279,7 +279,7 @@ class PhoneResultsTest(unittest.TestCase):
         self.assertEqual(self.b._history.parse_count(), len(infos))         # 读回来不再记一次解析记录
 
     def downloaded_before(self, look):
-        """抖音的 60 帧，2.9.8 不知道是几帧，记的是「原画1080p」，现在叫「原画1080p60」：还是同一份，不能当成没下过。两种都列着的分得开；别的网站两种本来就是两份。
+        """抖音的 60 帧，2.9.8 不知道是几帧，记的是「原画1080p」，现在叫「原画1080p60」：还是同一份，不能当成没下过。两种都列着的、两边都知道是几帧的分得开；别的网站两种本来就是两份。
         look：给一个视频，返回卡片上写着下过哪几种"""
         def quality(info, *rows):
             return dict(info, formats=[{'format_id': f'{note}{fps}', 'url': 'https://a/v', 'ext': 'mp4', 'vcodec': 'h264', 'acodec': 'aac', 'width': 1920, 'height': 1080,
@@ -290,13 +290,18 @@ class PhoneResultsTest(unittest.TestCase):
                 ('60 帧', douyin, [('原画', 60), (None, 60)], ['原画1080p', '1080p'], ['原画1080p60', '1080p60']),
                 ('这次没查到几帧', douyin, [('原画', None)], ['原画1080p60'], ['原画1080p']),
                 ('两种都有', douyin, [(None, 60), (None, 30)], ['1080p', '1080p60'], ['1080p', '1080p60']),
+                ('记着是 30 帧', douyin, [(None, 60)], [('1080p', 30)], ['1080p']),
+                ('名字里没写，记着是 60 帧', douyin, [(None, 60)], [('1080p', 59.94)], ['1080p60']),
+                ('50 帧和 60 帧', douyin, [(None, 60)], ['1080p50'], ['1080p50']),
+                ('这次写明是 30 帧', douyin, [(None, 30)], [('1080p60', 60)], ['1080p60']),
                 ('只剪了一段的', douyin, [('原画', 60)], ['原画1080p] [片段 0m02s-0m05s'], ['原画1080p] [片段 0m02s-0m05s']),
                 ('别的网站', other, [(None, 60)], ['1080p'], ['1080p'])):
             with self.subTest(name):
                 self.b._history.conn.execute('DELETE FROM downloads')
                 info = quality(info, *rows)
-                for n, tag in enumerate(was):
-                    self.b._history.add_record(self.video_key(info), 't', '抖音', '', info['webpage_url'], tag, f'content://{n}', 1)
+                for n, row in enumerate(was):
+                    tag, fps = row if isinstance(row, tuple) else (row, 0)
+                    self.b._history.add_record(self.video_key(info), 't', '抖音', '', info['webpage_url'], tag, f'content://{n}', 1, meta={'fps': fps} if fps else None)
                 self.assertEqual(sorted(h['quality'] for h in look(info)), sorted(want))
 
     def test_downloaded_before(self):

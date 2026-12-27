@@ -103,14 +103,14 @@ def one_list(info):
     return info
 
 
-_SIGNED = re.compile(r'sign|token|expir|secret|md5|hmac|policy|credential|verify|authoriz|^auth([_-]?key)?$|^(ws|tx)?time(stamp)?$|^(sig|exp|e|t|ts|st|se|_)$|^x-(amz|goog|oss)-|^hdn', re.I)
+_SIGNED = re.compile(r'sign|token|expir|secret|md5|hmac|policy|credential|verify|authoriz|^auth(?!or)|^(ws|tx)?time(stamp)?$|^(sig|exp|e|t|ts|st|se|_)$|^x-(amz|goog|oss)-|^hdn', re.I)
 
 
 def _places(info):
-    """{格式的编号: (地址, 宽, 高)}。地址 ? 后面的签名、什么时候过期，每次都变，不算；别的（?video_id=）说的是哪一个视频，先后不一样没关系"""
+    """{格式的编号: (地址, 宽, 高)}。地址 ? 后面的签名、什么时候过期，每次都变，不算；别的（?video_id=）说的是哪一个视频，名字的先后不一样没关系"""
     def at(url):
         u = urllib.parse.urlsplit(url or '')
-        return *u[:3], *sorted(kv for kv in urllib.parse.parse_qsl(u.query, True) if not _SIGNED.search(kv[0]))
+        return *u[:3], *sorted((kv for kv in urllib.parse.parse_qsl(u.query, True) if not _SIGNED.search(kv[0])), key=lambda kv: kv[0])
     return {f.get('format_id'): (at(f.get('url')), f.get('width'), f.get('height')) for f in core._listed(info)}
 
 

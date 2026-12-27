@@ -747,6 +747,38 @@ class FragFixTest(unittest.TestCase):
         self.assertEqual(t.status, core.FAILED)         # 不能跳过一大段还说「下载完成」
         self.assertIn('过期', t.error)
 
+    def test_original_is_not_given_this_time(self):
+        """有一片没有了，重新解析时网站临时只给低的那一档：先停下来，下好的留着，不能当场跳过那一片、当成下完了。
+        点「重试」先再要一次地址，不拿旧的去试：给了就下全；还是没给才跳过它，写明缺了多少，不能一直停在 99%"""
+        again = core.DownloadManager(lambda: core_settings(), lambda t: None, lambda *_a: None)._reparse
+        for back in (True, False):
+            self.dir, self.hits, self.bad = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP), {}, {12: 404}
+            task, asked = self.task(), []
+            high, = task.video.info['formats']
+
+            def extract(*_a, info=task.video.info, high=high, back=back, asked=asked, **_k):
+                asked.append(self.hits[12])
+                if back and len(asked) > 1:
+                    self.bad.clear()
+                return dict(info, formats=[dict(high, format_id='low'), *([] if self.bad else [high])])
+            with self.subTest(back=back), mock.patch.object(core, 'extract', extract):
+                self.run_task(task, again)
+                self.assertEqual((task.status, task.error, len(asked)), (core.FAILED, '这次没拿到原来的画质，已保留进度，请稍后重试', 1))
+                before = self.hits[12]
+                self.run_task(task, again)
+                self.assertEqual((task.status, task.note), (core.DONE, '' if back else '服务器上缺了 1 小段视频（约 2 秒），已跳过'), task.error)
+                self.assertTrue(self.content() == self.expect(() if back else {12}))
+                self.assertEqual((asked, self.hits[12] - before), ([before] * 2, 1 if back else 2))
+
+    def test_too_many_are_gone(self):
+        """服务器上缺了一大半：再点几次「重试」，说的都是缺得太多，不能说成网络不好"""
+        self.bad = dict.fromkeys(range(6, 26), 404)
+        task, said = self.task(), []
+        for _ in range(3):
+            self.run_task(task)
+            said.append((task.status, task.error))
+        self.assertEqual(said, [(core.FAILED, fragfix.TOO_MANY)] * 3)
+
     def test_first_segment_is_never_skipped(self):
         self.bad = {1: 404}
         t = self.task()

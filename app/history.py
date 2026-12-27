@@ -49,7 +49,7 @@ _PARSE_COLS = ('id', 'kind', 'pkey', 'title', 'orig_title', 'platform', 'uploade
                'section_id')
 
 
-_FRAMES = re.compile(r'(?<=p)\d+')        # 「1080p60」里的几帧
+_FRAMES = re.compile(r'(?<=p)\d+')        # 「1080p60」里的几帧，30 以下的不写
 
 
 def like_arg(search):
@@ -334,8 +334,8 @@ class History:
         row = self.conn.execute('SELECT id FROM sections WHERE builtin=1 AND platform=?', (key,)).fetchone()
         return row[0] if row else None
 
-    def lookup(self, info, tags=()):
-        """这个视频下载过的记录（最新在前）：[{id, quality, filepath, ts, exists}]。tags：这次列着的几种叫什么"""
+    def lookup(self, info, options=()):
+        """这个视频下载过的记录（最新在前）：[{id, quality, filepath, ts, exists}]。options：这次列着哪几种"""
         key = video_key(info)
         with self._lock:
             rows = self.conn.execute(
@@ -370,11 +370,19 @@ class History:
             for r in recs:
                 r['exists'] = r['exists'] and r['quality'] in now
         elif (info.get('extractor_key') or '').startswith('Douyin'):
-            # 抖音的 60 帧，有时候查不到是几帧，就没有写：这次列着的只有一种对得上，就是它。不换成这次的叫法，下过的会再下一遍
+            # 抖音的 60 帧，有时候查不到是几帧，就没有写：这次列着的只有一种对得上，就是它。不换成这次的叫法，下过的会再下一遍。
+            # 记的、这次的都知道是几帧，又对不上的，是两份
+            def frames(tag, meta):
+                said = _FRAMES.search(tag)
+                return float(said[0]) if said else meta.get('fps')
+            metas = self.details(r['id'] for r in recs)
             for r in recs:
-                same = [t for t in tags if _FRAMES.sub('', t) == _FRAMES.sub('', r['quality'] or '')]
+                tag = r['quality'] or ''
+                same = [o for o in options if _FRAMES.sub('', o.tag) == _FRAMES.sub('', tag)]
                 if len(same) == 1:
-                    r['quality'] = same[0]
+                    was, now = frames(tag, metas.get(r['id'], {})), frames(same[0].tag, details.collect(info, same[0]))
+                    if not (was and now and abs(was - now) > 1):
+                        r['quality'] = same[0].tag
         return recs
 
     @staticmethod

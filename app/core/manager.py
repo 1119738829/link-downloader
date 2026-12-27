@@ -19,6 +19,7 @@ from .redaction import redact
 LIVE_CUT = '直播断开了（对方下播，或者网络断了），录到的已经存好'
 LIVE_REFUSED = '刚录了几秒服务器就断开了：可能正好下播，也可能这个网站不让别的软件录（虎牙、斗鱼就是这样）'
 _EMBED_EXTS = {'mp4', 'm4a', 'm4v', 'mov', 'mp3', 'mkv', 'mka', 'ogg', 'opus', 'flac'}
+NOT_GIVEN = 'Requested format is not available'        # 重新解析成了，网站这次没给选的那一档（_reparse）
 
 # 重新解析后要沿用原来的：这些决定了文件名（标题、作者、ID）和它是哪个视频（下载记录、分区）。
 # 文件名一变，已经下了一半的 .part 就续不上了，只能从头下（比如 YouTube 给同一个视频轮流试几个标题）
@@ -634,6 +635,7 @@ class DownloadManager:
                 return
             task.refresh_source = False
         reparsed = idle = locked = stuck = 0
+        renew = task._frag.dead and task._frag.waited
         mark = -1
         first_name = remux = ''
         # 「已存在」只认第一次尝试、而且之前没下过：接着下 / 重试时 yt-dlp 说「已经下载过」的，是这个任务自己
@@ -663,8 +665,11 @@ class DownloadManager:
             staged = False
             task.filepath = task.burned_path = task.danmaku_xml = ''
             task.extras, task.attachments, task.subs_embedded = [], {}, False
-            task._frag.next_round()      # 上一轮一直下不下来的分片，这一轮再不行就跳过（见 fragfix.py）
             try:
+                if renew:
+                    renew = ''
+                    raise y.DownloadError(task._frag.waited)        # 上次停下来就是因为它：不拿旧的地址去试，先重新要
+                task._frag.next_round()      # 上一轮一直下不下来的分片，这一轮再不行就跳过（见 fragfix.py）
                 with core.new_ydl(self._build_opts(task, logger)) as ydl:
                     if not (task.live or task.section) and '+' in (task.option.format or ''):
                         ffprog.prepare_merge(ydl, lambda seconds: self._wait(task, seconds))
@@ -818,6 +823,10 @@ class DownloadManager:
                         error = e
                         if task._stop:
                             break
+                        if str(e) == NOT_GIVEN and task._frag.can_skip() and not task._frag.waited:         # 就差几片，原来那一档过一会儿也许又有了：先停一回，不马上跳过它们（和手机版一样）
+                            task._frag.waited = text
+                            self._fail_task(task, error='这次没拿到原来的画质，已保留进度，请稍后重试', error_raw=text, retry='', speed=0, eta=None)
+                            return
                     else:
                         if task._stop:
                             break
@@ -1151,7 +1160,7 @@ class DownloadManager:
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
             had, have = ({f.get('format_id') for f in core._listed(i)} for i in (now, new))
             if not douyin and {fid for fid, _ in task.option.streams} & had - have:         # 这次没给选的那一档：卡片还照原来的，点「重试」再问一次。换成没有它的，以后就一次也不问了
-                raise y.DownloadError('Requested format is not available')
+                raise y.DownloadError(NOT_GIVEN)
             new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
             new.update({k: now[k] for k in _IDENTITY_KEYS if k in now})
             if task._stop:
