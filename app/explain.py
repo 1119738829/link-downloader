@@ -163,9 +163,10 @@ def _closed(name):
 
 # 网页标题说的是这些：打开的不是要的那一页，是要真人点一下、拖一下的验证页（百度安全验证、Cloudflare 的「请稍候…」）。
 # 要整个标题说的就是它：剧名、教程名里也常有「are you」「验证码」这几个字（X-200）。手机上网页脚本也用它，写法两边都要认得
-_GATE_RE = re.compile(r'^.{0,8}(?:(?:安全|人[机機]|访问|訪問|滑动|身份)[验驗][证證]|验证码)(?:.{0,4}$|\s*[-|_—])|^[请請]稍[候等][\s.…。]*$|^just a moment[\s.…]*$|^attention required\b|'
-                      r'^security check\s*(?:$|[-|])|^.{0,24}captcha.{0,12}$|^access denied\b|^(?:please )?verify(?:ing)? (?:that |if )?you(?:\'re| are) (?:not )?(?:an? )?(?:real )?(?:human|robot|bot|person)\b|'
-                      r'^verify(?:ing)? your (?:browser|identity)\b|^(?:verify|check)ing your connection[\s.…]*$|^checking (?:your browser|if (?:you|the site)\b)|\bare you (?:a |not a )?(?:human|robot)[\s?.]*$', re.I)
+_GATE_RE = re.compile(r'^.{0,8}(?:(?:安全|人[机機]|访问|訪問|滑动|身份)[验驗][证證]|验证码)(?:.{0,4}$|\s*[-|_—])|^[请請]稍[候等][\s.…。]*$|^(?:just a|one) moment(?:, please)?[\s.…]*$|^attention required\b|'
+                      r'^(?:vercel )?security check(?:point| required)?\s*(?:$|[-|])|^.{0,24}captcha(?:.{0,12}| interception)$|^(?:human|bot) verification[\s.…]*$|^access (?:denied|to this page has been denied)\b|'
+                      r'^(?:please )?verify(?:ing)? (?:that |if )?you(?:\'re| are) (?:not )?(?:an? )?(?:real |automated )?(?:human|robot|bot|person)\b|'
+                      r'^(?:please )?verify(?:ing)? your (?:browser|identity)\b|^(?:verify|check)ing your connection[\s.…]*$|^checking (?:your browser|if (?:you|the site)\b)|\bare you (?:a |not a )?(?:human|robot)[\s?.]*$', re.I)
 
 
 # 作品的标题里也可能有「验证」这几个字：抖音、快手自己的网页，后面都带着网站的名字

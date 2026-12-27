@@ -350,6 +350,24 @@ class ParseStopsTest {
         assertEquals(1, stops.failed(four[0], 1, busy))
     }
 
+    /** 点了「重试」，过一会儿才认出各是哪个网站的：这中间前一批的最后一个刚说了太频繁，点下去的时候它还在解析，照样接着数 */
+    @Test fun saidWhileFindingOut() {
+        val (last, again) = add(2, "bilibili.com")
+        begin(last)
+        again.state = "error"
+        val at = stops.again(listOf(again))
+        val going = stops.going(listOf(again))
+        start(again)
+        assertEquals(0, stops.failed(last, 1, busy))
+        last.state = "error"
+        stops.again(listOf(again), at)
+        stops.begin(listOf(again), going)
+        val more = add(2, "bilibili.com")
+        begin(again)
+        assertEquals("连着两个了", 2, stops.failed(again, 1, busy))
+        assertEquals(listOf("paused", "paused"), more.map { it.state })
+    }
+
     private fun told(site: String): Pair<String, Boolean>? {
         var out: Pair<String, Boolean>? = null
         stops.tell(site) { said, news -> out = said to news }
@@ -375,6 +393,26 @@ class ParseStopsTest {
         assertEquals(2, stops.failed(old[1], 1, busy))
         assertNull("停住的全是「再查一次」的，变回原来的结果了：没有「继续解析」可点", told("bilibili.com"))
         assertEquals("parsing parsing ok ok", old.joinToString(" ") { it.state })
+    }
+
+    /** 前一批因为说太频繁停着，没点继续，后来的一批也停住了：说的是一共停着几个（接着来也是一起），后一批没有排着的了也再说一声。等着验证的不算在里面 */
+    @Test fun countsBothBatches() {
+        fun often(n: Int, site: String, said: Int) {
+            val (one, two) = add(n, site)
+            begin(one, two)
+            fun why() = Stop("解析得太频繁", site, false)
+            assertEquals(0, stops.failed(one, 1, why()))
+            assertEquals(n - 2, stops.failed(two, 1, why()))
+            listOf(one, two).forEach { it.state = "error" }
+            assertEquals(why().said(said) to true, told(site))
+        }
+        for ((n, said) in listOf(9 to 7, 9 to 14, 2 to 14)) often(n, "douyin.com", said)
+        val (one, two) = add(2, "bilibili.com")
+        begin(one)
+        val check = Stop("B站要求人机验证", "bilibili.com", true)
+        assertEquals(1, stops.failed(one, 2, check))
+        often(5, "bilibili.com", 3)
+        assertEquals(check, two.stop)
     }
 
     /** 「再查一次」「重新读列表」还没轮到的：变回原来的结果，验证做完了还接着查 */

@@ -709,6 +709,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines）。[again]：里面用户自己要再试一次的，不是新加的 */
     fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList()) {
         val at = stops.again(again)
+        val going = stops.going(list)
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
         viewModelScope.launch(Dispatchers.IO) {
             if (again.isNotEmpty()) runCatching { PyBridge.tryNow(again.map { it.url }) }
@@ -716,7 +717,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 list.zip(plan) { item, (_, _, site) -> item.site = site }
                 stops.again(again, at)                  // 重开以后才摆出来的，这时候才知道是哪个网站的
-                stops.begin(list)
+                stops.begin(list, going)
             }
             runs.forEachIndexed { i, (item, generation, privatePick) ->
                 val (line, many) = plan.getOrNull(i) ?: Triple("", 0, "")

@@ -26,6 +26,7 @@ class _Stop:
     why: explain.Why
     at: float               # 什么时候停住的
     told: bool = False      # 提示过了：用户自己关掉的，个数再变也不弹回来
+    held: bool = False      # 有停着的了：以后一个也没有了，这一次就过去了
 
 
 class KeptResults:
@@ -136,7 +137,8 @@ class KeptResults:
             row = next((r for r in rows if r.state == 'error' and r.why.act == explain.VERIFY and pacing.site(r.url) == site), None) or \
                 next((r for r in sorted(rows, key=lambda r: r.gate != '') if r.state == 'ok' and self._at_gate(r, site)), None) or next(r for r in rows if r.gate == site)
             why = row.why or explain.Why(f'{login_check.name_of(site)}要求人机验证', page=core.gate(row.video and row.video.info))
-            self._stopped[site, True] = _Stop(0, True, row.url, why, time.monotonic())         # 只管摆出来的这些：重开以后先粘贴的不算
+            stop = _Stop(0, True, row.url, why, time.monotonic())           # 只管摆出来的这些：重开以后先粘贴的不算，它们停住了的照旧先说它们
+            self._stopped = {(site, True): stop, **self._stopped}
 
     def _tell_stopped(self):
         """停住了：提示条上写着现在停着几个（正在解析的那一两个随后没成，也算进来）。都接着来了、移除了就收起来，用户自己关掉的不再弹。
@@ -145,8 +147,8 @@ class KeptResults:
         for (site, gate), stop in list(self._stopped.items()):
             rows = [r for r in self.rows.values() if r.asked <= stop.upto]
             if n := sum((r.gate if gate else r.held and r.busy) == site for r in rows):
-                last = site, stop, n
-            elif stop.told or not any(r.state == 'parsing' and not r.held and pacing.site(r.url) == site for r in rows):
+                last, stop.held = (site, stop, n), True
+            elif stop.held or not any(r.state == 'parsing' and not r.held and pacing.site(r.url) == site for r in rows):
                 del self._stopped[site, gate]
         up = self._stop_note and not self.notice.isHidden() and self.notice.label.text() == self._stop_note
         if last and (up or not last[1].told):

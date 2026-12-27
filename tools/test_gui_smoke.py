@@ -2452,6 +2452,20 @@ class CardTest(kit.Smoke):
             kit.spin(lambda: notice() == '抖音要求人机验证，剩下的 2 个先停着', why='说前面的')
             WIN._clear_results()
             kit.spin(lambda: not notice(), why='收起来')
+        with self.held_back() as calls, kit.expect('解析失败'):         # 两个网站在同一下停住，只来得及说后面那个。前面那个停着的都移除了，也是过去了：还在路上的没成，照实报
+            WIN._submit_urls([f'https://v.kuaishou.com/{n}' for n in 'abc'] + [f'https://www.douyin.com/video/{n}' for n in range(2)])
+            rows = list(WIN.rows.values())
+            for n in (0, 1, 3):
+                calls[n].begin()
+            calls[0].bad(kuaishou)
+            calls[3].bad(self.GATE)
+            kit.spin(lambda: notice() == '抖音要求人机验证，剩下的 1 个先停着', why='说后面那个')
+            self.assertTrue(rows[2].held)
+            WIN._remove_result(rows[2].token)
+            kit.spin(least=50)
+            calls[1].bad(kuaishou)
+            kit.spin(least=50)
+            self.assertEqual((rows[1].state, rows[1].held), ('error', False))
 
     def test_fast_failures_stop_in_time(self):
         """网站马上就回「太频繁」，界面正好在忙：等界面把后面的停住，再让出位置，忙多久等多久。不是等界面闲下来，几十个已经都问过一遍了"""
@@ -4836,6 +4850,30 @@ class QuitTest(kit.Smoke):
             WIN._go_on('douyin.com')
             kit.spin(lambda: '去验证' == WIN.notice.btn.text() and WIN.notice.isVisible(), why='新的接着来了，前面等着验证的再说一次')
             self.assertEqual(([r.held for r in new], [r.held for r in old]), ([False] * 4, [False, True, True]))
+            self.assertIn('抖音要求人机验证，剩下的 2 个先停着', WIN.notice.label.text())
+
+    def test_new_stop_stays_in_front(self):
+        """重开以后先粘贴的新的说太频繁、停住了，再把上次等着验证的摆出来：提示条还是说新的，「继续解析」还在；接着来了，再说上次的"""
+        url = 'https://www.douyin.com/video/{}'.format
+        with CardTest.held_back(self) as calls, kit.expect('解析失败'):
+            WIN._submit_urls(map(url, range(3)))
+            calls[0].bad(CardTest.GATE)
+            kit.spin(lambda: [r.held for r in WIN.rows.values()] == [False, True, True], why='后面的停住')
+        self.restart()
+        with CardTest.held_back(self) as calls, kit.expect('解析失败'):
+            WIN._submit_urls(map(url, range(5, 9)))
+            new = list(WIN.rows.values())
+            for c in calls[:2]:
+                c.begin()
+                c.bad(CardTest.BUSY)
+            kit.spin(lambda: new[3].held and WIN.notice.btn.text() == '继续解析', why='新的停住')
+            WIN._open_kept()
+            kit.spin(lambda: len(WIN.rows) == 7, why='摆出来')
+            kit.spin(least=100)
+            self.assertEqual((WIN.notice.isVisible(), WIN.notice.btn.text()), (True, '继续解析'))
+            WIN.notice.btn.click()
+            kit.spin(lambda: WIN.notice.btn.text() == '去验证' and WIN.notice.isVisible(), why='新的接着来了，再说上次的')
+            self.assertEqual([r.held for r in new], [False] * 4)
             self.assertIn('抖音要求人机验证，剩下的 2 个先停着', WIN.notice.label.text())
 
     def test_old_stop_stays(self):

@@ -93,7 +93,8 @@ class _Page:
             if self.timer:
                 self.timer.cancel()
             if number > 1:
-                from .extractors import _douyin_pace
+                from .extractors import _douyin_pace, _look_around
+                _look_around()              # 换了网络以后只点「下一页」，没有解析别的
                 _douyin_pace.wait(page=True)
             before = self.asked
             if number > 1:
@@ -134,7 +135,9 @@ def read(uid, key, number, cookies=None):
     except Exception as exc:  # noqa: BLE001 - 不把地址、网页回包和浏览器底层错误传给界面
         logging.getLogger(__name__).warning('抖音主页读取失败：%s', type(exc).__name__)
         _close(key)
-        return {'block': 'verify' if human_check.asked(str(exc), HOME) else 'failed'}          # 分享页正要验证，没有接着翻
+        if gate := human_check.asked(str(exc), HOME):           # 别处正要验证，还在歇着，没有接着翻：去验证的是刚拦人的那一页，主页自己早先也拦过的不算
+            return {'block': 'verify', 'gate': human_check.page(gate) or HOME + uid}
+        return {'block': 'failed'}
 
 
 def _rows(uid, data, seen):
@@ -179,7 +182,8 @@ def _parse(uid, key, pn, data, seen, total=0):
         total = data['total']
     block = data.get('block')
     note = _MESSAGES.get(block, _MESSAGES['failed'] if block else '')
-    if block == 'verify' and human_check.refused(HOME + uid, data.get('asked'), data.get('opened')):       # 说太频繁、空白的不算：排着的会跟着停住，「去验证」打开又没有东西可点
+    gate = data.get('gate')
+    if block == 'verify' and not gate and human_check.refused(HOME + uid, data.get('asked'), data.get('opened')):       # 说太频繁、空白的不算：排着的会跟着停住，「去验证」打开又没有东西可点
         from .extractors import _douyin_pace
         _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     count = len(seen) + len(rows)
@@ -198,7 +202,7 @@ def _parse(uid, key, pn, data, seen, total=0):
             if page:
                 page.release()
     return rows, dict(session=key, next=pn + 1 if more else 0, total=total, note=note,
-                      verify=HOME + uid if block == 'verify' else '')
+                      verify=(gate or HOME + uid) if block == 'verify' else '')
 
 
 def first(uid, cookies):
@@ -300,7 +304,7 @@ POLL = r"""
   let page = state?.pages[n - 1];
   const visible = node => node && node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
   let block = state?.block || '';
-  if (/安全验证|验证码中间页/.test(document.title) || /请完成下列验证|拖动滑块完成|请完成人机验证/.test(t) ||
+  if (/^.{0,8}安全验证.{0,4}$|验证码中间页/.test(document.title) || /请完成下列验证|拖动滑块完成|请完成人机验证/.test(t) ||
       visible(document.querySelector('#captcha_container iframe,iframe[src*="captcha"]'))) block = 'verify';
   else if (/访问过于频繁|操作太频繁/.test(t)) block = 'limit';
   else if (/私密账号|作品仅自己可见/.test(t) && !page?.items.length) block = 'private';

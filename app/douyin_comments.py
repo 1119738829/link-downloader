@@ -471,13 +471,13 @@ def _fetch(f, url):
     return result
 
 
-# 是不是弹出了人机验证。装着它的那个框平时可能就在网页里，空的、藏着的不算
+# 是不是弹出了人机验证。装着它的那个框平时可能就在网页里，空的、藏着的不算；标题要整个说的就是它，作品的标题里也可能有这几个字
 CAPTCHA = r"""(() => {
   const shown = n => {
     const r = n.getBoundingClientRect();
     return r.width > 50 && r.height > 50 && r.right > 0 && r.bottom > 0 && getComputedStyle(n).visibility !== 'hidden';
   };
-  return /安全验证|验证码中间页/.test(document.title) ||
+  return /^.{0,8}安全验证.{0,4}$|验证码中间页/.test(document.title) ||
     [...document.querySelectorAll('#captcha_container *,iframe[src*="captcha"],iframe[src*="verifycenter"]')].some(shown) ? 'yes' : '';
 })()"""
 

@@ -29,11 +29,12 @@ internal class ParseStops(private val items: List<VideoItem>) {
         item.begun = true
     }
 
-    /** [list] 要开始解析了，刚知道各是哪个网站的。这个网站没有别的正在解析：前一批都完了，那时候说过一次太频繁，不算到这一批头上 */
-    fun begin(list: List<VideoItem>) {
-        val going = items.filter { it.state == "parsing" && it !in list }.map { it.site }
-        list.forEach { if (it.site !in going) busy.remove(it.site) }
-    }
+    /** 除了 [list]，正在解析的是哪些网站的 */
+    fun going(list: List<VideoItem>) = items.filter { it.state == "parsing" && it !in list }.map { it.site }.toSet()
+
+    /** [list] 要开始解析了，刚知道各是哪个网站的。[going]：点下去的时候别的正在解析的。这个网站没有别的正在解析：前一批都完了，
+     *  那时候说过一次太频繁，不算到这一批头上 */
+    fun begin(list: List<VideoItem>, going: Set<String> = going(list)) = list.forEach { if (it.site !in going) busy.remove(it.site) }
 
     fun ok(item: VideoItem) { busy.remove(item.site) }
 
@@ -77,7 +78,8 @@ internal class ParseStops(private val items: List<VideoItem>) {
         val now = halt.why
         val known = if (item.url in atHand) emptySet() else atHand                              // 信息在手里的也没成，别的在手里的也一样
         val n = items.count { it.site == site && it.asked <= halt.upto && it.url !in known && it.pause(now) }
-        if (now.gate) items.forEach { if (it.stop?.site == site) it.stop = now }                // 早先因为说太频繁停住的，也改成等验证：做完了一起接着来
+        // 早先因为说太频繁停住的，也算在这一次里：要验证的，做完了一起接着来；说的也是一共停着几个。等着验证的，不因为后来说太频繁就算了
+        items.forEach { if (it.stop?.site == site && (now.gate || it.stop?.gate == false)) it.stop = now }
         if (late && n > 0) halt.told = false            // 先停住了一小批，这时候剩下的也停了：要再说一次
         if (!late || level != 2) return n
         item.hold(now)

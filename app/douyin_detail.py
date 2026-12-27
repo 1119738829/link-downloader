@@ -57,11 +57,11 @@ def keep(item, own=False):
     locked = any(video.get(k) for k in ('is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'))
     gears, aid = [] if locked else _gears(video), str(item.get('aweme_id'))
     old = known(aid) or (0, 0, [], False)
-    if own or gears and _top(gears) >= _top(old[2]):
+    if own or gears and _top(gears) >= _top(old[2]):        # 它自己的网页也说最高是这么多的，换成列表里的新地址，照样算它自己说的
         _seen.pop(aid, None)
         while len(_seen) >= 1000:
             _seen.pop(next(iter(_seen)))
-        _seen[aid] = time.time(), (video.get('duration') or 0) / 1000, gears, own or old[3]
+        _seen[aid] = time.time(), (video.get('duration') or 0) / 1000, gears, own or old[3] and _top(gears) == _top(old[2])
 
 
 def known(aweme_id):
@@ -79,19 +79,29 @@ def listed(aweme_id, seconds, best, part=False):
     return _top(row[2]) <= best if row[3] else _top(row[2]) == best and not part
 
 
+def _enough(row, seconds, above, want, part):
+    """记着的这些（row）够不够用，够了就不打开作品的网页。它自己的网页说的就是全部。列表里写的可能不全：长短一样，要的那几档（want）都在里面，
+    写着比 above 更清楚的，或者最清楚的和 above 一样、播放入口又都答上来了（不是 part），才够。above 是 None：手里的已经和原片一样清楚，只差 want"""
+    if not row or row[3]:
+        return bool(row)
+    top = _top(row[2])
+    return abs(row[1] - seconds) <= 1 and want <= {g['format_id'] for g in row[2]} and (above is None or top > above or top == above and not part)
+
+
 def forget(aweme_id):
     """早先记下的地址打不开了（会过期）：忘掉，让 higher 再打开一次网页。刚记下的不算（除非用户点了「再查一次」），返回 False"""
     row = _seen.get(aweme_id)
     return bool(row and (row[0] <= _asked or time.time() - row[0] > 600) and _seen.pop(aweme_id, None))
 
 
-def _look(aweme_id, more):
+def _look(aweme_id, more, enough):
     """打开作品的网页，等它请求到这个作品的详情，记下来（作品本身的情况也记，分享页拦着时用得到）。网页不给，返回 False。
-    more：后面还有别的要解析。作品在合集里的话多等几秒，后面几集的也记下来"""
+    more：后面还有别的要解析。作品在合集里的话多等几秒，后面几集的也记下来。
+    列表先到的，也多等几秒它自己的详情；一直不来，看列表里写的够不够用（enough）"""
     from .extractors import _keep_douyin_item
-    page, sent, had = 'https://www.douyin.com/video/' + aweme_id, time.monotonic(), known(aweme_id)
+    page, sent = 'https://www.douyin.com/video/' + aweme_id, time.monotonic()
     tab = douyin_comments.open_tab(page, human_check.cookies(human_check.DOUYIN), (_DETAIL, *_LISTS))
-    found = False
+    found = came = False                    # 它自己的详情、带着它的列表，来了没有
     try:
         left = 15 if douyin_posts.phone is None else 20
         while left > 0:
@@ -108,9 +118,11 @@ def _look(aweme_id, more):
                     rows = [a for a in data.get('aweme_list') or [] if isinstance(a, dict)]
                     for a in rows:
                         keep(a)
-                    row = any(str(a.get('aweme_id')) == aweme_id for a in rows) and known(aweme_id)
-                    if row and (row[3] or not had or _top(row[2]) > _top(had[2])):      # 早就知道列表里是这么写的：来看它自己的详情，接着等
+                    came = came or any(str(a.get('aweme_id')) == aweme_id for a in rows)
+                    if came and found:
                         return True
+                    if came and enough(known(aweme_id)):
+                        left = min(left, 4)
                 elif not found and parse_qs(url.query).get('aweme_id', [aweme_id]) == [aweme_id]:
                     item = data.get('aweme_detail')
                     if not item:                    # 空白、只有一句报错：再等也没有。说了这个作品为什么不给看的，不是网页不给了
@@ -120,7 +132,7 @@ def _look(aweme_id, more):
                     if str(item.get('aweme_id')) == aweme_id:
                         keep(item, own=True)
                         _keep_douyin_item(item)
-                        if not (more and (item.get('mix_info') or item.get('series_info'))):
+                        if came or not (more and (item.get('mix_info') or item.get('series_info'))):
                             return True
                         found, left = True, 4       # 网页拿到详情以后，约两秒才去要后面几集
                         continue
@@ -132,7 +144,7 @@ def _look(aweme_id, more):
                     return True
                 raise douyin_comments.Blocked('verify' if now else 'again')
             left -= min(time.monotonic() - start, 4)    # 手机切到后台，网页和这里会一起停住：停住的那段不算
-        return found
+        return found or came and enough(known(aweme_id))
     finally:
         tab.closePosts('')
 
@@ -159,15 +171,15 @@ def shut():
     return _none or _why == 'verify' and time.monotonic() < _again
 
 
-def _open(aweme_id, more):
-    """打开一次网页。返回没拿到的原因：verify、timeout，none 是打不开网页。拿到了是空的"""
+def _open(aweme_id, more, enough):
+    """打开一次网页，见 _look。返回没拿到的原因：verify、timeout，none 是打不开网页。拿到了是空的"""
     global _fails, _none
     from .extractors import _Captcha, _douyin_pace
     if time.monotonic() < _again:
         return _why
     try:
         _douyin_pace.wait(page=True)
-        if _look(aweme_id, more):
+        if _look(aweme_id, more, enough):
             _fails, _none = 0, False
             return ''
     except _Captcha:                    # 分享页正要人机验证，这次没有去打开
@@ -175,7 +187,7 @@ def _open(aweme_id, more):
     except douyin_comments.Blocked as e:
         _fails = 0
         if str(e) == 'again':           # 网页开着的时候，用户在别处做完了验证：带着新的再开一次
-            return _open(aweme_id, more)
+            return _open(aweme_id, more, enough)
         rest()
         return 'verify'
     except douyin_comments.NoPage:
@@ -190,23 +202,31 @@ def _open(aweme_id, more):
 
 
 def visit(aweme_id):
-    """打开一次作品的网页，把它给的记下来。返回没拿到的原因，拿到了是空的"""
+    """打开一次作品的网页，把它自己的详情记下来。返回没拿到的原因，拿到了是空的"""
     with _lock:
-        return _open(aweme_id, False)
+        return _open(aweme_id, False, lambda _row: False)
 
 
 def higher(aweme_id, seconds, above, want=(), more=False, part=False):
-    """比短边 above 更清楚的各档，还有 want 里的那几档，从低到高；以及没查成的原因：verify 要人机验证，timeout 一时没拿到，空的 = 查到了。
-    more：一口气解析很多个，一时没拿到的隔几秒再试一次。没有浏览器的查不了，再查也一样，不算没查成。part：播放入口没有都答上来，above 可能不是它最高的那一档"""
+    """比短边 above 更清楚的各档，还有 want 里的那几档，从低到高；以及没查成的原因：verify 要人机验证，timeout 一时没拿到，空的 = 查到了。没查成的，记着的照样给。
+    above 是 None：手里的已经和原片一样清楚，只要 want。part：播放入口没有都答上来，手里的不一定是最好的那一份，一样清楚的 60 帧、HDR 也要。
+    more：一口气解析很多个，一时没拿到的隔几秒再试一次。没有浏览器的查不了，再查也一样，不算没查成"""
+    want = set(want)
     with _lock:
         row, why = known(aweme_id), ''
-        # 列表里写着的可能不全：没有更高的，又比手里的还差，或者手里的也不全，要看作品自己的网页
-        if not row or not row[3] and (_top(row[2]) < above or part and _top(row[2]) == above):
-            why = _open(aweme_id, more)
+        if not _enough(row, seconds, above, want, part):
+            def enough(got):
+                return _enough(got, seconds, above, want, part)
+            why = _open(aweme_id, more, enough)
             if why == 'timeout' and more and time.monotonic() >= _again:
                 time.sleep(random.uniform(4, 8))
-                why = _open(aweme_id, more)
+                why = _open(aweme_id, more, enough)
             row = known(aweme_id)
-        if why or not row:
-            return [], '' if why == 'none' else why or 'timeout'
-    return [g for g in row[2] if min(g['width'], g['height']) > above or g['format_id'] in want] if abs(row[1] - seconds) <= 1 else [], ''
+    why = '' if why == 'none' else why or ('' if row else 'timeout')
+    if not row or abs(row[1] - seconds) > 1:
+        return [], why
+
+    def better(g):
+        side = min(g['width'], g['height'])
+        return side > above or part and side == above and ((g['fps'] or 0) > 32 or g['dynamic_range'] != 'SDR')
+    return [g for g in row[2] if g['format_id'] in want or above is not None and better(g)], why

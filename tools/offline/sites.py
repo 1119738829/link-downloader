@@ -1,5 +1,6 @@
 """链接、各网站和合集。"""
 import io
+import itertools
 import json
 import os
 import re
@@ -820,9 +821,9 @@ class DouyinDetailTest(unittest.TestCase):
         self.got = [mine, None, None, rest]
         self.assertEqual([ids(str(n), more=True) for n in range(812, 818)], [full] * 6)
         self.assertEqual(len(self.tabs), 1)
-        self.dd._seen.clear()                                       # 列表先到，里面就有这一集：不用再等
+        self.dd._seen.clear()                                       # 列表先到，里面就有这一集：只多等几秒它自己的详情，没来就用列表里的
         self.got, start = [rest], self.clock.now
-        self.assertEqual((ids('814', more=True), ids('817', more=True), len(self.tabs), self.clock.now - start < 1), (full, full, 2, True))
+        self.assertEqual((ids('814', more=True), ids('817', more=True), len(self.tabs), self.clock.now - start < 5), (full, full, 2, True))
         for path in ('mix', 'series'):
             self.dd._seen.clear()
             self.got = [mine, self.list_of(self.GEARS, '812', '813', path=path)]
@@ -837,13 +838,26 @@ class DouyinDetailTest(unittest.TestCase):
         self.got, start = [mine], self.clock.now
         self.assertEqual((ids('812', more=True), self.clock.now - start < 5), (full, True))
         low, full_list = self.list_of(self.GEARS[-1:], '812', '813'), self.list_of(self.GEARS, '812', '813')
-        for more in (False, True):                                  # 列表里写的早就知道了，是来看它自己的详情的：列表先到，也接着等
-            for got, opened in (([low, None, mine, low], True), ([full_list], False)):          # 列表里就写着更高的：够了
+        for more, before in itertools.product((False, True), repeat=2):         # 列表里没有更高的，是来看它自己的详情的：列表先到，也接着等
+            for got, opened in (([low, None, mine, low], True), ([full_list, None, mine], True), ([full_list], False)):         # 列表里就写着更高的：最多多等几秒
                 self.dd._seen.clear()
-                self.dd.keep(json.loads(low[2])['aweme_list'][0])
+                if before:
+                    self.dd.keep(json.loads(low[2])['aweme_list'][0])
                 self.got, start = got, self.clock.now
                 gears, why = self.dd.higher('812', 82, 720, more=more, part=True)
-                self.assertEqual(([g['format_id'] for g in gears][-1:], why, self.dd.known('812')[3], self.clock.now - start < 3), (['2160p60-h265'], '', opened, True))
+                self.assertEqual(([g['format_id'] for g in gears][-1:], why, self.dd.known('812')[3], self.clock.now - start < 5), (['2160p60-h265'], '', opened, True))
+        empty = self.detail([], mix={'mix_id': '1'})                # 它自己的详情里一档能用的都没有，列表里有低的：不能算成它自己说的
+        self.dd._seen.clear()
+        self.got = [empty, low]
+        self.assertEqual((self.dd.higher('812', 82, 720, more=True, part=True), self.dd.listed('812', 82, 720, part=True)), (([], ''), False))
+        self.dd._seen.clear()                                       # 列表里写的长短对不上，不是同一个片子：写得再清楚也不算，要看它自己的网页
+        self.dd.keep({**json.loads(full_list[2])['aweme_list'][0], 'video': {'duration': 9000, 'bit_rate': self.GEARS}})
+        self.got, tabs = [mine], len(self.tabs)
+        self.assertEqual((self.dd.higher('812', 82, 720)[1], len(self.tabs) - tabs, self.dd.known('812')[1]), ('', 1, 82.034))
+        self.got = [mine, full_list]                                # 它自己说过最高是哪一档，列表里也是：换成新的地址，照样算它自己说的
+        self.dd._seen.clear()
+        self.dd.higher('812', 82, 720, more=True)
+        self.assertTrue(self.dd.listed('812', 82, 2160, part=True))
         self.dd._seen.clear()                                       # 列表里没有写各档的、加密的不能当成「没有更高的」
         self.got = [mine, self.list_of([], '813')]
         ids('812', more=True)
@@ -962,6 +976,17 @@ class DouyinDetailTest(unittest.TestCase):
             self.assertTrue(self.dd.shut())
             ask(ours)
             self.assertFalse(self.dd.shut())
+
+    def test_wanted_is_known(self):
+        """下到一半重新解析：播放入口这次给到了原片那么清楚，原来选的那一档早先记着、还打得开：接着用，不为它打开网页（正要人机验证的话，好好的任务就停了）"""
+        self.dd.keep(json.loads(self.list_of([_gear(1920, 1080, 30, 1, 1900)], '812')[2])['aweme_list'][0])
+        self.captcha = 'yes'
+        entry = {'1080p': (1080, 'h264', 25000), 'default': (2160, 'h265', 99000)}
+        self.assertEqual([f['format_id'] for f in self.parse(entry, want=('1080p-h265',))], ['1080p', 'original', '1080p-h265'])
+        self.assertEqual(self.tabs, [])
+        with self.assertRaisesRegex(self.ex.ExtractorError, '要求人机验证'):         # 真的没记着的，才去看，看不成照实说
+            self.parse(entry, want=('1440p60-h265',))
+        self.assertEqual(len(self.tabs), 1)
 
     def test_list_says_less(self):
         """合集列表里写的各档比作品自己的详情少：留着详情的"""

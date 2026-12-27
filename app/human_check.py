@@ -144,8 +144,10 @@ def cookies(key=''):
 
 def fill(jar):
     """放进这一次请求的 Cookie 里。登录着的那一份里也有访客编号，是登录那时候的：用刚验证过的，网页里登录和它本来就是一起用的。别的同名的不动。
+    只放上次放过以后又验证过的那个网站的：另一个网站这段时间里可能自己又给换了新的。
     jar.ours：动过哪几条，它们不能写回用户自己的 cookies.txt；又验证过一次的，换的也是这几条"""
-    ours, places = cookies(), SITES[DOUYIN]
+    now, last, places = time.monotonic(), getattr(jar, 'filled', float('-inf')), SITES[DOUYIN]
+    ours = [c for key, (at, _) in tuple(_done.items()) if at >= last for c in cookies(key)]
     fresh = {(c.name, d) for c in ours for d in places if c.name in VISITOR and match(c.domain, d)}
     again = {(c.domain, c.path, c.name) for c in ours} & getattr(jar, 'ours', set())
     with jar._cookies_lock:             # 解析进行到一半也会来放（见 sent），几个线程用着同一份
@@ -156,7 +158,7 @@ def fill(jar):
         new = [c for c in ours if (c.domain.lstrip('.'), c.name) not in have]
         for c in new:
             jar.set_cookie(c)
-        jar.filled, jar.ours = time.monotonic(), getattr(jar, 'ours', set()) | {(c.domain, c.path, c.name) for c in (*old, *new)}
+        jar.filled, jar.ours = now, getattr(jar, 'ours', set()) | {(c.domain, c.path, c.name) for c in (*old, *new)}
 
 
 def sent(jar):
