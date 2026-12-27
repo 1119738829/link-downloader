@@ -1,5 +1,6 @@
 """直播、ffmpeg 下载和杜比视界合并。"""
 import io
+import json
 import os
 import re
 import socket
@@ -674,6 +675,13 @@ class LiveTest(unittest.TestCase):
         原来当成了普通文件，手机上一直下、停了也存不下来"""
         def handler(h, _n):
             whole = b'FLV' + bytes(4000)
+            if h.path[1:] in pages:         # 网页里写明了有多长、有多大：是普通视频，只是服务器不说有多大
+                whole = ('<title>x</title><script type="application/ld+json">' + json.dumps({'@context': 'https://schema.org', '@type': 'VideoObject', 'name': 'x', 'contentUrl': f'http://127.0.0.1:{srv.port}/plain-live.flv', **pages[h.path[1:]]}) + '</script>').encode()
+                h.send_response(200)
+                h.send_header('Content-Type', 'text/html')
+                h.send_header('Content-Length', str(len(whole)))
+                h.end_headers()
+                return h.wfile.write(whole)
             live, part = 'live' in h.path, 'range' in h.path and h.headers.get('Range')
             h.send_response(206 if part else 200)
             h.send_header('Content-Type', 'application/octet-stream' if h.path.startswith('/plain') else 'video/x-flv')
@@ -687,14 +695,17 @@ class LiveTest(unittest.TestCase):
             for _ in range(100 if live else 0):         # 一直有新内容，等对方断开
                 time.sleep(0.05)
                 h.wfile.write(whole)
+        pages = {'long': {'duration': 'PT10S'}, 'big': {'contentSize': 4003}, 'unknown': {}}
         srv = _Server(handler)
         try:
             opts = core.base_options(core_settings(), core._Logger())
             got = {p: core.extract(opts, f'http://127.0.0.1:{srv.port}/{p}.flv') for p in ('live', 'range', 'file', 'plain-live', 'plain-range', 'plain-file')}
+            told = {p: core.extract(opts, f'http://127.0.0.1:{srv.port}/{p}') for p in pages}
         finally:
             srv.close()
         self.assertEqual({p: (bool(i.get('is_live')), 'formats' in i, *{f['ext'] for f in core._listed(i)}) for p, i in got.items()},
                          {k + p: (live, not k, 'ts' if live else 'flv') for k in ('', 'plain-') for p, live in (('live', True), ('range', False), ('file', False))})
+        self.assertEqual({p: bool((i.get('entries') or [i])[0].get('is_live')) for p, i in told.items()}, {'long': False, 'big': False, 'unknown': True})
         self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
         import android_bridge as b
         with mock.patch.object(b, '_core', core):

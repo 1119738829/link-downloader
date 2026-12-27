@@ -477,7 +477,7 @@ def _first_video(found, title, opts):
         if formats and all(f.get('vcodec') == 'none' for f in formats):
             res.mime = 'audio/unknown'
             continue
-        if res.kind != 'file' or not res.heights or len(formats) != 1 or formats[0].get('fragments'):
+        if res.kind != 'file' or not res.heights or len(formats) != 1 or formats[0].get('fragments') or info.get('is_live'):
             if not first:
                 return info
             continue

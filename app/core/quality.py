@@ -289,8 +289,15 @@ def gate(info):
     return next((f['vd_gate'] for f in (info or {}).get('formats') or [] if f.get('vd_gate')), '')
 
 
-def mark_unseen(info, why, page=''):
-    """「再查一次」还是没查到，原来的结果留着：为什么没查到，照这一次说的。要人机验证的（page 是哪个网页）旁边才有「去验证」；做完了验证、这次只是一时没拿到的，不再叫人去验证"""
+def mark_unseen(info, why, page='', side=0):
+    """「再查一次」还是没查到，原来的结果留着：为什么没查到，照这一次说的。要人机验证的（page 是哪个网页）旁边才有「去验证」；做完了验证、这次只是一时没拿到的，不再叫人去验证。
+    side：作者传的有多清楚。原来不知道，这次知道了、比列着的都清楚的，也写上"""
+    top = max((f.get('quality') or 0 for f in info.get('formats') or []), default=0)
+    if not info.get('vd_source_side') and 0 < top < (side or 0):
+        info['vd_source_side'] = side
+        for f in info['formats']:
+            if (f.get('quality') or 0) == top:
+                f['vd_unconfirmed'] = why
     for f in info.get('formats') or []:
         if isinstance(f.get('vd_unconfirmed'), str):
             f.update(vd_unconfirmed=why, vd_gate=page)

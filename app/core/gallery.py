@@ -47,10 +47,12 @@ def gallery_files(info, with_live=True, pick=None, codec_pref='compat'):
 
 
 def keep_lives(old, new):
-    """重新解析了图文，张数一样：哪几张带着实况视频，要打开作品的网页才知道，这次没打开的就没有写。原来有的照旧，不然只下了图片就当成下完了"""
-    for was, now in zip(old['vd_gallery'], new['vd_gallery']):
-        if was.get('live') and not now.get('live'):
-            now['live'] = was['live']
+    """重新解析了图文，张数一样。抖音的哪几张带着实况视频，要打开作品的网页才知道，这次没打开的一张也没有写：原来有的照旧，不然只下了图片就当成下完了。
+    写了的、别的网站的照这次的：小红书的笔记能改，图片会换先后"""
+    if old.get('extractor_key') == 'DouyinShare' and not any(i.get('live') for i in new['vd_gallery']):
+        for was, now in zip(old['vd_gallery'], new['vd_gallery']):
+            if was.get('live'):
+                now['live'] = was['live']
 
 
 def renewed_files(old, new, jobs, codec_pref='compat'):

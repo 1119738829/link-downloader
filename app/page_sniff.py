@@ -289,6 +289,7 @@ def _probe(session, res, timeout=12, *, deadline=None, stopped=None):
                 r = session.get(res.url, headers=dict(res.headers, Range='bytes=0-0'), timeout=remaining(), stream=True)
                 r.close()
                 if r.status_code >= 400:
+                    res.refused = True
                     return True
             n = (r.headers.get('Content-Range') or '').rpartition('/')[2] or r.headers.get('Content-Length') or ''
             if n.isdigit():
@@ -302,6 +303,7 @@ def _probe(session, res, timeout=12, *, deadline=None, stopped=None):
         r = session.get(res.url, headers=res.headers, timeout=remaining(), stream=True)
         if r.status_code >= 400:
             r.close()
+            res.refused = True
             return True
         body = _text(r, 2_000_000, remaining)
         if res.kind == 'hls':
@@ -404,11 +406,18 @@ def _resources(session, found, page, title, ua=UA, referer=None, stopped=None, o
         if AD.search(urlparse(u).path) or key in seen:
             continue
         seen.add(key)
-        ref = (referer or {}).get(u) or ('' if douyin_source.media(u) else page)         # 抖音的下载服务器，有的看到来源就不给；要的，douyin_source 会补上
-        res = Resource(f'{kind}:{key}', kind, u, label, page_url=whole_page(page, opened), page_title=title,
-                       headers={**({'Referer': ref, 'Origin': f'{urlparse(ref).scheme}://{urlparse(ref).netloc}'} if ref else {}), 'User-Agent': ua},
-                       codec=_codec_of_hint(hint))
-        if _probe(session, res, deadline=deadline, stopped=stopped):
+        given, first, keep = (referer or {}).get(u), None, False
+        for ref in (given,) if given else ('', page) if douyin_source.media(u) else (page,):         # 抖音的下载服务器，有的看到来源就不给，有的没有就不给：先不带，不给再带上
+            res = Resource(f'{kind}:{key}', kind, u, label, page_url=whole_page(page, opened), page_title=title,
+                           headers={**({'Referer': ref, 'Origin': f'{urlparse(ref).scheme}://{urlparse(ref).netloc}'} if ref else {}), 'User-Agent': ua},
+                           codec=_codec_of_hint(hint))
+            keep = _probe(session, res, deadline=deadline, stopped=stopped)
+            first = first or res
+            if not res.refused:
+                break
+        else:
+            res = first             # 都不给：不带的，下载时 douyin_source 还会两种都试
+        if keep:
             res.small = res.small or bool(_PREVIEW.search(urlparse(u).path))
             out.append(res)
     return out

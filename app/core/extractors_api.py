@@ -20,7 +20,7 @@ def _endless(ydl, info):
     """地址直接是 .flv 的（抖音这类直播间的网页里找到的就是这种）：服务器不说有多大的，是还在播的直播，不是文件"""
     from yt_dlp.networking import Request
     fs = core._listed(info)
-    if info.get('is_live') or not info.get('direct') or len(fs) != 1 or fs[0].get('ext') != 'flv':
+    if info.get('is_live') or not info.get('direct') or len(fs) != 1 or fs[0].get('ext') != 'flv' or info.get('duration') or fs[0].get('filesize'):
         return False
     try:
         with ydl.urlopen(Request(fs[0]['url'], headers={**(fs[0].get('http_headers') or {}), 'Range': 'bytes=0-1'})) as r:
@@ -103,11 +103,24 @@ def one_list(info):
     return info
 
 
-def same_one(info, key):
-    """重新解析出来的是一串（一个网页、一条推文里有好几个视频，卡片是一个视频一张）：作品编号是 key 的那一个。没有、分不清的，原样返回"""
+def _places(info):
+    """{格式的编号: (地址, 宽, 高)}。地址后面带的签名每次都变，不算"""
+    return {f.get('format_id'): (urllib.parse.urlsplit(f.get('url') or '')[:3], f.get('width'), f.get('height')) for f in core._listed(info)}
+
+
+def same_one(info, key, old=None):
+    """重新解析出来的是一串（一个网页、一条推文里有好几个视频，卡片是一个视频一张）：作品编号是 key 的那一个。没有、分不清的，原样返回。
+    网站没给编号，内核照第几个、照文件名起的（〈网页〉-1、main）：网页改过以后，同一个叫法就是另一个视频、另一种清晰度了，和原来那份（old）的地址、长宽都一样才算"""
     from ..history import video_key
     same = [e for e in info.get('entries') or () if e and video_key(e) == key] if info.get('_type') == 'playlist' else ()
-    return same[0] if len(same) == 1 else info
+    if len(same) != 1:
+        return info
+    if same[0].get('extractor_key') == 'Generic' or re.search(r'[-_]\d{1,3}$', str(same[0].get('id'))):
+        was, now = _places(old or {}), _places(same[0])
+        both = was.keys() & now.keys()
+        if not both or any(was[i] != now[i] for i in both):
+            return info
+    return same[0]
 
 
 # YouTube 说「Sign in to confirm you're not a bot」：同一个代理节点、同一个视频，这一次拦、下一次又不拦。2026-12-12 量过两轮，

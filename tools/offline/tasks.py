@@ -418,6 +418,17 @@ class GalleryCancelTest(unittest.TestCase):
         self.assertEqual((core.gallery_summary(now), now['vd_gallery'], now['formats'][0]['url']), ('8 张图片', info['vd_gallery'], 'https://example.invalid/new.mp3'))
         self.assertIn('8 张', task.video.options[0].label)
 
+    def test_pictures_moved(self):
+        """小红书的笔记改过、图片换了先后，张数没变：带实况的是哪几张，这次写得清清楚楚，照这次的。别把原来那一段又挂到另一张上，多下一段，内容也不对。
+        抖音这次写着实况的，也照这次的"""
+        def post(site, *lives):
+            return {'id': 'g1', 'extractor_key': site, 'vd_gallery': [{'url': f'https://example.invalid/{i}.jpg', **({'live': {'url': f'https://example.invalid/{i}.mp4'}} if live else {})} for i, live in enumerate(lives)]}
+        for site, old, new, want in (('XiaoHongShu', (1, 0), (0, 1), (0, 1)), ('XiaoHongShu', (1, 0), (0, 0), (0, 0)), ('DouyinShare', (1, 1), (0, 1), (0, 1)), ('DouyinShare', (1, 0), (0, 0), (1, 0))):
+            with self.subTest(site, old=old, new=new):
+                now = post(site, *new)
+                core.keep_lives(post(site, *old), now)
+                self.assertEqual(tuple(int('live' in i) for i in now['vd_gallery']), want)
+
     def test_lives_not_seen_again(self):
         """图片的地址过期了，重新解析：张数一样，这次没能打开作品的网页，不知道哪几张带着实况视频。原来就知道的照旧要，下不了的照实说没下成。原来只下了图片，就写着「已完成」。手机上是 VideoRestoreTest 里同名的那条"""
         def post(where, live):

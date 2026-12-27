@@ -425,7 +425,8 @@ class Case:
         hand = {*answered.values(), *given}
         have = max((h for h, *_ in hand), default=0)
         done, sure = 0 < side <= have, not gated and {'1080p', 'default'} <= {*answered}          # 和原片一样清楚了；播放入口最清楚的是哪一份，问到了没有
-        page_only, sign = self.want in IDS, not (self.sign_gate or gated)           # 原来选的是不是网页才给的；带签名的入口能不能用
+        got = self.mine in hand                     # 原来选的那一份文件，播放入口已经给了：不用再去找，列表里同名的是另一份也一样
+        page_only, sign = self.want in IDS and not got, not (self.sign_gate or gated)           # 原来选的是不是网页才给的；带签名的入口能不能用
         mine = page_only and self.mine              # 知道是哪一份文件的话，是这一份
         look = not self.off and not stop and bool(page_only or not done and (side or gated))         # 用不用得着网页给的。不知道原片多大的，入口拦着才去看
 
@@ -442,7 +443,7 @@ class Case:
             return lambda g: g if g.file in known or not g.grade[1] else g._replace(dumb=1)
 
         def wanted(g):          # 原来选的那一份。只知道叫什么的，是那一种就算：这次写没写它是 60 帧、HDR，叫法会变，都要核实一下，是不是同一份最后照文件认
-            return g.file == mine if mine else IDS[g.id] == IDS.get(self.want)
+            return not got and (g.file == mine if mine else IDS[g.id] == IDS.get(self.want))
 
         def order(g):           # 同一档不止一份的，列哪一份：原来选的，然后是大的
             return g.file == mine, g.file[2]
@@ -855,6 +856,7 @@ class EveryQualityTest(unittest.TestCase):
                 ('接着下的，一档也没拿到就要验证', dict(source=1080, entry='gggg', more=False, want='1080p', visits=[]), None, 0),
                 ('原来选的早先记着、还打得开，更清楚的那一档换了新的', dict(more=False, want='1080p-h265', row=('列表', [hd, uhd]), visits=[[('自己', [Gear(2160, 1, 60)])]]), {'1080p-h265', '2160p60-h265'}, 1),
                 ('接着下普通的 1080p，它的地址还打得开、入口给的和原片一样清楚：另一份 HDR 的过期了，不为它再开网页', dict(source=1080, more=False, want='1080p-h265', mine=hd.file, row=('自己', [hd, hdr]), dead=[hdr], visits=[[('验证', [])]]), {'1080p-h265'}, 0),
+                ('接着下的那份播放入口已经给了，列表里同名的是另一份：不为它开网页', dict(source=1080, more=False, default=hd, want='1080p-h265', mine=hd.file, row=('列表', [Gear(1080, 1, low=1)]), visits=[[('验证', [])]]), {'1080p'}, 0),
                 ('接着下的是码率低的那份，这次两份都列着：要原来的那份', dict(source=1080, more=False, want='1080p-h265', mine=Gear(1080, 1, low=1).file, visits=[[('自己', [hd, Gear(1080, 1, low=1)])]]), {'1080p-h265'}, 1),
                 ('接着下的是码率低的那份，手里先核实好了大的，换新的网页才列着它：要原来的那份', dict(more=False, entry='..33', want='1080p-h265', mine=Gear(1080, 1, low=1).file, row=('自己', [hd, uhd]), dead=[uhd], visits=[[('自己', [Gear(1080, 1, low=1), uhd])]]), {'1080p-h265', '2160p-h265'}, 1),
                 ('同一档先后给了两份文件，原来下的是大的那份', dict(more=False, want='1080p-h265', visits=[[('列表', [hd, uhd]), ('自己', [Gear(1080, 1, low=1), uhd])]]), {'1080p-h265', '2160p-h265'}, 1),

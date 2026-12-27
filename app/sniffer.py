@@ -65,6 +65,7 @@ class Resource:
     live: bool = False
     protected: bool = False     # DRM：不能下载
     small: bool = False
+    refused: bool = False       # 服务器不给（403 之类）：有多大、是什么都没问到
     ts: float = 0.0
 
     def __post_init__(self):

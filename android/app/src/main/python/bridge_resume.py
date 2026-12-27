@@ -149,7 +149,7 @@ def video_resume(token, out_dir, callback):
     except (ValueError, TypeError, OverflowError):
         return gone
     try:
-        opts = dict(core.base_options(bridge._settings(), core._Logger()), writesubtitles=True, extract_flat='in_playlist', vd_want=dict.fromkeys(want[0]) if want else {})
+        opts = dict(core.base_options(bridge._settings(), core._Logger()), writesubtitles=True, extract_flat='in_playlist', vd_reparse_stop=callback.is_cancelled, vd_want=dict.fromkeys(want[0]) if want else {})
         raw = fastdl.cancellable(lambda: core.extract(opts, row[2], again=lambda _: not callback.is_cancelled()), callback.is_cancelled)
         info = core.yt().YoutubeDL.sanitize_info(core.same_one(raw, row[1]), True)
         if info.get('_type') == 'playlist' or info.get('is_live') or video_key(info) != row[1]:

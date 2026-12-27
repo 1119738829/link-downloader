@@ -934,8 +934,8 @@ class DouyinShareIE(InfoExtractor):
                 seen_sizes[identity] = fmt
         have = max((min(f['width'] or 0, f['height'] or 0) for f in formats), default=0)
         done = 0 < source_side <= have
-        # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
-        want = {file or i for i, file in picked.items() if re.search(r'-h26[45](-hdr)?$', i)}
+        # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的。那一份播放入口已经给了的，不用再去找
+        want = {file or i for i, file in picked.items() if file not in seen_sizes and re.search(r'-h26[45](-hdr)?$', i)}
         why, part, new, fps = '', bool(shut or {'1080p', 'default'} & set(self._silent)), [], douyin_detail.frames(aweme_id)         # part：播放入口最清楚的是哪一份，这次没有都问到。new：网页另外给的
         if (want or not done and (source_side or shut)) and (not shut or self._page_open()):
             new, why = self._page_formats(aweme_id, seconds, None if done else have, want, part, seen_sizes, fps)

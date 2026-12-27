@@ -307,6 +307,40 @@ class PageWatchTest(unittest.TestCase):
         asked.clear()
         self.assertEqual((ydl.urlopen(Request(cdn)).status, asked), (200, [False]))
 
+    def test_douyin_server_that_wants_a_source(self):
+        """网页源码里写着的（不知道网页是怎么要的），正好是没有来源就不给的那几台：先不带、不给再带上网页的地址，才知道哪个是正片、哪个是预览；下载、剪一段时带的也是它。
+        两种都不给的，先不带：下载的时候还会再试（douyin_source）"""
+        from app import douyin_source
+        page, sizes = 'https://site.com/v/1', {'101': 250_000, '102': 9_000_000}
+        self.enterContext(mock.patch.dict(douyin_source._wants, clear=True))
+
+        def answer(url, headers, **_k):
+            asked.append(headers.get('Referer', ''))
+            return mock.Mock(status_code=200 if headers.get('Referer') == serve else 403, url=url, headers={'Content-Type': 'video/mp4', 'Content-Length': str(sizes[url[-7:-4]])})
+        session = types.SimpleNamespace(head=answer, get=answer)
+        for host in ('v26-web.douyinvod.com', 'v3.365yg.com'):
+            found = [(f'https://{host}/{n}.mp4', 'file', '视频', '') for n in sizes]
+            for serve in (page, None, '谁都不给'):
+                asked = []
+                with self.subTest(host, serve=serve):
+                    got = page_sniff._resources(session, found, page, '')
+                    self.assertEqual([(r.headers.get('Referer'), r.size, r.small) for r in got], {page: [(page, 250_000, True), (page, 9_000_000, False)], None: [(None, 250_000, True), (None, 9_000_000, False)]}.get(serve, [(None, 0, False)] * 2))
+                    self.assertEqual(asked, ['', '', page] * 2 if serve == page else [''] * 2 if serve is None else ['', '', page, page] * 2)
+
+    def test_phone_keeps_a_live_stream_apart(self):
+        """同一个路径，1080p 是普通文件、720p 是正在播的直播：不能当成同一个视频的两种清晰度。原来手机上选了 720p 就一直下、停不下来"""
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        _, found, _ = self.look([(f'/stream/main.mp4?quality={n}', '') for n in (1080, 720, 360)])
+        ydl = mock.MagicMock()
+        ydl.extract_info.side_effect = lambda url, **_k: dict(url=url, format_id='0', ext='mp4', direct=True)
+        ydl.sanitize_info.side_effect = lambda x: x
+        for live, want in (('720', [1080, 360]), ('1080', [1080])):
+            with self.subTest(live), mock.patch.object(b, '_core', core), mock.patch.object(core, 'new_ydl', lambda o: contextlib.nullcontext(ydl)), mock.patch.object(core, 'name_hls_audio', lambda y, x: x), \
+                    mock.patch.object(core, 'tidy_live', lambda x, y, live=live: {**x, 'is_live': True} if live in x['url'] else x):
+                info = b._first_video(found, '样本', {})
+                self.assertEqual(([f.get('height') for f in info['formats']], bool(info.get('is_live'))), (want, live == '1080'))
+
     def test_dynamic_desktop(self):
         from app import sniffer
         sn = sniffer.Sniffer(self.b)

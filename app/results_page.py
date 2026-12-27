@@ -708,9 +708,10 @@ class ResultsPage:
                 return
             video.title = video.info['title']
         if row.before and core.unseen(video.info) and core.got_less(row.before.options, video.options, self.settings.show_hdr):
-            core.mark_unseen(row.before.info, core.unseen(video.info), core.gate(video.info))
+            core.mark_unseen(row.before.info, core.unseen(video.info), core.gate(video.info), video.info.get('vd_source_side'))
             row.kept = None             # 存着的那一份也要改
             video = row.before              # 「再查一次」还是没查到，给的又比原来少
+            core.relist(video, self.settings)
             self.notify('这次还是没查到更高的清晰度，原来的结果留着')
         row.state, row.video, row.before, row.collection = 'ok', video, None, None
         self._busy_run.pop(pacing.site(row.url), None)
@@ -742,7 +743,7 @@ class ResultsPage:
         row = self.rows.get(token)
         if row is None:
             return
-        if row.extra is None and why.act == explain.SNIFF and not row.collection and row.url.startswith(('http://', 'https://')):
+        if row.extra is None and why.act == explain.SNIFF and not row.collection and not row.before and row.url.startswith(('http://', 'https://')):
             # 没有专门解析器的网站（或者它不让软件直接读，403）：不报错，直接转去网页里找视频（读网页源码，必要时后台打开网页播放一下）
             at = self.res_list.indexOf(row.card) if row.card is not None and shiboken6.isValid(row.card) else 0
             self._append_log('info', f'{row.url} {why.head}，改为从网页里找视频')
@@ -769,7 +770,14 @@ class ResultsPage:
             if why.act == explain.VERIFY:
                 core.mark_unseen(before.info, 'verify', why.page)
             row.state, row.video, row.kept = 'ok', before, None         # 存着的也重写：为什么没查到改了，这期间下载时也许又查到了更高的
-            self.notify(f'这次没查成：{why.head}' + (f'，剩下的 {rest} 个先不查了' if rest and why.act != explain.VERIFY else ''), 'error')
+            text = f'这次没查成：{why.head}'
+            if why.act == explain.VERIFY and not rest and not core.unseen(before.info):          # 原来就查全了的，卡片上没有「去验证」：在这里给
+                def go():
+                    self.notice.hide()
+                    self.verify_for_url(row.url, why.page, then=lambda: self._look_again(token) if self.rows.get(token) is row else None)
+                self.notice.show_notice(text, '去验证', go)
+            else:
+                self.notify(text + (f'，剩下的 {rest} 个先不查了' if rest and why.act != explain.VERIFY else ''), 'error')
         else:
             row.state, row.why, row.error, row.error_raw = 'error', why, why.text, raw
             row.outdated = explain.outdated(why, raw)
@@ -907,12 +915,16 @@ class ResultsPage:
         后一种不变的话，卡片还写着没查到，「去验证」「再查一次」却当成已经查全了"""
         row = self.rows.get(self.task_row.get(task.id))
         if row and row.state == 'ok' and row.video is task.video and row.listed != self._listed(row.video):
-            if not core.unseen(row.video.info):         # 查全了，不用再等验证、等继续：不然别的卡片重试时又带上它，没成的话好好的结果就没了
-                row.gate = row.busy = ''
+            self._no_longer_waits(row)
             self._render_result(row)
             self._keep_again(row)
             self._autodownload_ready(row)       # 等着查到更高的再下的
-            self._update_res_label()
+
+    @staticmethod
+    def _no_longer_waits(row):
+        """查全了的，不用再等验证、等继续：不然别的卡片重试时又带上它，没成的话好好的结果就没了"""
+        if not core.unseen(row.video.info):
+            row.gate = row.busy = ''
 
     @staticmethod
     def _listed(video):
@@ -953,8 +965,10 @@ class ResultsPage:
                     self._add_task_line(task, row)
 
     def _render_video(self, row, token, cover, col):
-        v = row.video
-        row.listed = self._listed(v)
+        v, was, row.listed = row.video, row.listed, self._listed(row.video)
+        if was not in (None, row.listed):       # 下载时才知道的，消息还没到（见 _follow）：存着的那一份也要重写
+            row.kept = None
+        self._no_longer_waits(row)
         cover.set_placeholder(v.platform)
         pm = self.thumbs.get(row.cover_url)
         if pm:
@@ -1485,10 +1499,10 @@ class ResultsPage:
     def _apply_preset_all(self, redraw=False):
         """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。小说存成什么和它没有关系。redraw：下拉框里要不要列视频变了，整张重画"""
         for row in self.rows.values():
-            if row.state == 'ok' and core.is_novel(row.video.info):
+            if row.picked in ('txt', 'epub'):         # 正在重新解析的小说也是
                 continue
             row.picked = None
-            if row.state == 'ok':
+            if row.state == 'ok' and not core.is_novel(row.video.info):
                 (self._render_result if redraw else self._apply_preset)(row)
         self._update_res_label()
 

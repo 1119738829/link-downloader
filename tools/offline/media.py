@@ -1,12 +1,16 @@
 """清晰度、分段、字幕和片段。"""
+import io
 import json
 import os
+import random
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from testkit import PROGRAMS, needs, needs_program, net_drive, unplugged, BRIDGE
 from app import core, fastdl
@@ -595,6 +599,74 @@ class ClipTest(unittest.TestCase):
         r, asked, _said = self.reader([{'url': 'u1'}], urls=['u1', 'u2'])
         r.open(), r.read(0, 100)
         self.assertEqual((asked, r.urls), (['u1', 'u1'], ['u1', 'u2']))
+        # 直接去要的第一次断了网，不是人家不给：换了入口问到的那个照样记着
+        r, asked, _said = self.reader([{'url': 'cdn1'}, OSError('断开'), {'url': 'cdn2'}], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100, 200)], asked), (5000, [100] * 3, ['entry', 'cdn1', 'entry', 'cdn2', 'cdn2']))
+
+    def test_range_reader_any_server(self):
+        """入口转去的服务器有各种脾气，地址什么时候过期也说不准，随机走几千遍：读到的内容总是对的，有一个给得出来就不报错。一起读的那一批以后，
+        入口不再反复问（直接要得到的）、不给的地方不再反复去碰（只认从入口转来的）"""
+        from app import clip
+        data = bytes(range(251)) * 200
+
+        class Site:
+            """kind：same 每次转到同一台；rotate 每次换一台；once 转去的只让用一次；gate 只认从入口转来的；resign 转去的那台自己还要再转一次，转到的只让用一次；plain 不转"""
+            def __init__(self, kind, n):
+                self.kind, self.n, self.alive, self.live, self.count, self.asked = kind, n, True, set(), 0, []
+
+            def get(self, url):
+                """→ 最后是哪个地址给的；不给的是空的"""
+                name = url.partition('-')[2]
+                if name == 'entry':
+                    if not self.alive:
+                        return ''
+                    self.count += 1
+                    at = {'plain': 'entry', 'rotate': f'cdn{self.count}', 'once': f'cdn{self.count}'}.get(self.kind, 'cdn')
+                    if at != 'entry':
+                        self.live.add(at)
+                    return f'{self.n}-{at}'
+                if name not in self.live or self.kind in ('once', 'gate'):
+                    return ''
+                return url + '?once' if self.kind == 'resign' else url
+
+        for seed in range(2000):
+            pick = random.Random(seed)
+            lock, kinds = threading.Lock(), [pick.choice(('same', 'rotate', 'once', 'gate', 'resign', 'plain')) for _ in range(2)]
+            sites, hits = [Site(k, n) for n, k in enumerate(kinds)], []
+
+            def urlopen(url, headers):
+                with lock:
+                    at = sites[int(url[0])].get(url)
+                    hits.append((url, bool(at)))
+                if not at:
+                    e = OSError('HTTP Error 403')
+                    e.status = 403
+                    raise e
+                a, b = map(int, re.match(r'bytes=(\d+)-(\d+)', headers['Range']).groups())
+                body = io.BytesIO(data[a:b + 1])
+                return types.SimpleNamespace(status=206, url=at, read=body.read, close=body.close, headers={'Content-Range': f'bytes {a}-{b}/{len(data)}'})
+            r = clip.RangeReader(['0-entry'], {}, urlopen, lambda: ['1-entry'])
+            with self.subTest(seed, kinds=kinds), ThreadPoolExecutor(6) as pool:
+                self.assertEqual(r.open(), len(data))
+                now = 0
+                for step in range(6):
+                    site = sites[now]
+                    what = pick.choice(('', '', '转去的过期', '入口过期', '都过期')) if step else ''
+                    if what in ('转去的过期', '都过期'):
+                        site.live.clear()
+                    if what in ('入口过期', '都过期'):
+                        site.alive = False
+                    direct = site.kind in ('same', 'rotate', 'resign')
+                    if not site.alive and not (direct and site.live & {u.partition('-')[2] for u in r.urls}):
+                        if now:
+                            break           # 新解析的也全过期了
+                        now, direct = 1, sites[1].kind in ('same', 'rotate', 'resign')
+                    for again in range(2):
+                        hits.clear()
+                        at = [pick.randrange(len(data) - 100) for _ in range(6)]
+                        self.assertEqual(list(pool.map(lambda a: r.read(a, a + 100), at)), [data[a:a + 100] for a in at], what)
+                    self.assertFalse([u for u, ok in hits if not ok], f'{what}：又去碰不给的')
+                    self.assertEqual(sum(u.endswith('entry') for u, _ in hits), 0 if direct else 6, f'{what}：反复问入口')
 
     def test_range_reader_expired(self):
         new = []
@@ -1450,17 +1522,37 @@ class SameNameTest(unittest.TestCase):
         from unittest.mock import patch
         for again in (False, True):
             task = self.task(2, 'second')
+            task.video.info.update(extractor='twitter', extractor_key='Twitter')            # 编号是网站给的
             if again:
                 task.status = core.FAILED
                 task, = self.restart(task)
             info = task.video.info
-            one = lambda n: dict(id=n, title='t', extractor='generic', extractor_key='Generic', webpage_url=info['webpage_url'], formats=[dict(format_id='v', url=f'https://example.invalid/{n}', ext='mp4', vcodec='avc1', acodec='aac')])         # noqa: E731
+            one = lambda n: dict(id=n, title='t', extractor='twitter', extractor_key='Twitter', webpage_url=info['webpage_url'], formats=[dict(format_id='v', url=f'https://example.invalid/{n}', ext='mp4', vcodec='avc1', acodec='aac')])         # noqa: E731
             for given, want in (('123', 'https://example.invalid/2'), ('13', ''), ('122', '')):          # 没有它了、有两个分不清是哪一个的，照实说
                 with self.subTest(given, again=again), patch.object(core, 'extract', return_value={'_type': 'playlist', 'id': 'page', 'entries': [one(n) for n in given]}):
                     if want:
                         self.assertEqual([f['url'] for f in self.manager._reparse(task, info, core._Logger())['formats']], [want])
                     else:
                         self.assertRaisesRegex(core.yt().DownloadError, '没有拿到下载地址', self.manager._reparse, task, info, core._Logger())
+
+    def test_named_by_its_place(self):
+        """网站没给编号，内核照第几个、照文件名起的（〈网页〉-2、main）：网页改过以后，同一个叫法就是另一个视频、另一种清晰度了，不能接到它上面。
+        和原来的地址、长宽都一样的才算，后面的签名每次都变，不管它。失败以后重开的没有原来的地址，也不算。手机上是 VideoRestoreTest 里同名的那条"""
+        from unittest.mock import patch
+        task = self.task('page-2', 'second')
+        page = task.video.info['webpage_url']
+        one = lambda name, where, h=1080, fid='v', key='Generic': dict(id=name, title='t', extractor=key.lower(), extractor_key=key, webpage_url=page, formats=[dict(format_id=fid, url=f'https://cdn.example.invalid/{where}', ext='mp4', vcodec='avc1', acodec='aac', width=h * 16 // 9, height=h)])         # noqa: E731
+        a, b = one('page-1', 's/a.mp4?t=2'), one('page-2', 's/b.mp4?t=2')
+        for name, mine, given, want in (('先后没变', one('page-2', 's/b.mp4?t=1'), (a, b), True), ('换了先后', one('page-2', 's/a.mp4?t=1'), (a, b), False), ('前面多了一个', one('page-2', 's/x.mp4'), (a, b), False),
+                                        ('变成了低的', one('page-2', 's/b.mp4?t=1', 1440), (a, b), False), ('文件名一样', one('main', '1/main.mp4?t=1'), (a, one('main', '1/main.mp4?t=2')), True),
+                                        ('文件名一样，换了一集', one('main', '1/main.mp4'), (a, one('main', '2/main.mp4')), False), ('没有同一档', one('page-2', 's/b.mp4', fid='w'), (a, b), False), ('别的解析器，换了先后', one('page-2', 's/a.mp4', key='HTML5MediaEmbed'), (a, one('page-2', 's/b.mp4', key='HTML5MediaEmbed')), False),
+                                        ('没有原来的地址', dict(one('page-2', 's/b.mp4'), formats=[{**b['formats'][0], 'url': None}]), (a, b), False)):
+            task.video.info = info = mine
+            with self.subTest(name), patch.object(core, 'extract', return_value={'_type': 'playlist', 'id': 'page', 'entries': list(given)}):
+                if want:
+                    self.assertEqual([f['url'] for f in self.manager._reparse(task, info, core._Logger())['formats']], [given[1]['formats'][0]['url']])
+                else:
+                    self.assertRaisesRegex(core.yt().DownloadError, '没有拿到下载地址', self.manager._reparse, task, info, core._Logger())
 
     def test_refresh_leaves_the_others(self):
         """同一张卡片下两种清晰度，原画的地址过期、重新解析：另一种这次给的是别的文件（编号没变）的话，留着原来那一份。

@@ -180,7 +180,7 @@ class RangeReader:
         self.closed = False
         self.error = None               # 试到最后还是不行的那个错误
         self._good = ''                 # 上次读成的那个地址
-        self._moved, self._proved = '', True            # 转去的地址；直接向它要，要到过没有
+        self._moved, self._proved = '', False           # 转去的地址（None：试过，直接去要不给）；直接向它要，要到过没有
         self._lock = threading.Lock()
 
     def open(self):
@@ -200,7 +200,7 @@ class RangeReader:
             url = left[n % len(left)]
             try:
                 part, at = self._get(url, start, end)
-                self._keep(urls, url, at)
+                self._keep(urls, url, at, gone)
                 return part
             except fastdl.Cancelled:
                 raise
@@ -226,17 +226,21 @@ class RangeReader:
                     self.on_retry(e, n + 1, self.TRIES)
             self._wait(min(0.5 * 2 ** (n - 1), 8))
 
-    def _keep(self, urls, url, at):
-        """读成了，后面的先用它。转过去的（抖音的播放入口 → 下载服务器），直接去那里要，不用每一块都问一次入口；那里也过期了，再问一次入口，换成新转去的。
-        直接去要却不给的（一个地址只让用一次的网站），不再换。几个线程一起读，别的已经换过了，照它换的来"""
+    def _keep(self, urls, url, at, gone):
+        """读成了，后面的先用它。转过去的（抖音的播放入口 → 下载服务器），下一块直接去那里要，不用每一块都问一次入口；那里给过、后来过期了，再问一次入口，换成新转去的。
+        直接去要、一次也没给过的（地址只让用一次，只认从入口转来的），不要它了，一直问入口。几个线程一起读，别的已经换过了，照它换的来。gone：这一块问过、不给的"""
         if not self._lock.acquire(blocking=False):          # 正在重新解析
             return
         try:
-            if self.urls is urls:
-                self._proved |= url == self._moved
-                if at not in urls and self._proved:
-                    self.urls, self._moved, self._proved = [at, *(u for u in urls if u != self._moved)], at, False
-                self._good = at if at in self.urls else url
+            if self.urls is not urls:
+                return
+            self._good, rest = url, [u for u in urls if u != self._moved]
+            if url == self._moved:          # 它自己也许还要再转一次：照样用它，再转到的说不定只让用一次
+                self._proved = True
+            elif self._moved in gone and not self._proved:
+                self.urls, self._moved = rest, None
+            elif at not in rest and self._moved is not None:
+                self.urls, self._good, self._moved, self._proved = [at, *rest], at, at, False
         finally:
             self._lock.release()
 
@@ -283,7 +287,8 @@ class RangeReader:
                 except Exception as e:
                     self.error = e
                     raise
-                self.urls = new or old
+                if new:
+                    self.urls, self._good, self._moved, self._proved = new, '', '', False
             return None if self.urls is old else self.urls
 
     def _wait(self, sec):

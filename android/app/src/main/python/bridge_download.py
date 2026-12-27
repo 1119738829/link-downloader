@@ -85,8 +85,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
                 except Exception as x:  # noqa: BLE001
                     why = x
-                    # 要用户自己去验证的，反复去问只会拦得更久；解析成功了、只是没给原来那一份的，旧地址再试多少次也一样。马上停下，下好的留着
-                    if str(x) == GONE or human_check.asked(str(x), info.get('webpage_url')):
+                    # 要用户自己去验证的，反复去问只会拦得更久；解析成功了、只是没给原来那一份的，旧地址再试多少次也一样，又没有别的清晰度可以换。马上停下，下好的留着
+                    if str(x) == GONE and len(cands) == 1 or human_check.asked(str(x), info.get('webpage_url')):
                         _halfway[out_dir] = i, frag
                         first_error = x
                         break
@@ -339,10 +339,10 @@ def _parse_again(old, callback, opt=None):
     from app import fastdl
     from app.history import video_key
     core = bridge._core
-    o = dict(core.base_options(bridge._settings(), core._Logger()), vd_want=core.wanted(old, opt) if opt else {},
+    o = dict(core.base_options(bridge._settings(), core._Logger()), vd_want=core.wanted(old, opt) if opt else {}, vd_reparse_stop=callback.is_cancelled,
              writesubtitles=True)           # 和解析时一样把字幕列表也取回来（不会下载）
     raw = fastdl.cancellable(lambda: core.extract(o, old.get('webpage_url') or old.get('original_url'), again=lambda _text: not callback.is_cancelled()), callback.is_cancelled)
-    return core.yt().YoutubeDL.sanitize_info(core.same_one(raw, video_key(old)), True)
+    return core.yt().YoutubeDL.sanitize_info(core.same_one(raw, video_key(old), old), True)
 
 
 def _refresh_gallery(key, callback):
@@ -395,6 +395,8 @@ def _refresh_info(key, opt, callback, strict=False):
     if not (old and (old.get('webpage_url') or old.get('original_url'))):
         return None
     try:
+        if core._sniffed(old):              # 从网页里找到的：拿网页的地址重新解析，给的是网页上别的视频（和电脑版一样不去解析）
+            raise core.yt().DownloadError('下载地址可能已经过期，请重新解析一次再下载')
         new = _parse_again(old, callback, opt)
         if new.get('_type') == 'playlist' or new.get('is_live') or not (new.get('formats') or new.get('url')):         # 直播在手机上录不了
             return None

@@ -654,7 +654,7 @@ class VideoRestoreTest(unittest.TestCase):
     def test_refresh_one_of_several(self):
         """一个网页、一条推文里有好几个视频，一个一张卡片：地址过期了重新解析，拿到的是一串，从里面找回原来那个。没关过软件的、重开以后的都一样。
         原来说「找不到对应的解析记录」。电脑上是 media.py 里同名的那条"""
-        info = dict(self.i, extractor_key='Generic')
+        info = dict(self.i, extractor_key='Twitter')            # 编号是网站给的
         self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
         key = self.b.results.remember((info, self.opts))
         self.addCleanup(self.b.release_result, key)
@@ -666,6 +666,52 @@ class VideoRestoreTest(unittest.TestCase):
                 got = self.b._refresh_info(key, self.opts[0], self.cb)
                 self.assertEqual({f['url'] for f in got['formats']} if got else got, {'https://example.invalid/video'} if found else None)
                 self.assertEqual(self.restore(token).get('choice'), self.choice if found else None)
+
+    def test_named_by_its_place(self):
+        """网站没给编号，内核照第几个、照文件名起的（〈网页〉-2、main）：网页改过以后不能接到另一个视频、另一种清晰度上。重开以后没有原来的地址可以核对，不接。电脑上是 media.py 里同名的那条"""
+        def one(name, where, less=0, key='Generic'):
+            return dict(self.i, id=name, extractor_key=key, formats=[{**f, 'url': f'https://cdn.example.invalid/{where}', **({'height': f['height'] - less} if f.get('height') else {})} for f in self.fs])
+        first, second = one('page-1', 's/a.mp4?t=2'), one('page-2', 's/b.mp4?t=2')
+        for name, info, given, found in (('先后没变', one('page-2', 's/b.mp4?t=1'), (first, second), True), ('换了先后', one('page-2', 's/a.mp4?t=1'), (first, second), False),
+                                         ('变成了低的', one('page-2', 's/b.mp4?t=1', -2), (first, second), False), ('换了一集', one('main', '1/main.mp4'), (first, one('main', '2/main.mp4')), False),
+                                         ('别的解析器，换了先后', one('page-2', 's/a.mp4', key='HTML5MediaEmbed'), (first, one('page-2', 's/b.mp4', key='HTML5MediaEmbed')), False)):
+            self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
+            key = self.b.results.remember((info, self.opts))
+            self.addCleanup(self.b.release_result, key)
+            token = self.b.video_resume_token(key, self.choice)
+            core.extract.return_value = {'_type': 'playlist', 'id': 'page', 'entries': list(given)}
+            with self.subTest(name):
+                got = self.b._refresh_info(key, self.opts[0], self.cb)
+                self.assertEqual({f['url'] for f in got['formats']} if got else got, {'https://cdn.example.invalid/s/b.mp4?t=2'} if found else None)
+                self.assertIsNone(self.restore(token).get('choice'))
+
+    def test_found_in_a_page_expired(self):
+        """在网页里找到的（sniff_ 开头），地址过期了：拿网页的地址去解析，给的是网页上别的视频，不能当成它。照实说要重新解析，和电脑一样。原来接到了别的视频上，还写着原来的 1080p"""
+        info = dict(self.i, id='sniff_0123456789', extractor_key='Generic')
+        key = self.b.results.remember((info, self.opts))
+        self.addCleanup(self.b.release_result, key)
+        core.extract.reset_mock()
+        core.extract.return_value = dict(self.i, id='other', extractor_key='HTML5MediaEmbed', formats=[{**f, 'url': 'https://example.invalid/other.mp4'} for f in self.fs])
+        self.assertIsNone(self.b._refresh_info(key, self.opts[0], self.cb))
+        self.assertRaisesRegex(Exception, '重新解析', self.b._refresh_info, key, self.opts[0], self.cb, True)
+        self.assertEqual((core.extract.call_count, self.b.results.video(key)[0]), (0, info))
+
+    def test_cancel_reaches_the_parser(self):
+        """重新解析的时候点了取消：后面的请求一个也不再发。原来手机上马上回话说取消了，后台那一次还接着问播放入口、下载服务器，十几次，碰到人机验证的话后面的还要跟着歇"""
+        import bridge_download
+        info = dict(self.i, vd_gallery=[{'url': 'https://example.invalid/1.jpg', 'ext': 'jpg'}])
+        key = self.b.results.remember((info, self.opts))
+        self.addCleanup(self.b.release_result, key)
+        token = self.b.video_resume_token(key, self.choice)
+        for name, run in (('下载', lambda: self.b._refresh_info(key, self.opts[0], self.cb)), ('图文', lambda: bridge_download._refresh_gallery(key, self.cb)), ('重开以后', lambda: self.restore(token))):
+            core.extract.reset_mock()
+            with self.subTest(name):
+                self.cb.is_cancelled.return_value = False
+                run()
+                stop = core.extract.call_args.args[0].get('vd_reparse_stop')
+                self.assertIs(stop and stop(), False)
+                self.cb.is_cancelled.return_value = True            # 这时候才点的取消
+                self.assertIs(stop(), True)
 
     def test_lives_not_seen_again(self):
         """图片的地址过期了，重新解析：张数一样，这次没能打开作品的网页，不知道哪几张带着实况视频。原来就知道的照旧要。电脑上是 GalleryCancelTest 里同名的那条"""
@@ -1478,6 +1524,22 @@ class PhoneOfflineTest(unittest.TestCase):
         self.net.at.append((6_000_000, lambda: setattr(self.net, 'ip', 1)))
         r = self.run_phone()
         self.assertEqual((r.get('tag'), r.get('fallback'), len(calls)), ('720p', '1080p', 1), r)
+
+    def test_only_one_address_this_time(self):
+        """原来有好几档，过期以后重新解析，网站这次只给了一个地址、不是选的那一份：不能拿它当成 1080p。别的清晰度还能下的照旧换低一档，不能整个停下"""
+        fs, calls = self.net.formats('direct'), []
+        fs[0]['url'] = fs[0]['url'].replace('/0/hi/', '/1/hi/')          # 过期了
+
+        def extract(_opts, url, **_k):
+            calls.append(url)
+            return {'id': 'v', 'title': 'v', 'extractor_key': 'T', 'webpage_url': url, 'format_id': '0', 'url': fs[1]['url'], 'ext': 'mp4', 'protocol': 'https'}
+        self.enterContext(mock.patch.object(self.net, 'formats', return_value=fs))
+        self.enterContext(mock.patch.object(core, 'extract', extract))
+        self.enterContext(mock.patch.object(self.b, '_phone_options', lambda info: (self.b._phone_formats(info), [])))
+        r = self.run_phone()
+        self.assertEqual((r.get('tag'), r.get('fallback'), len(calls)), ('720p', '1080p', 1), r)
+        with open(r['files'][0], 'rb') as f:
+            self.assertTrue(f.read() == self.net.data['lo'])
 
     def test_every_quality_is_gone_after_parsing_again(self):
         """重新解析以后原来的清晰度一个都没有了：换哪一档都下不了，已经下好的要留着"""
