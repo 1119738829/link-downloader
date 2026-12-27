@@ -294,6 +294,9 @@ object Notifier {
     }
 
     private const val UPDATE_ID = 9002
+    private const val STOP_ID = 9003
+    private const val STOP_TAG = "stop "        // 后面接着是哪个网站：各说各的。网盘、云盘下完的通知，编号可能正好也是 9003，回到软件里要收的不是它
+    const val ACTION_STOPPED = "com.videodl.app.PARSE_STOPPED"
 
     private fun openUpdate(ctx: Context): PendingIntent = PendingIntent.getActivity(
         ctx, UPDATE_ID, Intent(ctx, MainActivity::class.java).setAction(AppUpdate.ACTION_INSTALL).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -315,6 +318,30 @@ object Notifier {
         .setAutoCancel(true))
 
     fun cancelUpdateReady(ctx: Context) = NotificationManagerCompat.from(ctx).cancel(UPDATE_ID)
+
+    /** 一次解析很多个，[site] 要人机验证、说太频繁，后面的都先停着了。正看着 App 的不用发，页面上写着 */
+    fun parseStopped(ctx: Context, site: String, text: String, news: Boolean) {
+        val shown = NotificationManagerCompat.from(ctx)
+        val tag = STOP_TAG + site
+        if (!news && shown.activeNotifications.none { it.tag == tag }) return       // 只是停住的个数变了，用户已经把通知划掉了
+        val now = android.app.ActivityManager.RunningAppProcessInfo().also(android.app.ActivityManager::getMyMemoryState)
+        if (now.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
+        ensureChannels(ctx)         // 装好以后还没下载过东西的，还没有建
+        notify(ctx, STOP_ID, tag, NotificationCompat.Builder(ctx, CH_RESULT)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle("解析先停住了")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(PendingIntent.getActivity(
+                ctx, STOP_ID, Intent(ctx, MainActivity::class.java).setAction(ACTION_STOPPED).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setOnlyAlertOnce(!news)
+            .setAutoCancel(true))
+    }
+
+    fun cancelParseStopped(ctx: Context) = NotificationManagerCompat.from(ctx).run {
+        activeNotifications.forEach { n -> n.tag?.takeIf { it.startsWith(STOP_TAG) }?.let { cancel(it, STOP_ID) } }
+    }
 
     /** 只在上传到谷歌云盘（或者等着在浏览器里授权登录）时的通知 */
     private fun cloudProgress(ctx: Context): Notification {
@@ -374,10 +401,12 @@ object Notifier {
 
     private fun post(ctx: Context, task: DownloadTask, b: NotificationCompat.Builder) = notify(ctx, 1000 + task.id.toInt(), b)
 
-    private fun notify(ctx: Context, id: Int, b: NotificationCompat.Builder) {
+    private fun notify(ctx: Context, id: Int, b: NotificationCompat.Builder) = notify(ctx, id, null, b)
+
+    private fun notify(ctx: Context, id: Int, tag: String?, b: NotificationCompat.Builder) {
         if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return
         try {
-            NotificationManagerCompat.from(ctx).notify(id, b.build())
+            NotificationManagerCompat.from(ctx).notify(tag, id, b.build())
         } catch (_: SecurityException) {
             // 用户没给通知权限：不提醒，不影响下载
         }

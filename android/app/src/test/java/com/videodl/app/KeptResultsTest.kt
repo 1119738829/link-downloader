@@ -365,6 +365,8 @@ class KeptResultsTest {
         fun got(n: Int, next: Int) = JSONObject().put("playlist", JSONObject().put("entries", JSONArray(List(n) { JSONObject() }))
             .put("posts", JSONObject().put("next", next).put("note", "被限流了")))
         assertEquals(listOf("这次没有读到作品", "被限流了"), old.orBlocked(got(0, 1)).let { listOf(it.optString("error"), it.optString("body")) })
+        val busy = got(0, 1).apply { getJSONObject("playlist").getJSONObject("posts").put("stop", 1) }
+        assertEquals("网站嫌太频繁：连着两个，后面的先停着", listOf(0, 1), listOf(got(0, 1), busy).map { old.orBlocked(it).optInt("stop") })
         for (r in listOf(got(3, 1), got(0, 0), JSONObject("""{"error": "没有网络"}"""), JSONObject("""{"playlist": {"entries": []}}"""))) assertSame(r, old.orBlocked(r))
         val nothing = got(0, 1)
         assertSame("原来也没有", nothing, EpisodeSheet("主页", "甲", -1, emptyList()).orBlocked(nothing))
@@ -379,6 +381,7 @@ class KeptResultsTest {
         card.pause()
         assertEquals("ok", card.state)
         VideoItem(1, "a", 1).apply { state = "error"; keepForNow(all = true); assertFalse(keepOld) }
+        VideoItem(1, "a", 1).apply { state = "ok"; keepForNow(); assertFalse(keepOld) }
     }
 
     /** 等着查更高清晰度的那张，重新查的时候两边都数进去，「全部取消」说成两个 */
@@ -402,6 +405,73 @@ class KeptResultsTest {
         assertEquals("page1", gateOf(JSONObject("""{"error": "e", "act": "verify", "page": "page1"}""")))
         assertEquals("page2", gateOf(JSONObject("""{"unseen": "verify", "gate": "page2"}""")))
         for (other in listOf("""{"error": "e", "act": "login", "page": ""}""", """{"unseen": "timeout", "gate": ""}""", "{}")) assertEquals("", gateOf(JSONObject(other)))
+    }
+
+    /** 因为人机验证停住的：锁着屏时软件常常被系统收走，重开以后还写着等什么，做完了、点「继续解析」都一起接着来。用户自己暂停的没有原因 */
+    @Test fun stopIsKept() = lives { _, start ->
+        val one = start()
+        one.add("looked").stop = Stop("解析得太频繁", "bilibili.com", false)      // 「再查一次」没轮到的，原来的结果还在：下次打开不用提
+        one.add("mine", "paused")
+        one.add("often", "paused").stop = Stop("解析得太频繁", "bilibili.com", false)
+        one.add("rest", "paused").stop = Stop("抖音要求人机验证", "douyin.com", true, "https://v.douyin.com/a/", "https://a/verify")
+        one.add("first", "error").apply { act = "verify"; loginSite = "douyin.com"; gate = "https://a/verify" }
+        one.sync()
+        val two = start()
+        two.open()
+        val (first, rest, often, mine, looked) = two.items
+        assertEquals("打开的是它自己的，不把别的卡片的链接、网页存在它这里", listOf("抖音要求人机验证", "douyin.com", true, "rest", ""),
+            rest.stop?.run { listOf(head, site, gate, url, page) })
+        assertEquals("要验证的那一张还在，就打开它碰到的那个网页", "first" to "https://a/verify", two.items.stopped()?.run { url to page })
+        assertEquals(listOf("解析得太频繁", "bilibili.com", false), often.stop?.run { listOf(head, site, gate) })
+        assertNull(mine.stop)
+        assertNull(looked.stop)
+        assertEquals(listOf(first, rest), two.items.filter { it.afterVerify("douyin.com") })
+        assertEquals(listOf(often), two.items.toGoOn("bilibili.com"))
+        assertEquals(listOf(first, rest, often, mine), two.items.toGoOn())
+    }
+
+    /** 「再查一次」「重新读列表」还没轮到就停住的，变回原来的结果：重开以后，做完验证还接着查 */
+    @Test fun lookingAgainIsKept() = lives { shelf, start ->
+        val one = start()
+        val items = one.items
+        val looked = one.add("looked").apply { unseen = "timeout" }
+        val list = one.add("list", "parsing").apply {
+            fillList(JSONObject("""{"kind": "主页", "title": "甲", "label": "主页", "summary": "1 个", "entries": [{"url": "https://a/1", "title": "一"}]}"""))
+            state = "list"
+        }
+        one.sync()
+        shelf.said()
+        val stops = ParseStops(items)
+        val first = one.add("first", "parsing")
+        listOf(looked, list).forEach { it.keepForNow(); it.state = "parsing" }
+        items.forEach { it.site = "douyin.com"; stops.start(it) }
+        first.begun = true
+        one.sync()
+        assertEquals(2, stops.failed(first, 2, Stop("抖音要求人机验证", "douyin.com", true, "first", "https://a/verify")))
+        first.apply { state = "error"; act = "verify"; loginSite = "douyin.com"; gate = "https://a/verify" }
+        assertEquals(listOf("error", "list", "ok"), items.map { it.state })
+        one.sync()
+        assertEquals("停住了也要记下来", listOf("选择 first", "选择 list", "选择 looked"), shelf.said().filter { it.startsWith("选择") })
+        val two = start()
+        two.open()
+        assertEquals(two.items, two.items.filter { it.afterVerify("douyin.com") })
+        assertEquals("没有先停着的，也要有地方点「去验证」", "first" to "https://a/verify", two.items.stopped()?.run { url to page })
+        assertEquals(two.items, two.items.toGoOn())
+    }
+
+    /** 刚打开、还在一张张往外摆的时候就点了「继续解析」：等都摆好了再一起接着来 */
+    @Test fun waitsUntilAllAreOut() = lives { _, start ->
+        start().run { repeat(5) { add("$it", "paused") }; sync() }
+        val two = start()
+        two.kept.open()
+        while (two.items.size < 2) yield()
+        val went = ArrayList<Int>()
+        two.kept.whenShown { went += two.items.toGoOn().size }
+        assertEquals(emptyList<Int>(), went)
+        while (went.isEmpty()) yield()
+        assertEquals(listOf(5), went)
+        two.kept.whenShown { went += 1 }
+        assertEquals("平时马上就做", listOf(5, 1), went)
     }
 
     /** 正往外摆的时候清空：剩下的不再往外冒，还能再点一次。读不出来的当成还没解析 */

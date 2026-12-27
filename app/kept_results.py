@@ -1,17 +1,30 @@
-"""解析页：排着队的可以先停着，换好网络再继续；关掉软件以后，解析结果还在（X-199）。存什么、存在哪见 result_store.py。"""
+"""解析页：排着队的可以先停着，换好网络再继续；网站要人机验证了，自己停住（X-200）；关掉软件以后，解析结果还在（X-199）。存什么、存在哪见 result_store.py。"""
 import logging
+import math
 import os
+import re
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
-from . import core, explain, login_check
+from . import core, explain, login_check, pacing
 from .config import DATA
 from .result_store import ResultStore, clean, has_password, open_list, public, slim
 
 log = logging.getLogger('app')
-HEAD = dict(state='wait', auto=False, listed=False, playlet=None, extra=None, pick=None, picked=None, why=None, raw='', outdated=False)
+HEAD = dict(state='wait', gate='', busy='', auto=False, listed=False, playlet=None, extra=None, pick=None, picked=None, why=None, raw='', outdated=False)
+
+
+@dataclass
+class _Stop:
+    """一个网站停住的那一次"""
+    upto: int               # 到第几个为止都算在里面
+    gate: bool              # 要人机验证，不然是说太频繁
+    url: str
+    why: explain.Why
+    told: bool = False      # 提示过了：用户自己关掉的，个数再变也不弹回来
 
 
 class KeptResults:
@@ -24,6 +37,9 @@ class KeptResults:
         self._kept_opening = []         # 正在读出来：摆好以后接着做什么
         self._kept_done = False         # 正在退出，不再存了
         self._parse_gate = threading.Lock()     # 轮到了、开始解析，和点「暂停解析」，只算一个
+        self._asked = 0                 # 一共去解析过多少个
+        self._busy_run, self._passed = Counter(), {}    # {网站: 连着几个说太频繁}；{网站: 用户什么时候做完验证、说要接着来的}
+        self._stopped, self._stop_note = {}, ''         # {网站: 停住的那一次}，后停住的在后面；提示条上怎么说的
         self._kept_last, self._kept_older = self._kept.ids()        # 还没摆出来的：上次摆着的、上次就没摆出来的
 
     @property
@@ -38,24 +54,102 @@ class KeptResults:
         return row.state == 'parsing' and not row.held and row.begun != row.run
 
     def _toggle_parse(self):
+        """照按钮上写着的做：正要点「暂停解析」，最后一个刚好轮到了，不能变成全部继续"""
+        if self.hold_btn.text().startswith('继续'):
+            self._go_on()
+        else:
+            self._hold_queued()
+
+    def _go_on(self, site=''):
+        """继续解析：先停着的都接着来，等着做人机验证的也算（说要验证的那一张、「再查画质」没轮到的），不用再单独点。
+        site：只要因为它说太频繁停住的，用户自己停的、别的网站的不动"""
+        rows = list(self.rows.values())
+        gates = {r.gate for r in rows} - {''}
+        self._look_again(*[r.token for r in rows if (r.held and r.busy == site if site else r.held or r.gate or
+                                                     r.state == 'error' and r.why.act == explain.VERIFY and pacing.site(r.url) in gates)])
+
+    def _fresh(self, *sites):
+        """用户做完了验证、说要接着来：这几个网站从头数。在这以前问出去、这时候才回话的不算数（见 _on_parse_failed）"""
+        for site in sites:
+            self._passed[site] = time.monotonic()
+            self._busy_run.pop(site, None)
+
+    def _hold_queued(self, site='', gate=False, every=False, upto=math.inf):
+        """排着队的先停着，返回停住了几个。site：只停这个网站的，空的是用户自己点的；gate：它要人机验证，不然是说太频繁；
+        every：信息已经在手里的也停，不然它们照样解析得出来，不用跟着停；upto：到第几个为止，后来新加的不算"""
         with self._parse_gate:
-            queued = [r for r in self.rows.values() if self._queued(r)]
-            for row in queued:
+            rows = [r for r in self.rows.values() if self._queued(r) and r.asked <= upto
+                    and (not site or pacing.site(r.url) == site and (every or not core.at_hand(r.url)))]
+            for row in rows:
                 row.run += 1            # 队里的那一个不算数了，轮到时自己会走
-        if not queued:
-            queued = [r for r in self.rows.values() if r.held]
-            self._render_later(queued)
-            self._look_again(*[r.token for r in queued])
-            return
-        self._render_later(queued)
-        for row in queued:
-            if row.before:              # 「再查一次」还没轮到的：原来的结果还在
+        self._hold(rows, site, gate)
+        if gate:                        # 早先因为说太频繁停住的，也改成等验证：做完了一起接着来
+            waits = [r for r in self.rows.values() if r.busy == site]
+            for row in waits:
+                row.gate, row.busy = site, ''
+            self._render_later(waits)
+        return len(rows)
+
+    def _hold(self, rows, site='', gate=False):
+        """这几张先停着。用户自己点的，site 是空的"""
+        self._render_later(rows)
+        for row in rows:
+            row.gate, row.busy = (site, '') if gate else ('', site)
+            if row.before:              # 「再查一次」的：原来的结果还在
                 row.state, row.video, row.before = 'ok', row.before, None
+                if not core.unseen(row.video.info):         # 原来就查全了的（重开以后同一批又粘贴了一遍）：不用再去问
+                    row.gate = row.busy = ''
             elif row.collection:
                 row.state = 'list'
             else:
-                row.held = True
+                row.state, row.held = 'parsing', True
         self._update_res_label()
+
+    def _stop_rest(self, row, why):
+        """这一张没解析成。是因为网站要人机验证（连着两个说太频繁也算）的话，后面排着的再去问也一样：都先停着，不让用户看着几十张一起失败。
+        返回后面停住了几个。None = 这一张自己也算先停着：一起加进来的里面，已经有一张写着要验证了"""
+        site, level = pacing.site(row.url), explain.stops(why)
+        self._busy_run[site] += level == 1
+        if not (site and level) or level == 1 and self._busy_run[site] < 2:
+            return 0
+        gate, stop = level == 2, self._stopped.get(site)
+        late = stop and row.asked <= stop.upto and (stop.gate or not gate)      # 停住以前就问出去的，这时候才回话：还算那一次，后来新加的不跟着停
+        if not late:
+            self._stopped.pop(site, None)
+            stop = self._stopped[site] = _Stop(self._asked, gate, row.url, why)
+        n = self._hold_queued(site, stop.gate, core.at_hand(row.url), stop.upto)        # 信息在手里的也没成，别的在手里的也一样
+        if late and n:                  # 先停住了一小批，这时候剩下的也停了：要再说一次
+            stop.told = False
+        return None if late and gate else n
+
+    def _stop_again(self):
+        """上次的摆出来了，里面有停在人机验证上的：那条提示也摆出来。停着的全是解析好的、读过的列表时，别处没有「去验证」可点"""
+        for site in {r.gate for r in self.rows.values()} - {'', *self._stopped}:
+            rows = [r for r in self.rows.values() if r.gate == site or r.state == 'error' and r.why.act == explain.VERIFY and pacing.site(r.url) == site]
+            row = next((r for r in rows if r.why), rows[0])
+            self._stopped[site] = _Stop(self._asked, True, row.url, row.why or explain.Why(f'{login_check.name_of(site)}要求人机验证'))
+
+    def _tell_stopped(self):
+        """停住了：提示条上写着现在停着几个（正在解析的那一两个随后没成，也算进来）。都接着来了、移除了就收起来，用户自己关掉的不再弹。
+        几个网站都停着的，先说后停住的那个，它好了再说前面的"""
+        last = None
+        for site, stop in list(self._stopped.items()):
+            rows = [r for r in self.rows.values() if r.asked <= stop.upto]
+            if n := sum((r.gate if stop.gate else r.held and r.busy) == site for r in rows):
+                last = site, stop, n
+            elif stop.told or not any(r.state == 'parsing' and not r.held and pacing.site(r.url) == site for r in rows):
+                del self._stopped[site]
+        up = self._stop_note and not self.notice.isHidden() and self.notice.label.text() == self._stop_note
+        if last and (up or not last[1].told):
+            site, stop, n = last
+            url, why = stop.url, stop.why
+            self._stop_note = re.sub('，(过一会儿|请稍后)再试$', '', why.head) + (f'，剩下的 {n} 个先停着' if stop.gate else f'：剩下的 {n} 个先停着，过几分钟再点「继续解析」')
+            self.notice.show_notice(self._stop_note, *('去验证', lambda: self.verify_for_url(url, why.page)) if stop.gate else ('继续解析', lambda: self._go_on(site)))
+            if not stop.told and self.settings.notify_done and not self.isActiveWindow():
+                self._tray_message('解析先停住了', self._stop_note)
+            stop.told = True
+        elif up and not last:
+            self.notice.hide()
 
     # ------------------------------------------------------------ 存
     @staticmethod
@@ -70,7 +164,8 @@ class KeptResults:
 
     @staticmethod
     def _kept_head(row):
-        head = {'url': row.url, 'state': 'wait' if row.state == 'parsing' else row.state, 'auto': row.auto_download, 'listed': row.from_collection,
+        head = {'url': row.url, 'state': 'wait' if row.state == 'parsing' else row.state, 'gate': row.gate, 'busy': row.busy if row.held else '',
+                'auto': row.auto_download, 'listed': row.from_collection,
                 'playlet': row.playlet, 'extra': clean(row.extra), 'pick': row.pick, 'picked': row.picked,
                 'why': asdict(row.why) if row.why else None, 'raw': row.error_raw, 'outdated': row.outdated}
         if head['state'] == 'list' and public(row.collection) is None:
@@ -173,6 +268,7 @@ class KeptResults:
             self._kept_last, self._kept_older = [], [sid for sid in self._kept_older if sid not in parts[1]]
             if cards:
                 self._kept_order = ()           # 摆出来以后全去掉了，存着的也要跟着去掉
+            self._stop_again()
             if not shown:
                 self.notify('上次的都已经在列表里了' if cards else '上次的解析结果读不出来了，要重新解析', 'info' if cards else 'error')
             self._update_parse_mode()
@@ -227,7 +323,7 @@ class KeptResults:
         if row.state == 'wait':
             row.state, row.held = 'parsing', True
         row.from_collection, row.playlet, row.extra = head['listed'], head['playlet'], head['extra']
-        row.pick, row.picked, row.auto_download = head['pick'], head['picked'], head['auto']
+        row.gate, row.busy, row.pick, row.picked, row.auto_download = (head[k] for k in ('gate', 'busy', 'pick', 'picked', 'auto'))
         if video and not self._held(row):       # 已经解析好的不接着自动下载，只有「等查到更高的再下」的还等着
             row.auto_download = False
         if why:

@@ -33,9 +33,10 @@ def _gears(video):
         addr = g.get('play_addr') or {}
         w, h, size, fps, rate = (int(x or 0) for x in (addr.get('width'), addr.get('height'), addr.get('data_size'), g.get('FPS'), g.get('bit_rate')))
         codec = {0: 'h264', 1: 'h265'}.get(g.get('is_bytevc1') or g.get('is_h265') or 0)
-        # 带签名的播放入口每次转到新的地址，放前面；直接的地址三个多小时就过期
-        urls = sorted((u for u in addr.get('url_list') or [] if urlparse(u).scheme == 'https'), key=lambda u: '/aweme/v1/play/' not in u)
-        urls = urls[:2]                     # 第三个很少用得上。合集、主页一次记下很多个，不留
+        # 带签名的播放入口每次转到新的地址，放前面；直接的地址三个多小时就过期。各留一个：第三个很少用得上，合集、主页一次又记下很多个
+        urls = [u for u in addr.get('url_list') or [] if urlparse(u).scheme == 'https']
+        entry, plain = ([u for u in urls if ('/aweme/v1/play/' in u) is x] for x in (True, False))
+        urls = [*entry[:1], *plain[:1]] if entry and plain else urls[:2]
         if g.get('format') != 'mp4' or not (codec and w and h and size and urls):
             continue
         side, high, hdr = min(w, h), fps > 32, bool(g.get('HDR_type') or g.get('HDR_bit'))
@@ -68,6 +69,12 @@ def known(aweme_id):
     return row if row and time.time() - row[0] <= _KEEP else None
 
 
+def listed(aweme_id, seconds, best=float('inf')):
+    """这个作品有哪几档，网页列给过我们，最清楚的也不过短边 best。长短对不上的不是同一个片子，不算"""
+    row = known(aweme_id)
+    return bool(row) and abs(row[1] - seconds) <= 1 and all(min(g['width'], g['height']) <= best for g in row[2])
+
+
 def forget(aweme_id):
     """早先记下的地址打不开了（会过期）：忘掉，让 higher 再打开一次网页。刚记下的不算（除非用户点了「再查一次」），返回 False"""
     row = _seen.get(aweme_id)
@@ -78,7 +85,7 @@ def _look(aweme_id, more):
     """打开作品的网页，等它请求到这个作品的详情，记下来（作品本身的情况也记，分享页拦着时用得到）。网页不给，返回 False。
     more：后面还有别的要解析。作品在合集里的话多等几秒，后面几集的也记下来"""
     from .extractors import _keep_douyin_item
-    page = 'https://www.douyin.com/video/' + aweme_id
+    page, sent = 'https://www.douyin.com/video/' + aweme_id, time.monotonic()
     tab = douyin_comments.open_tab(page, human_check.cookies(human_check.DOUYIN), (_DETAIL, *_LISTS))
     found = False
     try:
@@ -113,11 +120,12 @@ def _look(aweme_id, more):
                         found, left = True, 4       # 网页拿到详情以后，约两秒才去要后面几集
                         continue
             elif not got and tab.readPosts('', douyin_comments.CAPTCHA):
-                human_check.refused(page)
+                now = human_check.refused(page, sent)
                 if found:
-                    rest()
+                    if now:
+                        rest()
                     return True
-                raise douyin_comments.Blocked('verify')
+                raise douyin_comments.Blocked('verify' if now else 'again')
             left -= min(time.monotonic() - start, 4)    # 手机切到后台，网页和这里会一起停住：停住的那段不算
         return found
     finally:
@@ -159,8 +167,10 @@ def _open(aweme_id, more):
             return ''
     except _Captcha:                    # 分享页正要人机验证，这次没有去打开
         return 'verify'
-    except douyin_comments.Blocked:
+    except douyin_comments.Blocked as e:
         _fails = 0
+        if str(e) == 'again':           # 网页开着的时候，用户在别处做完了验证：带着新的再开一次
+            return _open(aweme_id, more)
         rest()
         return 'verify'
     except douyin_comments.NoPage:
@@ -175,9 +185,9 @@ def _open(aweme_id, more):
 
 
 def visit(aweme_id):
-    """打开一次作品的网页，把它给的记下来"""
+    """打开一次作品的网页，把它给的记下来。返回没拿到的原因，拿到了是空的"""
     with _lock:
-        _open(aweme_id, False)
+        return _open(aweme_id, False)
 
 
 def higher(aweme_id, seconds, above, want=(), more=False):
@@ -193,5 +203,4 @@ def higher(aweme_id, seconds, above, want=(), more=False):
             row = known(aweme_id)
         if why or not row:
             return [], '' if why == 'none' else why or 'timeout'
-    _at, length, gears = row
-    return [g for g in gears if min(g['width'], g['height']) > above or g['format_id'] in want] if abs(length - seconds) <= 1 else [], ''
+    return [g for g in row[2] if min(g['width'], g['height']) > above or g['format_id'] in want] if listed(aweme_id, seconds) else [], ''

@@ -792,6 +792,16 @@ class SharedRulesTest(unittest.TestCase):
         self.assertEqual({head[0]: tuple(hosts) for head, hosts in rows}, human_check.SITES)
         self.assertEqual({head[0]: head[1] for head, _ in rows}, {k: login_check.name_of(k) for k in human_check.SITES})
 
+    def test_stopped_words(self):
+        """一次解析很多个，网站要人机验证、说太频繁，自己停住：说的话两端一样"""
+        phone, pc = read(KOTLIN, 'ParseStops.kt'), read(APP, 'kept_results.py')
+        ours = re.search(r'fun said\(n: Int\) = if \(gate\) "\$head(.+?)" else "\$head(.+?)"', phone).groups()
+        self.assertEqual([x.replace('$n', '{n}') for x in ours], [*re.search(r"\(f'(.+?)' if stop\.gate else f'(.+?)'\)", pc).groups()])
+        self.assertEqual(re.search(r'why\.replace\(Regex\("(.+?)"\), ""\)', phone)[1], re.search(r"re\.sub\('(.+?)', '', why\.head\)", pc)[1])
+        for text, kt, py in (('先停着，等做完人机验证', 'VideoCardUi.kt', 'results_page.py'), ('解析先停住了', 'DownloadService.kt', 'kept_results.py')):
+            self.assertIn(text, read(KOTLIN, kt))
+            self.assertIn(text, read(APP, py))
+
     def test_gif(self):
         from app import gif
         src = read(KOTLIN, 'GifMaker.kt')

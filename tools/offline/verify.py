@@ -1,8 +1,10 @@
 """人机验证放进软件里，由用户自己点（X-197）：做完以后带着访客 Cookie 接着解析。假的抖音，不联网。"""
+import contextlib
 import io
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,7 +28,7 @@ class _Clean(unittest.TestCase):
     def setUp(self):
         self.now = 1000.0
         clock = mock.Mock(monotonic=lambda: self.now)
-        self.enterContext(mock.patch.multiple(human_check, _page={}, _done={}, _jar={}, time=clock))
+        self.enterContext(mock.patch.multiple(human_check, _page={}, _done={}, _jar={}, _moved=float('-inf'), time=clock))
 
 
 class HumanCheckTest(_Clean):
@@ -181,6 +183,12 @@ class HumanCheckTest(_Clean):
         with core.new_ydl({'quiet': True, 'logger': core._Logger(), 'cookiefile': path}) as ydl:          # 带着自己的登录时：访客编号用验证过的，文件里的照旧
             self.assertEqual({c.name: c.value for c in ydl.cookiejar if c.domain == '.douyin.com'}, {'sessionid': 'mine', 'ttwid': 'visitor'})
         self.assertEqual(rows(), left)
+        with core.new_ydl({'quiet': True, 'logger': core._Logger(), 'cookiefile': path}) as ydl:          # 解析到一半才做完的验证，马上带上，一样不写进去
+            time.sleep(.02)
+            human_check.passed('douyin.com', [_cookie('ttwid', 'later', '.douyin.com'), _cookie('s_v_web_id', 'v', '.douyin.com')])
+            human_check.sent(ydl.cookiejar)
+            self.assertEqual({c.name: c.value for c in ydl.cookiejar if c.domain == '.douyin.com'}, {'sessionid': 'mine', 'ttwid': 'later', 's_v_web_id': 'v'})
+        self.assertEqual(rows(), left)
         os.chmod(path, 0o444)                           # 只读的：写不回去，不影响解析
         self.addCleanup(os.chmod, path, 0o666)
         with core.new_ydl({'quiet': True, 'logger': core._Logger(), 'cookiefile': path}) as ydl:
@@ -263,7 +271,9 @@ class VerifiedParseTest(_Clean):
             a = g['play_addr']
             return Reply(req.url, b'....ftyp' + json.dumps([a['width'], a['height'], 'h265' if g['is_h265'] else 'h264']).encode(), a['data_size'])
         clock = mock.Mock(monotonic=lambda: self.now, time=lambda: self.now, sleep=lambda s: setattr(self, 'now', self.now + s))
+        self.entry, self.outlet = self.ex._entry_pace, self.ex._outlet
         for p in (mock.patch.object(douyin_comments, 'open_tab', Tab), mock.patch.object(self.ex, '_douyin_pace', self.ex._Pace(20, 0)),
+                  mock.patch.object(self.ex, '_entry_pace', self.ex._Pace(99, 0)), mock.patch.multiple(self.ex, _outlet=lambda: '192.168.1.5', _was_at=''),
                   mock.patch.object(core, 'page_fetch', lambda *a: None), mock.patch.object(self.ex, 'page_fetch', None), mock.patch.object(self.ex, 'time', clock),
                   mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.dict(self.ex._douyin_visitor, {'ttwid': 'old'}, clear=True),
                   mock.patch.object(self.ex.DouyinShareIE, '_download_webpage', webpage), mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', request),
@@ -276,13 +286,13 @@ class VerifiedParseTest(_Clean):
         return {'aweme_id': aid, 'desc': '标题' + aid, 'author': {'nickname': '作者'}, 'status': {}, 'create_time': 1704067200,
                 'video': {'width': 3840, 'height': 2160, 'duration': 82034, 'play_addr': {'uri': 'v' + aid}, 'bit_rate': self.GEARS}}
 
-    def extract(self, url):
-        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'skip_download': True}) as ydl:
+    def extract(self, url, slow=False):
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'skip_download': True, 'vd_more': slow}) as ydl:
             return self.ex.DouyinShareIE(ydl)._real_extract(url)
 
-    def parse(self, aid='812'):
+    def parse(self, aid='812', slow=False):
         """aid：编号，或者整个链接"""
-        info = self.extract(aid if '/' in aid else WORK.format(aid))
+        info = self.extract(aid if '/' in aid else WORK.format(aid), slow)
         return info['title'], [f['format_id'] for f in info['formats']]
 
     def refused(self, aid='812'):
@@ -460,6 +470,21 @@ class VerifiedParseTest(_Clean):
             self.assertEqual(self.parse('813')[0], '标题813')
             self.assertEqual((asked, len(self.shares)), (5, 6))
 
+    def test_verified_while_it_was_blank(self):
+        """分享页一直给空的，第四次还没回话，用户在别的卡片上做完了验证：下一次带着刚做好的去问，不能当成坏的扔掉"""
+        self.play_shut, blank, real = False, '<script>window._ROUTER_DATA = {"loaderData":{}}</script>', self.ex.DouyinShareIE._download_webpage
+
+        def page(ie, url, *a, **k):
+            self.share_shut = False
+            text = real(ie, url, *a, **k)
+            self.now += 1
+            if len(self.shares) == 4:
+                self.done()
+            return text if self.shares[-1][1].get('ttwid') == 'new' else blank
+        with mock.patch.object(self.ex.DouyinShareIE, '_download_webpage', page):
+            self.assertEqual((self.parse()[0], len(self.shares)), ('标题812', 5))
+        self.assertIn('new', [c.value for c in human_check.cookies() if c.domain.endswith('iesdouyin.com')])
+
     def test_lower_quality_remembers_its_page(self):
         """分享页给了低一点的，作品的网页要验证：卡片上记着是哪个网页，后来别的又被拦了、软件重开了，「去验证」打开的还是它"""
         self.share_shut, self.play_shut, self.gate = False, False, 'yes'
@@ -531,6 +556,316 @@ class VerifiedParseTest(_Clean):
         core.verified('kuaishou.com', [_cookie('did', 'web_1', '.kuaishou.com')])
         self.assertEqual(read(5), '标题')
 
+    def test_entry_is_asked_slowly(self):
+        """播放入口也有总的快慢：解析一两个感觉不到，一口气解析几十个时，先放行一批，往后平均三四秒才多问一次"""
+        self.share_shut = self.play_shut = False
+        pace, start = self.ex._Pace(self.entry.burst, self.entry.every), self.now
+        with mock.patch.object(self.ex, '_entry_pace', pace), mock.patch.object(core, 'page_fetch', None):
+            self.parse('800', slow=True)
+            self.assertEqual(self.now, start)
+            for n in range(30):
+                self.parse(str(900 + n), slow=True)
+            at = self.now
+            self.parse('990')                   # 这时候单独粘贴的一个、下载时刷新地址的：不陪着等
+            self.assertEqual(self.now, at)
+            many = len([u for u in self.plays if '/aweme/v1/play/' in u]) - 3
+            self.assertGreater(self.now - start, (many - pace.burst) * pace.every * .8)
+            self.assertLess((many - pace.burst) * 60 / (self.now - start), 25)      # 往后一分钟不到 25 次
+            self.now += 100
+            for n in range(80):                 # 重开软件接着下几十个，每个重新解析一次：不欠账，后面一口气解析的照样马上开始
+                self.parse(str(700 + n))
+            at = self.now
+            self.parse('991', slow=True)
+            self.assertEqual(self.now, at)
+
+    def test_entry_shut_by_another(self):
+        """正在核实网页给的各档，别的作品去问播放入口被拦了：这个作品只是不再问入口，用直接的地址。
+        网页没有要验证，不跟着歇半小时，刚做完的验证也还算数"""
+        self.share_shut = self.play_shut = False
+        self.done()
+        higher = self.dd.higher
+
+        def meanwhile(*a, **k):
+            self.ex._douyin_pace.entry = until
+            return higher(*a, **k)
+        for aid, slow in (('812', False), ('813', True)):
+            self.ex._douyin_pace.entry, until = 0.0, self.now + 60
+            with self.subTest(slow=slow), mock.patch.object(self.dd, 'higher', meanwhile):
+                self.assertEqual(self.parse(aid, slow), ('标题' + aid, ['720p', '1080p', '2160p60-h265']))
+                self.assertEqual((self.dd.shut(), human_check.verified('douyin.com'), self.ex._douyin_pace.entry), (False, True, until))
+
+    def test_entry_shut_while_waiting(self):
+        """网页给的那一档只有播放入口，正等着轮到它，别的作品在那里被拦了：不再去问。这个网页没有要验证，不跟着歇，刚做完的验证也还算数"""
+        self.share_shut = self.play_shut = False
+        self.done()
+        gear = _gear(3840, 2160, 60, 1, 4000)
+        gear['play_addr']['url_list'] = gear['play_addr']['url_list'][-1:]
+        self.GEARS, turns = [gear], []
+
+        def wait():
+            turns.append(len(self.tabs))
+            if self.tabs:                   # 作品的网页打开以后，轮到网页给的那一档
+                self.ex._douyin_pace.entry = self.now + 60
+        with mock.patch.object(self.ex._entry_pace, 'wait', wait):
+            info = self.extract(WORK.format('812'), slow=True)
+        self.assertEqual(([f['format_id'] for f in info['formats']], core.unseen(info), sum(turns)), (['720p', '1080p'], 'verify', 1))
+        self.assertFalse([u for u in self.plays if 'snssdk' not in u])
+        self.assertEqual((self.dd.shut(), human_check.verified('douyin.com')), (False, True))
+
+    def test_verified_in_the_meantime(self):
+        """问出去以后用户才做完验证，这时候回话说要验证，说的是做之前的事：不接着歇，刚做好的也不扔掉。网页开着的，带着新的再开一次"""
+        def late(real):
+            def ask(*a, **k):
+                got = real(*a, **k)
+                self.now += 5
+                self.done()
+                return got
+            return ask
+        share, play, tab = self.ex.DouyinShareIE._download_webpage, self.ex.DouyinShareIE._request_webpage, self.dc.open_tab
+        self.play_shut = False
+        with mock.patch.object(self.ex.DouyinShareIE, '_download_webpage', late(share)):
+            self.assertEqual(self.parse()[0], '标题812')           # 做完了，能看作品的网页了
+        fine = 0, 0, True
+        now = lambda: (self.ex._douyin_pace.blocked, self.ex._douyin_pace.entry, human_check.verified('douyin.com'))        # noqa: E731
+        self.assertEqual(now(), fine)
+        self.share_shut, self.play_shut = False, True
+        with mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', late(play)):
+            self.parse('813')                       # 播放入口拦着的，用网页给的
+        self.assertEqual(now(), fine)
+        self.play_shut, self.gate = False, 'yes'
+        human_check.drop()
+
+        def open_tab(*a):
+            one = tab(*a)
+            if self.gate:
+                def met(*_a):
+                    self.gate = ''
+                    self.now += 5
+                    self.done()
+                    return 'yes'
+                one.readPosts = met
+            return one
+        self.tabs.clear()
+        self.dd._seen.clear()
+        with mock.patch.object(self.dc, 'open_tab', open_tab):
+            self.assertEqual(self.parse('814')[1], ['720p', '1080p', '2160p60-h265'])
+        self.assertEqual(([t[1].get('ttwid') for t in self.tabs], self.dd.shut(), now()), ([None, 'new'], False, fine))
+        # 正在核实网页给的 4K，它只有播放入口这一个地址：再问一次就有了，不用叫用户再去验证一遍。这个地址在哪个域名上都一样
+        for aid, name in ('815', 'www.douyin.com'), ('816', 'api-play.amemv.com'):
+            human_check.drop()
+            self.GEARS, late_ones = [_gear(3840, 2160, 60, 1, 4000)], []
+            self.GEARS[0]['play_addr']['url_list'] = [self.GEARS[0]['play_addr']['url_list'][-1].replace('www.douyin.com', name)]
+
+            def request(ie, req, *a, **k):
+                if name in req.url and not late_ones:       # noqa: B023
+                    late_ones.append(req.url)               # noqa: B023
+                    self.now += 5
+                    self.done()
+                    return type('R', (io.BytesIO,), dict(url=req.url, status=200, headers={'Content-Length': '99'}))(GATE.encode())
+                return play(ie, req, *a, **k)
+            with self.subTest(name), mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', request):
+                info = self.extract(WORK.format(aid))
+                self.assertEqual(([f['format_id'] for f in info['formats']], core.unseen(info), len(late_ones)), (['720p', '1080p', '2160p60-h265'], '', 1))
+                self.assertEqual((self.dd.shut(), now()), (False, fine))
+
+    def test_moved_in_the_meantime(self):
+        """问出去以后换了网络，这时候回话说要验证，说的是原来那个网络：不接着歇，在新的网络上照常去问"""
+        real = self.ex.DouyinShareIE._download_webpage
+
+        def page(*a, **k):
+            got = real(*a, **k)
+            self.now += 5
+            core.moved()
+            return got
+        with mock.patch.object(self.ex.DouyinShareIE, '_download_webpage', page):
+            self.refused()
+        self.share_shut = self.play_shut = False
+        self.assertEqual((self.parse('813')[0], self.ex._douyin_pace.blocked), ('标题813', 0))
+
+    def test_entry_not_reached(self):
+        """作品的信息手里有，播放入口没连上：断网的照实说网络不通（才会自己再试），说太频繁的照实说。以前都只说「无法获取视频地址」。
+        连上了、读到一半断的，画面信息写在文件最后、读那里时断的也一样。403 的提示教人去登录，抖音不是这么回事：不照搬，连着两个也停住"""
+        from app import explain
+        from yt_dlp.networking.exceptions import HTTPError, IncompleteRead, TransportError
+        lost, reply = TransportError('timed out'), dict(url='https://cdn.example.invalid/x', status=206, headers={'Content-Range': 'bytes 0-65535/90000'})
+        half, short = (mock.Mock(**reply, **{'read.side_effect': e}) for e in (lost, IncompleteRead(20000, 45536)))
+        head = mock.Mock(**reply, **{'read.return_value': b'....ftyp'.ljust(65536)})
+        for start, err, want, again in ((None, lost, '网络连接失败', True), (half, None, '网络连接失败', True), (short, None, '网络连接失败', True), (head, lost, '网络连接失败', True),
+                                        (None, HTTPError(mock.Mock(status=429, reason='')), '请求过于频繁', False), (None, HTTPError(mock.Mock(status=403, reason='')), '无法获取视频地址', False)):
+            def request(ie, req, _id, _note, fatal=True, _start=start, _err=err, **_k):
+                if _start and req.headers['Range'].startswith('bytes=0-'):
+                    return _start
+                if fatal:
+                    raise self.ex.ExtractorError(f'Unable to download webpage: {_err}', cause=_err)
+            with self.subTest(want, start=start), mock.patch.object(self.ex, '_known_douyin_item', self.item), mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', request), \
+                    mock.patch.object(self.ex, 'probe_mp4_header', lambda _head: (0, 0, None)), mock.patch.object(self.ex, 'mp4_info_range', lambda *_a: (70000, 80000)), \
+                    self.assertRaises(self.ex.ExtractorError) as e:
+                self.parse('812')
+            raw = f'[DouyinShare] 812: {e.exception}'          # 解析内核会在前面写上是哪个网站的哪个作品
+            msg = core.friendly_error(Exception(raw), WORK.format('812'))[0]
+            self.assertIn(want, msg)
+            self.assertEqual((core.worth_retry(msg, raw), explain.stops(explain.Why(msg))), (again, int(not again)))
+
+    def test_only_the_list_address(self):
+        """合集列表里带着一份 576p 的直接地址，可是播放入口一次都没答（太频繁、断网、验证过了还拦着、给的不是视频），作品的网页也没给更高的：
+        不能当成解析成功，不然几十集悄悄都下成 576p，队伍也停不住。作者传的就这么大、网页给了更高的，照旧"""
+        from app import explain
+        from yt_dlp.networking.exceptions import HTTPError, TransportError
+        low, reply = _gear(1024, 576, 30, 0, 1700), self.ex.DouyinShareIE._request_webpage
+        self.GEARS, size = [*self.GEARS, low], [3840, 2160]
+        often, lost = HTTPError(mock.Mock(status=429, reason='')), TransportError('timed out')
+
+        def item(aid):
+            whole = self.item(aid)
+            return {**whole, 'video': {**whole['video'], 'width': size[0], 'height': size[1], 'play_addr': {**low['play_addr'], 'uri': 'v' + aid}}}
+
+        def request(ie, req, _id=None, note='', *a, fatal=True, **k):
+            if 'snssdk' not in req.url or how == GATE:
+                return reply(ie, req, *a, **k)
+            if how:
+                raise self.ex.ExtractorError(f'Unable to download webpage: {how}', cause=how)
+
+        def parse(aid='812'):
+            self.plays.clear()
+            return [f['format_id'] for f in self.extract(WORK.format(aid), slow=True)['formats']]
+        self.enterContext(mock.patch.object(self.ex, '_known_douyin_item', item))
+        self.enterContext(mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', request))
+        for how, want, level in ((often, '请求过于频繁', 1), (lost, '网络连接失败', 0), (None, '无法获取视频地址', 1), (GATE, '抖音要求人机验证', 2)):
+            for page in (None, core.page_fetch):            # 关掉了「抖音高清和实况图」、没有浏览器；网页也要验证
+                if how == GATE:
+                    self.done()
+                self.gate = 'yes' if page else ''
+                self.dd.wake()
+                self.dd._seen.clear()
+                self.ex._douyin_pace.entry = 0.0
+                with self.subTest(want, page=bool(page)), mock.patch.object(core, 'page_fetch', page):
+                    with self.assertRaises(self.ex.ExtractorError) as e:
+                        parse()
+                    raw = f'[DouyinShare] 812: {e.exception}'
+                    msg = core.friendly_error(Exception(raw), WORK.format('812'))[0]
+                    self.assertIn(want, msg)
+                    self.assertEqual(explain.stops(explain.explain(WORK.format('812'), msg, raw, None)), level)
+        self.gate, how = '', often
+        self.ex.try_now()
+        self.assertEqual(parse(), ['540p', '720p-h264', '1080p-h264', '2160p60-h265'])
+        size[:], self.dd._again = (1024, 576), self.now + 999
+        self.assertEqual(parse(), ['540p'])
+
+    def test_page_not_opened_is_not_gone(self):
+        """分享页验证过了还拦着，要看作品自己的网页，它这次没给、正歇着没有打开：说的还是要验证。
+        早先从前一集的网页里记下过这一集有哪几档，不等于这次看到了，不能说成作品没有了"""
+        self.done()
+        self.dd.keep(self.item('813'))
+        self.dd.rest('timeout', 60)
+        self.refused('813')
+        self.dd.wake()
+        self.gate = 'yes'
+        self.refused('813')
+        self.gate = ''
+        self.done()
+        self.assertEqual(self.parse('813')[0], '标题813')
+
+    def test_entry_still_shut_on_the_way(self):
+        """下到一半要重新解析，原来选的是播放入口给的那几档，验证过了它还拦着：作品的网页里没有这几档，说清楚是要验证，才有「去验证」。网页给得出的照样接着下"""
+        self.share_shut = False
+        self.done()
+
+        def again(want):
+            with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'skip_download': True, 'vd_want': [want]}) as ydl:
+                return [f['format_id'] for f in self.ex.DouyinShareIE(ydl)._real_extract(WORK.format('812'))['formats']]
+        for want in ('720p', 'default', 'original'):
+            with self.subTest(want), self.assertRaisesRegex(self.ex.ExtractorError, '抖音要求人机验证'):
+                again(want)
+        self.assertIn('2160p60-h265', again('2160p60-h265'))
+
+    def test_verified_while_waiting(self):
+        """排着等名额的时候用户把验证做完了：轮到时带着刚做好的去问，不是解析开始时的那个。不然白问一次，刚做好的还被算成不管用"""
+        share, play, seen = self.ex.DouyinShareIE._download_webpage, self.ex.DouyinShareIE._request_webpage, []
+
+        def only_new(real):
+            def ask(ie, req, *a, **k):
+                url = getattr(req, 'url', req)
+                who = {n: m.value for n, m in ie._get_cookies(url).items()}.get('ttwid')
+                if 'iesdouyin' in url or 'snssdk' in url:
+                    seen.append(('分享页' if 'share' in url else '播放入口', who))
+                self.share_shut = self.play_shut = who != 'new'
+                return real(ie, req, *a, **k)
+            return ask
+
+        def wait(*_a, **_k):
+            waits.pop()()
+        self.enterContext(mock.patch.object(self.ex.DouyinShareIE, '_download_webpage', only_new(share)))
+        self.enterContext(mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', only_new(play)))
+        for name, first, waits in (('分享页', '_douyin_pace', [self.done]), ('播放入口', '_entry_pace', [self.done])):
+            with self.subTest(name), mock.patch.object(getattr(self.ex, first), 'wait', wait):
+                waits[:0] = [lambda: None] * 9
+                human_check.drop()
+                seen.clear()
+                known = self.item if first == '_entry_pace' else lambda _aid: None
+                with mock.patch.object(self.ex, '_known_douyin_item', known), mock.patch.object(self.ex, '_douyin_visitor', {'ttwid': 'old'}):
+                    self.assertEqual(self.parse(slow=True)[1], ['720p', '1080p', '2160p60-h265'])
+                self.assertEqual((seen[0], {who for _at, who in seen}, human_check.verified('douyin.com')), ((name, 'new'), {'new'}, True))
+
+    def test_another_network(self):
+        """换了网络（切到流量、换了 Wi-Fi）：在原来那个网络上被拦的不算数了，不用等它歇完，也不用用户再点什么。问不到现在用的是哪个网络的，当没换"""
+        with mock.patch.object(self.ex, '_outlet', lambda: at):
+            at = '192.168.1.5'
+            self.refused()
+            self.dd.rest()
+            for at in ('192.168.1.5', ''):
+                self.refused('813')
+            self.assertEqual((len(self.shares), self.dd.shut()), (1, True))
+            self.share_shut, self.play_shut, at = False, False, '10.20.30.40'
+            self.assertEqual((self.parse('813')[0], self.dd.shut()), ('标题813', False))
+            # 快手、作者主页、合集列表也一样
+            self.ex._kuaishou_pace.blocked = self.ex._douyin_pace.blocked = self.now + 60
+            for at, ie, url in (('10.20.30.41', self.ex.KuaishouShareIE, 'https://www.kuaishou.com/short-video/3x1'), ('10.20.30.42', self.ex.DouyinUserIE, 'https://www.douyin.com/user/MS4w'),
+                                ('10.20.30.43', self.ex.DouyinMixIE, 'https://www.douyin.com/collection/76')):
+                self.ex._kuaishou_pace.blocked = self.ex._douyin_pace.blocked = self.now + 60
+                with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, contextlib.suppress(Exception), \
+                        mock.patch.object(ie, '_download_webpage', side_effect=RuntimeError), mock.patch.object(ie, '_download_webpage_handle', side_effect=RuntimeError), \
+                        mock.patch('app.douyin_posts.first', side_effect=RuntimeError('x')):
+                    ie(ydl)._real_extract(url)
+                self.assertEqual((self.ex._kuaishou_pace.blocked, self.ex._douyin_pace.blocked), (0, 0), url)
+            self.done()                     # 刚验证过又被拦，说多半是限制了这个网络；换了一个就不能这么说了，在这里还没做过。接过来的照样带着
+            self.assertTrue(human_check.recently('douyin.com'))
+            at = '10.20.30.44'
+            self.now += 1
+            self.ex._look_around()
+            self.assertEqual((human_check.recently('douyin.com'), human_check.verified('douyin.com')), (False, True))
+            self.now += 3000                # 换来换去，接过来的也还是能用一个小时
+            for _ in range(9):
+                core.moved()
+            self.assertEqual((human_check.verified('douyin.com'), len(human_check.cookies()) > 0), (True, True))
+
+    def test_which_network(self):
+        """问系统走哪条路，不发东西出去。没有 IPv4 的看 IPv6，都没有、问不了的是空的"""
+        for works, want in (((socket.AF_INET, socket.AF_INET6), '4'), ((socket.AF_INET6,), '6'), ((), '')):
+            def door(family, _kind):
+                s = mock.MagicMock()
+                s.__enter__.return_value = s
+                s.connect.side_effect = None if family in works else OSError('没有网络')         # noqa: B023
+                s.getsockname.return_value = ('4' if family == socket.AF_INET else '6', 1)
+                return s
+            with mock.patch.object(socket, 'socket', side_effect=door) as made:
+                self.assertEqual(self.outlet(), want)
+            self.assertTrue(all(c.args[1] == socket.SOCK_DGRAM for c in made.call_args_list))
+
+    def test_only_the_entry_is_shut(self):
+        """分享页的数据早就有了（合集里的），拦着的是播放入口：现在去问也一定没成。只是分享页拦着的，不影响有数据的"""
+        self.ex._douyin_items['813'] = self.now, self.item('813')
+        url, new = WORK.format('813'), WORK.format('814')
+        self.ex._douyin_pace.blocked = self.now + 60
+        self.assertEqual([self.ex.shut(u) for u in (url, new)], [False, True])
+        self.ex._douyin_pace.entry = self.now + 60
+        self.assertEqual([self.ex.shut(u) for u in (url, new)], [True, True])
+        self.ex._douyin_pace.blocked = 0
+        self.assertEqual([self.ex.shut(u) for u in (url, new)], [True, True])
+        self.done()                                             # 验证过了，有作品的网页可以看
+        self.ex._douyin_pace.entry = self.now + 60
+        with mock.patch.object(self.ex, 'page_fetch', lambda *a: None):
+            self.assertEqual([self.ex.shut(u) for u in (url, new)], [False, False])
+
     def test_queue(self):
         """排着队的：正要验证的马上说原因；验证过了就照平常的快慢来"""
         from app import pacing
@@ -548,27 +883,105 @@ class VerifiedParseTest(_Clean):
 class GatePageTest(_Clean):
     """从网页里找视频时，后台会让网页自己播放起来。停在人机验证上的不碰：那要用户自己点"""
 
+    # 真的验证页的标题；普通标题里也常有这几个字
+    GATES = ('Just a moment...', 'Attention Required! | Cloudflare', '验证码中间页', '百度安全验证', 'Verify you are human', 'Verifying you are human. This may take a few seconds.',
+             'Checking your browser before accessing a.example', 'Checking if the site connection is secure', 'Are you a robot?', 'Bloomberg - Are you a robot?', 'Are you human?',
+             '请稍候…', '请稍等...', '人机验证', '滑动验证页面', '请输入验证码', 'Access denied | a.example used Cloudflare to restrict access', 'Security Check')
+    PLAIN = ('Who Are You: School 2015 Episode 3', 'Where Are You Now - Official Video', 'Are You the One? S01E03', 'How Are You Bread EP02', '短信验证码登录怎么做 第 3 课',
+             'Are You Human Too? Episode 5', 'Just a Moment (feat. Quan) - Official Video', 'Checking Your Email Like a Pro', '精彩马上开始，请稍候 - 第 8 集')
+
+    def test_titles(self):
+        """标题说的是验证页，才算停在人机验证上。剧名、教程名里带着「are you」「验证码」的不算：以前算了，视频找不到，同一个网站排着的还全跟着停住"""
+        from app import explain
+        self.assertEqual([t for t in self.GATES if not explain.gated(t)], [])
+        self.assertEqual([t for t in self.PLAIN if explain.gated(t)], [])
+
     @needs_program('node')
     def test_no_autoplay_on_a_gate(self):
         from app import sniffer
         page = '''const clicked = []; const box = {dataset: {}, closest: () => null, click: () => clicked.push(1),
                 getBoundingClientRect: () => ({width: 300, height: 300, right: 400, bottom: 400})};
-            const document = {title: process.argv[1], querySelectorAll: s => /play/.test(s) || /captcha/.test(s) && process.argv[2] ? [box] : []};
+            const [, title, captcha, video] = process.argv;
+            const document = {title, querySelector: s => /video/.test(s) && video ? box : null,
+                querySelectorAll: s => /play/.test(s) || /captcha/.test(s) && captcha ? [box] : []};
             const getComputedStyle = () => ({visibility: 'visible'});
-            const n = %s; console.log(clicked.length);''' % sniffer.autoplay_js()
-        for title, captcha, want in (('标题 - 某网站', '', '1'), ('Just a moment...', '', '0'), ('验证码中间页', '', '0'), ('标题 - 抖音', 'x', '0')):
-            with self.subTest(title, captcha=captcha):
-                got = subprocess.run([PROGRAMS['node'], '-e', page, title, captcha], capture_output=True, text=True, encoding='utf-8', timeout=30)
-                self.assertEqual((got.stdout.strip(), got.stderr), (want, ''))
+            const got = titles => titles.map(t => { clicked.length = 0; box.dataset = {}; document.title = t; const n = %s; return clicked.length; });
+            console.log(got(JSON.parse(title)).join(''));''' % sniffer.autoplay_js()
+        # 网页里已经有视频的，标题再像也照样播放；弹着验证的小窗口的不碰
+        for titles, captcha, video, want in ((self.PLAIN, '', '', 1), (self.GATES, '', '', 0), (self.GATES[:2], '', 'v', 1), (['标题 - 抖音'], 'x', '', 0), (['标题 - 抖音'], 'x', 'v', 0)):
+            with self.subTest(titles[0], captcha=captcha, video=video):
+                got = subprocess.run([PROGRAMS['node'], '-e', page, json.dumps(titles), captcha, video], capture_output=True, text=True, encoding='utf-8', timeout=30)
+                self.assertEqual((got.stdout.strip(), got.stderr), (str(want) * len(titles), ''))
 
-    def test_window_title_too(self):
-        """网页里嵌着的小窗口各跑各的脚本，看不到外面的标题"""
+    def test_frames_of_a_gate(self):
+        """网页里嵌着的小窗口各跑各的脚本，看不到外面的标题：外面停在验证上的，里面的也不碰"""
         from app import sniffer
-        sn = sniffer.Sniffer('https://a.com/1', headless=True)
-        sn.running, sn._root, sn._b = True, {'s': 's'}, mock.Mock()
-        sn._b.cdp.call.return_value = {'result': {'value': 1}}
-        for sn.title, want in (('标题', 1), ('Just a moment...', 0)):
-            self.assertEqual(sn.autoplay(), want)
+        sn, asked = sniffer.Sniffer('https://a.com/1', headless=True), []
+        sn.running, sn._root, sn._b = True, {'frame': 'page', 'page': 'page'}, mock.Mock()
+
+        def call(_name, _args, session, timeout):
+            asked.append(session)
+            return {'result': {'value': 'gate' if gate and session == 'page' else 1}}
+        sn._b.cdp.call = call
+        for gate, want in ((False, (2, ['page', 'frame'])), (True, (0, ['page']))):
+            asked.clear()
+            self.assertEqual((sn.autoplay(), asked), want)
+
+
+class StopTheRestTest(unittest.TestCase):
+    def test_which_failures(self):
+        """一次解析很多个时，哪些没成说明后面的也一样：要人机验证的一个就停，说太频繁、抖音不给数据的连着两个才停，别的只是这一个的事"""
+        from app import explain
+        from app.config import Settings
+
+        def level(url, raw):
+            why = explain.explain(url, core.friendly_error(Exception(raw), url)[0], raw, Settings(), check=lambda *_a, **_k: mock.Mock(state=explain.OK, text=''))
+            return explain.stops(why)
+        ours = 'https://www.douyin.com/video/1'
+        for want, url, raw in ((2, ours, '抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试'),
+                               (2, 'https://v.kuaishou.com/a', '快手要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试'),
+                               (1, ours, '抖音这次没有给出作品数据，过一会儿再试'), (1, 'https://www.bilibili.com/video/BV1', 'HTTP Error 412: Precondition Failed'),
+                               (1, 'https://a.com/1', 'HTTP Error 429: Too Many Requests'), (1, 'https://www.pixiv.net/artworks/1', 'Pixiv 请求过于频繁，请稍后再试'),
+                               (1, 'https://space.bilibili.com/1', '读取 B站 列表失败：B站暂时限制了访问（请求太频繁），过一会儿再试'), (0, ours, '抖音未返回作品数据（可能已删除或设为私密）'),
+                               (1, ours, '无法获取视频地址'), (0, 'https://a.com/1', 'HTTP Error 404: Not Found'), (0, ours, 'timed out')):
+            with self.subTest(raw):
+                self.assertEqual(level(url, raw), want)
+
+    def test_phone_is_told(self):
+        """手机上停不停也照这个数：B站 列表、Pixiv 是自己读的，不经过解析内核，一样要给。一起加进来的，每个都写着是哪个网站的"""
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as b
+        import bridge_parse
+        self.enterContext(mock.patch.object(b, '_core', core))
+        parse = lambda url: json.loads(b.parse(url, False))         # noqa: E731
+        pixiv, bili = ('_pixiv_result', 'https://www.pixiv.net/artworks/1'), ('_bili_list_result', 'https://space.bilibili.com/1')
+        for (name, url), want, text in ((pixiv, 1, 'Pixiv 请求过于频繁，请稍后再试'), (pixiv, 0, 'Pixiv 作品不存在'),
+                                        (bili, 1, '读取 B站 列表失败：B站暂时限制了访问（请求太频繁），过一会儿再试')):
+            with self.subTest(text), mock.patch.object(bridge_parse, name, return_value={'error': text}):
+                self.assertEqual(parse(url)['stop'], want)
+        with mock.patch.object(bridge_parse, '_pixiv_result', return_value={'key': 'k'}):
+            self.assertEqual(parse('https://www.pixiv.net/artworks/1'), {'key': 'k'})
+        from app import douyin_posts
+        for block, want in (('limit', 1), ('private', 0), ('timeout', 0)):      # 作者主页是打开了，一个作品都没给
+            self.assertEqual(bridge_parse._phone_posts({'posts': {'note': douyin_posts._MESSAGES[block], 'next': 0}})['stop'], want, block)
+        self.assertEqual(bridge_parse._phone_posts({'posts': {'note': '', 'next': 2}}), {'note': '', 'next': 2})
+        urls = ['https://v.douyin.com/a/', 'https://www.iesdouyin.com/share/video/1/', 'https://qishui.douyin.com/s/a/', 'https://v.kuaishouapp.com/a']
+        self.assertEqual([row[2] for row in json.loads(b.plan_batch(json.dumps(urls)))], ['douyin.com', 'douyin.com', 'qishui.douyin.com', 'kuaishou.com'])
+        self.assertEqual(json.loads(b.plan_batch(json.dumps(urls[:1]))), [['', 0, 'douyin.com']])
+        works = ['https://www.douyin.com/video/1', 'https://www.douyin.com/video/2', 'https://www.douyin.com/note/3', *urls]
+        known = {'2': dict(video={}), '3': dict(images=[1])}
+        ex = core.yt().extractors
+        with mock.patch.object(ex, '_known_douyin_item', known.get):          # 信息手里有了的不用跟着停；播放入口也拦着，就剩图文
+            self.assertEqual(json.loads(b.at_hand(json.dumps(works))), works[1:3])
+            with mock.patch.object(ex._douyin_pace, 'entry', time.monotonic() + 9):
+                self.assertEqual(json.loads(b.at_hand(json.dumps(works))), works[2:3])
+
+    def test_which_site(self):
+        """一起停的是同一个网站的：分享短链、手机上的域名都算。汽水音乐在抖音的域名下面，不是一回事"""
+        from app import pacing
+        self.assertEqual([pacing.site(u) for u in ('https://v.douyin.com/a/', 'https://www.iesdouyin.com/share/video/1/', 'https://qishui.douyin.com/s/a/', 'https://v.kuaishouapp.com/a',
+                                                   'https://m.gifshow.com/fw/photo/3x', 'https://b23.tv/a', 'https://[bad')],
+                         ['douyin.com', 'douyin.com', 'qishui.douyin.com', 'kuaishou.com', 'kuaishou.com', pacing.site('https://b23.tv/b'), ''])
 
 
 class VerifyWordsTest(_Clean):

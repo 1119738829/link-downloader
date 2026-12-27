@@ -37,6 +37,18 @@ def try_now(urls):
         ex.try_now(key)
 
 
+def moved():
+    """换了网络：在原来那个网络上要人机验证、歇着的都不算数了（extractors.moved）"""
+    if ex := sys.modules.get('app.extractors'):
+        ex.moved()
+
+
+def at_hand(url):
+    """网站正要人机验证，这个链接也照样解析得出来（extractors.at_hand）"""
+    ex = sys.modules.get('app.extractors')
+    return bool(ex and ex.at_hand(url))
+
+
 def verified(key, cookies, logged=False, at=''):
     """用户自己在网页里做完了人机验证（extractors.verified）"""
     return core.yt().extractors.verified(key, cookies, logged, at)

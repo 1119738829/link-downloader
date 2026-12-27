@@ -52,13 +52,17 @@ def clip_prepare(key, index, start, end, out_dir, callback):
         except Exception as e:  # noqa: BLE001
             for n in ids:
                 _clips.pop(n, None)
-            if isinstance(e, (bridge._Cancelled, fastdl.Cancelled)) or callback.is_cancelled():
-                return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
-            new = bridge._refresh_info(key, opt, callback) if attempt == 0 and bridge._EXPIRED_RE.search(str(e)) else None
-            if callback.is_cancelled():
+            why, new = e, None
+            # 分片的地址过期了，在这里重新解析。直链的，读的那边自己解析过了（_clip_reader）
+            if attempt == 0 and not bridge._is_direct(f) and bridge._EXPIRED_RE.search(str(e)) and not callback.is_cancelled():
+                try:
+                    new = bridge._refresh_info(key, opt, callback, True)
+                except Exception as x:  # noqa: BLE001
+                    why = x             # 断了网、要人机验证：说的是这个，不是「过期了」
+            if isinstance(why, (bridge._Cancelled, fastdl.Cancelled)) or callback.is_cancelled():
                 return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
             if new is None:
-                return _clip_failed(e, info)
+                return _clip_failed(why, info)
             info = new          # 下载地址过期：重新解析，用新地址再来
             continue
         f = fmts.get(opt.streams[0][0]) or {}
@@ -97,21 +101,29 @@ def _clip_reader(key, opt, info, f, callback):
     ydl = core.new_ydl(dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=lambda: r.closed or callback.is_cancelled(),
                             vd_pace=Pace(), vd_on_stall=lambda: callback.on_retry('网络没有反应，正在重新连接')))
 
-    def urls(x):
-        return (x.get('url_candidates') or [x['url']]) if x else []
+    def urls(info):
+        """这一档的地址。先用核实过的，和下载整个一样"""
+        x = next((x for x in (info or {}).get('formats') or [] if x.get('format_id') == f['format_id']), None)
+        return [x.get('vd_verified_url'), *(x.get('url_candidates') or [x['url']])] if x else []
 
     def renew():
-        """读到一半地址过期（暂停了很久）：重新解析。画面和声音分开时两条流一起过期，后来的直接用先解析好的"""
+        """读到一半地址过期（暂停了很久）：重新解析。画面和声音分开时两条流一起过期，后来的直接用先解析好的。
+        别的任务解析过、可是那次没给这一档的（留着的还是旧地址），自己再解析一次"""
         with _clip_renew_lock:
-            now = results.video(key)[0]
-            if now is info:
-                now = bridge._refresh_info(key, opt, callback)
-            return urls(next((x for x in (now or {}).get('formats') or [] if x.get('format_id') == f['format_id']), None))
+            now = urls(results.video(key)[0])
+            if now != urls(info):
+                return now
+            try:
+                return urls(bridge._refresh_info(key, opt, callback, True))
+            except bridge._Cancelled:
+                raise fastdl.Cancelled('已取消') from None
 
     def on_retry(e, n, total):
         callback.on_retry(f'{core.retry_reason(str(e))}，正在重试（{n}/{total}）')
 
-    r = clip.RangeReader(urls(f), bridge._headers(info, f), core.ydl_opener(ydl), renew, on_retry, callback.is_cancelled)
+    # 核实过的过期了，播放入口给的可能是另一份：重新解析，不能剪成别的清晰度，更不能读到一半换过去
+    r = clip.RangeReader(urls(info), bridge._headers(info, f), core.ydl_opener(ydl), renew, on_retry, callback.is_cancelled,
+                         f.get('filesize') if info.get('extractor_key') == 'DouyinShare' else 0)
     r.info = info
     r.open()
     return r

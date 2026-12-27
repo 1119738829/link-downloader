@@ -278,10 +278,19 @@ private fun EmptyHome(vm: MainViewModel) {
 private fun PauseRow(vm: MainViewModel) {
     val queued = vm.queuedCount
     val paused = vm.pausedCount
+    val verify = rememberVerify(vm)
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(queued > 0, paused > 0) {
         if (queued > 0 && paused == 0) delay(500)
         shown = queued + paused > 0
+    }
+    vm.stopped?.let { stop ->       // 网站要人机验证、说太频繁，自己停住的
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stop.head + if (stop.gate) "，先停在这里" else "，过几分钟再继续", fontSize = 13.sp, color = P.text2, modifier = Modifier.weight(1f))
+            if (stop.gate) verifySite(stop.url, stop.site)?.let { PrimaryButton("去验证", icon = LineIcons.User) { verify(it, stop.url, stop.page) } }
+            // 下面那个是「暂停解析」，或者会把用户自己停的也一起继续：这里只管因为它停住的
+            else if (queued > 0 || vm.items.toGoOn(stop.site).size < paused) OutlineButton("继续解析", icon = LineIcons.Play) { vm.resumeParsing(stop.site) }
+        }
     }
     if (!shown || queued + paused == 0) return
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -295,6 +304,7 @@ private fun PauseRow(vm: MainViewModel) {
 @Composable
 private fun ResultList(vm: MainViewModel) {
     val cards = vm.cards
+    val doors = rememberCardDoors(vm)
     val list = rememberLazyListState()
     // 加了链接就滚过去：页面停在下面时（一张 Telegram 卡片就可能有几十屏高），新卡片加在屏幕外面，看着像没反应
     LaunchedEffect(vm.reveal) {
@@ -350,7 +360,7 @@ private fun ResultList(vm: MainViewModel) {
             when (it) {
                 is TgShare -> TgShareCard(it, vm)
                 is PanShare -> PanShareCard(it, vm)
-                is VideoItem -> VideoCard(it, vm)
+                is VideoItem -> VideoCard(it, vm, doors)
             }
         }
         // 重开以后没点「回到上次的」，先解析了别的：上次的在最下面等着

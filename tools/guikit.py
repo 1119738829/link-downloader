@@ -1201,6 +1201,12 @@ def parsed():
     settle()
 
 
+def toggle_parse():
+    """点最上面的「暂停解析」/「继续解析」。它写着什么就做什么：刚加进来的，先让它把字换过来"""
+    WIN._do_update_res_label()
+    WIN.hold_btn.click()
+
+
 def list_row():
     """一张「列表」卡片（粘贴的是主页、收藏夹）"""
     row, = parse('video')
@@ -1497,6 +1503,10 @@ def reset():
     WIN._set_collapsed(False)
     WIN.notice.hide()
     WIN._kept_last, WIN._kept_older, WIN._kept_order = [], [], ()       # 上次留下来的解析结果也不要
+    WIN._busy_run.clear()                       # 前面的用例里网站说太频繁、要人机验证，不算到后面的头上
+    WIN._passed.clear()
+    WIN._stopped.clear()
+    WIN._stop_note = ''
     WIN._clear_results()
     for t in list(WIN.manager.tasks):
         t.status = core.CANCELED

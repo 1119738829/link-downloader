@@ -98,12 +98,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 用户自己做完了人机验证：停在这个网站的验证上的卡片、下载都接着来 */
     fun onVerified(data: android.content.Intent?) {
         val key = data?.getStringExtra("key").orEmpty()
-        val cards = items.filter { if (it.state == "ok") key == DOUYIN.key && it.unseen == "verify" else it.state == "error" && it.act == "verify" && it.loginSite == key }
-        val stuck = tasks.filter { it.gate?.key == key }
-        lookAgain(cards)
-        stuck.forEach { if (it.status == TaskStatus.PAUSED) resumeTask(it) else retry(it) }
-        loginModel.refreshCookies()
-        toast(if (cards.size + stuck.size > 0) "验证做好了，正在接着来" else "验证做好了")
+        stops.verified(key)
+        kept.whenShown {
+            val cards = items.filter { it.afterVerify(key) }
+            val stuck = tasks.filter { it.gate?.key == key }
+            lookAgain(cards)
+            stuck.forEach { if (it.status == TaskStatus.PAUSED) resumeTask(it) else retry(it) }
+            loginModel.refreshCookies()
+            toast(if (cards.size + stuck.size > 0) "验证做好了，正在接着来" else "验证做好了")
+        }
     }
 
     fun refreshBili() = loginModel.refreshBili()
@@ -705,18 +708,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines） */
     fun parseAll(list: List<VideoItem>, again: Boolean = false) {
+        if (again) stops.again(list)
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
         viewModelScope.launch(Dispatchers.IO) {
             if (again) runCatching { PyBridge.tryNow(list.map { it.url }) }
-            val plan = if (list.size < 2) emptyList() else runCatching { PyBridge.planBatch(list.map { it.url }) }.getOrDefault(emptyList())
+            val plan = runCatching { PyBridge.planBatch(list.map { it.url }) }.getOrDefault(emptyList())
+            withContext(Dispatchers.Main) {
+                list.zip(plan) { item, (_, _, site) -> item.site = site }
+                if (again) stops.again(list)            // 重开以后才摆出来的，这时候才知道是哪个网站的
+                stops.begin(list)
+            }
             runs.forEachIndexed { i, (item, generation, privatePick) ->
-                val (site, many) = plan.getOrNull(i) ?: ("" to 0)
-                if (site.isEmpty()) launch {
+                val (line, many) = plan.getOrNull(i) ?: Triple("", 0, "")
+                if (line.isEmpty()) launch {
                     val slow = runCatching { PyBridge.needsQueue(item.url) }.getOrDefault(false)
                     item.waiting = slow
                     (if (slow) slowSlots else parseSlots).withPermit { parseNow(item, generation, privatePick, false) }
                 } else withContext(Dispatchers.Main) {
-                    lines.add(site, ParseLines.Job(item.url, many, { item in items && generation == item.generation },
+                    lines.add(line, ParseLines.Job(item.url, many, { item in items && generation == item.generation },
                         { if (generation == item.generation) item.note = it }) { parseNow(item, generation, privatePick, true) })
                 }
             }
@@ -726,10 +735,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun parse(item: VideoItem) = parseAll(listOf(item))
 
-    /** 用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。原来有结果、只是没查全清晰度的（[keep]：解析好的都算），这次没查成就留着原来的 */
-    fun lookAgain(list: List<VideoItem>, keep: Boolean = false) {
-        list.forEach { it.keepForNow(keep) }
-        parseAll(list, again = true)
+    /** 用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇；重试的是要验证的那一张，因为它停住的也一起接着来。
+     *  原来有结果、只是没查全清晰度的（[keep]：解析好的都算），这次没查成就留着原来的 */
+    fun lookAgain(list: List<VideoItem>, keep: Boolean = false) = kept.whenShown {
+        val all = list.withStopped(items)
+        all.forEach { it.keepForNow(keep) }
+        parseAll(all, again = true)
     }
 
     /** 排着队、还没轮到的有几个；先停着的有几个 */
@@ -738,7 +749,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 暂停解析：排着队的先停着，正在解析的做完。换好网络、改好间隔再继续 */
     fun pauseParsing() = items.forEach { it.pause() }
-    fun resumeParsing() = lookAgain(items.filter { it.state == "paused" })
+    /** 接着解析先停着的。[busy]：只要因为这个网站说太频繁停住的 */
+    fun resumeParsing(busy: String = "") = kept.whenShown { lookAgain(items.toGoOn(busy)) }
+
+    private val stops = ParseStops(items)
+    internal val stopped get() = items.stopped()
+
+    /** 解析的结果 [r] 说网站要人机验证、太频繁：后面排着的都先停着。返回停住了几个，null = [item] 自己也算先停着 */
+    private fun stopRest(item: VideoItem, r: JSONObject, atHand: Set<String>): Int? {
+        if (!r.has("error")) return 0.also { stops.ok(item) }
+        val level = r.optInt("stop")
+        val head = r.getString("error")
+        val why = if (level == 2) Stop(head, item.site, true, item.url, r.optString("page")) else Stop(head, item.site, false)
+        return stops.failed(item, level, why, atHand).also {
+            if (level > 0) stops.tell(item.site) { said, news ->
+                if (news) toast(said)                           // 人可能在「下载」页，也可能往下翻着
+                Notifier.parseStopped(getApplication(), item.site, said, news)
+            }
+        }
+    }
+
+    /** 点了通知「解析先停住了」：回到解析结果的最上面，那里写着怎么办。软件被系统收走过的，把当时的摆出来 */
+    fun showStopped() {
+        if (items.isEmpty()) kept.open(older = false)
+        backToResults()
+        homeRequest = true
+        reveal = cards.firstOrNull()
+    }
 
     /** 卡片回到「正在解析」，返回这是第几次解析 */
     private fun startParsing(item: VideoItem): Int {
@@ -753,6 +790,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.dead = false
         item.note = ""
         item.waiting = false
+        stops.start(item)
         return ++item.generation
     }
 
@@ -760,7 +798,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val wanted = withContext(Dispatchers.Main) {        // 排队时卡片已经移除、先停着了、又重新解析了
             (item in items && generation == item.generation).also {
                 if (it) {
-                    item.begun = true
+                    stops.sent(item)
                     item.waiting = false
                 }
             }
@@ -772,13 +810,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 true
             }
         } }.getOrElse { JSONObject().put("error", it.message ?: "解析出错") }
+        val atHand = if (r.optInt("stop") == 0) emptySet() else {           // 后面的要先停着了，哪些不用停
+            val urls = withContext(Dispatchers.Main) { items.filter { it.state == "parsing" }.map { it.url } }
+            runCatching { PyBridge.atHand(urls) }.getOrDefault(emptySet())
+        }
         try {
             withContext(Dispatchers.Main) {
                 if (item !in items || generation != item.generation) return@withContext
                 if (privatePick.isNotEmpty() && r.optBoolean("login_changed")) {
                     clearPixivResults()
                     toast(r.optString("error"))
-                } else applyParse(item, r)
+                } else applyParse(item, r, atHand = atHand)
             }
         } finally {
             PyBridge.releaseParsed(r)
@@ -793,7 +835,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val unseenCount get() = items.count { it.state == "ok" && it.unseen.isNotEmpty() }
 
     /** 没解析成功的、没查全清晰度的，全部重新解析一遍（忘了开 VPN、断网、被网站限制时，不用一张张点） */
-    fun retryFailed() {
+    fun retryFailed() = kept.whenShown {
         lookAgain(items.filter { it.state == "error" && !it.dead || it.state == "ok" && it.unseen.isNotEmpty() })
         pan.shares.filter { it.state == "error" }.forEach { pan.open(it) }
         tg.shares.filter { it.state == "error" }.forEach { tg.open(it) }
@@ -814,9 +856,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun applyParse(item: VideoItem, got: JSONObject, removed: Set<Long> = item.removedDuringParse) {
+    private fun applyParse(item: VideoItem, got: JSONObject, removed: Set<Long> = item.removedDuringParse, atHand: Set<String> = emptySet()) {
         item.removedDuringParse = emptySet()
         val r = item.sheet?.takeIf { item.keepOld }?.orBlocked(got) ?: got
+        if (stops.early(item, r.optInt("stop"))) {
+            parse(item)
+            return
+        }
+        val rest = stopRest(item, r, atHand)
+        if (rest == null) {
+            if (item.state == "ok") markGate(item, gateOf(r))
+            return
+        }
         if (item.keepOld && item.sheet != null) {
             item.keepOld = false
             if (!r.has("error")) releaseCard(item)      // 没读成的，卡片上还能点「用原来的列表」
@@ -825,7 +876,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val less = gotLess(item.options, r)
             if (less || r.has("error")) {
                 item.state = "ok"
-                toast(if (less) "这次还是没查到更高的清晰度，原来的结果留着" else "这次没查成：${r.getString("error")}")
+                val said = if (less) "这次还是没查到更高的清晰度，原来的结果留着" else lookedInVain(r.getString("error"), r.optInt("stop"), rest)
+                if (said.isNotEmpty()) toast(said)
                 gateOf(r).takeIf { it.isNotEmpty() }?.let { markGate(item, it) }
                 return
             }

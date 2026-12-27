@@ -4,6 +4,7 @@ from dataclasses import replace
 import os
 import re
 import threading
+import time
 import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication, QPainter
@@ -557,7 +558,8 @@ class ResultsPage:
             row.private_account = private_urls.get(url, '')
             row.playlet = playlets.get(url) if playlets else None
             tokens.append(token)
-        core.try_now([self.rows[t].url for t in again])         # 和点「重试」一样
+        self._fresh(*{pacing.site(self.rows[t].url) for t in again})        # 和点「重试」一样
+        core.try_now([self.rows[t].url for t in again])
         self._start_many(tokens)
         if tokens:
             self._go('parse')
@@ -592,6 +594,7 @@ class ResultsPage:
     def _render_later(self, rows):
         """很多张一起变了：排着队分批画，界面不卡"""
         for row in rows:
+            row.combo = None                    # 画好以前，下拉框里还是原来的清晰度，不能拿来下载
             if not row.pending_render:
                 row.pending_render = True
                 self._render_queue.append(row.token)
@@ -617,13 +620,21 @@ class ResultsPage:
 
     def _start_many(self, tokens):
         """一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 pacing.py）"""
+        going = {pacing.site(r.url) for t, r in self.rows.items() if t not in tokens and r.state == 'parsing' and not r.held}
+        for site in {pacing.site(self.rows[t].url) for t in tokens} - going:
+            self._busy_run.pop(site, None)      # 前一批都完了：那时候说过一次太频繁，不算到这一批头上
         for token, line in zip(tokens, pacing.plan([self.rows[t].url for t in tokens], self.settings.parse_gap)):
             self._start_parse(token, line)
 
     def _look_again(self, *tokens, keep=False):
-        """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇。
+        """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇；重试的是要验证的那一张，因为它停住的也一起接着来。
         原来有结果、只是没查全清晰度的（keep：解析好了的都算），这次没成、停下来，就留着原来的"""
+        gates = {pacing.site(r.url) for r in map(self.rows.get, tokens) if r.state == 'error' and r.why.act == explain.VERIFY} - {''}
+        tokens = list(dict.fromkeys([*tokens, *(t for t, r in self.rows.items() if r.gate in gates)]))
+        self._fresh(*{pacing.site(self.rows[t].url) for t in tokens})
         core.try_now([self.rows[t].url for t in tokens])
+        if len(tokens) > 9:                     # 停住的几十张一起接着来
+            self._render_later([self.rows[t] for t in tokens])
         for token in tokens:
             row = self.rows[token]
             if row.state != 'parsing':          # 上一次「再查一次」还没回来又点的：要留的还是那一个
@@ -632,7 +643,9 @@ class ResultsPage:
 
     def _start_parse(self, token, line=None):
         row = self.rows[token]
-        row.state, row.error, row.status_text, row.outdated, row.why, row.held = 'parsing', '', '', False, None, False
+        row.state, row.error, row.status_text, row.outdated, row.why, row.held, row.gate, row.busy = 'parsing', '', '', False, None, False, '', ''
+        self._asked += 1
+        row.asked = self._asked
         row.run += 1
         run = row.run
         self._render_result(row)
@@ -644,13 +657,30 @@ class ResultsPage:
         def back(how):              # 回到界面线程时再看一次还算不算数
             return lambda _url, *args: self.bridge.ui_call.emit(lambda: wanted() and how(token, *args))
 
+        def settle():               # 网站拦着：等界面把后面排着的停住了，再让出位置。不然界面忙着的那一下，后面的全都去问了一遍
+            done = threading.Event()
+            self.bridge.ui_call.emit(done.set)
+            for _ in range(150):    # 界面再忙也不会有半分钟
+                if done.wait(.2) or self._kept_done:
+                    break
+
+        def failed(url, why, raw):
+            back(self._on_parse_failed)(url, why, raw)
+            if explain.stops(why):
+                settle()
+
+        def expanded(url, col):
+            back(self._on_expanded)(url, col)
+            if not col.get('entries'):      # 主页的投稿被拦着，一个也没给，也算没成（_on_expanded）
+                settle()
+
         def begin():
             with self._parse_gate:
                 if not wanted():        # 正好点了暂停：已经停住了，不去解析
                     return False
-                row.begun = run
+                row.begun, row.sent = run, time.monotonic()
             self.bridge.ui_call.emit(self._update_res_label)
-        self.parser.submit(row.url, back(self._on_parsed), back(self._on_parse_failed), back(self._on_expanded), probe=not row.from_collection,
+        self.parser.submit(row.url, back(self._on_parsed), failed, expanded, probe=not row.from_collection,
                            on_status=back(self._on_parse_status), extra=row.extra, wanted=wanted, line=line, on_begin=begin)
 
     def _on_parse_status(self, token, text):
@@ -669,10 +699,13 @@ class ResultsPage:
             self._remove_result(token)
             self.notify('Pixiv 账号已变化，请重新打开自己的收藏')
             return
+        auto = row.auto_download
         if row.state == 'ok':
-            # 同一链接解析出多个视频（如带多个视频的推文）：追加新行
-            token = self._new_row(row.url, after_token=token)
-            row = self.rows[token]
+            # 同一链接解析出多个视频（如带多个视频的推文）：追加新行。说了解析完自动下载的，每一个都下
+            first, token = row, self._new_row(row.url, after_token=token)
+            row, auto = self.rows[token], first.auto_first
+            row.auto_download, row.from_collection = auto, first.from_collection
+        row.auto_first = auto
         if row.playlet:
             if not collection.apply_playlet(video.info, row.playlet):
                 msg = '作品编号和所选短剧不符，请重新打开短剧选集'
@@ -682,9 +715,11 @@ class ResultsPage:
         if row.before and core.unseen(video.info) and core.best_res(row.before.options) > core.best_res(video.options):
             if page := core.gate(video.info):
                 core.mark_gate(row.before.info, page)
+                row.kept = None         # 存着的那一份也要改
             video = row.before              # 「再查一次」还是没查到，给的又比原来少
             self.notify('这次还是没查到更高的清晰度，原来的结果留着')
         row.state, row.video, row.before, row.collection = 'ok', video, None, None
+        self._busy_run.pop(pacing.site(row.url), None)
         self._render_result(row)
         self._update_res_label()
         self._bili_recheck_soon()           # 能解析说明网络通了：左下角还显示「连不上 B站」的话马上重查
@@ -694,8 +729,8 @@ class ResultsPage:
                                core.short_summary(video.info, video.options, fmt_duration(video.duration)))
         if row.cover_url and not row.private_pick:
             self.thumbs.request(row.cover_url, video.info.get('webpage_url') or row.url)
-        if row.auto_download and (video.platform != 'Pixiv' or not self.history) and not self._held(row):
-            row.auto_download = False
+        if row.auto_download and not row.pending_render and (video.platform != 'Pixiv' or not self.history) and not self._held(row):
+            row.auto_download = False           # 还没画的，画好了再下（_autodownload_ready）
             self._download_row(token, quiet=True)
 
     def _held(self, row):
@@ -720,14 +755,25 @@ class ResultsPage:
             self._remove_result(token)
             self.sniff_start(row.url, at=max(0, at))
             return
+        if explain.stops(why) and row.sent <= self._passed.get(pacing.site(row.url), -1):
+            self._start_many([token])           # 用户做完验证、说要接着来以前就问出去的，这时候才回话说要验证、太频繁：不算，再问一次
+            return
         why = replace(why, head=logsafe.redact(why.head), body=logsafe.redact(why.body))
         raw = logsafe.redact(raw)
+        rest = self._stop_rest(row, why)
+        if rest is None:            # 这一张自己也算先停着
+            if row.before:
+                core.mark_gate(row.before.info, why.page)
+                row.kept = None
+            self._hold([row], pacing.site(row.url), True)
+            return
         before, row.before = row.before, None
         if before:                  # 「再查一次」没查成：原来的结果还能用
             if why.act == explain.VERIFY:
                 core.mark_gate(before.info, why.page)
+                row.kept = None
             row.state, row.video = 'ok', before
-            self.notify(f'这次没查成：{why.head}', 'error')
+            self.notify(f'这次没查成：{why.head}' + (f'，剩下的 {rest} 个先不查了' if rest and why.act != explain.VERIFY else ''), 'error')
         else:
             row.state, row.why, row.error, row.error_raw = 'error', why, why.text, raw
             row.outdated = explain.outdated(why, raw)
@@ -752,6 +798,7 @@ class ResultsPage:
             note = posts.get('note') or ''  # B站 主页还有别的来源可以看，所以算读成了，可是投稿被拦着一个也没给：别拿空的盖掉原来读到的
             self._on_parse_failed(token, explain.Why('这次没有读到作品', note), note)
             return
+        self._busy_run.pop(pacing.site(row.url), None)
         row.state, row.collection = 'list', col
         if col.get('private') and col.get('public_url') and col.get('platform') == 'Pixiv':
             row.url = col['public_url']
@@ -1100,7 +1147,7 @@ class ResultsPage:
         status.setSpacing(8)
         if row.held:
             cover.set_placeholder('还没解析')
-            status.addWidget(label('先停着，还没解析', 'meta'))
+            status.addWidget(label('先停着，等做完人机验证' if row.gate else '先停着，还没解析', 'meta'))
             status.addStretch(1)
             col.addLayout(status)
             col.addStretch(1)
@@ -1206,9 +1253,10 @@ class ResultsPage:
         from . import login_ui
         if not login_ui.verify(self, url, page, host):
             return
-        key = human_check.key_of(url)
+        key, site = human_check.key_of(url), pacing.site(url)
+        self._fresh(site)
+        self._look_again(*[token for token, row in self.rows.items() if site and row.gate == site or key and self._at_gate(row, key)])
         if key:
-            self._look_again(*[token for token, row in self.rows.items() if self._at_gate(row, key)])
             for t in list(self.manager.tasks):
                 if t.status == core.FAILED and human_check.asked(t.error, t.video.url) == key:
                     self.manager.resume(t)
@@ -1225,10 +1273,10 @@ class ResultsPage:
         return row.state == 'error' and row.why.act == explain.VERIFY and row.why.site == key
 
     def _after_site_login(self, site):
-        """登录了一个网站：之前失败的、这个网站的卡片自动重新解析。"""
+        """登录了一个网站：之前失败的、因为它停住的，这个网站的卡片自动重新解析。"""
         from . import login_check
         again = [token for token, row in self.rows.items()
-                 if row.state == 'error' and not row.why.dead and login_check.key_of(row.url) == site.key]
+                 if row.gate == site.key or row.state == 'error' and not row.why.dead and site.key in (row.why.site, login_check.key_of(row.url))]
         self._look_again(*again)
         if self.settings_panel is not None:
             self.settings_panel.refresh_sites()
@@ -1330,7 +1378,8 @@ class ResultsPage:
             shiboken6.isValid(card) and card.ready_for_batch for card in self.tg_cards.values()))
         self._sync_kept()
         self._update_parse_mode()
-        self._check_all_done()              # 最后一个没解析成功、先不下的：前面的早就下完了
+        self._tell_stopped()
+        self._check_all_done()              # 最后一个没解析成功、先不下的、停住了的：前面的早就下完了
 
     # ------------------------------------------------------------ 封面
     def _on_thumb_loaded(self, url):

@@ -475,7 +475,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
             rate = total * 8 / duration / 1000
         parts = [tag]
         if f.get('vd_unconfirmed'):
-            parts.append('原画未确认')
+            parts.append('抖音只给到这档' if f.get('vd_all_there_is') else '原画未确认')
         if fam:
             parts.append(_CODEC_LABEL.get(fam, fam))
         if rate:

@@ -35,8 +35,9 @@ internal fun gateOf(r: JSONObject): String = when {
     else -> ""
 }
 
-/** 登录或导入了 [sites] 以后，这张没解析成的要不要跟着重试。停在别的网站的人机验证上的不用：登录了这个，那边照样过不去 */
-internal fun VideoItem.afterLogin(sites: Collection<String>) = state == "error" && !dead && (act != "verify" || loginSite in sites)
+/** 登录或导入了 [sites] 以后，这张没解析成的、因为这个网站停住的，要不要跟着重试。停在别的网站的人机验证上的不用：登录了这个，那边照样过不去 */
+internal fun VideoItem.afterLogin(sites: Collection<String>) = sites.any(::waitsFor) ||
+    state == "error" && !dead && (act != "verify" || loginSite in sites)
 
 /** 网页里登录着的那几条 Cookie（[names]）现在的内容，没登录的是空的。[cookies]：{域名: {名字: 值}} */
 internal fun loginValues(cookies: JSONObject, names: List<String>): Set<String> =

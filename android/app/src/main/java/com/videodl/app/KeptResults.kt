@@ -66,7 +66,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     /** 一张卡片现在的样子。[small] 常常改（选了哪种清晰度）；[big] 换了，解析出来的东西才要重新存一遍。[head] 存进去的 */
     private class Look(item: VideoItem, val head: JSONObject? = null) {
         var stale = false           // 没写进去，或者解析出来的东西里面变了：整份再存一遍
-        val small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo) }
+        val small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo, stop) }
         val big = with(item) { listOf(key, sheet?.episodes, sheet?.source, sheet?.posts) }
         val at = System.nanoTime()
         fun sameBig(o: Look) = big.indices.all { big[it] === o.big[it] }
@@ -189,6 +189,9 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
         }
     }
 
+    /** 要管到所有卡片的事：正往外摆的，等都摆好了再做，不然后面才摆出来的轮不上 */
+    fun whenShown(work: () -> Unit) { if (opening) after += work else work() }
+
     private suspend fun show(parts: List<List<String>>) {
         if (parts.all { it.isEmpty() }) return
         var read = 0
@@ -285,6 +288,8 @@ internal fun VideoItem.keptHead() = JSONObject().apply {
     put("playlet", playlet)
     autoRes?.let { put("auto", it) }
     if (picked.isNotEmpty()) put("picked", picked)
+    // 拦人的是别的卡片的网页，不存在这里：那张删掉了，它的链接也不该还留着
+    stop?.takeIf { it.gate || state == "paused" }?.let { put("stop", JSONObject().put("why", it.head).put("site", it.site).put("gate", it.gate)) }
     when (state) {
         "ok" -> {
             put("locked", locked)
@@ -305,6 +310,7 @@ private fun VideoItem.reopen(head: JSONObject, state: String) {
     playlet = head.optString("playlet")
     autoRes = if (head.has("auto")) head.getInt("auto") else null
     picked = head.optString("picked")
+    stop = head.optJSONObject("stop")?.run { Stop(getString("why"), getString("site"), getBoolean("gate"), url) }
     if (state != "error") return
     error = head.optString("error")
     errorBody = head.optString("body")

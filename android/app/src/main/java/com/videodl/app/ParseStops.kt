@@ -1,0 +1,115 @@
+package com.videodl.app
+
+/** 先停着的原因。[site]：哪个网站的。[gate]：它要人机验证，点「去验证」打开 [url]、[page]；不然是说太频繁 */
+internal class Stop(why: String, val site: String, val gate: Boolean, val url: String = "", val page: String = "") {
+    val head = why.replace(Regex("，(过一会儿|请稍后)再试$"), "")        // 后面接着写了「过几分钟再点」，不说两遍
+
+    fun said(n: Int) = if (gate) "$head，剩下的 $n 个先停着" else "$head：剩下的 $n 个先停着，过几分钟再点「继续解析」"
+}
+
+/** 一次解析很多个时，网站要人机验证了（连着两个说太频繁也算），后面排着的再去问也一样：都先停着，不让用户看着几十张一起失败（X-200）。
+ *  和电脑版 kept_results.py 的 _stop_rest 一样。只在主线程上用 */
+internal class ParseStops(private val items: List<VideoItem>) {
+    /** 一个网站停住的那一次。[upto]：到第几个为止都算在里面 */
+    private class Halt(val why: Stop, val upto: Long) { var told = false }
+
+    private var count = 0L                          // 加进来、问出去、用户说接着来，都往前数一个：只看先后，不看钟
+    private val halts = HashMap<String, Halt>()
+    private val busy = HashMap<String, Int>()       // {网站: 连着几个说太频繁}
+    private val passed = HashMap<String, Long>()    // {网站: 用户做完人机验证、说要接着来是什么时候}
+
+    fun start(item: VideoItem) {
+        item.asked = ++count
+        item.stop = null
+    }
+
+    /** 轮到 [item]，这就去问 */
+    fun sent(item: VideoItem) {
+        item.sent = ++count
+        item.begun = true
+    }
+
+    /** [list] 要开始解析了，刚知道各是哪个网站的。这个网站没有别的正在解析：前一批都完了，那时候说过一次太频繁，不算到这一批头上 */
+    fun begin(list: List<VideoItem>) {
+        val going = items.filter { it.state == "parsing" && it !in list }.map { it.site }
+        list.forEach { if (it.site !in going) busy.remove(it.site) }
+    }
+
+    fun ok(item: VideoItem) { busy.remove(item.site) }
+
+    /** 用户做完了 [site] 的人机验证，或者说要接着来：从头数 */
+    fun verified(site: String) {
+        passed[site] = ++count
+        busy.remove(site)
+    }
+
+    /** 用户自己要 [list] 接着来、再试一次（「继续解析」「重试」） */
+    fun again(list: List<VideoItem>) = list.map { it.site }.toSet().forEach(::verified)
+
+    /** [item] 是用户做完验证、说要接着来以前就问出去的，这时候才回话说要验证、说太频繁：不算，再问一次 */
+    fun early(item: VideoItem, level: Int) = level > 0 && item.sent <= (passed[item.site] ?: 0)
+
+    /** [item] 没解析成。[level]：2 = 网站要人机验证，1 = 说太频繁、不给数据，0 = 只是这一个的事（app/explain.py 的 stops）。
+     *  [atHand] 这几个链接的信息已经在手里，照样解析得出来，不跟着停（PyBridge.atHand）。
+     *  返回后面停住了几个；null = 这一张自己也算先停着：一起加进来的里面，已经有一张写着要验证了 */
+    fun failed(item: VideoItem, level: Int, why: Stop, atHand: Set<String> = emptySet()): Int? {
+        val site = item.site
+        if (level == 1) busy.merge(site, 1, Int::plus)
+        if (site.isEmpty() || level == 0 || level == 1 && busy.getValue(site) < 2) return 0
+        val old = halts[site]?.takeUnless { h -> h.told && items.none { it.stop === h.why } }      // 说过了，停着的也都接着来了：再停住是新的一次
+        // 停住以前就问出去的，这时候才回话：还算那一次，后来新加的不跟着停
+        val late = old != null && item.asked <= old.upto && (old.why.gate || level == 1)
+        val halt = if (late) old else Halt(why, count).also { halts[site] = it }
+        val now = halt.why
+        val known = if (item.url in atHand) emptySet() else atHand                              // 信息在手里的也没成，别的在手里的也一样
+        val n = items.count { it.site == site && it.asked <= halt.upto && it.url !in known && it.pause(now) }
+        if (now.gate) items.forEach { if (it.stop?.site == site) it.stop = now }                // 早先因为说太频繁停住的，也改成等验证：做完了一起接着来
+        if (late && n > 0) halt.told = false            // 先停住了一小批，这时候剩下的也停了：要再说一次
+        if (!late || level != 2) return n
+        item.hold(now)
+        return null
+    }
+
+    /** [site] 停住了几个，要怎么说。[news]：刚停住的，不然只是个数变了。说太频繁、停住的又全是「再查一次」的，没有「继续解析」可点，不说 */
+    fun tell(site: String, say: (said: String, news: Boolean) -> Unit) {
+        val halt = halts[site] ?: return
+        val n = items.count { it.stop === halt.why && (halt.why.gate || it.state == "paused") }
+        if (n == 0) return
+        say(halt.why.said(n), !halt.told)
+        halt.told = true
+    }
+}
+
+/** 停着的是因为什么。几个网站都停了的，先说要人机验证的那个（解析好的、读过的列表也在等它，别处没有「去验证」可点）；用户自己点「暂停解析」的是空的 */
+internal fun List<VideoItem>.stopped(): Stop? {
+    val stops = mapNotNull { x -> x.stop?.takeIf { it.gate || x.state == "paused" } }
+    val stop = stops.firstOrNull { it.gate } ?: return stops.firstOrNull()
+    // 重开以后不知道是哪个网页拦的：说要验证的那一张上记着
+    val first = if (stop.page.isEmpty()) firstOrNull { it.state == "error" && it.act == "verify" && it.loginSite == stop.site } else null
+    return first?.run { Stop(stop.head, stop.site, true, url, gate) } ?: stop
+}
+
+/** 「再查一次」没查成（[level] 见 failed，[rest]：后面停住了几个）：弹的那一句。要人机验证、停住了别的，刚说过「剩下的 N 个先停着」，做完了会接着查：不盖掉它 */
+internal fun lookedInVain(error: String, level: Int, rest: Int) =
+    if (level == 2 && rest > 0) "" else "这次没查成：$error" + if (rest > 0) "，剩下的 $rest 个先不查了" else ""
+
+/** 做完了 [key] 这个网站的人机验证，这张要不要接着来 */
+internal fun VideoItem.afterVerify(key: String) = waitsFor(key) ||
+    if (state == "ok") key == DOUYIN.key && unseen == "verify" else state == "error" && act == "verify" && loginSite == key
+
+/** 因为 [key] 这个网站要人机验证停住的 */
+internal fun VideoItem.waitsFor(key: String) = stop?.run { gate && site == key } == true
+
+/** 重试的里面有要人机验证的那一张：因为它停住的（在 [all] 里）也一起接着来 */
+internal fun List<VideoItem>.withStopped(all: List<VideoItem>): List<VideoItem> {
+    val gates = filter { it.state == "error" && it.act == "verify" }.map { it.loginSite }.toSet() - ""
+    return (this + all.filter { x -> gates.any(x::waitsFor) }).distinct()
+}
+
+/** 点「继续解析」时接着来的。[busy]：只要因为这个网站说太频繁停住的，用户自己停的、别的网站的不动。
+ *  空的是先停着的全部；等着做人机验证的也算（说要验证的那一张、「再查一次」没轮到的），不用再单独点 */
+internal fun List<VideoItem>.toGoOn(busy: String = ""): List<VideoItem> {
+    if (busy.isNotEmpty()) return filter { it.state == "paused" && it.stop?.run { !gate && site == busy } == true }
+    val gates = mapNotNull { x -> x.stop?.takeIf { it.gate }?.site }.toSet()
+    return filter { x -> x.state == "paused" || x.stop?.gate == true || x.state == "error" && x.act == "verify" && x.loginSite in gates }
+}

@@ -32,6 +32,7 @@ Dialog	文字	清掉失败的 N 个任务？
 
 [CardTest.test_cancel_all_elsewhere]
 Dialog	文字	下载中 N 个、已暂停 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
+Dialog	文字	下载中 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
 Dialog	文字	没查到更高清晰度的 N 个，以后查到了也不再自动下载。
 Dialog	文字	等待中 N 个，都会停下并从列表移除。下到一半的部分会删掉，以后要从头下。已经下好的文件不动。
 Dialog	文字	还没解析完的 N 个，解析完不再自动下载。
@@ -288,11 +289,24 @@ VerifyDialog	文字	等你在那个窗口里做完验证…
 VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 example.com 的网页，在那里自己点一下、拖一…
 VerifyDialog	文字	这个 Edge 窗口用的是本软件自己的配置，和你平时用的浏览器互不影响。
 
+[CardTest.test_gate_stops_the_rest]
+MainWindow	按钮	全部下载 [灰]
+MainWindow	按钮	暂停解析
+MainWindow	按钮	解析
+MainWindow	按钮	重试失败的 N 个
+MainWindow	文字	N / N 个视频 · 正在解析 N 个 · N 个先停着
+MainWindow	文字	https://example.com/N/video
+MainWindow	文字	https://www.douyin.com/video/N
+MainWindow	文字	先停着，等做完人机验证
+MainWindow	文字	怎么办
+MainWindow	文字	抖音要求人机验证
+MainWindow	文字	抖音要求人机验证，剩下的 N 个先停着
+MainWindow	文字	正在解析…
+
 [CardTest.test_magnet_routes]
 MainWindow	按钮	下载到本机
 MainWindow	按钮	以后优先用迅雷云盘解析磁链
 MainWindow	按钮	全选
-MainWindow	按钮	全部下载 [灰]
 MainWindow	按钮	其他应用打开
 MainWindow	按钮	存云盘并下载
 MainWindow	按钮	存到迅雷云盘
@@ -381,20 +395,14 @@ PanBatchView	按钮	暂停 ¦ 删除任务 ¦ 打开所在文件夹
 PanBatchView	文字	N 个文件
 
 [CardTest.test_parse_failure]
-MainWindow	按钮	重试失败的 N 个
 MainWindow	文字	https://example.com/goneN
 MainWindow	文字	没有找到这个页面（N）
 MainWindow	文字	链接可能复制得不完整，或者视频已经删了。在浏览器里打开这个链接看看；能看到视频的话，点「分享」重新复制一次。
 
 [CardTest.test_pause_parsing]
-MainWindow	按钮	暂停解析
 MainWindow	按钮	继续解析 N 个
-MainWindow	按钮	解析
 MainWindow	文字	N / N 个视频 · 正在解析 N 个
-MainWindow	文字	N / N 个视频 · 正在解析 N 个 · N 个先停着
-MainWindow	文字	https://example.com/N/video
 MainWindow	文字	先停着，还没解析
-MainWindow	文字	正在解析…
 
 [CardTest.test_quality_not_seen]
 CommentDialog	文字	抖音显示 N 条评论（包括楼中楼）
@@ -508,7 +516,6 @@ MainWindow	按钮	重新查找
 MainWindow	文字	a
 MainWindow	文字	https://abc.com/v/N
 MainWindow	文字	受版权保护（DRM），无法下载 · a
-MainWindow	文字	怎么办
 MainWindow	文字	找到 N 个视频 · 网页标题
 MainWindow	文字	最高 Np · N:N:N · N.N MB · a
 MainWindow	文字	正在后台打开这个网页并自动播放，等播放器加载正片（不会弹出窗口，最多半分钟）…

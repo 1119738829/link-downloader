@@ -609,7 +609,8 @@ class DouyinCommentTest(unittest.TestCase):
     def setUp(self):
         from app import core, douyin_comments, extractors, human_check, webpage
         self.dc, self.core, self.web, self.check = douyin_comments, core, webpage, human_check
-        self.enterContext(mock.patch.multiple(human_check, _page={}, _done={}, _jar={}))
+        self.enterContext(mock.patch.multiple(human_check, _page={}, _done={}, _jar={}, _moved=float('-inf'), time=SimpleNamespace(monotonic=lambda: self.at)))
+        self.at = -1.0          # 用户什么时候做的验证：假网页的时钟从 0 开始走
         self.pace = extractors._Pace(20, 4)
         self.enterContext(mock.patch.object(extractors, '_douyin_pace', self.pace))
         self.enterContext(mock.patch.object(webpage, 'available', lambda: True))
@@ -687,11 +688,11 @@ class DouyinCommentTest(unittest.TestCase):
         self.assertEqual(([c['id'] for c in r.comments], len(tab.got)), (list('1234'), 25))
 
     def test_refused(self):
-        """抖音不给了：第一页就这样要说原因，后面才这样就留下已经拿到的。碰到限制，别的抖音链接也先歇一歇"""
-        for body, status, why, rest in [('', 200, '空白', True), ('{"status_code":0}', 200, '空白', True), ('<html>', 200, '空白', True),
-                                        ('', 429, '频繁', True), ('', 403, '验证', True), ('', 401, '登录', False),
+        """抖音不给了：第一页就这样要说原因，后面才这样就留下已经拿到的。要人机验证的，别的抖音链接也先歇一歇"""
+        for body, status, why, rest in [('', 200, '空白', False), ('{"status_code":0}', 200, '空白', False), ('<html>', 200, '空白', False),
+                                        ('', 429, '频繁', False), ('', 403, '验证', True), ('', 401, '登录', False),
                                         ('{"status_code":2154}', 200, '验证', True), ('{"status_code":8,"status_msg":"用户未登录"}', 200, '登录', False),
-                                        ('{"status_code":5,"status_msg":"操作太频繁"}', 200, '频繁', True), ('{"status_code":5}', 200, '没有给出', False)]:
+                                        ('{"status_code":5,"status_msg":"操作太频繁"}', 200, '频繁', False), ('{"status_code":5}', 200, '没有给出', False)]:
             with self.subTest(body=body, status=status):
                 self.pace.blocked = 0
                 with self.assertRaisesRegex(comments.CommentError, why) as e:
@@ -731,6 +732,13 @@ class DouyinCommentTest(unittest.TestCase):
             self.check.passed('douyin.com', [_cookie('ttwid', 'new')])
             r = self.run_tab(tab, total=1)
             self.assertEqual((r.n_main, r.stopped, r.verify), (1, '', ''))
+        self.pace.blocked, self.at = 0, 1.0             # 网页是在那之前打开的，带的是以前的访客：它要验证，不算刚做好的那次不管用
+        with self.assertRaisesRegex(comments.CommentError, '人机验证') as e:
+            self.check.passed('douyin.com', [_cookie('ttwid', 'new')])
+            self.run_tab(_Tab(captcha=True))
+        self.assertEqual((e.exception.verify, self.pace.blocked, self.check.verified('douyin.com')), (self.URL, 0, True))
+        self.at = -1.0
+        self.check.passed('douyin.com', [_cookie('ttwid', 'new')])
         r = self.run_tab(_Tab(_Tab.page(_dy(1)), _Tab.raw('', 403, at=10)))
         self.assertEqual((r.n_main, r.verify, r.need_login, self.check.verified('douyin.com')), (1, self.URL, False, False))
         self.assertIn('点「去验证」', r.stopped)
@@ -789,7 +797,7 @@ class DouyinCommentTest(unittest.TestCase):
         r = self.run_tab(_Tab(mains, under={1: [good], 2: [None], 3: [None], 4: [None], 5: [good]}), sub_mode='all', total=20)
         self.assertEqual(([len(t['replies']) for t in r.comments], r.stopped, r.notes), ([3, 0, 0, 0, 0], self.dc._WHY['replies'], []))
         self.assertEqual(self.pace.blocked, 0)
-        for body, why, rest in (('', '空白', True), ('{"status_code":2154}', '验证', True), ('{"status_code":8}', '登录', False)):
+        for body, why, rest in (('', '空白', False), ('{"status_code":2154}', '验证', True), ('{"status_code":8}', '登录', False)):
             with self.subTest(body=body):
                 self.pace.blocked = 0
                 tab = _Tab(mains, under={1: [good], 2: [body], 3: [good]})

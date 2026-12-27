@@ -162,6 +162,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._parse_gate: threading.Lock
         self._kept_last: list
         self._kept_older: list
+        self._asked: int
+        self._busy_run: dict
+        self._passed: dict
+        self._stopped: dict
+        self._stop_note: str
         self.res_list: QVBoxLayout
         self.res_scroll: ui.SmoothScrollArea
         self.dock_slot: QVBoxLayout
@@ -935,6 +940,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             return
         todo, failed, waiting, adding = self._unfinished()  # 问的时候还在下：按现在的样子重新挑，刚下完的不算
         for row in self.rows.values():                      # 没解析成功的也算：以后点「重试」只解析，不下载
+            row.auto_first = False                          # 一条推文里还有没解析出来的视频：出来了也不自己下
             if row.auto_download:
                 row.auto_download = False
                 if row.state == 'ok':                       # 卡片上写着「查到了再下」
@@ -1008,12 +1014,14 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if not self._batch_done or any(t.status in (core.QUEUED, core.RUNNING, core.MERGING) for t in self.manager.tasks):
             return
         waiting = [r for r in self.rows.values() if r.auto_download and r.state in ('parsing', 'ok')]
-        if any(r.state == 'parsing' or not self._held(r) for r in waiting):     # 排着队一个一个解析、一个一个下：后面还有
+        stopped = sum(r.held for r in waiting)
+        if any(r.state == 'parsing' and not r.held or r.state == 'ok' and not self._held(r) for r in waiting):     # 排着队一个一个解析、一个一个下：后面还有
             return
         n, self._batch_done = self._batch_done, 0
         failed = sum(1 for t in self.manager.tasks if t.status == core.FAILED)
         msg = f'全部下载完成，共 {n} 个' + (f'，{failed} 个失败' if failed else '') + (
-            f'，还有 {len(waiting)} 个没查到更高的清晰度，先没下' if waiting else '')
+            f'，还有 {len(waiting) - stopped} 个没查到更高的清晰度，先没下' if len(waiting) > stopped else '') + (
+            f'，还有 {stopped} 个先停着，没解析' if stopped else '')
         self.notify(msg, 'ok')
         if self.settings.notify_done and not self.isActiveWindow() and n > 1:
             self._tray_message('全部下载完成', msg)

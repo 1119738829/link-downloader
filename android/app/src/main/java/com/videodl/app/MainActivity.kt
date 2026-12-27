@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
         vm.refreshGreeting()
         vm.refreshBiliIfOffline()
         vm.pan.keepRunning()
+        Notifier.cancelParseStopped(this)       // 页面上写着
         if (AppUpdate.onResume(this)) vm.showAppUpdate = true       // 点了通知，或者刚去手机设置里开了「允许安装应用」：接着装新版本
     }
 
@@ -88,6 +89,10 @@ class MainActivity : ComponentActivity() {
     private fun handleShare(intent: Intent?, again: Boolean = false) {
         if (intent?.action == AppUpdate.ACTION_INSTALL) {           // 点了通知「新版本已经下好」
             AppUpdate.tapNotice()           // 马上就到 onResume：打开更新窗口，下好了的接着装
+            return
+        }
+        if (intent?.action == Notifier.ACTION_STOPPED) {            // 点了通知「解析先停住了」
+            if (!again) vm.showStopped()
             return
         }
         if (intent?.action == Intent.ACTION_VIEW) {

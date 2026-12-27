@@ -329,7 +329,7 @@ class PixivEpubTest(unittest.TestCase):
             self.save()
         self.assertEqual([mock.call(pixiv.SITE, 'pixiv.net', 2, 8)] * 3, turn.call_args_list)      # 看不了的那一章不用等
         self.assertEqual([1], [c.args[0] for c in self.rest.call_args_list])
-        self.assertEqual('pixiv.net', pixiv_novel.pacing._site(pixiv.SITE))
+        self.assertEqual('pixiv.net', pixiv_novel.pacing.site(pixiv.SITE))
 
 
 @needs('yt_dlp')

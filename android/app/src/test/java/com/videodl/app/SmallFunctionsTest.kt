@@ -344,6 +344,14 @@ class NetGuardTest {
         NetGuard.blocked
     }
 
+    /** 换了网络没有：同一路上信号、带宽变了也会来报一次，不算。开着 VPN，底下从 Wi-Fi 换成流量也算 */
+    @Test
+    fun route() {
+        val route = NetGuard.Route()
+        val seen = listOf("100 WIFI", "100 WIFI", "101 WIFI", "101 WIFI VPN", "101 CELLULAR VPN", "101 CELLULAR VPN", "100 WIFI")
+        assertEquals(listOf(false, false, true, true, true, false, true), seen.map(route::moved))
+    }
+
     /** 这三个状态外面改不了（private set），测试里绕过去 */
     private fun set(how: String, value: Any) =
         NetGuard::class.java.declaredMethods.first { it.name == how }.apply { isAccessible = true }.invoke(NetGuard, value)

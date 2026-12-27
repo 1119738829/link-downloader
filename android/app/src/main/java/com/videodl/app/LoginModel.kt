@@ -146,11 +146,11 @@ internal class LoginModel(private val vm: MainViewModel) {
         retryAfterLogin(said, listOf(site))
     }
 
-    /** 登录 / 导入好了：之前失败的链接（多半就是因为没登录）自动重新解析 */
-    private fun retryAfterLogin(said: String, sites: List<String>) {
+    /** 登录 / 导入好了：之前失败的链接（多半就是因为没登录）自动重新解析。上次的卡片正在摆出来，就等都摆好了再挑 */
+    private fun retryAfterLogin(said: String, sites: List<String>) = vm.kept.whenShown {
         val failed = vm.items.filter { it.afterLogin(sites) }
         vm.lookAgain(failed)
-        val text = said + if (failed.isNotEmpty()) "，正在重新解析 ${failed.size} 个失败的链接" else ""
+        val text = said + if (failed.isNotEmpty()) "，正在重新解析没成的 ${failed.size} 个链接" else ""
         if (showCookieManager) loginNote = text else vm.toast(text)
     }
 
@@ -174,10 +174,12 @@ internal class LoginModel(private val vm: MainViewModel) {
     /** 登录成功后：刷新状态，并重新解析列表里的 B站视频（解锁大会员画质）。 */
     fun onBiliLoggedIn() {
         refreshBili()
-        val biliItems = vm.items.filter { it.state != "paused" &&       // 先停着的，等用户点继续
-            (it.platform.startsWith("B站") || "bilibili.com" in it.url || "b23.tv" in it.url) }
-        vm.lookAgain(biliItems, keep = true)
-        vm.toast("✓ B站登录成功" + if (biliItems.isNotEmpty()) "，已重新解析 ${biliItems.size} 个 B站视频" else "")
+        vm.kept.whenShown {
+            val biliItems = vm.items.filter { it.state != "paused" &&       // 先停着的，等用户点继续
+                (it.platform.startsWith("B站") || "bilibili.com" in it.url || "b23.tv" in it.url) }
+            vm.lookAgain(biliItems, keep = true)
+            vm.toast("✓ B站登录成功" + if (biliItems.isNotEmpty()) "，已重新解析 ${biliItems.size} 个 B站视频" else "")
+        }
     }
 
     fun logoutBili() {

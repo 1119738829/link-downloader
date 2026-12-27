@@ -197,8 +197,8 @@ AUTOPLAY_JS = r"""(() => {
 
 
 def autoplay_js():
-    """自动播放用的脚本。停在人机验证上的网页不碰：那要用户自己点（human_check.py）"""
-    return f"(({explain.gate_script()}) === 'yes' ? 0 : {AUTOPLAY_JS})"
+    """自动播放用的脚本，得到找到了几个。停在人机验证上的网页不碰，那要用户自己点（human_check.py），得到的是 'gate'。已经有视频的，标题再像也照样播放"""
+    return f"(({explain.gate_script("document.querySelector('video,audio')")}) === 'yes' ? 'gate' : {AUTOPLAY_JS})"
 
 
 class Sniffer:
@@ -297,16 +297,22 @@ class Sniffer:
     def autoplay(self):
         """让网页里的视频播放起来（静音），播放器才会去请求视频地址。返回找到了几个 <video>。"""
         b = self._b
-        if b is None or not self.running or explain.gated(self.title):
+        if b is None or not self.running:
             return 0
         with self._lock:
-            sessions = list(self._root)
-        n, script = 0, autoplay_js()
-        for session in sessions:
+            root = dict(self._root)
+        n, script, gates = 0, autoplay_js(), set()
+        for session in sorted(root, key=lambda s: root[s] != s):        # 先看整个网页：停在人机验证上的，里面嵌着的小窗口也不碰（它们看不到外面的标题）
+            if root[session] in gates:
+                continue
             try:
                 r = b.cdp.call('Runtime.evaluate', {'expression': script, 'returnByValue': True},
                                session=session, timeout=5)
-                n += int(((r.get('result') or {}).get('value')) or 0)
+                got = (r.get('result') or {}).get('value')
+                if got == 'gate':
+                    gates.add(session)
+                else:
+                    n += int(got or 0)
             except (browser.BrowserError, ValueError, TypeError):
                 continue
         return n

@@ -40,10 +40,10 @@ object PyBridge {
     /** 要单独排队慢慢解析的链接（抖音：请求得太快会被要求人机验证） */
     fun needsQueue(url: String): Boolean = module.callAttr("needs_queue", url).toBoolean()
 
-    /** 一起加进来的这些链接，各自排在哪个网站的队里、那一队有几个（app/pacing.py）。不用排的，网站是空的 */
-    fun planBatch(urls: List<String>): List<Pair<String, Int>> {
+    /** 一起加进来的这些链接，各自排在哪个网站的队里（不用排的是空的）、那一队有几个、是哪个网站的（app/pacing.py） */
+    fun planBatch(urls: List<String>): List<Triple<String, Int, String>> {
         val rows = JSONArray(module.callAttr("plan_batch", JSONArray(urls).toString()).toString())
-        return List(rows.length()) { i -> rows.getJSONArray(i).let { it.getString(0) to it.getInt(1) } }
+        return List(rows.length()) { i -> rows.getJSONArray(i).let { Triple(it.getString(0), it.getInt(1), it.getString(2)) } }
     }
 
     /** 队里轮到这个链接了：还要等几秒，0 = 现在就开始。busy：这一队里正在解析的有几个 */
@@ -51,6 +51,13 @@ object PyBridge {
 
     /** 用户自己点了再试这几个：里面有抖音的，前面碰到人机验证歇着的就不接着歇 */
     fun tryNow(urls: List<String>) { module.callAttr("try_now", JSONArray(urls).toString()) }
+
+    /** 换了网络：在原来那个网络上要人机验证、歇着的都不算数了 */
+    fun moved() { module.callAttr("moved") }
+
+    /** 网站正要人机验证，这几个里哪些照样解析得出来：信息手里已经有了的 */
+    fun atHand(urls: List<String>): Set<String> =
+        JSONArray(module.callAttr("at_hand", JSONArray(urls).toString()).toString()).let { a -> List(a.length()) { a.getString(it) }.toSet() }
 
     /** probe=false：从选集加入的视频，不用再查一遍所属合集。more：后面还有别的要解析 */
     fun parse(url: String, probe: Boolean, playlet: String, privatePick: String, more: Boolean, note: ParseNote): JSONObject =

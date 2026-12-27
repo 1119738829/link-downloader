@@ -161,9 +161,11 @@ def _closed(name):
                f'想留着看，可以用{name if re.match(r"[一-鿿]", name) else " " + name + " "}自己 App 里的缓存功能。', dead=True)
 
 
-# 网页标题里有这些字：打开的不是要的那一页，是要真人点一下、拖一下的验证页（百度安全验证、Cloudflare 的「请稍候…」）
-_GATE_RE = re.compile(r'(?:安全|人[机機]|访问|訪問|滑动|身份)[验驗][证證]|验证码|[请請]稍[候等]|just a moment|attention required|security check|captcha|access denied|'
-                      r'(?:verify|checking|are) (?:you|that you|if you|your)\b', re.I)
+# 网页标题说的是这些：打开的不是要的那一页，是要真人点一下、拖一下的验证页（百度安全验证、Cloudflare 的「请稍候…」）。
+# 要整个标题说的就是它：剧名、教程名里也常有「are you」「验证码」这几个字（X-200）。手机上网页脚本也用它，写法两边都要认得
+_GATE_RE = re.compile(r'^.{0,8}(?:(?:安全|人[机機]|访问|訪問|滑动|身份)[验驗][证證]|验证码)(?:.{0,4}$|\s*[-|_—])|^[请請]稍[候等][\s.…。]*$|^just a moment[\s.…]*$|^attention required\b|'
+                      r'^security check\s*(?:$|[-|])|^.{0,24}captcha.{0,12}$|^access denied\b|^verify(?:ing)? (?:(?:that |if )?you(?:\'re| are)|your (?:browser|connection|identity))\b|'
+                      r'^checking (?:your browser|if (?:you|the site)\b)|\bare you (?:a |not a )?(?:human|robot)[\s?.]*$', re.I)
 
 
 # 作品的标题里也可能有「验证」这几个字：抖音、快手自己的网页，后面都带着网站的名字
@@ -175,10 +177,10 @@ def gated(title):
     return bool(_GATE_RE.search(title or '') and not _WORK_RE.search(title))
 
 
-def gate_script():
-    """手机上在网页里跑的一小段：还停在验证上的，得到 'yes'。标题说的是验证，或者弹着验证的小窗口"""
+def gate_script(fine='false'):
+    """在网页里跑的一小段：还停在验证上的，得到 'yes'。标题说的是验证，或者弹着验证的小窗口。fine：满足这个（网页脚本里的一个条件）的，标题再像也不算"""
     from .douyin_comments import CAPTCHA
-    return f"/{_GATE_RE.pattern}/i.test(document.title) && !/{_WORK_RE.pattern}/.test(document.title) ? 'yes' : {CAPTCHA}"
+    return f"/{_GATE_RE.pattern}/i.test(document.title) && !/{_WORK_RE.pattern}/.test(document.title) && !({fine}) ? 'yes' : {CAPTCHA}"
 
 
 def offer(text):
@@ -253,6 +255,12 @@ def outdated(why, raw):
     """报错像是解析内核过期了：值得马上查一次新内核。已经知道和内核无关的不查"""
     from . import core
     return core.looks_outdated(raw) and not why.dead and not (why.head == NOT_GIVEN and 'KeyError' in raw)
+
+
+def stops(why):
+    """一次解析很多个时，这一个没成，后面的是不是也一样：2 = 要人机验证，一个就停住；1 = 网站嫌太频繁、抖音不给数据和地址，连着两个就停住；
+    0 = 只是这一个的事，或者断了一下网，接着来（X-200）"""
+    return 2 if why.act == VERIFY else 1 if re.search('[太于]频繁|没有给出作品数据|无法获取视频地址', why.head + why.body) else 0
 
 
 def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.check, looked=False):

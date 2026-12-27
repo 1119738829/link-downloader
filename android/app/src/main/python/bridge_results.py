@@ -23,6 +23,8 @@ def keep_result(sid, head, whole, key='', sheet=''):
     if has_password(head['url']) or 'pixiv.net' in head['url'].lower() and pixiv_lists.is_private_tab(
             (pixiv_lists.match(head['url']) or {}).get('tab')):
         return True         # 网址里带着账号密码、私密收藏：不存
+    if has_password(head.get('stop', {}).get('page', '')):
+        head['stop']['page'] = ''       # 停住它的是上面那样的另一张卡片：去验证时另外找一页
     done = True
     if whole:
         body = {}

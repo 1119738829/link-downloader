@@ -59,7 +59,8 @@ def _own_file(ydl, before, stopped):
         if stopped and stopped():
             return
         out = type(jar)(jar.filename)
-        for c in {**spots(jar), **dict.fromkeys(ours), **{k: before[k] for k in ours if k in before}}.values():
+        left = ours | getattr(jar, 'ours', set())       # 解析到一半才放进来的也算（human_check.sent）
+        for c in {**spots(jar), **dict.fromkeys(left), **{k: before[k] for k in left if k in before}}.values():
             if c is not None:
                 out.set_cookie(c)
         try:

@@ -62,7 +62,7 @@ class _Page:
     def __init__(self, key, uid, cookies):
         self.key, self.uid = key, uid
         self.lock = threading.Lock()
-        self.last, self.data = 0, {}
+        self.last, self.data, self.opened = 0, {}, time.monotonic()
         url = HOME + uid
         if phone is None:
             from . import webpage
@@ -102,6 +102,7 @@ class _Page:
                 if raw:
                     data = json.loads(raw)
                     if isinstance(data, dict):
+                        data['opened'] = self.opened
                         break
                 time.sleep(0.2 if number > 1 else 0.4)
                 left -= min(time.monotonic() - start, 4)        # 手机切到后台，网页和这里会一起停住：停住的那段不算
@@ -174,9 +175,7 @@ def _parse(uid, key, pn, data, seen, total=0):
         total = data['total']
     block = data.get('block')
     note = _MESSAGES.get(block, _MESSAGES['failed'] if block else '')
-    if block == 'verify':
-        human_check.refused(HOME + uid)
-    if block in ('verify', 'limit', 'blank'):
+    if block == 'verify' and human_check.refused(HOME + uid, data.get('opened')):       # 说太频繁、空白的不算：排着的会跟着停住，「去验证」打开又没有东西可点
         from .extractors import _douyin_pace
         _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     count = len(seen) + len(rows)
@@ -199,8 +198,6 @@ def _parse(uid, key, pn, data, seen, total=0):
 
 
 def first(uid, cookies):
-    from .extractors import _douyin_pace
-    _douyin_pace.wait(page=True)
     key = uuid.uuid4().hex
     data = read(uid, key, 1, cookies)
     rows, state = _parse(uid, key, 1, data, set())
@@ -229,9 +226,10 @@ OBSERVE = r"""
   const raw = a => a.images?.length || !a.video?.bit_rate?.length ? undefined : {
     ...cut(a, 'aweme_id', 'desc', 'create_time', 'status', 'is_charge_series', 'is_preview', 'series_paid_info', 'entertainment_video_paid_way'),
     author: cut(a.author, 'nickname', 'unique_id', 'short_id'), statistics: cut(a.statistics, 'digg_count', 'comment_count'),
-    mix_info: cut(a.mix_info, 'mix_id', 'mix_name', 'statis'), playlet_info: cut(a.playlet_info, 'total_episode', 'statis'),
+    mix_info: cut(a.mix_info, 'mix_id', 'mix_name', 'statis', 'is_iaa', 'paid_episodes', 'series_paid_type_list'), playlet_info: cut(a.playlet_info, 'total_episode', 'statis'),
+    series_info: cut(a.series_info, 'is_charge_series', 'is_iaa', 'paid_episodes', 'series_paid_type_list'),
     video: {...cut(a.video, 'width', 'height', 'duration', 'cover', 'dynamic_cover', 'origin_cover', 'is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'),
-      play_addr: cut(a.video.play_addr, 'uri', 'url_list'),
+      play_addr: cut(a.video.play_addr, 'uri', 'url_list', 'width', 'height', 'data_size'),
       bit_rate: a.video.bit_rate.filter(g => g?.format === 'mp4').map(g => ({
         ...cut(g, 'format', 'bit_rate', 'FPS', 'is_bytevc1', 'is_h265', 'HDR_type', 'HDR_bit'),
         play_addr: cut(g.play_addr, 'width', 'height', 'data_size', 'url_list')}))}

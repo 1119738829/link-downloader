@@ -26,6 +26,7 @@ _GOOD, _SOON = 3600, 600                # 验证过一次，多久里算数；�
 _lock = threading.Lock()
 # 网站: 拦过人的网页，最近的在最后 / (什么时候验证的, 在哪个域名上) / {域名: 接过来的 Cookie}（没有这个域名 = 在那里不算数了）
 _page, _done, _jar = {}, {}, {}
+_moved = float('-inf')                  # 什么时候换的网络
 
 
 def _domain(key, url):
@@ -54,9 +55,18 @@ def met(url):
             _page[key] = (*[u for u in _page.get(key, ()) if u != url][-49:], url)
 
 
-def refused(url):
+def before(url, sent):
+    """sent 那时候问出去的，后来用户才做完验证、换了网络：回话说要验证，说的是之前的事，不算。
+    抖音的播放入口有的在别的域名上（amemv.com），不往那里带 Cookie，验证过没有照抖音的算"""
+    return sent is not None and max(_moved, _done.get(key_of(url) or DOUYIN, (_moved,))[0]) > sent
+
+
+def refused(url, sent=None):
     """这个网页又要验证了：在那里的访客不算数了，接过来的不再带，抄到别的域名上的也是同一个。别的域名上是另一个访客的照样用：
-    手机上在分享页做完，主站的网页用的还是以前的编号，那里拦着，不等于分享页也不认。什么时候验证的还记着，刚验证过又被拦的要换一种说法"""
+    手机上在分享页做完，主站的网页用的还是以前的编号，那里拦着，不等于分享页也不认。什么时候验证的还记着，刚验证过又被拦的要换一种说法。
+    sent：什么时候问出去的。做完验证、换网络以前就问的不算，返回 False"""
+    if before(url, sent):
+        return False
     met(url)
     key = key_of(url)
     with _lock:
@@ -65,6 +75,7 @@ def refused(url):
         mine = {d: tuple(c for c in row if (c.name, c.value) not in bad) for d, row in mine.items()}
         if any(mine.values()):
             _jar[key] = {d: row for d, row in mine.items() if row}
+    return True
 
 
 def drop(key=''):
@@ -90,9 +101,15 @@ def verified(key):
 
 
 def recently(key, url=''):
-    """刚做过验证：又被拦的话，再做一次多半也没有用。url：只算在这个网页的域名上做的（手机上分享页、主站的网页各要做一次；
+    """刚做过验证：又被拦的话，再做一次多半也没有用。换过网络的不算，在这里还没做过。url：只算在这个网页的域名上做的（手机上分享页、主站的网页各要做一次；
     电脑的浏览器打开分享页会自己转到主站，做一次就够）"""
-    return _since(key) < _SOON and (not url or _done[key][1] in ('', _domain(key, url)))
+    return _since(key) < _SOON and _done[key][0] >= _moved and (not url or _done[key][1] in ('', _domain(key, url)))
+
+
+def moved():
+    """换了网络：刚才是在原来那个网络上做的，在这里又被拦不能说「刚才验证过了」。接过来的 Cookie 照样用，能用多久也不变"""
+    global _moved
+    _moved = time.monotonic()
 
 
 def passed(key, cookies, logged=False, at=''):
@@ -124,15 +141,27 @@ def cookies(key=''):
 
 
 def fill(jar):
-    """放进这一次请求的 Cookie 里。登录着的那一份里也有访客编号，是登录那时候的：用刚验证过的，网页里登录和它本来就是一起用的。别的同名的不动"""
+    """放进这一次请求的 Cookie 里。登录着的那一份里也有访客编号，是登录那时候的：用刚验证过的，网页里登录和它本来就是一起用的。别的同名的不动。
+    jar.ours：动过哪几条，它们不能写回用户自己的 cookies.txt"""
     ours, places = cookies(), SITES[DOUYIN]
     fresh = {(c.name, d) for c in ours for d in places if c.name in VISITOR and match(c.domain, d)}
-    for c in [c for c in jar if any((c.name, d) in fresh and match(c.domain, d) for d in places)]:
-        jar.clear(c.domain, c.path, c.name)
-    have = {(c.domain.lstrip('.'), c.name) for c in jar}
-    for c in ours:
-        if (c.domain.lstrip('.'), c.name) not in have:
+    with jar._cookies_lock:             # 解析进行到一半也会来放（见 sent），几个线程用着同一份
+        old = [c for c in jar if any((c.name, d) in fresh and match(c.domain, d) for d in places)]
+        for c in old:
+            jar.clear(c.domain, c.path, c.name)
+        have = {(c.domain.lstrip('.'), c.name) for c in jar}
+        new = [c for c in ours if (c.domain.lstrip('.'), c.name) not in have]
+        for c in new:
             jar.set_cookie(c)
+        jar.filled, jar.ours = time.monotonic(), getattr(jar, 'ours', set()) | {(c.domain, c.path, c.name) for c in (*old, *new)}
+
+
+def sent(jar):
+    """这就要去问了，返回现在是什么时候（before、refused 要用）。排着等名额的时候用户把验证做完了的，先换上新的：
+    不然带着旧的去问，白问一次不说，被拦了还算到刚做好的头上"""
+    if any(at >= getattr(jar, 'filled', 0) for at, _ in tuple(_done.values())):
+        fill(jar)
+    return time.monotonic()
 
 
 def leave(jar):

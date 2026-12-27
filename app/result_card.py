@@ -37,6 +37,10 @@ class ResultRow:
         self.run = 0                 # 第几次解析：又重新解析了，前一次的结果就不算数了
         self.begun = 0               # 轮到了、开始解析的是第几次（和 run 不一样 = 还在排队）
         self.held = False            # 先停着，还没解析：点了「暂停解析」，或者上次关掉软件时还没轮到（见 kept_results.py）
+        self.asked = 0               # 是第几个去解析的（所有卡片一起数）：网站要人机验证了，在那以前加进来的都先停着
+        self.sent = 0.0              # 什么时候轮到、问出去的：用户在那以后才做完验证、说要接着来，它再回话说要验证就不算数
+        self.gate = ''               # 因为哪个网站要人机验证才停住的：用户做完了自己接着来
+        self.busy = ''               # 因为哪个网站说太频繁才停住的（「再查一次」没轮到的也记着，它随后要验证了，一起等）。用户自己点「暂停解析」停的，两个都是空的
         self.sid = uuid.uuid4().hex  # 存一份在本机时的编号
         self.kept = None             # 存着的是什么样：(选择和状态, 视频, 列表)；None = 还没存
         self.video = None
@@ -59,6 +63,7 @@ class ResultRow:
         self.picked = None           # 用户在下拉框里手动选的清晰度（格式）：卡片重画后选回去
         self.pick = None             # 图文帖：只下其中几张（第几张的元组）；None = 全部
         self.auto_download = False   # 从选集加入：解析完自动下载
+        self.auto_first = False      # 这个链接的第一个视频是不是自动下载的：里面还有别的视频的，跟着它
         self.before = None           # 「再查一次」之前的结果（ParsedVideo）：这次没查成就用回它
         self.from_collection = False
         self.private_pick = False    # 从 Pixiv 私密收藏加入，不记录解析历史，不缓存封面到磁盘

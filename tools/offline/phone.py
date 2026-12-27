@@ -434,6 +434,23 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertEqual(core.extract.call_args.args[0]['vd_want'], ['lo'])
         self.assertEqual(self.restore(json.dumps(json.loads(token)[:4]))['choice'], self.choice)
 
+    def test_refresh_leaves_the_others(self):
+        """同一张卡片下两种清晰度，一种的地址过期、重新解析：另一种这次给的是别的文件（编号没变）的话，留着原来那一份，不能悄悄下成别的"""
+        old = self.fs[1]
+        core.extract.return_value = dict(self.i, formats=[dict(self.fs[0], url='new'), dict(old, url='new', height=576, filesize=1)])
+        got = self.b._refresh_info(self.key, self.opts[0], self.cb)
+        self.assertEqual([(f['format_id'], f['url']) for f in got['formats']], [('hi', 'new'), ('lo', old['url']), ('a', self.fs[2]['url'])])
+
+    def test_new_address_is_used(self):
+        """重开以后接着下的（不是抖音），地址过期、重新解析：用新的地址。原来大小时有时无的，又换回过期的那个，怎么都下不下来"""
+        for was, now in ((None, 9), (9, None), (9, 10)):
+            with self.subTest(was=was, now=now):
+                info = dict(self.i, extractor_key='Youtube', _vd_restored=True, formats=[dict(self.fs[0], url='expired', filesize=was)])
+                key = self.b.results.remember((info, self.opts))
+                self.addCleanup(self.b.release_result, key)
+                core.extract.return_value = dict(info, formats=[dict(self.fs[0], url='new', filesize=now)])
+                self.assertEqual([f['url'] for f in self.b._refresh_info(key, self.opts[0], self.cb)['formats']], ['new'])
+
     def test_phone_keeps_what_is_saved(self):
         """存进手机的任务记录里，只收认得的样子（VideoJobs.kt 的 resumeFormat），别的都不写：这里给的要一条不少都认得。
         原来抖音的多了一项「选的是哪几档」，手机不认，整条扔掉，下到一半重开以后就接不上了"""
@@ -1367,6 +1384,111 @@ class PhoneOfflineTest(unittest.TestCase):
                 r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
                 self.assertTrue(r.get('cancelled'), r)
                 self.assertLess(time.monotonic() - asked[0], 2)
+
+    def clips(self, size):
+        """只给分段的假服务器，size：{路径: 多大}。返回 (网址, 哪几个过期了, 问过的)"""
+        dead, asked = set(), []
+
+        def handle(h, _n):
+            name = h.path
+            asked.append(name)
+            if name in dead:
+                h.send_error(403)
+                return
+            a, b = (int(x) for x in h.headers['Range'][6:].split('-'))
+            h.send_response(206)
+            h.send_header('Content-Range', f'bytes {a}-{b}/{size[name]}')
+            h.send_header('Content-Length', str(b - a + 1))
+            h.end_headers()
+            h.wfile.write(bytes(b - a + 1))
+        srv = _Server(handle)
+        self.addCleanup(srv.close)
+        return f'http://127.0.0.1:{srv.port}', dead, asked
+
+    def clip(self, info, *fids):
+        """卡片上有 fids 这几档，剪第一档。info 是 None：还是刚才那张卡片，剪第二档"""
+        cb = types.SimpleNamespace(on_progress=lambda *a: None, on_retry=lambda *a: None, is_cancelled=lambda: False)
+        if info:
+            self.b._infos['off'] = info, [core.QualityOption(fid, fid, fid, 'video', streams=[(fid, 500_000)]) for fid in fids]
+            self.addCleanup(self.b._infos.pop, 'off', None)
+        r = json.loads(self.b.clip_prepare('off', 0 if info else 1, 10, 130, self.dir, cb))
+        for s in r.get('streams') or ():
+            self.addCleanup(self.b.clip_close, s['id'])
+        return r
+
+    def test_clip_takes_the_checked_address(self):
+        """抖音只下一段：用核实过的那个地址。它过期了，播放入口给的又是另一份（大小不一样）：重新解析，不能剪成别的清晰度"""
+        size = {'/good': 500_000, '/entry': 300_000}
+        at, dead, asked = self.clips(size)
+        f = {'format_id': '720p', 'url': at + '/entry', 'vd_verified_url': at + '/good', 'filesize': 500_000, 'protocol': 'http', 'ext': 'mp4'}
+        info = {'id': 'v', 'title': 'v', 'extractor_key': 'DouyinShare', 'webpage_url': at, 'duration': 240, 'formats': [f]}
+
+        def cut():
+            asked.clear()
+            return self.clip(info, '720p')
+        r = cut()
+        self.assertEqual((r['streams'][0]['size'], asked), (500_000, ['/good']))
+        dead.add('/good')
+        size['/again'] = 500_000
+        fresh = {**info, 'formats': [{**f, 'vd_verified_url': at + '/again'}]}
+        with mock.patch.object(self.b, '_refresh_info', return_value=fresh) as again:
+            r = cut()
+        self.assertEqual((r['streams'][0]['size'], again.call_count, asked[-1]), (500_000, 1, '/again'))
+        with mock.patch.object(self.b, '_refresh_info', return_value=None) as again:
+            r = cut()
+        self.assertEqual((r['whole'], r.get('streams'), again.call_count), (False, None, 1))
+        self.assertIn('大小', r['error'])
+        # 重新解析时网站要人机验证：照实说，任务上才有「去验证」。读到一半才过期的也一样
+        gate = OSError('抖音要求人机验证（这个网络解析得太频繁了）')
+        with mock.patch.object(self.b, '_refresh_info', side_effect=gate) as again:
+            r = cut()
+        self.assertEqual((r['error'][:8], r['whole'], again.call_count, again.call_args.args[3]), ('抖音要求人机验证', False, 1, True))
+        dead.clear()
+        n = cut()['streams'][0]['id']
+        dead.add('/good')
+        with mock.patch.object(self.b, '_refresh_info', side_effect=gate), self.assertRaisesRegex(OSError, '人机验证'):
+            self.b.clip_read(n, 100_000, 200_000)
+        r = json.loads(self.b.clip_error(n))
+        self.assertEqual((r['error'][:8], r['whole']), ('抖音要求人机验证', False))
+        with mock.patch.object(self.b, '_refresh_info', side_effect=self.b._Cancelled):
+            self.assertTrue(cut()['cancelled'])
+        f.pop('vd_verified_url')            # 入口自己就给文件，没有转到别的地址：大小照样核实过，也要对得上
+        with mock.patch.object(self.b, '_refresh_info', return_value=fresh) as again:
+            r = cut()
+        self.assertEqual((r['streams'][0]['size'], again.call_count, asked), (500_000, 1, ['/entry', '/again']))
+
+    def test_clip_renews_its_own_address(self):
+        """同一张卡片，低的一档正在剪，剪高的那一档时地址过期、先重新解析了，那次没给低的，低的留着旧地址。
+        低的读到一半也过期：要自己再解析一次，不能把留着的旧地址当成新的"""
+        at, dead, asked = self.clips({p: 500_000 for p in ('/low', '/high', '/low2', '/high2')})
+        info = {'id': 'v', 'title': 'v', 'webpage_url': at, 'duration': 240, 'formats': [
+            {'format_id': x, 'url': f'{at}/{x}', 'protocol': 'http', 'ext': 'mp4'} for x in ('low', 'high')]}
+        calls = []
+
+        def again(key, opt, callback, strict):
+            now, options = self.b._infos[key]
+            calls.append(opt.tag)
+            now = {**now, 'formats': [{**f, 'url': f'{at}/{opt.tag}2'} if f['format_id'] == opt.tag else f for f in now['formats']]}
+            self.b._infos[key] = now, options
+            return now
+        with mock.patch.object(self.b, '_refresh_info', again):
+            low = self.clip(info, 'low', 'high')['streams'][0]['id']
+            dead.update(('/low', '/high'))
+            self.assertIsNone(self.clip(None).get('error'))
+            self.assertEqual((len(self.b.clip_read(low, 100_000, 200_000)), calls, asked[-1]), (100_000, ['high', 'low'], '/low2'))
+
+    def test_clip_segments_say_why(self):
+        """只下一段（DASH）时地址过期，重新解析又没成：说没成的原因"""
+        for bad, want in ((OSError('抖音要求人机验证（这个网络解析得太频繁了）'), '抖音要求人机验证'), (self.b._Cancelled(), '已取消')):
+            with self.subTest(want):
+                self.net.ip = 1
+                self.b._infos['off'] = ({'id': 'v', 'title': 'v', 'webpage_url': 'http://x/v', 'duration': 240, 'formats': self.net.formats('dash')},
+                                        [core.QualityOption('1080p', '1080p', 'hi', 'video', res=1080, streams=[('hi', 1)])])
+                self.addCleanup(self.b._infos.pop, 'off', None)
+                cb = types.SimpleNamespace(on_progress=lambda *a: None, on_retry=lambda *a: None, is_cancelled=lambda: False)
+                with mock.patch.object(self.b, '_refresh_info', side_effect=bad):
+                    r = json.loads(self.b.clip_prepare('off', 0, 10, 130, self.dir, cb))
+                self.assertIn(want, r['error'])
 
     def test_clip_swaps_a_dead_connection(self):
         """只下一段：读到一半连接不给数据了，几秒就另开一条接着要，也说一声。以前剪到最后停在 98%，等到超时才换"""

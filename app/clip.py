@@ -162,11 +162,12 @@ class RangeReader:
     """网上的一个文件，按需读取任意一段。几个线程可以同时用。urlopen 和 fastdl 的一样（带着代理、Cookie）。
 
     连不上、传到一半断开：等一会儿再试，一共 TRIES 次，每次重试前调用 on_retry(报错, 第几次, 一共几次)。
-    下载地址过期（每个地址都是 403 / 404 / 410）：用 renew() 重新解析，拿到新地址接着读。
+    下载地址过期（403 / 404 / 410）：马上换下一个，不算次数。每个都过期了，用 renew() 重新解析，拿到新地址接着读。没解析成的，说的是它抛出来的原因。
+    size：早就核实过这个文件有多大。每次给的都要对得上，对不上的地址当成过期了：混着读，剪出来的是坏的。
     is_cancelled() 为真、或者 closed 设成了 True：不要了，正在重试的马上停下（抛 fastdl.Cancelled）。"""
     TRIES = 10
 
-    def __init__(self, urls, headers, urlopen, renew=None, on_retry=None, is_cancelled=None):
+    def __init__(self, urls, headers, urlopen, renew=None, on_retry=None, is_cancelled=None, size=0):
         self.urls = [u for u in dict.fromkeys(urls) if u]
         self.headers = {**{k: v for k, v in (headers or {}).items() if k.lower() not in ('range', 'accept-encoding')},
                         'Accept-Encoding': 'identity'}
@@ -174,9 +175,11 @@ class RangeReader:
         self.renew = renew
         self.on_retry = on_retry
         self.is_cancelled = is_cancelled or (lambda: False)
+        self.size = size
         self.total = 0
         self.closed = False
         self.error = None               # 试到最后还是不行的那个错误
+        self._good = ''                 # 上次读成的那个地址
         self._lock = threading.Lock()
 
     def open(self):
@@ -192,25 +195,28 @@ class RangeReader:
         urls, gone, n = self.urls, set(), 0
         while True:
             self._check()
-            url = urls[n % len(urls)]
+            left = sorted((u for u in urls if u not in gone), key=lambda u: u != self._good)       # 先用上次读成的：前面的过期了，不用每一块都去碰一次
+            url = left[n % len(left)]
             try:
-                return self._get(url, start, end)
+                part = self._get(url, start, end)
+                self._good = url
+                return part
             except fastdl.Cancelled:
                 raise
             except fastdl.RangeUnsupported as e:
                 self.error = e
                 raise
             except Exception as e:  # noqa: BLE001 - 断开、超时：过一会儿换个地址再试
-                n += 1
                 code = fastdl._http_code(e)
-                if code in (403, 404, 410):
+                if code in (403, 404, 410) or isinstance(e, fastdl.ChangedStream):
                     gone.add(url)
                     if len(gone) == len(urls):
                         urls, gone = self._fresh(urls), set()
                         if not urls:
                             self.error = self.error or e
                             raise
-                        continue
+                    continue
+                n += 1
                 if n >= (refused if code else self.TRIES):
                     self.error = self.error or e
                     raise
@@ -226,10 +232,12 @@ class RangeReader:
     def _get(self, url, start, end):
         resp = self.urlopen(url, {**self.headers, 'Range': f'bytes={start}-{end - 1}'})
         try:
-            if fastdl._status(resp) != 206:
+            part, m = fastdl._status(resp) == 206, fastdl._CONTENT_RANGE.search(fastdl._header(resp, 'Content-Range'))
+            if self.size and str(self.size) != (fastdl._header(resp, 'Content-Length') if not part else m and m.group(3)):
+                raise fastdl.ChangedStream('返回的文件大小与所选画质不符')
+            if not part:
                 raise fastdl.RangeUnsupported('服务器不支持只下载文件的一部分')
             fastdl._check_range(resp, start, self.total)
-            m = fastdl._CONTENT_RANGE.search(fastdl._header(resp, 'Content-Range'))
             if m and m.group(3) != '*':
                 self.total = int(m.group(3))
             want = (min(end, self.total) if self.total else end) - start
@@ -252,7 +260,13 @@ class RangeReader:
         with self._lock:
             if self.urls is old:
                 renew, self.renew = self.renew, None
-                new = [u for u in dict.fromkeys(renew() or []) if u] if renew else []
+                try:
+                    new = [u for u in dict.fromkeys(renew() or []) if u] if renew else []
+                except fastdl.Cancelled:
+                    raise
+                except Exception as e:
+                    self.error = e
+                    raise
                 self.urls = new or old
             return None if self.urls is old else self.urls
 

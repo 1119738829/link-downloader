@@ -116,6 +116,10 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     internal var begun by mutableStateOf(false)    // parsing 时：真的开始解析了，不是还排着队
     var waiting by mutableStateOf(false)           // parsing 时：还在排队，没轮到
     var note by mutableStateOf("")                 // parsing 时：为什么要多等一会儿（YouTube 拦了一下，自动再试）
+    internal var stop by mutableStateOf<Stop?>(null)       // 不是用户自己点的，是网站要人机验证、说太频繁才停住的（见 ParseStops）
+    internal var site = ""                         // 是哪个网站的（app/pacing.py 的 site），同一个网站的一起停
+    internal var asked = 0L                        // 加进来要解析、轮到了问出去，各是什么时候（ParseStops 数的）
+    internal var sent = 0L
     var title by mutableStateOf(url)
     var platform by mutableStateOf("")
     var uploader by mutableStateOf("")
@@ -174,7 +178,9 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
     var autoRes by mutableStateOf<Int?>(null)      // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
     /** 用户要再试一次：没查全清晰度的、读过的列表，原来的先留着。[all]：解析好的都留 */
-    internal fun keepForNow(all: Boolean = false) { if (state != "parsing") keepOld = sheet != null || state == "ok" && (all || unseen.isNotEmpty()) }
+    internal fun keepForNow(all: Boolean = false) {
+        if (state != "parsing") keepOld = sheet != null || state == "ok" && (all || unseen.isNotEmpty())
+    }
     /** 选集里指定的清晰度用掉了：记成自己挑的，重开以后、重新解析还是它，不然「全部下载」又按默认的再下一份 */
     internal fun useAuto() {
         choose(selected)
@@ -184,13 +190,20 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     internal val toDownload get() = autoRes != null && (state == "parsing" || state == "paused")
     /** 没查到更高的清晰度，先没自动下载的。正在重新查的算在上面那种里 */
     internal val onHold get() = held && state == "ok"
-    /** 暂停解析：排着队、还没轮到的先停着。「再查一次」还没轮到的，原来的结果还在 */
-    internal fun pause() {
-        if (state != "parsing" || begun) return
+    /** 排着队、还没轮到的先停着。[why]：用户自己点「暂停解析」的是空的。返回停住了没有 */
+    internal fun pause(why: Stop? = null): Boolean {
+        if (state != "parsing" || begun) return false
         generation++                // 队里的那一个不算数了，轮到时自己会走
+        hold(why)
+        return true
+    }
+    /** 「再查一次」的，原来的结果还在：做完验证接着查。说太频繁的就算了，只是记着：随后又要人机验证了，一起等。
+     *  原来就查全了的（重开以后同一批又粘贴了一遍），不用再去问 */
+    internal fun hold(why: Stop?) {
         note = ""
         waiting = false
         state = if (!keepOld) "paused" else if (sheet != null) "list" else "ok"
+        stop = why.takeIf { state != "ok" || unseen.isNotEmpty() }
         keepOld = false
     }
     /** 小说下载时能看的章数和解析时不一样：卡片跟着改，不然和下载记录对不上，「全部下载」每次都再下一份。这期间重新解析过的不动。返回改了没有 */
@@ -272,7 +285,7 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
         val now = r.optJSONObject("playlist") ?: return r
         val page = now.optJSONObject("posts") ?: return r
         if (episodes.isEmpty() || now.getJSONArray("entries").length() > 0 || page.optInt("next") == 0) return r
-        return JSONObject().put("error", "这次没有读到作品").put("body", page.optString("note"))
+        return JSONObject().put("error", "这次没有读到作品").put("body", page.optString("note")).put("stop", page.optInt("stop"))
     }
     internal fun stopReading() {
         reader?.cancel()

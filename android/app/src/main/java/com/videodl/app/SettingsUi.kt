@@ -80,7 +80,7 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         Choice(listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"), vm.connections) { vm.chooseConnections(it) }
     }
     SettingsRow(LineIcons.Clock, "批量解析间隔", "一次解析很多个链接时，同一个网站平均隔几秒解析一个（实际有长有短），免得被网站当成机器挡住。" +
-            "自动：抖音超过 5 个时慢一点，别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章", subtitleIsTip = true) {
+            "自动：抖音超过 5 个时慢一点，越多越慢，80 个以上平均隔 10 秒；别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章", subtitleIsTip = true) {
         Choice(PARSE_GAPS.map { it to if (it == 0) "自动" else "$it 秒" }, vm.parseGap) { vm.chooseParseGap(it) }
     }
     SettingsRow(LineIcons.Subtitles, "同时下载字幕", "视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里", subtitleIsTip = true) {

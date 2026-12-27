@@ -41,18 +41,27 @@ fun ErrorNote(text: String, body: String = "", onHelp: (() -> Unit)? = null) = R
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** 卡片上的「登录 B站」「去登录」「去验证」 */
+internal class CardDoors(val bili: () -> Unit, val login: (LoginSite) -> Unit, val verify: (site: LoginSite, url: String, page: String) -> Unit)
+
+/** 放在列表外面，几十张卡片共用：软件在登录的时候被系统收走了，重开以后卡片换了编号，放在卡片里的就收不到结果 */
 @Composable
-internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
+internal fun rememberCardDoors(vm: MainViewModel): CardDoors {
     val ctx = LocalContext.current
-    val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+    val bili = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == android.app.Activity.RESULT_OK) vm.onBiliLoggedIn()
     }
-    val siteLogin = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == android.app.Activity.RESULT_OK)
-            vm.onSiteLoggedIn(it.data)
+    val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == android.app.Activity.RESULT_OK) vm.onSiteLoggedIn(it.data)
     }
-    val verify = rememberVerify(vm)
+    return CardDoors({ bili.launch(Intent(ctx, BiliLoginActivity::class.java)) },
+        { site -> login.launch(SiteLoginActivity.intent(ctx, site, vm.cookieSites.any { it.site == site.key })) }, rememberVerify(vm))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
+    val ctx = LocalContext.current
     CardBox(padding = 12.dp) {
         Row {
             Box(Modifier.size(width = 124.dp, height = 70.dp).clip(RoundedCornerShape(10.dp)).background(P.subtle)
@@ -86,7 +95,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                         PageFetcher.watching == item.url -> "正在后台打开网页找视频，最多半分钟…"
                         else -> item.note.ifEmpty { "正在解析…" }
                     }, color = P.text3, fontSize = 13.sp)
-                    "paused" -> Text("先停着，还没解析", color = P.text3, fontSize = 13.sp)
+                    "paused" -> Text(if (item.stop?.gate == true) "先停着，等做完人机验证" else "先停着，还没解析", color = P.text3, fontSize = 13.sp)
                     "error" -> Unit
                     "list" -> Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -149,7 +158,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             if (item.unseen.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (item.unseen == "verify") OutlineButton("去验证", icon = LineIcons.User) { verify(VERIFY_SITES.first(), item.pageUrl, item.gate) }
+                    if (item.unseen == "verify") OutlineButton("去验证", icon = LineIcons.User) { doors.verify(VERIFY_SITES.first(), item.pageUrl, item.gate) }
                     OutlineButton("再查一次", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
                 }
             }
@@ -165,9 +174,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
             if (item.locked.isNotEmpty()) Text(
                 "🔒 ${item.locked}：" + if (vm.bili?.loggedIn == true) "需要大会员账号" else "点这里登录 B站 解锁",
                 color = P.text3, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
-                    .then(if (vm.bili?.loggedIn == true) Modifier else Modifier.clickable {
-                        login.launch(Intent(ctx, BiliLoginActivity::class.java))
-                    }))
+                    .then(if (vm.bili?.loggedIn == true) Modifier else Modifier.clickable(onClick = doors.bili)))
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.thumbnail.isNotEmpty() && item.gallery.isEmpty() && !item.isText)
@@ -198,11 +205,11 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel) {
                 // 要登录才能看：直接去登录这个网站，登录好以后自动重新解析
                 val act = if (item.state == "error") item.act else ""
                 if (act == "import") PrimaryButton("怎么导入", icon = LineIcons.User) { vm.showCookieHelp = true }       // YouTube：谷歌不让在 App 里登录
-                else if (act == "verify") verifySite(item.url, item.loginSite)?.let { PrimaryButton("去验证", icon = LineIcons.User) { verify(it, item.url, item.gate) } }
+                else if (act == "verify") verifySite(item.url, item.loginSite)?.let { PrimaryButton("去验证", icon = LineIcons.User) { doors.verify(it, item.url, item.gate) } }
                 else if (act.isNotEmpty() && item.loginSite == "bilibili.com")
-                    PrimaryButton("登录 B站", icon = LineIcons.User) { login.launch(Intent(ctx, BiliLoginActivity::class.java)) }
+                    PrimaryButton("登录 B站", icon = LineIcons.User, onClick = doors.bili)
                 else loginSiteOfLink(item.url, item.loginSite)?.takeIf { act == "login" || act == "again" || act == "maybe" }?.let { site ->
-                    val go = { siteLogin.launch(SiteLoginActivity.intent(ctx, site, vm.cookieSites.any { it.site == site.key })) }
+                    val go = { doors.login(site) }
                     if (act == "maybe") OutlineButton("登录这个网站", icon = LineIcons.User, onClick = go)
                     else PrimaryButton(if (site.key == YUANBAO.key) "登录元宝" else if (act == "again") "重新登录" else "去登录", icon = LineIcons.User, onClick = go)
                 }

@@ -529,8 +529,10 @@ class ClipTest(unittest.TestCase):
         def urlopen(url, headers):
             asked.append(url)
             a = answers.pop(0) if answers else 'ok'
-            if a == 'ok':
-                return Resp(*(int(x) for x in re.match(r'bytes=(\d+)-(\d+)', headers['Range']).groups()))
+            if a == 'ok' or isinstance(a, dict):
+                r = Resp(*(int(x) for x in re.match(r'bytes=(\d+)-(\d+)', headers['Range']).groups()))
+                vars(r).update(a if a != 'ok' else {})
+                return r
             if isinstance(a, int):
                 e = OSError(f'HTTP Error {a}')
                 e.status = a
@@ -574,6 +576,52 @@ class ClipTest(unittest.TestCase):
         with self.assertRaises(OSError):
             r.read(0, 100)
         self.assertEqual(asked, ['u1'])
+
+    def test_range_reader_many_addresses(self):
+        """B站 一条流有四五个地址，放久了全过期：马上一个个换过去，不等也不算次数，都不行就重新解析。原来试满三个就不试了，改成先下整个视频"""
+        urls, new = ['u1', 'u2', 'u3', 'u4', 'u5'], mock.Mock(return_value=['v1', 'v2'])
+        r, asked, said = self.reader([403] * 5, urls=urls, renew=new)
+        r._wait = mock.Mock()
+        self.assertEqual((r.open(), asked, new.call_count), (5000, [*urls, 'v1'], 1))
+        self.assertEqual((said, r._wait.call_count), ([], 0))
+        r, asked, said = self.reader([403, 403], urls=urls)         # 后面的还能用：接着先用读成的那个，不用每一块都先碰一次过期的
+        self.assertEqual((r.open(), len(r.read(100, 200)), asked), (5000, 100, ['u1', 'u2', 'u3', 'u3']))
+        r, asked, said = self.reader([OSError('断开'), 403, OSError('断开')], urls=urls[:2])        # 断网和过期混着来：两种各算各的
+        self.assertEqual((r.open(), asked, [n for _, n, _ in said]), (5000, ['u1', 'u2', 'u1', 'u1'], [2, 3]))
+
+    def test_range_reader_wants_the_same_file(self):
+        """核实过大小的：读到一半换了地址，那边给的是另一份、没说有多大、回的是一整个网页，都不能接着用，不然剪出来的是坏的。
+        别的地址还能用就用别的，都不行才重新解析"""
+        other = {'headers': {'Content-Range': 'bytes 100-199/6000'}}, {'headers': {'Content-Range': 'bytes 100-199/*'}}, {'headers': {}}, {'status': 200, 'headers': {}}, \
+            {'status': 200, 'headers': {'Content-Length': '6000'}}
+        for bad in other:
+            with self.subTest(bad):
+                r, asked, said = self.reader(['ok', OSError('断开'), bad], urls=['good', 'entry'], size=5000)
+                self.assertEqual((r.open(), len(r.read(100, 200)), asked), (5000, 100, ['good', 'good', 'entry', 'good']))
+                r, asked, said = self.reader(['ok', 403, bad], urls=['good', 'entry'], size=5000, renew=lambda: ['new'])
+                self.assertEqual((r.open(), len(r.read(100, 200)), asked), (5000, 100, ['good', 'good', 'entry', 'new']))
+                r, asked, said = self.reader([403, bad], urls=['good', 'entry'], size=5000)
+                with self.assertRaises(fastdl.ChangedStream):
+                    r.open()
+                self.assertEqual((type(r.error), len(asked)), (fastdl.ChangedStream, 2))
+        r, asked, said = self.reader([{'status': 200, 'headers': {'Content-Length': '5000'}}], size=5000)          # 是这个文件，只是不让只读一段
+        with self.assertRaises(fastdl.RangeUnsupported):
+            r.open()
+        r, asked, said = self.reader(['ok', {'headers': {'Content-Range': 'bytes 100-199/*'}}])        # 本来就不知道大小的：照旧
+        self.assertEqual((r.open(), len(r.read(100, 200))), (5000, 100))
+
+    def test_range_reader_says_why(self):
+        """地址过期了，重新解析又没成：说的是没解析成的原因。原来说的是「403」，网站要人机验证的看不出来"""
+        def renew():
+            raise OSError('要人机验证')
+        r, asked, said = self.reader([403], renew=renew)
+        with self.assertRaisesRegex(OSError, '要人机验证'):
+            r.read(0, 100)
+        self.assertEqual((str(r.error), asked), ('要人机验证', ['u1']))
+        r, asked, said = self.reader([403], renew=mock.Mock(side_effect=fastdl.Cancelled('已取消')))
+        with self.assertRaises(fastdl.Cancelled):
+            r.read(0, 100)
+        self.assertIsNone(r.error)
 
     def test_range_reader_stops(self):
         r, asked, said = self.reader([OSError('断开')] * 20)
@@ -1296,6 +1344,30 @@ class SameNameTest(unittest.TestCase):
                 self.manager._reparse(task, info, core._Logger())
         self.assertEqual(task.video.info['formats'][0]['height'], 2160)
 
+
+    def test_refresh_leaves_the_others(self):
+        """同一张卡片下两种清晰度，原画的地址过期、重新解析：另一种这次给的是别的文件（编号没变）的话，留着原来那一份。
+        不然轮到它的时候，悄悄下成了低的，写的还是原来选的那一种"""
+        from unittest.mock import patch
+        task = self.task(1, 'two')
+        info, fid = task.video.info, task.option.format
+        task.option.streams = [(fid, 520)]
+        big, low, same = (dict(format_id=i, url=info['webpage_url'] + i, width=w, height=h, filesize=n) for i, w, h, n in (
+            (fid, 3840, 2160, 520), ('720p', 1280, 720, 90), ('540p', 1024, 576, 50)))
+        info.update(extractor_key='DouyinShare', formats=[same, low, big])
+        new = lambda f, **kw: dict(f, url=f['url'] + '?new', **kw)         # noqa: E731
+        with patch.object(core, 'extract', return_value=dict(info, formats=[new(same), new(low, width=1024, height=576, filesize=50), new(big)])):
+            got = self.manager._reparse(task, info, core._Logger())
+        self.assertEqual(sorted((f['format_id'], f['height'], f['url'][-4:]) for f in got['formats']),
+                         sorted([('540p', 576, '?new'), ('720p', 720, low['url'][-4:]), (fid, 2160, '?new')]))
+        # 这次根本没给的也留着：原来丢了就没有记录可以核对，下一次给的是别的文件也当成对的
+        with patch.object(core, 'extract', return_value=dict(info, formats=[new(big)])):
+            got = self.manager._reparse(task, info, core._Logger())
+        self.assertEqual(sorted((f['format_id'], f['height']) for f in got['formats']), sorted([('540p', 576), ('720p', 720), (fid, 2160)]))
+        task.option.streams = [('720p', 90)]
+        with patch.object(core, 'extract', return_value=dict(info, formats=[new(low, width=1920, height=1080, filesize=200)])), \
+                self.assertRaisesRegex(core.yt().DownloadError, '没拿到原来的抖音画质'):
+            self.manager._reparse(task, got, core._Logger())
 
     def test_refresh_after_restart(self):
         from pathlib import Path

@@ -224,6 +224,8 @@ has_danmaku = _subtitles.has_danmaku
 ParsedVideo = _parser.ParsedVideo
 needs_queue = _parser.needs_queue
 try_now = _parser.try_now
+moved = _parser.moved
+at_hand = _parser.at_hand
 verified = _parser.verified
 Parser = _parser.Parser
 
@@ -279,7 +281,7 @@ __all__ = (
     'is_novel', 'novel_saved', 'novel_summary', 'novel_tag',
     'gallery_summary', 'short_summary', 'preview_note', 'unseen', 'gate', 'mark_gate', 'need_verify', 'best_res', 'wants_more', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'SUB_ZH',
     'SUB_NAMES', 'LYRICS', 'sub_name', 'subs_label', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'ParsedVideo',
-    'needs_queue', 'try_now', 'verified', 'Parser', 'QUEUED', 'RUNNING', 'MERGING', 'PAUSED', 'DONE', 'EXISTS', 'FAILED', 'CANCELED',
+    'needs_queue', 'try_now', 'moved', 'at_hand', 'verified', 'Parser', 'QUEUED', 'RUNNING', 'MERGING', 'PAUSED', 'DONE', 'EXISTS', 'FAILED', 'CANCELED',
     'STATUS_TEXT', 'DownloadTask', 'gallery_items', 'picked_label', 'gallery_files', 'renewed_files', 'gallery_paths', 'IMAGE_EXTS',
     'VIDEO_EXTS', 'sniff_ext', 'existing_variant', 'fetch_file', 'LIVE_CUT', 'LIVE_REFUSED', 'DownloadManager',
 )

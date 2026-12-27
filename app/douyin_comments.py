@@ -364,6 +364,7 @@ def fetch(f, url):
 def _fetch(f, url):
     from .extractors import _douyin_pace
     f._report(stage='start')
+    taken = time.monotonic()                    # Cookie 是这以后拿的：排队的时候用户才做完验证的，后面说要验证不算
     meta, cookies = f._ask(lambda u: _work(u, f.settings), url)       # 网络卡住时点了停止：不等它
     if meta['reply_total'] == 0:                # 没有评论的作品，网页不会去要评论，等也等不来
         raise comments.CommentError('这个作品还没有评论', fatal=True)
@@ -421,9 +422,7 @@ def _fetch(f, url):
         result.stopped = '已停止'
     except Blocked as e:
         why = e.args[0]
-        if why == 'verify':
-            human_check.refused(meta['url'])
-        if why in ('verify', 'limit', 'blank'):
+        if why == 'verify' and human_check.refused(meta['url'], taken):        # 说太频繁、空白的不算：排着解析的会跟着停住，「去验证」打开又没有东西可点
             _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     except Exception as e:  # noqa: BLE001 - 浏览器打不开、中途关了；解析那边刚碰到验证
         if not book.rows and not book.early:

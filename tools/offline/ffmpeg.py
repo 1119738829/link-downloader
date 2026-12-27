@@ -939,7 +939,8 @@ class SectionTroubleTest(unittest.TestCase):
             self.hold.wait(1)
         h.wfile.write(data[a:z + 1])
 
-    def cut(self, how='', times=0, name='v.mp4', gone=(), section=(5, 18), audio='', length=20, convert='', change=lambda f: f):
+    def cut(self, how='', times=0, name='v.mp4', gone=(), section=(5, 18), audio='', length=20, convert='', change=lambda f: f, reopen=False):
+        """reopen：还没开始下就退出软件，再打开接着来"""
         self.how, self.times, self.gone = how, times, gone
         self.asked.clear()
         base = f'http://127.0.0.1:{self.srv.port}/'
@@ -959,6 +960,10 @@ class SectionTroubleTest(unittest.TestCase):
         mgr._wait = lambda t, seconds: self.waits.append(round(seconds, 1)) or wait(t, seconds)
         task = core.DownloadTask(v, opt, tempfile.mkdtemp(dir=_TMP))
         task.section = section
+        if reopen:
+            with mock.patch.object(task_store, 'PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'tasks.json')):
+                task_store.save([task])
+                task, = task_store.load()
         mgr._download(task)
         if task.status != core.DONE:
             return task, b''
@@ -980,6 +985,8 @@ class SectionTroubleTest(unittest.TestCase):
         self.assertEqual((task.status, len(data) > 500_000, 'entry' in self.asked), (core.DONE, True, False))
         self.assertTrue(any('-ss' in x for x in seen))
         self.assertNotIn('secret-visitor', ' '.join(seen))
+        task, _ = self.cut(change=info, reopen=True)        # 重开以后还是读它：播放入口有时给低一档的，ffmpeg 不核对，文件名却写着原来那一档
+        self.assertEqual((task.status, 'entry' in self.asked), (core.DONE, False))
 
     def test_whole_download_goes_on(self):
         """剪过一段以后，整个下载由 ffmpeg 下的（X 的 Space 回放）：断一下、缺几片，照样下完，说一声；这种没有人会从头再来，不能报失败"""

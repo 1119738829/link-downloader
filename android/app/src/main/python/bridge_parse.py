@@ -20,9 +20,10 @@ def needs_queue(url):
 
 
 def plan_batch(urls):
-    """一起加进来的链接（JSON 数组），各自排在哪个网站的队里、那一队有几个（app/pacing.py）→ [[网站, 几个], …]"""
+    """一起加进来的链接（JSON 数组），各自排在哪个网站的队里、那一队有几个、是哪个网站的（app/pacing.py）→ [[队, 几个, 网站], …]，不用排的队是空的"""
     from app import pacing
-    return json.dumps(pacing.plan(json.loads(urls), bridge._parse_gap))
+    urls = json.loads(urls)
+    return json.dumps([[*p, pacing.site(u)] for u, p in zip(urls, pacing.plan(urls, bridge._parse_gap))])
 
 
 def turn(url, site, many, busy):
@@ -34,6 +35,16 @@ def turn(url, site, many, busy):
 def try_now(urls):
     """用户自己点了再试这几个（JSON 数组）：里面有抖音的，前面碰到人机验证歇着的就不接着歇"""
     bridge._core.try_now(json.loads(urls))
+
+
+def moved():
+    """换了网络：在原来那个网络上要人机验证、歇着的都不算数了"""
+    bridge._core.moved()
+
+
+def at_hand(urls):
+    """网站正要人机验证，这几个（JSON 数组）里哪些照样解析得出来 → JSON 数组"""
+    return json.dumps([u for u in json.loads(urls) if bridge._core.at_hand(u)])
 
 
 @results.publishing
@@ -48,13 +59,11 @@ def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
     """
     from app import explain
     core = bridge._core
-    if private_pick or 'pixiv.net' in url.lower():
-        value = _pixiv_result(url, private_pick)
-        if value is not None:
+    for ours, read in ((private_pick or 'pixiv.net' in url.lower(), lambda: _pixiv_result(url, private_pick)), (True, lambda: _bili_list_result(url))):
+        if ours and (value := read()) is not None:          # 自己读的，不经过解析内核
+            if value.get('error'):
+                value.setdefault('stop', explain.stops(explain.Why(value['error'])))
             return json.dumps(value, ensure_ascii=False)
-    bili = _bili_list_result(url)
-    if bili is not None:
-        return json.dumps(bili, ensure_ascii=False)
     s = bridge._settings()
     logger = core._Logger()
     opts = core.base_options(s, logger)
@@ -106,12 +115,12 @@ def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
 
 
 def _failed(why, raw, logger):
-    """没解析成功。outdated：报错像是解析内核过期了（界面据此马上查一次新内核）；
+    """没解析成功。outdated：报错像是解析内核过期了（界面据此马上查一次新内核）；stop：后面排着的要不要先停着（ParseStops.kt）；
     latest_error：查到已经是最新内核时换上的话（不再叫人去更新内核）；log：写进日志，出问题时好查"""
     from app import explain
     core = bridge._core
     return {'error': why.head, 'body': why.body, 'act': why.act, 'site': why.site, 'page': why.page, 'dead': why.dead, 'help': why.help, 'raw': raw[:500],
-            'outdated': explain.outdated(why, raw), 'log': '\n'.join(w[:300] for w in logger.warnings),
+            'outdated': explain.outdated(why, raw), 'stop': explain.stops(why), 'log': '\n'.join(w[:300] for w in logger.warnings),
             'latest_error': core.OUTDATED_LATEST_TEXT if why.head == core.OUTDATED_TEXT else ''}
 
 
@@ -209,8 +218,10 @@ def _list_sheet(col):
 
 
 def _phone_posts(col):
+    """stop：没读到的原因是网站嫌太频繁的话，后面排着的要不要先停着（EpisodeSheet.orBlocked）"""
+    from app import explain
     state = col.get('posts')
-    return dict(state, note=_bili_error(state['note'])) if state and state.get('note') else state
+    return dict(state, note=_bili_error(state['note']), stop=explain.stops(explain.Why(state['note']))) if state and state.get('note') else state
 
 
 def _pixiv_list_error(exc):

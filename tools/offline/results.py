@@ -318,6 +318,9 @@ class PhoneResultsTest(unittest.TestCase):
         self.assertEqual(self.back('bad'), {'head': {'url': 'https://a/1', 'state': 'error', 'error': '没有网络'}})
         self.keep('wait', {'url': 'https://a/2', 'state': 'wait', 'auto': 1080})
         self.b.keep_result('wait', json.dumps({'url': 'https://a/2', 'state': 'wait'}), False)
+        for page in ('https://甲:密码@v.douyin.com/a/', 'https://www.douyin.com/video/1'):      # 停住它的是别的卡片，那一张的网址里带着账号密码
+            self.b.keep_result('stop', json.dumps({'url': 'https://a/4', 'state': 'wait', 'stop': {'why': '要验证', 'site': 'douyin.com', 'gate': True, 'page': page}}), True)
+            self.assertEqual(json.loads(self.b.kept_open('stop'))['head']['stop']['page'], '' if '@' in page else page)
         self.assertEqual(self.back('wait'), {'head': {'url': 'https://a/2', 'state': 'wait'}})
         self.b.keep_result('gone', json.dumps({'url': 'https://a/3', 'state': 'ok'}), True, 'parse:没有这个')
         self.assertEqual(self.back('gone'), {'head': {'url': 'https://a/3', 'state': 'wait'}})

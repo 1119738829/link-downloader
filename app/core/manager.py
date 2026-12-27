@@ -1145,6 +1145,9 @@ class DownloadManager:
                     fid not in after or (fid in before and after[fid] != before[fid]) for fid, _ in task.option.streams):
                 core.need_verify(new)
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
+            # 同一张卡片的别的任务也用这一份：这次没给的、编号没变给的却是别的文件的，留着原来的，轮到它时自己再核对，不能悄悄下成另一种
+            was = {f['format_id']: f for f in old.get('formats') or [] if f.get('url') and after.get(f.get('format_id')) != before[f.get('format_id')]}
+            new['formats'] = [was.pop(f.get('format_id'), f) for f in new['formats']] + list(was.values())
         same_song(old, new)
         new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
         new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})
