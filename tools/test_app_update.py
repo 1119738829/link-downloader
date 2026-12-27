@@ -457,7 +457,7 @@ class DownloadPackage(unittest.TestCase):
 
     def test_signed_address_expires_again_and_again(self):
         """网很慢、连接老是断，镜像上也没有：临时地址过期好几次，每次都重新要一个接着下，不能报 403"""
-        self.ttl, self.limit, self.pace = 0.6, 1 << 18, 0.05
+        self.ttl, self.limit, self.pace = 0.3, 1 << 18, 0.05
         self.dead.add('/mirror/' + self.NAME)
         with mock.patch.object(fastdl, 'RETRY_STEP', 0.05):
             self.ok(app_update.download_package(self.rel(), self.dir.name))
