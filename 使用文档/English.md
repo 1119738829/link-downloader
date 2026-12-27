@@ -4,7 +4,7 @@
 
 Link Downloader is a free, open-source app for Windows and Android. Paste a share link to see the available video qualities, images or files, then choose what to save. You can also import a QR code from a screenshot or open a torrent file.
 
-The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.8](#whats-new-in-298) or read the [full release notes in Chinese](../发布说明/2.9.8.md).
+The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.9](#whats-new-in-299) or read the [full release notes in Chinese](../发布说明/2.9.9.md).
 
 Use the app only for content you own or have explicit permission to download. Read the [terms and disclaimer](../README.md#使用条款与免责声明) before using it. DRM-protected content and material your account cannot access are unsupported.
 
@@ -57,6 +57,17 @@ Paste a Pixiv link on Windows or Android. Follow the sign-in prompt, finish veri
 **Private bookmarks.** Open your own profile to see **我的私密画作收藏** (My private artwork bookmarks) and **我的私密小说收藏** (My private novel bookmarks). Entering, switching between or leaving these lists clears the current selection. Automatic downloads are off by default here. Switching accounts clears the previous account's private lists.
 
 **Novels.** A work link saves one story or one chapter. For a full series, select **解析整本** (Load full series) on a chapter card or paste the series link. On the series card select **下载**. The app combines the published chapters in reading order into one file, with the tags and description when available. Pick the format on the card: **TXT** is plain UTF-8 text with markers or links where the illustrations go, and **EPUB（带插图）** is an e-book with a cover, a table of contents and the illustrations in place. To make EPUB the default, turn on **Pixiv 小说默认存成 EPUB** in Settings. Only free, public text is supported. Chapters your account cannot open (private, friends-only or hidden R-18 works) are skipped. The card shows how many, and the saved book marks where they belong. A lost connection, an expired sign-in or a changed chapter list stops the download without saving an incomplete book.
+
+## What's new in 2.9.9
+
+- **Verification pages.** When Douyin or Kuaishou asks for a human check, select **去验证** (Verify) and complete it yourself on the site's own page. The app then carries on with the links, downloads or comments that were waiting. It never completes the check for you, and the result only lasts until you close the app.
+- **Large batches.** Links from the same site now wait in line and open at an uneven pace, so Douyin is less likely to block you. If it does ask for a check, the rest of the batch pauses instead of failing one by one. You can stop and continue at any time with **暂停解析** (Pause) and **继续解析** (Resume), or set your own **批量解析间隔** (Batch interval) in Settings.
+- **Results survive a restart.** After reopening the app, bring back the last set of parsed links from the home screen without fetching them again.
+- **Pixiv novels** can be saved as an illustrated EPUB. See [Pixiv](#pixiv).
+- **Douyin quality.** Some videos never offered 720p or the original upload, because one of Douyin's download servers refused the app's requests. They do now. **原画未确认** (original not confirmed) means the app could not check for something better this time. **抖音只给到这档** (this is all Douyin offers) means there is nothing higher.
+- **Android** opens nested replies in Douyin comments, resumes unfinished Douyin downloads after the app is closed, and can download from sites that offer only one version of a video.
+- **Network drives and slow disks.** Large files no longer sit at 0% before the download starts.
+- **Xunlei Cloud** batches no longer fail partway when the browser restarts itself.
 
 ## What's new in 2.9.8
 
