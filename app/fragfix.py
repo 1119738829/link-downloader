@@ -107,6 +107,16 @@ class FragState:
             return (not self.over and not self.offline and any(k not in self.known for k in self.dead)
                     and all(n > 1 for _s, n in self.dead))
 
+    def few(self):
+        """就差那么几片，而且都跳得过去。can_skip 不管有几片：地址过期了成批下不下来的，它也说再来一轮"""
+        with self._lock:
+            lost = {*self.missing, *self.dead}
+            return all(1 < n < self.total.get(s, 0) and sum(t == s for t, _n in lost) <= self._most(s) for s, n in lost)
+
+    def _most(self, stream):
+        """这一路最多跳过几片"""
+        return max(3, math.ceil(self.total.get(stream, 0) * 0.01))
+
     def dump(self):
         """跳过了哪几片，存进任务里；没有跳过的返回 None"""
         with self._lock:
@@ -243,7 +253,7 @@ class FragState:
             self.dead[key] = why
             return 'stop'
         self.missing[key] = why
-        if sum(1 for s, _n in self.missing if s == stream) > max(3, math.ceil(self.total.get(stream, 0) * 0.01)):
+        if sum(1 for s, _n in self.missing if s == stream) > self._most(stream):
             self.over = True
             return 'many'
         return 'skip'

@@ -518,7 +518,7 @@ class DownloadManager:
     REPARSE_IDLE, REPARSE_MAX = 2, 20
     CUT_GAP = 3         # 剪一段没有下全：隔几秒从头再剪，第二次再多隔这么久
     _EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|Requested format|'
-                             + re.escape(fastdl.PAGE_TEXT) + '|' + re.escape(fragfix.CHANGED), re.I)
+                             + '|'.join(map(re.escape, (fastdl.PAGE_TEXT, fragfix.CHANGED, fragfix.TOO_MANY))), re.I)
     # 最后一种是 ffmpeg 碰上了：它不说是被占用，只说没有权限
     _LOCKED_RE = re.compile(r'WinError 32|being used by another process|另一个程序正在使用此文件|processing:.*Permission denied', re.I)
 
@@ -635,7 +635,7 @@ class DownloadManager:
                 return
             task.refresh_source = False
         reparsed = idle = locked = stuck = 0
-        renew = task._frag.dead and task._frag.waited
+        renew = task._frag.can_skip() and task._frag.waited
         mark = -1
         first_name = remux = ''
         # 「已存在」只认第一次尝试、而且之前没下过：接着下 / 重试时 yt-dlp 说「已经下载过」的，是这个任务自己
@@ -807,7 +807,7 @@ class DownloadManager:
                     # 网页里找到的地址：webpage_url 是网页本身，拿它重新解析没有用，要回到网页重新找一次
                     # （只是某几片没有的话，先跳过它们试试：下面的 can_skip）
                     if not task._frag.can_skip():
-                        self._fail_task(task, error='下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）',
+                        self._fail_task(task, error=fragfix.TOO_MANY if task._frag.over else '下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）',
                                          error_raw=text, speed=0, eta=None)
                         return
                 elif idle < self.REPARSE_IDLE and reparsed < self.REPARSE_MAX:
@@ -1159,7 +1159,9 @@ class DownloadManager:
                 core.need_verify(new)
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
             had, have = ({f.get('format_id') for f in core._listed(i)} for i in (now, new))
-            if not douyin and {fid for fid, _ in task.option.streams} & had - have:         # 这次没给选的那一档：卡片还照原来的，点「重试」再问一次。换成没有它的，以后就一次也不问了
+            mine = {fid for fid, _ in task.option.streams}
+            # 这次没给选的那一档：卡片还照原来的，点「重试」再问一次。换成没有它的，以后就一次也不问了。重开以后的（refresh_source）没存着原来有哪几档，有编号的就是有
+            if not douyin and (mine - {None, 'best'} if task.refresh_source and new.get('formats') else mine & had) - have:
                 raise y.DownloadError(NOT_GIVEN)
             new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
             new.update({k: now[k] for k in _IDENTITY_KEYS if k in now})

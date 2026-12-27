@@ -681,6 +681,8 @@ class VideoRestoreTest(unittest.TestCase):
                                          ('过期时间叫 exp', one('page-2', 'play?video_id=b&sig=0&exp=1'), (one('page-1', 'play?video_id=a&sig=1&exp=2'), one('page-2', 'play?video_id=b&sig=1&exp=2')), True),
                                          ('? 后面换了先后', one('page-2', 'play?id=b&q=1080&sign=1'), (one('page-1', 'play?sign=2&q=1080&id=a'), one('page-2', 'play?sign=2&q=1080&id=b')), True),
                                          ('照作者的编号分得出', one('page-2', 'play?author_id=2&auth_key=1'), (one('page-1', 'play?author_id=1&auth_key=2'), one('page-2', 'play?author_id=2&auth_key=2')), True),
+                                         ('同一个名字写两遍、换了先后', one('page-2', 'play?part=a&part=b&sign=1'), (one('page-1', 'play?part=c&part=d&sign=2'), one('page-2', 'play?part=b&part=a&sign=2')), False),
+                                         ('签名叫 authCode、auth_info', one('page-2', 'play?id=b&authCode=1&auth_info=1'), (one('page-1', 'play?id=a&authCode=2&auth_info=2'), one('page-2', 'play?id=b&authCode=2&auth_info=2')), True),
                                          ('照从第几秒开始分得出', one('page-2', 'play?start_time=30&wsTime=1'), (one('page-1', 'play?start_time=0&wsTime=2'), one('page-2', 'play?start_time=30&wsTime=2')), True),
                                          ('网站自己的编号正好这样结尾', one('777_121', 's/old.mp4', key='VKWallPost'), (one('777_120', 's/a.mp4', key='VKWallPost'), one('777_121', 's/b.mp4?t=2', key='VKWallPost')), True)):
             self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
@@ -1198,7 +1200,7 @@ class _FakeNet:
         self.mode, self.ip, self.refused = '', 0, 0
         self.at = []                # [(直链一共发了多少字节时, 做什么)]
         self.before = lambda q, name: None      # 每个请求回答之前
-        self.gone = set()           # 服务器上没有的片
+        self.gone = set()           # 服务器上没有的片（s12）。只有这个清晰度的写 hi/s12，下面这个也是
         self.denied = set()         # 这几片不给（403）
         self.cut = set()            # 一要这几片就断开（网络是好的）
         self.soft = set()           # 这几片（或者这个清晰度）给的是网页，不是 404
@@ -1285,8 +1287,8 @@ class _FakeNet:
             return h.wfile.write(self.SAY)
         if mode in ('page', 'bare') or not mode and (name in self.soft or q in self.soft or self.page_if_range and rng):
             return self.page(h, '' if mode == 'bare' else 'text/html; charset=utf-8')
-        if mode or int(ip) != self.ip and not (self.free_list and name == 'i.m3u8') or name in self.gone | self.denied:
-            return self.reply(h, mode or (404 if name in self.gone else 403))
+        if mode or int(ip) != self.ip and not (self.free_list and name == 'i.m3u8') or {name, f'{q}/{name}'} & (self.gone | self.denied):
+            return self.reply(h, mode or (404 if {name, f'{q}/{name}'} & self.gone else 403))
         if name in self.empty:
             return self.reply(h, 200)
         if name == 'v.mp4':
@@ -1618,6 +1620,7 @@ class PhoneOfflineTest(unittest.TestCase):
         def extract(_opts, url, **_k):
             return {'id': 'v', 'title': 'v', 'extractor_key': 'T', 'webpage_url': url, 'format_id': '0', 'url': 'http://127.0.0.1:9/x.mp4', 'ext': 'mp4', 'protocol': 'https'}
         self.enterContext(mock.patch.object(self.b, '_phone_options', lambda info: (self.b._phone_formats(info), [])))
+        self.enterContext(mock.patch.object(self.b, '_NET_WAIT', 5))          # 改坏了的，不要在这里等上几分钟
         for how in ('403', '网页'):
             with self.subTest(how), mock.patch.object(core, 'extract', side_effect=extract) as asked:
                 self.net.sent = dict.fromkeys(self.net.sent, 0)
@@ -1630,14 +1633,17 @@ class PhoneOfflineTest(unittest.TestCase):
                 self.b._clear_dir(self.dir)
         # 点「重试」先再要一次地址，不拿旧的去试（一片要等七十几秒）：给了就下全。还是没给，和原来一样再试一下就跳过那一片、写明缺了多少，不能一直停在 99%。
         # 才下了不到 1 MB 也一样，下面还有低一档的也不换
-        for (piece, bad), back, options in itertools.product((('s40', self.net.denied), ('s12', self.net.gone)), (True, False), (1, 2)):
+        for (piece, bad), back, options, single in itertools.product((('s40', self.net.denied), ('s12', self.net.gone)), (True, False), (1, 2), (True, False)):
             def tried(piece=piece):
                 return sum(name == piece for _q, name, _r in self.net.asked)
 
-            def now(*_a, back=back, bad=bad, **_k):
+            def less(*_a, single=single, high=False, **_k):         # 这次整个只给一个地址 / 照样分着档，就是没有选的那一档
+                return extract(None, self.page) if single else {**extract(None, self.page), 'url': None, 'formats': [f for f in self.net.formats('hls') if high or f['format_id'] != 'hi']}
+
+            def now(*_a, back=back, bad=bad, less=less, **_k):
                 left.append(tried())
-                return bad.clear() or {**extract(None, self.page), 'url': None, 'formats': self.net.formats('hls')} if back else extract(None, self.page)
-            with self.subTest('就差一片', piece=piece, back=back, options=options), mock.patch.object(core, 'extract', side_effect=extract) as asked:
+                return bad.clear() or less(single=False, high=True) if back else less()
+            with self.subTest('就差一片', piece=piece, back=back, options=options, single=single), mock.patch.object(core, 'extract', side_effect=less) as asked:
                 bad.add(piece)
                 r = self.run_phone('hls', options=options)
                 self.assertEqual(('没拿到原来的画质' in r.get('error', ''), self.b._half_done(self.dir)), (True, True), r)
@@ -1651,6 +1657,30 @@ class PhoneOfflineTest(unittest.TestCase):
                     self.assertEqual((r['tag'], r['fallback']), ('1080p', ''))
                 self.b._clear_dir(self.dir)
             bad.clear()
+        with self.subTest('最后一片'), mock.patch.object(core, 'extract', side_effect=extract):           # 不能跳过：先要过一次地址以后，还照旧拿手里的地址去试，它自己好了就下得全
+            self.net.gone.add(last := f's{self.net.SEGS - 1}')
+            for r in (self.run_phone('hls', options=1), self.again()):
+                self.assertEqual(('error' in r, self.b._half_done(self.dir)), (True, True), r)
+            self.net.gone.discard(last)
+            self.complete(self.again(), 'hls')
+            self.b._clear_dir(self.dir)
+            self.net.SEGS = 30                      # 不到 1 MB、下面还有低一档的，照旧自己换过去
+            self.net.gone.add('hi/s29')
+            r = self.run_phone('hls')
+            self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
+            del self.net.SEGS
+            self.net.gone.clear()
+            self.b._clear_dir(self.dir)
+        # 高清的分片成批给不出来，不是就差几片：下面还有低一档的，照旧自己换过去，不用再点一次「重试」
+        for had, bad, init in ((0, self.net.denied, bytes(1024)), (1, self.net.denied, b''), (10, self.net.gone, b'')):
+            self.net.init = init
+            bad.update(f'hi/s{i}' for i in range(had, self.net.SEGS))
+            with self.subTest('成批给不出来', had=had), mock.patch.object(core, 'extract', side_effect=extract) as asked:
+                r = self.run_phone('hls')
+                self.assertEqual((r.get('tag'), r.get('fallback'), asked.call_count), ('720p', '1080p', 1), r)
+            bad.clear()
+            self.net.init = b''
+            self.b._clear_dir(self.dir)
         with self.subTest('刚开了个头'), mock.patch.object(core, 'extract', side_effect=extract):          # 才几十 KB，没有什么好留的：照旧换低一档
             self.net.tail_cut = 'hi'
             self.net.at.append((60_000, lambda: self.net.soft.add('hi')))
@@ -2054,6 +2084,27 @@ class PhoneOfflineTest(unittest.TestCase):
         r = self.again()
         self.assertEqual((r.get('tag'), r.get('note')), ('1080p', '服务器上缺了 1 小段视频（约 4 秒），已跳过'), r)
         self.assertFalse(self.b._halfway)
+
+    def test_too_many_are_missing(self):
+        """缺了一大半，重新解析拿到的还是这样：每次点「重试」都再要一次地址，要到好的就下全。原来只拿旧的去试，网站好了也怎么点都下不完"""
+        def extract(*_a, **_k):
+            if mended:
+                self.net.gone.clear()
+            return {**self.b._infos['off'][0], 'formats': self.net.formats('hls')}
+        for sniffed in (False, True):
+            self.net.gone, mended = {f's{i}' for i in range(5, 45)}, False
+            with self.subTest(sniffed=sniffed), mock.patch.object(core, 'extract', side_effect=extract) as asked, \
+                    mock.patch.object(core, '_sniffed', lambda _info, yes=sniffed: yes):        # 网页里找到的没法重新解析，照实说
+                for tap in range(2):
+                    asked.reset_mock()
+                    r = self.again() if tap else self.run_phone('hls', options=1)
+                    self.assertIn('可能已经过期' if sniffed else '缺了太多段', r['error'])
+                    self.assertEqual(asked.called, not sniffed)
+                mended = True
+                if sniffed:
+                    self.net.gone.clear()
+                self.complete(self.again(), 'hls')
+            self.b._clear_dir(self.dir)
 
 
 class HistoryBatchTest(unittest.TestCase):

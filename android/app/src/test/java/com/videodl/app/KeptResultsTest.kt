@@ -619,6 +619,17 @@ class KeptResultsTest {
             two.sync()
             assertEquals(waits, shelf.head(list).getBoolean("again"))
         }
+        // 又接着读、又先停着：和第一次停着的时候一模一样，也要再存一次
+        list.keepForNow()
+        list.state = "parsing"
+        two.sync()
+        list.pause()
+        two.sync()
+        assertTrue(shelf.head(list).getBoolean("again"))
+        list.keepForNow()
+        list.again = false
+        list.state = "error"
+        two.sync()
         val three = start()
         three.open()
         assertEquals(listOf("list" to false), three.items.filter { it.url == list.url }.map { it.state to it.again })

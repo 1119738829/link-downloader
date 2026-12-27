@@ -371,18 +371,21 @@ class History:
                 r['exists'] = r['exists'] and r['quality'] in now
         elif (info.get('extractor_key') or '').startswith('Douyin'):
             # 抖音的 60 帧，有时候查不到是几帧，就没有写：这次列着的只有一种对得上，就是它。不换成这次的叫法，下过的会再下一遍。
-            # 记的、这次的都知道是几帧，又对不上的，是两份
+            # 记的、这次的都知道是几帧，又对不上的，是两份：叫法一样的，也把几帧写上分开
             def frames(tag, meta):
                 said = _FRAMES.search(tag)
-                return float(said[0]) if said else meta.get('fps')
+                n = float(said[0]) if said else meta.get('fps')
+                return n and max(n, 30)
             metas = self.details(r['id'] for r in recs)
+            now = [(o.tag, frames(o.tag, details.collect(info, o))) for o in options]
             for r in recs:
                 tag = r['quality'] or ''
-                same = [o for o in options if _FRAMES.sub('', o.tag) == _FRAMES.sub('', tag)]
+                was = frames(tag, metas.get(r['id'], {}))
+                same = [t for t, n in now if _FRAMES.sub('', t) == _FRAMES.sub('', tag) and not (was and n and abs(was - n) > 1)]
                 if len(same) == 1:
-                    was, now = frames(tag, metas.get(r['id'], {})), frames(same[0].tag, details.collect(info, same[0]))
-                    if not (was and now and abs(was - now) > 1):
-                        r['quality'] = same[0].tag
+                    r['quality'] = same[0]
+                elif not same and any(t == tag for t, _n in now):
+                    r['quality'] = re.sub(r'(?<=p)(?!\d)', f'{was:.0f}', tag, count=1)
         return recs
 
     @staticmethod

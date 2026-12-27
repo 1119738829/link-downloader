@@ -51,7 +51,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     cands = [opt] if _fixed_quality(info) else [opt] + _fallback_options(options, opt)
     left = _halfway.pop(out_dir, None)
     i, frag = left if left and _half_done(out_dir) else (0, core.fragfix.FragState())       # 分片下载里哪几片下不下来，见 app/fragfix.py
-    renew = frag.dead and frag.waited
+    renew = frag.can_skip() and frag.waited
     first_error = None          # 换了别的清晰度也都不行时，告诉用户的是最先选的那个为什么不行
     reparsed = 0
     got = -1                    # 一共下到过多少。又下到了新的数据，下面这几个就重新算：
@@ -96,9 +96,11 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                         break
                 else:
                     idle, reparsed = 1, reparsed + 1
-                    info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
+                    was, info = info, results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
                     if new is not None:
                         continue            # 同一个格式用新地址再下：已经下了的部分留着，接着下
+                    if info is not was and frag.can_skip():         # 解析成了，只是这次没有选的这一档
+                        why, gone = core.yt().DownloadError(GONE), True
             short = frag.can_skip()
             if short and (not gone or frag.waited):
                 continue                    # 就差几片一直下不下来：再来一轮，还是不行就跳过它们（和电脑版一样）。这次没给原来那一份的，过一会儿也许能下全：先停一回，点「重试」还是没给再跳
@@ -123,7 +125,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                         time.sleep(0.2)
                     tries += 1
                     continue
-            elif why is not None and (_half_done(out_dir, 1 << 20) if gone and not short and i + 1 < len(cands) else half):
+            elif why is not None and (_half_done(out_dir, 1 << 20) if gone and not (short and frag.few()) and i + 1 < len(cands) else half):
                 # 网站不肯再给地址（YouTube 要验证「不是机器人」、登录失效了、这次没给原来那一份）：已经下好的留着，处理好了点「重试」接着下。
                 # 没给原来那一份、又才下了一点点的，没有什么好留的：还有低一档的就换（只差几片的不换）
                 if short:
@@ -339,7 +341,7 @@ def _on_disk(fid, out_dir):
 
 
 # 下载地址过期（403 / 404 / 410 / expired，有的网站改成给一个网页）：暂停后隔很久（比如等连上 Wi-Fi）再继续时最常见
-_EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|收到的是一个网页|分片和上次的对不上', re.I)
+_EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|收到的是一个网页|分片和上次的对不上|缺了太多段视频', re.I)
 
 
 def _parse_again(old, callback, opt=None):

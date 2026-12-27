@@ -5509,6 +5509,14 @@ class QuitTest(kit.Smoke):
         video = next(r for r in WIN.rows.values() if r.url.endswith('video')).video
         # 图片怎么存、X 的动图存成什么，和清晰度没有关系：摆着的、还没摆出来的都照自己挑的。换成「仅音频」才跟着换
         song = {'format_id': 'music', 'url': 'https://a/m.m4a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a', 'filesize': 9000}
+        with mock.patch.dict(kit.INFOS, odd={**kit.INFOS['video'], 'formats': [{**kit._format(h), 'format_id': f'gallery-{h}'} for h in (1080, 720)]}):
+            kit.reset()
+            row, = kit.parse('odd')             # 普通的视频，格式编号正好这样开头：照新换的选
+            row.combo.activated.emit(0)
+            self.assertEqual(now(), {'odd': ('1080p', 'gallery-1080')})
+            WIN._set_preset('720')
+            self.assertEqual(now(), {'odd': ('720p', None)})
+            WIN._set_preset(preset)
         with mock.patch.dict(kit.INFOS, gif={**kit.INFOS['page'], 'vd_gif': True, 'formats': [{**kit._format(480), 'acodec': 'none'}]},
                              photos={**kit.INFOS['gallery'], 'formats': [song], 'vd_gallery': [{**p, 'live': {'url': 'https://a/live.mp4', 'ext': 'mp4'}} for p in kit.PICTURES[:3]]}):
             kit.reset()

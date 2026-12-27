@@ -66,7 +66,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     /** 一张卡片现在的样子。[small] 常常改（选了哪种清晰度）；[big] 换了，解析出来的东西才要重新存一遍。[head] 存进去的 */
     private class Look(item: VideoItem, val head: JSONObject? = null) {
         var stale = false           // 没写进去，或者解析出来的东西里面变了：整份再存一遍
-        val small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo, stop, again) }
+        var small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo, stop, again) }
         val big = with(item) { listOf(key, sheet?.episodes, sheet?.source, sheet?.posts) }
         val at = System.nanoTime()
         fun sameBig(o: Look) = big.indices.all { big[it] === o.big[it] }
@@ -120,7 +120,10 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
             if (head != null && head.getString("state") != "wait" && (item.state == "parsing" || item.state == "error" && item.sheet != null)) {
                 val waits = head.optBoolean("again")
                 val again = waits && item.state == "parsing"
-                if (old.stale || head.opt("auto") != item.autoRes || again != waits) write(item, head.put("auto", item.autoRes).put("again", again), old.stale)
+                if (old.stale || head.opt("auto") != item.autoRes || again != waits) {
+                    write(item, head.put("auto", item.autoRes).put("again", again), old.stale)
+                    old.small = emptyList()         // 存着的和那时候的样子不一样了，下次一定再存
+                }
                 old.stale = false
                 continue
             }

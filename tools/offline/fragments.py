@@ -769,15 +769,67 @@ class FragFixTest(unittest.TestCase):
                 self.assertEqual((task.status, task.note), (core.DONE, '' if back else '服务器上缺了 1 小段视频（约 2 秒），已跳过'), task.error)
                 self.assertTrue(self.content() == self.expect(() if back else {12}))
                 self.assertEqual((asked, self.hits[12] - before), ([before] * 2, 1 if back else 2))
+        # 最后一片不能跳过：先要过一次地址以后，还照旧拿手里的地址去试，它自己好了就下得全
+        self.dir, self.hits, self.bad = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP), {}, {self.SEGS: 404}
+        task = self.task()
+        info, = [task.video.info]
+        with mock.patch.object(core, 'extract', lambda *_a, **_k: dict(info, formats=[dict(info['formats'][0], format_id='low')])):
+            for _ in range(2):
+                self.run_task(task, again)
+                self.assertEqual(task.status, core.FAILED)
+            self.bad = {}
+            self.run_task(task, again)
+        self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+        self.assertTrue(self.content() == self.expect(()))
+
+    def test_not_given_after_restart(self):
+        """没给原来那一档，停下来以后关掉软件再打开：存下来的没有地址，点「重试」要重新解析。还是没给的，再点一次还要再问，不能从此一直说「已不可用」"""
+        from app import task_store
+        again = core.DownloadManager(lambda: core_settings(), lambda t: None, lambda *_a: None)._reparse
+        self.bad, asked = {12: 404}, []
+        task = self.task()
+        info = dict(task.video.info, webpage_url='https://example.invalid/page')
+        task.video.info = info
+
+        def extract(*_a, **_k):
+            asked.append(1)
+            return dict(info, formats=[dict(info['formats'][0], format_id='low'), *([] if self.bad else info['formats'])])
+        with mock.patch.object(core, 'extract', extract), mock.patch.object(task_store, 'PATH', os.path.join(tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP), 'tasks.json')):
+            self.run_task(task, again)
+            self.assertEqual((task.status, task_store.save([task])), (core.FAILED, 1), task.error)
+            task, = task_store.load()
+            for n in (2, 3):
+                self.run_task(task, again)
+                self.assertEqual((task.status, task.error, len(asked)), (core.FAILED, core.FORMAT_GONE, n))
+            self.bad = {}
+            self.run_task(task, again)
+        self.assertEqual((task.status, len(asked)), (core.DONE, 4), task.error)
+        self.assertTrue(self.content() == self.expect(()))
 
     def test_too_many_are_gone(self):
-        """服务器上缺了一大半：再点几次「重试」，说的都是缺得太多，不能说成网络不好"""
-        self.bad = dict.fromkeys(range(6, 26), 404)
-        task, said = self.task(), []
-        for _ in range(3):
-            self.run_task(task)
-            said.append((task.status, task.error))
-        self.assertEqual(said, [(core.FAILED, fragfix.TOO_MANY)] * 3)
+        """服务器上缺了一大半：再点几次「重试」，说的都是缺得太多，不能说成网络不好。
+        每次点都要重新要一次地址，要到好的就下全。原来只拿旧的去试，网站好了也怎么点都下不完"""
+        for sniffed in (False, True):
+            self.dir, self.bad = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP), dict.fromkeys(range(6, 26), 404)
+            task, said, asked = self.task(sniffed), [], []
+
+            def reparse(_task, info, _log, asked=asked):
+                asked.append(1)
+                return info
+            for _ in range(3):
+                asked.clear()
+                self.run_task(task, reparse)
+                said.append((task.status, task.error, bool(asked)))
+            self.assertEqual(said, [(core.FAILED, fragfix.TOO_MANY, not sniffed)] * 3)
+
+            def mended(_task, info, _log):
+                self.bad = {}
+                return info
+            if sniffed:                 # 网页里找到的没法重新解析
+                self.bad = {}
+            self.run_task(task, mended)
+            self.assertEqual((task.status, task.note), (core.DONE, ''), task.error)
+            self.assertTrue(self.content() == self.expect(()))
 
     def test_first_segment_is_never_skipped(self):
         self.bad = {1: 404}

@@ -656,7 +656,7 @@ class ClipTest(unittest.TestCase):
         r, asked, _said = self.reader([{'url': 'cdn1'}, OSError('没有反应'), 403, OSError('没有反应')], urls=['entry'], renew=lambda: ['new'])
         self.assertEqual((r.open(), len(r.read(0, 100)), asked), (5000, 100, ['entry', 'cdn1', 'entry', 'cdn1', 'new']))
         # 转去的那台说太忙：和没有反应不一样，等一会儿再来，不马上又去问一次入口
-        for code in (429, 503):
+        for code in (429, 503, 408):
             r, asked, said = self.reader([{'url': 'cdn1'}, code, code, code, {'url': 'cdn2'}], urls=['entry'], renew=lambda: ['new'])
             self.assertEqual((r.open(), len(r.read(0, 100)), asked, len(said)), (5000, 100, ['entry', 'cdn1', 'entry', 'cdn1', 'entry'], 3))
         # 说的是别的（401、400）：不是忙，等也没用。它和入口都不给了就重新解析

@@ -1503,7 +1503,8 @@ class ResultsPage:
         """自己挑的这一种归哪个设置管：'text' 小说存成哪一种，'video' 清晰度。图片怎么存、X 的动图存成什么，清晰度管不着（换成「仅音频」的除外），是空的"""
         if picked in ('txt', 'epub'):
             return 'text'
-        picture = str(picked).startswith('gallery') or video and video.info.get('vd_gif')
+        info = video.info if video else {}
+        picture = info.get('vd_gif') or info.get('vd_gallery') and str(picked).startswith('gallery')
         return '' if picture and self.settings.preset not in AUDIO_PRESETS else 'video'
 
     def _apply_preset_all(self, redraw=False):
