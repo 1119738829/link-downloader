@@ -754,8 +754,8 @@ class DouyinDetailTest(unittest.TestCase):
             return (real or {}).get(name) or (a['data_size'], (a['width'], a['height'], 'h265' if g['is_h265'] else 'h264'), 'https://cdn.example.invalid/x')
         with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'vd_want': want, 'vd_more': more}) as ydl, mock.patch.object(ex.DouyinShareIE, '_probe', probe), \
                 mock.patch.object(ex, 'probe_mp4_header', lambda head: head), mock.patch.object(ex, 'page_fetch', lambda *a: None):
-            self.asked = asked
-            return ex.DouyinShareIE(ydl)._extract_formats(aid, {'width': source[0], 'height': source[1], 'duration': 82034, 'play_addr': {'uri': 'v'}})
+            self.asked, self.ie = asked, ex.DouyinShareIE(ydl)
+            return self.ie._extract_formats(aid, {'width': source[0], 'height': source[1], 'duration': 82034, 'play_addr': {'uri': 'v'}})
 
     def test_more_than_the_share_page(self):
         """只补比分享页更高的。没有声音的、H.266 的不要；同样大小、帧率、编码的留码率最高的。补上了就不再说「原画未确认」"""
@@ -1008,13 +1008,12 @@ class DouyinDetailTest(unittest.TestCase):
         self.captcha = 'yes'
         entry = {'1080p': (1080, 'h264', 25000), 'default': (2160, 'h265', 99000)}
         self.assertEqual([f['format_id'] for f in self.parse(entry, want=('1080p-h265',))], ['1080p', 'original', '1080p-h265'])
-        self.assertEqual(self.tabs, [])
-        with self.assertRaisesRegex(self.ex.ExtractorError, '要求人机验证'):         # 真的没记着的，才去看，看不成照实说
-            self.parse(entry, want=('1440p60-h265',))
-        self.assertEqual(len(self.tabs), 1)
+        self.assertEqual((self.tabs, self.ie._shut), ([], False))
+        self.assertEqual([f['format_id'] for f in self.parse(entry, want=('1440p60-h265',))], ['1080p', 'original'])         # 真的没记着的，才去看；看不成，记着是因为要验证
+        self.assertEqual((len(self.tabs), self.ie._shut), (1, True))
 
     def test_too_old_to_keep(self):
-        """合在一起记的，按最早给的那一档算时间：地址过几个小时就失效，不能靠新来的一直续下去"""
+        """合在一起记的，按最早给的那一档算时间：地址过几个小时就失效，不能靠新来的一直续下去。同一档里小的那份只用来看它是几帧，不连累大的"""
         def tell(gear):
             self.dd.keep({'aweme_id': '812', 'video': {'duration': 82034, 'bit_rate': [gear]}})
         tell(self.GEARS[0])
@@ -1023,6 +1022,30 @@ class DouyinDetailTest(unittest.TestCase):
         self.assertEqual([g['format_id'] for g in self.dd.known('812')[2]], ['576p-h264', '2160p60-h265'])
         self.clock.now += 5000
         self.assertIsNone(self.dd.known('812'))
+        tell({**self.GEARS[6], 'play_addr': {**self.GEARS[6]['play_addr'], 'data_size': 7}})
+        self.clock.now += 5000
+        tell(self.GEARS[6])
+        self.clock.now += 5000
+        _, _, gears, _ = self.dd.known('812') or [()] * 4
+        self.assertEqual(len(gears), 2)
+
+    def test_smaller_file_of_the_same_row(self):
+        """同一档里小的那份顶不了大的：大的地址过期了，要去换新的。一样清楚、只是编码不一样的顶得了"""
+        big, small, other = self.dd._gears({'bit_rate': [_gear(1920, 1080, 60, *x) for x in ((1, 3000), (1, 1900), (0, 900))]})
+        self.assertEqual([self.dd.covered(g, [o]) for g, o in ((big, small), (small, big), (big, big), (big, other))], [False, True, True, True])
+
+    def test_frame_rate_is_kept(self):
+        """同一份文件，一处写着是 60 帧、一处没写：记着是 60 帧，先来后到都一样；地址用后来的。长短对不上的不是同一个片子，不拿它来认"""
+        def row(fps, where):
+            g = _gear(1920, 1080, fps, 1, 1900)
+            return {**g, 'play_addr': {**g['play_addr'], 'url_list': [f'https://{where}.example.invalid/x']}}
+        for first in (60, 0):
+            self.dd._seen.clear()
+            for fps, where in ((first, 'old'), (60 - first, 'new')):
+                self.dd.keep({'aweme_id': '812', 'video': {'duration': 82034, 'bit_rate': [row(fps, where)]}})
+            g, = self.dd.known('812')[2]
+            self.assertEqual((g['format_id'], g['fps'], g['urls']), ('1080p60-h265', 60, ['https://new.example.invalid/x']))
+            self.assertEqual([self.dd.frames('812', x) for x in (82, 90)], [{self.dd.which(g): 60}, {}])
 
     def test_late_detail(self):
         """列表先到、写的不够用（或者是别的作品的），它自己的详情过了七秒才来：等得到"""
@@ -1158,15 +1181,14 @@ class DouyinDetailTest(unittest.TestCase):
         self.assertIn('原画', core.build_options({'formats': out, 'extractor_key': 'DouyinShare', 'duration': 82})[0].label)
 
     def test_wanted_one_needs_verify(self):
-        """接着下一半的，原来选的那一档只有作品的网页才给，网页正要人机验证：照实说，任务上才有「去验证」，不能只说没拿到"""
+        """接着下一半的，原来选的那一档只有作品的网页才给，网页正要人机验证：记下来，任务上才有「去验证」，不能只说没拿到"""
         share = {'720p': (720, 'h264', 1000), 'default': (1080, 'h264', 50000)}
         self.captcha = 'yes'
-        with self.assertRaisesRegex(Exception, '人机验证'):
-            self.parse(share, (1920, 1080), want=['1080p-h265'])
-        self.assertEqual([f['format_id'] for f in self.parse(share, (1920, 1080), want=['720p'])], ['720p', 'original'])
+        for want, shut in (('1080p-h265', True), ('720p', False)):
+            self.assertEqual(([f['format_id'] for f in self.parse(share, (1920, 1080), want=[want])], self.ie._shut), (['720p', 'original'], shut))
         self.captcha, self.dd._again = '', 0
         self.got = [self.detail([])]                    # 网页说没有这一档：不是验证的事
-        self.assertEqual([f['format_id'] for f in self.parse(share, (1920, 1080), want=['1080p-h265'])], ['720p', 'original'])
+        self.assertEqual(([f['format_id'] for f in self.parse(share, (1920, 1080), want=['1080p-h265'])], self.ie._shut), (['720p', 'original'], False))
 
     def test_pictures_do_not_wait_for_videos(self):
         """作品的网页一时没给视频的各档，歇着：图文要看的是另一种网页，不陪着等"""
@@ -2587,6 +2609,23 @@ class DouyinMixTest(unittest.TestCase):
         self.assertEqual((col['current'], collection.position(col)), (1, '2/120'))
         self.assertIsNone(collection.probe({'extractor_key': 'DouyinShare', 'id': '1'}, 'u', None))
         self.assertEqual(collection.position({'kind': '频道视频', 'entries': None}), '')
+
+
+class SeveralVideosTest(unittest.TestCase):
+    """一个链接里有好几个完整的视频（一条推文里的几个）：一个一张卡片"""
+
+    def test_only_hdr(self):
+        """关着「显示 HDR / 杜比视界版本」：只有 HDR 的那个不列，别的照样列；全都只有 HDR 的照实说，和手机一样。原来写成「默认」，点了下的就是 HDR"""
+        settings = core_settings()
+        settings.show_hdr = False
+        parser = core.Parser(lambda: settings, lambda *a: None)
+        for kinds, want in (('SDR', 'HDR10'), (['0'], [])), (('HDR10', 'HDR10'), ([], [core.HDR_ONLY_MSG])):
+            info = {'_type': 'playlist', 'id': 'p', 'title': 't', 'entries': [{'id': str(i), 'title': 't', 'formats': [
+                {'format_id': '1', 'url': f'https://a.invalid/{i}.mp4', 'ext': 'mp4', 'width': 1920, 'height': 1080, 'vcodec': 'h264', 'acodec': 'aac', 'dynamic_range': dr}]} for i, dr in enumerate(kinds)]}
+            got, said = [], []
+            with self.subTest(kinds), mock.patch.multiple(core, extract=lambda *_a: info, ensure_js_runtime=lambda *_a: None):
+                parser._run('https://a.invalid/post/1', lambda _url, video: got.append(video.info['id']), lambda _url, msg, _raw: said.append(msg), None)
+                self.assertEqual((got, said), want)
 
 
 class AndroidMultiVideoTest(unittest.TestCase):

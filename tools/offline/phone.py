@@ -364,7 +364,7 @@ class VideoRestoreTest(unittest.TestCase):
         self.real_options = b._phone_options
         for p in (mock.patch.object(b, '_history', self.h), mock.patch.object(b, '_core', core),
                   mock.patch.object(core, 'extract', return_value=self.i),
-                  mock.patch.object(b, '_phone_options', lambda i: (i, self.opts))):
+                  mock.patch.object(b, '_phone_options', lambda i, **_: (i, self.opts))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -472,7 +472,7 @@ class VideoRestoreTest(unittest.TestCase):
     def test_not_listed_this_time(self):
         """重新解析以后，同样分辨率的多了一种更合适的编码，列表里就不列原来选的那种了：它还在，照样接着下"""
         token = self.b.video_resume_token(self.key, self.choice)
-        with mock.patch.object(self.b, '_phone_options', lambda i: (i, self.opts[1:] if len(i['formats']) > 1 else self.opts[:1])):
+        with mock.patch.object(self.b, '_phone_options', lambda i, **_: (i, self.opts[1:] if len(i['formats']) > 1 else self.opts[:1])):
             self.assertTrue(self.b._refresh_info(self.key, self.opts[0], self.cb))
             got = self.restore(token)
             self.assertEqual(got['choice'], self.choice)
@@ -484,21 +484,21 @@ class VideoRestoreTest(unittest.TestCase):
 
     def test_same_file_other_name(self):
         """原来选的那一份，这次是从另一个播放入口拿到的，名字就不一样（1080p 和原画常常是同一份文件）：照文件认，没关过软件的、重开以后的都接得上。
-        名字被别的文件占着也一样；大小差一点的不是同一份。电脑上是 media.py 里同名的那条"""
+        名字被别的文件占着也一样；大小差一点的、没说有多大的，不当成同一份。电脑上是 media.py 里同名的那条"""
         def one(fid, height, size, note=None):
-            return dict(format_id=fid, url=f'https://example.invalid/{fid}', width=height * 16 // 9, height=height, vcodec='h264', acodec='aac', ext='mp4', filesize=size, format_note=note)
+            return dict(format_id=fid, url=f'https://example.invalid/{fid}', width=height * 16 // 9, height=height, vcodec='h264', acodec='aac', ext='mp4', filesize=size, format_note=note, dynamic_range='SDR')
         low = one('540p', 576, 50)
         self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
-        for was, now, where in (('1080p', [one('original', 1080, 300, '原画')], 'original'), ('original', [one('original', 720, 90), one('1080p', 1080, 300)], '1080p'),
-                                ('original', [one('1080p', 1080, 300)], '1080p'), ('1080p', [one('original', 1080, 301, '原画')], '')):
-            info, opts = self.real_options(dict(self.i, formats=[low, one(was, 1080, 300, '原画' if was == 'original' else None)]))
+        for was, now, where, size in (('1080p', [one('original', 1080, 300, '原画')], 'original', 300), ('original', [one('original', 720, 90), one('1080p', 1080, 300)], '1080p', 300),
+                                      ('original', [one('1080p', 1080, 300)], '1080p', 300), ('1080p', [one('original', 1080, 301, '原画')], '', 300), ('1080p', [one('original', 1080, None, '原画')], '', 0)):
+            info, opts = self.real_options(dict(self.i, formats=[low, one(was, 1080, size or None, '原画' if was == 'original' else None)]))
             key, opt = self.b.results.remember((info, opts)), opts[0]
             self.addCleanup(self.b.release_result, key)
             token = self.b.video_resume_token(key, self.b.results._choice(opt))
             core.extract.return_value = dict(self.i, formats=[low, *now])
             want = {'540p': low['url'], was: f'https://example.invalid/{where}'}
-            with self.subTest(was, where=where):
-                self.assertEqual(opt.streams, [(was, 300)])
+            with self.subTest(was, where=where, size=size):
+                self.assertEqual(opt.streams, [(was, size)])
                 again = self.restore(token)
                 if where:
                     self.assertEqual({f['format_id']: f['url'] for f in self.b._refresh_info(key, opt, self.cb)['formats']}, want)
@@ -508,9 +508,28 @@ class VideoRestoreTest(unittest.TestCase):
                     self.assertEqual(self.b.results.selection(again['key'], again['choice'])[1][0].size, 300)          # 选中的是这一份，不是占着名字的那份
                 else:
                     self.assertIsNone(self.b._refresh_info(key, opt, self.cb))
-                    self.assertIn('没拿到原来的画质', again['error'])
+                    self.assertIn('没拿到原来的画质', again.get('error', ''))
         core.extract.return_value = {**{k: v for k, v in self.i.items() if k != 'formats'}, 'vd_gallery': [{'url': 'https://example.invalid/1.jpg'}]}       # 这次成了图文
         self.assertIn('没拿到原来的画质', self.restore(token)['error'])
+
+    def test_nothing_to_list(self):
+        """一个格式也没有的：一行也不列，手机上照实说处理不了，不当场出错"""
+        self.assertEqual(self.real_options({'formats': []})[1], [])
+
+    def test_hdr_switched_off(self):
+        """下着 HDR 的，关掉了「显示 HDR / 杜比视界版本」：重开以后照样接着下，那个开关只管列不列。抖音的同一份这次换了叫法也一样"""
+        def one(fid, dr='HDR10', note=None):
+            return dict(format_id=fid, url=f'https://example.invalid/{fid}', width=1920, height=1080, vcodec='h265', acodec='aac', ext='mp4', filesize=300, dynamic_range=dr, format_note=note)
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        for site, now in (('Youtube', one('1080p-h265-hdr')), ('DouyinShare', one('1080p-h265-hdr')), ('DouyinShare', one('original', 'SDR', '原画'))):
+            info, opts = self.real_options(dict(self.i, extractor_key=site, formats=[one('1080p-h265-hdr')]))
+            self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
+            key, choice = self.b.results.remember((info, opts)), self.b.results._choice(opts[0])
+            self.addCleanup(self.b.release_result, key)
+            token = self.b.video_resume_token(key, choice)
+            core.extract.return_value = dict(info, formats=[now])
+            with self.subTest(site, now=now['format_id']), mock.patch.object(self.b, '_show_hdr', False):
+                self.assertEqual(self.restore(token).get('choice'), choice)
 
     def test_needs_a_person(self):
         """重新解析时网站要人机验证：照实说，任务上才有「去验证」。原来说成画质没有了、「请检查网络」"""
@@ -520,7 +539,7 @@ class VideoRestoreTest(unittest.TestCase):
         self.i['webpage_url'] = 'https://www.douyin.com/video/812'
         self.h.add_parse('video', video_key(self.i), 'Test', '', '', self.i['webpage_url'])
         token = self.b.video_resume_token(self.key, self.choice)
-        core.extract.return_value = dict(self.i, vd_source_side=2160, formats=[dict(self.fs[1], width=1280, height=720, vd_unconfirmed='verify')])
+        core.extract.return_value = dict(self.i, vd_source_side=2160, vd_shut=True, formats=[dict(self.fs[1], width=1280, height=720)])
         with self.assertRaisesRegex(Exception, '抖音要求人机验证'):
             self.b._refresh_info(self.key, self.opts[0], self.cb, True)
         self.assertIsNone(self.b._refresh_info(self.key, self.opts[0], self.cb))

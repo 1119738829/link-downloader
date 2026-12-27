@@ -286,25 +286,32 @@ def mark_unseen(info, why, page=''):
 
 def need_verify(info):
     """重新解析出来的没有原来那一档，是因为抖音要人机验证：照实说，任务上才有「去验证」。别说成画质没有了"""
-    if unseen(info) == 'verify':
+    if info.get('vd_shut'):
         core.yt().extractors._douyin_pace.captcha()
 
 
-def named(info, mine, fid):
-    """info 里的 mine 就是原来叫 fid 的那一份，照原来的叫。名字被别的文件占着的，那一份不要了"""
-    info['formats'] = [f for f in info['formats'] if f is mine or f.get('format_id') != fid]
-    mine['format_id'] = fid
+def which_file(f):
+    """是哪一份文件：长宽、编码、大小都一样的就是同一份。有一样没说的，名字也要一样"""
+    got = tuple(f.get(k) for k in ('width', 'height', 'vcodec', 'filesize'))
+    return got if all(got) else (*got, f.get('format_id'))
 
 
-def same_names(old, new, option):
-    """抖音重新解析以后，原来选的那一份照文件认，不照名字：1080p 和原画常常是同一份文件，这次从哪个播放入口拿到的，就叫哪个。认出来了照原来的叫，才接得上已经下了一半的"""
-    def which(f):
-        return [f.get(k) for k in ('width', 'height', 'vcodec', 'filesize')]
-    was = {f.get('format_id'): which(f) for f in old.get('formats') or []}
-    for fid, _ in option.streams:
-        same = [f for f in new.get('formats') or [] if all(which(f)) and which(f) == was.get(fid)]
-        if same and fid not in [f.get('format_id') for f in same]:
-            named(new, same[0], fid)
+_UNSURE = 'vd_unconfirmed', 'vd_all_there_is', 'vd_gate'        # 「原画未确认」「抖音只给到这档」，为什么，去哪里验证
+_ROW = 'format_id', 'format_note', 'fps', 'dynamic_range', *_UNSURE        # 菜单里那一行怎么写
+
+
+def renewed_formats(old, new):
+    """抖音的地址过期、重新解析以后，new 里的各档改成：原来列着的照旧（叫什么、是不是原画、几帧），同一份文件用这次的地址；多出来的接在后面。返回这次有地址的是哪几档。
+    照文件认，不照名字：1080p 和原画常常是同一份，这次从哪个播放入口拿到的，就叫哪个。
+    这次没给的、名字没变给的却是别的文件的，留着原来的：同一张卡片的别的任务轮到时自己再核对，不能悄悄下成另一种。
+    失败以后重开过的，存盘时连地址都去掉了，只记着叫什么、哪一份：别的用这次的"""
+    was, fresh = old.get('formats') or [], {which_file(f): f for f in new.get('formats') or []}
+    files, names = {*map(which_file, was)}, {f.get('format_id') for f in was}
+    more = [f for k, f in fresh.items() if k not in files and f.get('format_id') not in names]
+    rows = [{**fresh.get(which_file(f), f), **{k: f.get(k) for k in _ROW if k in f or f.get('url')}} for f in was if which_file(f) in fresh or f.get('url')] + more
+    best = max((f.get('quality') or 0 for f in rows), default=0)
+    new['formats'] = [f if (f.get('quality') or 0) == best else {k: v for k, v in f.items() if k not in _UNSURE} for f in rows]        # 这次多了更清楚的，下面的就不再写「原画未确认」
+    return {f.get('format_id') for f in (*(f for f in was if which_file(f) in fresh), *more)}
 
 
 def best_res(options):
@@ -570,6 +577,6 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
                                          tag='试听 MP3' if src.get('vd_preview') else 'MP3', format=src.get('format_id') or 'best',
                                          kind='audio', size=sz, streams=[(src.get('format_id'), sz)],
                                          convert='mp3'))
-    if not options:
+    if not options and (hdr or not hdr_only(info)):         # 关掉了 HDR、又只有 HDR 的，一行也不列（见 needs_hdr）：不能写成「默认」，悄悄下成 HDR
         options.append(QualityOption(label='默认', tag='默认', format='best', kind='video'))
     return options

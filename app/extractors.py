@@ -541,11 +541,13 @@ class DouyinShareIE(InfoExtractor):
             return gallery_info(info, self._images(aweme_id, images), self._music(item))
 
         video = item.get('video') or {}
+        formats = self._extract_formats(aweme_id, video)
         info.update({
             'vd_source_side': _source_side(video),
             'duration': (int_or_none(video.get('duration')) or 0) / 1000 or None,
             'thumbnail': self._cover(video),
-            'formats': self._extract_formats(aweme_id, video),
+            'formats': formats,
+            'vd_shut': self._shut,
         })
         return info
 
@@ -695,6 +697,7 @@ class DouyinShareIE(InfoExtractor):
     _sent = None            # 短链接、分享页是什么时候问出去的
     _lost = None            # 播放入口没连上、说太频繁：一档都没有时照实说，断了网的才会自己再试
     _silent = ()            # 播放入口最后也没有答上来的是哪几档
+    _shut = False           # 有没有哪里要人机验证。重新解析的，原来选的那一份没找到时要说得出原因（quality.need_verify）
 
     def _cut(self, e, page):
         """没连上，或者连上了读到一半断的（和没连上写成一样，才认得出是断网；照抄原话的话，会当成下载的文件不完整）。
@@ -787,7 +790,7 @@ class DouyinShareIE(InfoExtractor):
 
     def _page_formats(self, aweme_id, seconds, above, want, part, seen, fps):
         """分享页给的没有原片清楚：看作品的网页给不给比 above 更高的，一档一档核实过才列。want：原来选的那几档，也要；above 是 None 的只差它们。
-        part：播放入口没有都答上来。seen：播放入口给了哪几份。fps：看到网页写着哪一份是几帧的，记在这里。返回 (各档, 没查成的原因)：verify、timeout，查过了、没法查的是空的"""
+        part：播放入口没有都答上来。seen：播放入口给了哪几份，同一份的不用再要。fps：看到网页写着哪一份是几帧的，记在这里。返回 (各档, 没查成的原因)：verify、timeout，查过了、没法查的是空的"""
         if not page_fetch:
             return [], ''
         from . import douyin_detail
@@ -831,11 +834,12 @@ class DouyinShareIE(InfoExtractor):
         out = {}                                # 核实好的。早先记着的打不开、换了新的再来一遍时也留着，不再问；换来的是更大的一份，才再核实
         while True:
             gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more, part)
-            fps.update(douyin_detail.frames(aweme_id))
+            fps.update(douyin_detail.frames(aweme_id, seconds))
             lost.clear()
+            gears = [g for g in gears if douyin_detail.which(g) not in seen and g['filesize'] > out.get(g['format_id'], {'filesize': 0})['filesize']]
             with ThreadPoolExecutor(3) as pool:
-                out.update((f['format_id'], f) for f in pool.map(check, [g for g in gears if g['filesize'] > out.get(g['format_id'], {'filesize': 0})['filesize']]) if f)
-            got = [douyin_detail.rank(f) for f in (*out.values(), *({**f, 'fps': fps[k], 'dynamic_range': 'SDR'} for k, f in seen.items() if k in fps))]
+                out.update((f['format_id'], f) for f in pool.map(check, gears) if f)
+            got = [*out.values(), *({**f, 'fps': fps[k], 'dynamic_range': 'SDR'} for k, f in seen.items() if k in fps)]
             miss = [g for g in lost if g['format_id'] in want or not douyin_detail.covered(g, got)]     # 最清楚的、原来选的没连上，也是没查到
             if why or not douyin_detail.forget(aweme_id, miss):
                 return sorted(out.values(), key=douyin_detail.rank), why or miss and ('verify' if shut else 'timeout') or ''
@@ -858,6 +862,7 @@ class DouyinShareIE(InfoExtractor):
 
     def _extract_formats(self, aweme_id, video):
         from . import douyin_detail
+        self._silent, self._shut = (), False
         uri = traverse_obj(video, ('play_addr', 'uri'))
         src_w, src_h = int_or_none(video.get('width')), int_or_none(video.get('height'))
         if not uri:
@@ -867,7 +872,7 @@ class DouyinShareIE(InfoExtractor):
             return [{'url': play.replace('/playwm/', '/play/'), 'format_id': 'default', 'ext': 'mp4',
                      'width': src_w, 'height': src_h, 'http_headers': self._HEADERS}]
 
-        formats, seen_sizes, answered, shut, told, self._silent = [], {}, set(), None, False, ()
+        formats, seen_sizes, shut, told, picked = [], {}, None, False, self.get_param('vd_want') or ()          # picked：重新解析的，原来选的是哪几档
         source_side, seconds = _source_side(video), (int_or_none(video.get('duration')) or 0) / 1000
         given = self._at_hand(aweme_id, video) if self.get_param('vd_more') else {}
         for ratio in self._RATIOS:
@@ -877,19 +882,18 @@ class DouyinShareIE(InfoExtractor):
                     _douyin_pace.captcha()
                 size, head, verified = given.get(ratio) or self._probe(aweme_id, play_url, ratio, source_side)
             except _Captcha as e:
-                if not self._page_open():
+                if not (self._page_open() or picked and formats):
                     raise
-                shut = shut or e                # 用作品网页给的。列表自带的那份已经核实过了，留着
+                shut = shut or e                # 用作品网页给的。列表自带的那份已经核实过了，留着。重新解析的，原来选的那一份也许已经拿到了
                 continue
             if not head:
                 continue
             told = told or ratio not in given
-            answered.add(ratio)
             width, height, vcodec = probe_mp4_header(head)
             identity = size, width, height, vcodec
             if size and identity in seen_sizes:
-                if ratio == 'default':
-                    # 同一份文件也必须换成原画入口，低档地址下次可能返回另一份。
+                if ratio == 'default' and seen_sizes[identity]['format_id'] not in picked:
+                    # 同一份文件也必须换成原画入口，低档地址下次可能返回另一份。正接着下的照原来的叫：2.9.0 留下的任务只记着叫什么
                     seen_sizes[identity].update(format_note='原画', format_id='original', url=play_url, vd_verified_url=verified)
                 continue
             fmt = {
@@ -911,22 +915,16 @@ class DouyinShareIE(InfoExtractor):
         have = max((min(f['width'] or 0, f['height'] or 0) for f in formats), default=0)
         done = 0 < source_side <= have
         # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
-        want = {i for i in self.get_param('vd_want') or () if re.search(r'-h26[45](-hdr)?$', i)}
-        why, part, new, fps = '', bool(shut or {'1080p', 'default'} & set(self._silent)), [], douyin_detail.frames(aweme_id)         # part：播放入口最清楚的是哪一份，这次没有都问到。new：网页另外给的
-        if want or not done and (source_side or shut):
-            higher, why = self._page_formats(aweme_id, seconds, None if done else have, want, part, seen_sizes, fps)
-            new = [f for f in higher if douyin_detail.which(f) not in seen_sizes]
-            formats += [f for f in higher if f in new or f['format_id'] in want]
-        # 原来选的那一档，这次没有问到
-        left = {i for i in self.get_param('vd_want') or () if {'original': 'default'}.get(i, i) not in answered} - {f['format_id'] for f in formats}
-        if why == 'verify' and want & left:         # 原来选的那一档只有网页才给：说清楚是要验证，才有「去验证」
-            _douyin_pace.captcha()
-        if shut and left:               # 是播放入口才给的，也一样
-            raise shut
+        want = {i for i in picked if re.search(r'-h26[45](-hdr)?$', i)}
+        why, part, new, fps = '', bool(shut or {'1080p', 'default'} & set(self._silent)), [], douyin_detail.frames(aweme_id, seconds)         # part：播放入口最清楚的是哪一份，这次没有都问到。new：网页另外给的
+        if (want or not done and (source_side or shut)) and (not shut or self._page_open()):
+            new, why = self._page_formats(aweme_id, seconds, None if done else have, want, part, seen_sizes, fps)
+            formats += new
+        self._shut = bool(shut) or why == 'verify'
         # 手里只有列表自带的那份低清的，播放入口一次都没答，网页也没给出更好的：作者传的就这么大、网页列着没有更高的了，才算解析好，不然几十集悄悄都下成 576p，后面排着的也停不住
         only = given and not told and not new
         if not formats or only and not (done or not why and douyin_detail.listed(aweme_id, seconds, have, part)):
-            if why == 'verify' and not shut and (not self._lost or 0 < getattr(self._lost.cause, 'status', 0) < 500):     # 作品的网页在等验证，做完就有了：说这个，才有「去验证」。断了网、服务器出错的会自己再试
+            if why == 'verify' and not shut and (want or not self._lost or 0 < getattr(self._lost.cause, 'status', 0) < 500):     # 作品的网页在等验证，做完就有了：说这个，才有「去验证」。断了网、服务器出错的会自己再试，除非原来选的只有网页才给
                 _douyin_pace.captcha()
             raise shut or self._lost or ExtractorError('无法获取视频地址', expected=True)
         for f in formats:

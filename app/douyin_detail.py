@@ -19,7 +19,7 @@ _DETAIL = '/aweme/v1/web/aweme/detail/'
 _LISTS = '/aweme/v1/web/series/aweme/', '/aweme/v1/web/mix/aweme/'
 _REST, _KEEP = 1800, 9000
 _lock = threading.Lock()        # 一次只开一个网页
-_seen = {}                      # {作品编号: (最早的一档是什么时候记下的, 长几秒, 各档, 它自己的网页说过没有)}：合集后面几集、重试、刷新下载地址时不用再打开。
+_seen = {}                      # {作品编号: (用得着的几份，最早的是什么时候记下的, 长几秒, 各档, 它自己的网页说过没有)}：合集后面几集、重试、刷新下载地址时不用再打开。
 #                                 最后一个：0 只有列表写过，1 它自己的网页看过了、一档也没写，2 写了
 _fails, _again, _why = 0, 0.0, ''       # 连着几次没拿到；到什么时候才再打开；为什么歇着
 _none = False                   # 打不开网页：没有浏览器，或者手机的网页组件太旧。查不了，不算没查到
@@ -43,10 +43,10 @@ def which(g):
 
 
 def covered(g, got):
-    """got（各是 rank 给的）里有没有顶得上 g 的：更清楚；或者一样大，g 是 60 帧的它也是。
+    """got 里有没有顶得上 g 的：更清楚；或者一样大，g 是 60 帧的它也是。同一档的两份文件，小的顶不了大的。
     HDR 的顶不了普通的（设置里关掉了 HDR 就看不到它），普通的要更清楚才顶得了 HDR 的"""
     side, high, _, hdr = rank(g)
-    return any(h <= hdr and (s, h, f) >= (side, hdr, high) for s, f, _, h in got)
+    return any(h <= hdr and (s, h, f) >= (side, hdr, high) and (rank(o) != rank(g) or o['filesize'] >= g['filesize']) for o in got for s, f, _, h in [rank(o)])
 
 
 def _gears(video):
@@ -73,7 +73,7 @@ def _top(gears):
 
 
 def keep(item, own=False):
-    """记下网页给的一个作品的各档，和记着的合在一起：同一份文件换成新给的地址，这次没写的留着（列表里常常不全，哪一份先来也说不准）。打不打得开，用的时候会核实。
+    """记下网页给的一个作品的各档，和记着的合在一起：同一份文件换成新给的地址，这次没写的（包括它是几帧）留着（列表里常常不全，哪一份先来也说不准）。打不打得开，用的时候会核实。
     同一档常常有两份文件，都记着：用的是大的那份（higher），小的那份播放入口也会给，要知道它是几帧。
     own：这是它自己的详情。一档也没写的（没给全、不给看）说明不了什么，原来的照样留着；加密的才不要了。
     长短对不上，不是同一个片子：听它自己的详情的，列表里的不算"""
@@ -83,11 +83,16 @@ def keep(item, own=False):
     _, length, old, said = known(aid) or (0, 0, [], 0)
     same = not length or abs(length - seconds) <= 1 or own and not seconds       # 不给看的，没写多长
     if own or gears and same:
-        every = {which(g): g for g in (*(old if same and not locked else ()), *({**g, 'at': now} for g in gears))}
+        every = {which(g): g for g in old if same and not locked}
+        for g in gears:
+            was = every.get(which(g), g)
+            every[which(g)] = {**(g if g['fps'] else was), 'urls': g['urls'], 'at': now}
+        rows = sorted(every.values(), key=lambda g: (rank(g), g['filesize']))
         _seen.pop(aid, None)
         while len(_seen) >= 1000:
             _seen.pop(next(iter(_seen)))
-        _seen[aid] = min((g['at'] for g in every.values()), default=now), seconds or length, sorted(every.values(), key=lambda g: (rank(g), g['filesize'])), 2 if own and gears else max(own, said if same else 0)
+        since = min((g['at'] for g in {g['format_id']: g for g in rows}.values()), default=now)         # 同一档里小的那份只用来看它是几帧，过不过期不要紧
+        _seen[aid] = since, seconds or length, rows, 2 if own and gears else max(own, said if same else 0)
 
 
 def known(aweme_id):
@@ -96,9 +101,10 @@ def known(aweme_id):
     return row if row and time.time() - row[0] <= _KEEP else None
 
 
-def frames(aweme_id):
-    """记着的 {哪一份文件: 几帧}，没写几帧的不算：播放入口给的没说是几帧，对得上的就知道了"""
-    return {which(g): g['fps'] for g in (known(aweme_id) or (0, 0, ()))[2] if g['fps']}
+def frames(aweme_id, seconds):
+    """记着的 {哪一份文件: 几帧}，没写几帧的、长短对不上的不算：播放入口给的没说是几帧，对得上的就知道了"""
+    _, length, gears, _ = known(aweme_id) or (0, 0, (), 0)
+    return {which(g): g['fps'] for g in gears if g['fps'] and abs(length - seconds) <= 1}
 
 
 def listed(aweme_id, seconds, best, part=False):

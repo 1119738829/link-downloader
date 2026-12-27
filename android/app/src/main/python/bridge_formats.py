@@ -55,8 +55,9 @@ def _vp9_first(main, vp9):
     return bridge._codec_pref == 'vp9'
 
 
-def _phone_options(info):
-    """手机版的清晰度列表：VP9（WebM）的选项把音频换成 Opus，其余和电脑版一样配 AAC。"""
+def _phone_options(info, hdr=None):
+    """手机版的清晰度列表：VP9（WebM）的选项把音频换成 Opus，其余和电脑版一样配 AAC。hdr：列不列 HDR 的，不写照设置里的"""
+    hdr = bridge._show_hdr if hdr is None else hdr
     core = bridge._core
     if core.is_novel(info):
         return info, core.build_options(info)
@@ -66,11 +67,11 @@ def _phone_options(info):
     main = [f for f in formats if f.get(bridge._CONTAINER) != 'webm']
     # MP4 只能装 AAC：合并视频只用 AAC 音轨；没有 AAC 时不限制（如单文件视频的网站）
     aac_only = _is_aac if any(_is_aac(f) and f.get('vcodec') == 'none' for f in formats) else None
-    options = core.build_options({**info, 'formats': main}, bridge._codec_pref, merge_audio=aac_only, hdr=bridge._show_hdr)
+    options = core.build_options({**info, 'formats': main}, bridge._codec_pref, merge_audio=aac_only, hdr=hdr)
     # VP9（WebM）另列：2K / 4K 和 AV1 并列给用户选（VP9 码率更高、文件更大）；
     # 1080p 及以下已有 H.264，只在这一档没有别的选择、或者编码偏好该选 VP9 时才列
     vp9_formats = _only_audio([f for f in formats if f.get(bridge._CONTAINER) == 'webm' or f.get('vcodec') == 'none'], _is_opus)
-    vp9 = [o for o in core.build_options({**info, 'formats': vp9_formats}, bridge._codec_pref, hdr=bridge._show_hdr)
+    vp9 = [o for o in core.build_options({**info, 'formats': vp9_formats}, bridge._codec_pref, hdr=hdr)
            if o.kind == 'video' and len(o.streams) == 2]
     fmts = {f.get('format_id'): f for f in formats}
     for o in vp9:
@@ -132,8 +133,8 @@ def _usable(info, opt):
     """手机端能处理的选项：不需要 ffmpeg 转换（转 GIF 由 Kotlin 的 GifMaker 做），且两条流都能被系统合并。"""
     if opt.convert:
         return opt.convert in ('gif', 'm4a')
-    if len(opt.streams) == 1:
-        return True
+    if len(opt.streams) < 2:
+        return bool(opt.streams)
     fmts = {f.get('format_id'): f for f in info.get('formats') or []}
     v = fmts.get(opt.streams[0][0]) or {}
     a = fmts.get(opt.streams[1][0]) or {}

@@ -90,6 +90,9 @@ class IwaraQualityTest(unittest.TestCase):
         self.b._show_hdr = False
         for opts in (core.build_options(info, hdr=False), self.b._phone_options(info)[1]):
             self.assertEqual([o.format for o in opts if o.kind == 'video'], ['540', '360', 'preview'])
+        info['formats'] = info['formats'][-1:]          # 只有 HDR 的：一行也不列，照实说只有 HDR。原来写成「默认」，悄悄下成 HDR
+        for opts in (core.build_options(info, hdr=False), self.b._phone_options(info)[1]):
+            self.assertEqual((opts, core.needs_hdr(info, opts, False)), ([], True))
 
     @needs('PySide6')
     def test_presets(self):
@@ -1315,7 +1318,7 @@ class SameNameTest(unittest.TestCase):
             self.assertIs(task.video.info, old)
 
     def test_original_needs_a_person(self):
-        """4K 下到一半地址过期，重新解析只给了 1080p，说更高的要人机验证：照实说，任务上才有「去验证」。原来只说「没拿到原来的画质」"""
+        """4K 下到一半地址过期，重新解析只给了 1080p，别的要人机验证：照实说，任务上才有「去验证」。原来只说「没拿到原来的画质」"""
         from unittest.mock import patch
         from app import human_check
         task = self.task(1, 'gate')
@@ -1323,11 +1326,11 @@ class SameNameTest(unittest.TestCase):
         fmt = dict(format_id=task.option.format, url=info['webpage_url'], width=3840, height=2160, filesize=520)
         info.update(extractor_key='DouyinShare', formats=[fmt])
         task.option.streams = [(task.option.format, 0)]
-        for why, want in (('verify', '抖音要求人机验证'), ('timeout', '这次没拿到原来的抖音画质')):
-            less = dict(info, vd_source_side=2160, formats=[dict(fmt, format_id='1080p', height=1080, vd_unconfirmed=why)])
+        for shut, want in ((True, '抖音要求人机验证'), (False, '这次没拿到原来的抖音画质')):
+            less = dict(info, vd_source_side=2160, vd_shut=shut, formats=[dict(fmt, format_id='1080p', height=1080, vd_unconfirmed='timeout')])
             with patch.object(core, 'extract', return_value=less), self.assertRaisesRegex(Exception, want) as e:
                 self.manager._reparse(task, info, core._Logger())
-            self.assertEqual(human_check.asked(core.friendly_error(e.exception)[0], 'https://v.douyin.com/a/'), 'douyin.com' if why == 'verify' else '')
+            self.assertEqual(human_check.asked(core.friendly_error(e.exception)[0], 'https://v.douyin.com/a/'), 'douyin.com' if shut else '')
         self.assertIs(task.video.info, info)
 
     def test_refresh_original(self):

@@ -151,14 +151,18 @@ def video_resume(token, out_dir, callback):
         info = core.yt().YoutubeDL.sanitize_info(raw, True)
         if info.get('_type') == 'playlist' or info.get('is_live') or video_key(info) != row[1]:
             return gone
-        info, options = bridge._phone_options(info)
+        info, options = bridge._phone_options(info, hdr=True)       # 已经选好的，和这时候列不列 HDR 没有关系
         opt = next((o for o in options if _signature(info, o) == signature), None)
         for f in info.get('formats') or [] if want and not opt else ():
             # 列表里没有列它（同样分辨率的这次多了更合适的编码），或者同一份文件这次从别的播放入口拿到、换了叫法：一份一份照原来的叫，看哪一份是它
-            one, more = bridge._phone_options(dict(info, formats=[dict(f, format_id=want[0][0])]))
+            fid = want[0][0]
+            mine = f if f.get('format_id') == fid else dict(f, format_id=fid, format_note='原画' if fid == 'original' else None, dynamic_range='HDR10' if fid.endswith('-hdr') else 'SDR')
+            if core.which_file(f) != core.which_file(mine):         # 没说有多大的，换了叫法就分不出是不是同一份
+                continue
+            one, more = bridge._phone_options(dict(info, formats=[mine]), hdr=True)
             opt = next((o for o in more if _signature(one, o) == signature), None)
             if opt:
-                core.named(info, f, want[0][0])
+                info['formats'] = [g for g in info['formats'] if g is not f and g.get('format_id') != fid] + one['formats']
                 options = [opt, *options]
                 break
         if callback.is_cancelled():

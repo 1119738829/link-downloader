@@ -1135,21 +1135,10 @@ class DownloadManager:
         if (task.refresh_source or douyin) and expected is not None and str(new.get('id')) != str(expected):
             raise y.DownloadError('重新解析得到的作品与原任务不同，已保留旧文件，请重新选择')
         if douyin:
-            core.same_names(old, new, task.option)
-
-            def streams(info):
-                return {f.get('format_id'): tuple(f.get(k) for k in ('width', 'height', 'vcodec', 'acodec', 'filesize'))
-                        for f in info.get('formats') or []}
-            before, after = streams(old), streams(new)
-            # 2.9.0 存下的失败任务没有画质记录（before 里查不到这一档）：只核对作品和格式编号，不然永远重试不了。
-            # 有记录的照旧逐项比对。
-            if new.get('extractor_key') != 'DouyinShare' or any(
-                    fid not in after or (fid in before and after[fid] != before[fid]) for fid, _ in task.option.streams):
+            # 2.9.0 存下的失败任务没有画质记录：这次给的都算多出来的，只核对作品和格式编号，不然永远重试不了
+            if new.get('extractor_key') != 'DouyinShare' or not {fid for fid, _ in task.option.streams} <= core.renewed_formats(old, new):
                 core.need_verify(new)
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
-            # 同一张卡片的别的任务也用这一份：这次没给的、编号没变给的却是别的文件的，留着原来的，轮到它时自己再核对，不能悄悄下成另一种
-            was = {f['format_id']: f for f in old.get('formats') or [] if f.get('url') and after.get(f.get('format_id')) != before[f.get('format_id')]}
-            new['formats'] = [was.pop(f.get('format_id'), f) for f in new['formats']] + list(was.values())
         same_song(old, new)
         new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
         new.update({k: old[k] for k in _IDENTITY_KEYS if k in old})

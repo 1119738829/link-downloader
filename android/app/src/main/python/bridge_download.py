@@ -378,9 +378,10 @@ def _refresh_info(key, opt, callback, strict=False):
                 return None
             new, _ = bridge._phone_options(new)
             if old.get('extractor_key') == 'DouyinShare':
-                core.same_names(old, new, opt)
-            if _signature(new, opt) != _signature(old, opt):    # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
-                core.need_verify(new)
+                if not {fid for fid, _ in opt.streams} <= core.renewed_formats(old, new):
+                    core.need_verify(new)
+                    return None
+            elif _signature(new, opt) != _signature(old, opt):    # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
                 return None
             new['_vd_restored'] = old.get('_vd_restored', False)
         else:
@@ -399,9 +400,6 @@ def _refresh_info(key, opt, callback, strict=False):
     # 新的里没有的格式留着旧的：界面上的选项还能点，再过期时再解析一次，说不定又有了
     was = {f.get('format_id'): f for f in old.get('formats') or []}
     new['formats'] += [f for fid, f in was.items() if fid not in have]
-    if old.get('extractor_key') == 'DouyinShare':       # 编号没变、这次给的却是别的文件：也留着旧的。同一张卡片的别的任务要用，轮到时自己再核对，不能悄悄下成另一种
-        same = lambda a, b: all(a.get(k) == b.get(k) for k in ('width', 'height', 'vcodec', 'filesize'))         # noqa: E731
-        new['formats'] = [f if same(f, was.get(f.get('format_id'), f)) else was[f['format_id']] for f in new['formats']]
     if not results.refresh(key, new, options):
         return None
     return new if all(fid in have for fid, _ in opt.streams) else None

@@ -1885,6 +1885,15 @@ class CardTest(kit.Smoke):
                         calls[0].bad(explain.Why('连不上抖音'))
                 self.assertEqual((row.state, row.video is before, tags(row.video)), ('ok', not good, ['1080p']))
             WIN.setting_changed('show_hdr')
+        kit.reset()                 # 只有 HDR 的：没有别的可以列，照旧写着 HDR。原来多出一行「默认」，点了下的还是 HDR
+        with mock.patch.dict(kit.INFOS, unseen=info('HDR10')):
+            row, = kit.parse('unseen')
+        with self.held_back() as calls, mock.patch.object(WIN.settings, 'show_hdr', False), kit.expect('解析失败'):
+            WIN._look_again(row.token)
+            WIN.setting_changed('show_hdr')
+            calls[0].bad(explain.Why('连不上抖音'))
+            self.assertEqual((row.state, tags(row.video)), ('ok', ['1080pHDR']))
+        WIN.setting_changed('show_hdr')
 
     def test_quality_not_seen(self):
         """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""

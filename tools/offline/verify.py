@@ -1030,17 +1030,16 @@ class VerifiedParseTest(_Clean):
         self.assertEqual(self.parse('813')[0], '标题813')
 
     def test_entry_still_shut_on_the_way(self):
-        """下到一半要重新解析，原来选的是播放入口给的那几档，验证过了它还拦着：作品的网页里没有这几档，说清楚是要验证，才有「去验证」。网页给得出的照样接着下"""
+        """下到一半要重新解析，验证过了播放入口还拦着：网页给得出的照样列着，说不定原来选的就在里面；记着有要验证的，没有的话才说得出原因、才有「去验证」"""
         self.share_shut = False
         self.done()
 
         def again(want):
             with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'skip_download': True, 'vd_want': [want]}) as ydl:
-                return [f['format_id'] for f in self.ex.DouyinShareIE(ydl)._real_extract(WORK.format('812'))['formats']]
-        for want in ('720p', 'default', 'original'):
-            with self.subTest(want), self.assertRaisesRegex(self.ex.ExtractorError, '抖音要求人机验证'):
-                again(want)
-        self.assertIn('2160p60-h265', again('2160p60-h265'))
+                info = self.ex.DouyinShareIE(ydl)._real_extract(WORK.format('812'))
+                return info['vd_shut'], '2160p60-h265' in [f['format_id'] for f in info['formats']]
+        for want in ('720p', 'default', 'original', '2160p60-h265'):
+            self.assertEqual(again(want), (True, True), want)
 
     def test_verified_while_waiting(self):
         """排着等名额的时候用户把验证做完了：轮到时带着刚做好的去问，不是解析开始时的那个。不然白问一次，刚做好的还被算成不管用"""

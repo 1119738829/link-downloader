@@ -220,11 +220,16 @@ class Parser:
             if not entries:
                 on_error(url, '播放列表为空', '')
                 return
-            refs = []
+            refs, shown, hidden = [], False, False
             for e in entries:
                 if e.get('formats') or (e.get('url') and e.get('_type', 'video') == 'video'):
-                    # 已经是完整视频（如一条推文里的多个视频、抖音图集）：直接作为结果
-                    on_result(url, self._make(url, core.yt().YoutubeDL.sanitize_info(e, True), settings))
+                    # 已经是完整视频（如一条推文里的多个视频、抖音图集）：直接作为结果。关着「显示 HDR」、又只有 HDR 的不列，和手机一样
+                    video = self._make(url, core.yt().YoutubeDL.sanitize_info(e, True), settings)
+                    if core.needs_hdr(video.info, video.options, settings.show_hdr):
+                        hidden = True
+                    else:
+                        on_result(url, video)
+                        shown = True
                 elif e.get('url'):
                     refs.append(e)
             col = collection.from_playlist(dict(info, entries=refs)) if refs else None
@@ -232,8 +237,8 @@ class Parser:
                 col['platform'] = core.platform_name(info)
             if col and on_expand:
                 on_expand(url, col)         # 交给界面弹出选集窗口，用户勾选后再逐个解析
-            elif not refs and not any(e.get('formats') for e in entries):
-                on_error(url, '无法展开播放列表', '')
+            elif not refs and not shown:
+                on_error(url, core.HDR_ONLY_MSG if hidden else '无法展开播放列表', '')
             return
         if extra:
             # 直接给地址解析出来的标题是文件名（index、master…），ID 也容易撞：换成页面标题和按地址算的稳定 ID
