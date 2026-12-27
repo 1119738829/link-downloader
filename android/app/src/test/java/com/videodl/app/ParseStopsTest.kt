@@ -369,13 +369,24 @@ class ParseStopsTest {
     }
 
     /** 点了「重试」以后才问出去的那一个，在认出要重试的是哪个网站以前就回话说太频繁：认出来以后照样接着数，只有点以前的才从头数 */
-    @Test fun saidAfterTheClick() {
+    @Test fun saidAfterTheClick() = saidAfterTheClick(true)
+
+    /** 点的时候，先加进来的那一个也还没认出是哪个网站：一样 */
+    @Test fun saidAfterTheClickByOneNotKnownYet() = saidAfterTheClick(false)
+
+    private fun saidAfterTheClick(known: Boolean) {
         val (other, again) = add(2, "bilibili.com")
         again.state = "error"
         again.site = ""                         // 重开以后摆出来的，还不知道是哪个网站的
+        if (!known) other.site = ""
+        val before = stops.going(listOf(other))
         val at = stops.again(listOf(again))
         val going = stops.going(listOf(again))
         start(again)
+        if (!known) {
+            other.site = "bilibili.com"
+            stops.begin(listOf(other), before, at - 1)
+        }
         begin(other)
         assertEquals(0, stops.failed(other, 1, busy))
         other.state = "error"

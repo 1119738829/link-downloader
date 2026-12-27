@@ -86,6 +86,9 @@ class _Page:
 
     def read(self, number):
         with self.lock:
+            if number > 1:
+                from .extractors import _douyin_pace, _look_around
+                _look_around()              # 换了网络以后只点「下一页」，没有解析别的。停止以后再接着读，拿到的还是上一次的，也先看一眼
             if number == self.last:
                 return self.data
             if number != self.last + 1 or not self.tab:
@@ -93,8 +96,6 @@ class _Page:
             if self.timer:
                 self.timer.cancel()
             if number > 1:
-                from .extractors import _douyin_pace, _look_around
-                _look_around()              # 换了网络以后只点「下一页」，没有解析别的
                 _douyin_pace.wait(page=True)
             before = self.asked
             if number > 1:

@@ -712,7 +712,7 @@ class ResultsPage:
                 self._on_parse_failed(token, explain.Why(msg), msg)
                 return
             video.title = video.info['title']
-        if row.before and core.unseen(video.info) and core.best_res(row.before.options) > core.best_res(video.options):
+        if row.before and core.unseen(video.info) and core.got_less(row.before.options, video.options):
             if page := core.gate(video.info):
                 core.mark_gate(row.before.info, page)
                 row.kept = None         # 存着的那一份也要改

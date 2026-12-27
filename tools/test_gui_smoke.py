@@ -1841,6 +1841,23 @@ class CardTest(kit.Smoke):
                     views[1].verify.click()
         self.assertEqual(resumed, tasks[:2])
 
+    def test_second_look_keeps_smooth(self):
+        """「再查一次」给的一样高，可是原来有的 60 帧、HDR 那两行没了：留着原来的，说一声。多了 60 帧的照新的"""
+        def info(*rows):
+            formats = [{**kit._format(1080), 'format_id': f'{fps}{dr}', 'fps': fps, 'dynamic_range': dr, 'vd_unconfirmed': 'timeout', 'vd_gate': ''} for fps, dr in rows]
+            return {**kit.fresh_info('unseen'), 'formats': formats}
+        plain, rich = [(30, 'SDR')], [(30, 'SDR'), (60, 'SDR'), (30, 'HDR10')]
+        for first, then, kept in ((rich, plain, True), (plain, rich, False), (plain, [(60, 'SDR')], False)):
+            kit.reset()
+            with mock.patch.dict(kit.INFOS, unseen=info(*first)), mock.patch.object(WIN, 'notify') as notify:
+                row, = kit.parse('unseen')
+                before = row.video
+                kit.INFOS['unseen'] = info(*then)
+                WIN._look_again(row.token)
+                kit.parsed()
+            self.assertEqual((row.video is before, any('原来的结果留着' in str(c) for c in notify.call_args_list)), (kept, kept), (first, then))
+            self.assertEqual(row.combo.currentData().tag, '1080p60')
+
     def test_quality_not_seen(self):
         """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""
         url, full = 'https://example.com/unseen', {**kit.VIDEO, 'id': 'u', 'formats': [kit._format(720), kit._format(2160)]}

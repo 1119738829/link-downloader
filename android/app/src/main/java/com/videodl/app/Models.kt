@@ -59,8 +59,15 @@ internal fun holdDownload(opts: List<QualityOpt>, unseen: String, autoRes: Int) 
 
 internal fun bestRes(opts: List<QualityOpt>) = opts.filter { it.kind == "video" }.maxOfOrNull { it.res } ?: 0
 
-/** 重新解析的结果 [r] 还是没查全，给的又比原来少：留着原来的。没成的、变成好几个视频或者列表的，里面没有清晰度，照新的来 */
-internal fun gotLess(old: List<QualityOpt>, r: JSONObject) = r.optString("unseen").isNotEmpty() && bestRes(qualityOptions(r)) < bestRes(old)
+/** 重新解析的结果 [r] 还是没查全，给的又比原来少：最高的低了，或者一样高、原来有的 60 帧、HDR、原画那一行没了（和电脑版 core.got_less 一致），留着原来的。
+ *  没成的、变成好几个视频或者列表的，里面没有清晰度，照新的来 */
+internal fun gotLess(old: List<QualityOpt>, r: JSONObject): Boolean {
+    if (r.optString("unseen").isEmpty()) return false
+    val new = qualityOptions(r)
+    val best = bestRes(new)
+    val have = new.flatMap { listOf(it.tag, it.tag.replace(Regex("(?<=p)\\d+"), "")) }
+    return old.any { it.kind == "video" && (it.res > best || it.res == best && it.tag !in have) }
+}
 
 data class HistoryHit(val quality: String, val uri: String, val ts: Double, val id: Long = 0)
 data class CollectionInfo(val kind: String, val title: String, val current: Int, val count: Int, val pos: String = "")

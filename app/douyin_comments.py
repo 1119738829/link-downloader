@@ -325,7 +325,8 @@ def _work(url, settings):
     """链接 → (作品的情况, 抖音的登录信息, 它是什么时候拿的)。和解析时走的是同一条路：不用登录的分享页"""
     from . import core
     from .config import Settings
-    from .extractors import DouyinShareIE
+    from .extractors import DouyinShareIE, _look_around
+    _look_around()                          # 换了网络以后先点的是抓评论，没有解析别的
     core.site_cookies_fresh(url)
     with core.new_ydl(core.base_options(settings or Settings(), core._Logger())) as ydl:
         ie = ydl.get_info_extractor(DouyinShareIE.ie_key())

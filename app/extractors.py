@@ -213,9 +213,9 @@ def _known_douyin_item(aweme_id):
 
 
 def _source_side(video):
-    """作者传的短边是多少。编码要凑成 16 的倍数：写着 1088 的就是 1080"""
+    """作者传的短边是多少。编码要凑成 16 的倍数，写着 1088 的就是 1080。写着 1072 的原片真的就是 1072，不往上凑：不然原片在手里也当成没查全"""
     w, h = (int_or_none(video.get(k)) for k in ('width', 'height'))
-    return short_side({'width': w, 'height': h}) if w and h else 0
+    return min(w, h, short_side({'width': w, 'height': h})) if w and h else 0
 
 
 def needs_queue(url):
@@ -785,9 +785,9 @@ class DouyinShareIE(InfoExtractor):
             self._silent = *self._silent, ratio
         return None, b'', None
 
-    def _page_formats(self, aweme_id, seconds, have, done, want, part):
+    def _page_formats(self, aweme_id, seconds, have, done, want, part, fps):
         """分享页给的（最清楚的短边是 have）没有原片清楚：看作品的网页给不给更高的，一档一档核实过才列。want：原来选的那几档，也要。
-        done：已经和原片一样清楚了，只差 want。part：播放入口没有都答上来。返回 (各档, 没查成的原因)：verify、timeout，查过了、没法查的是空的"""
+        done：已经和原片一样清楚了，只差 want。part：播放入口没有都答上来。fps：看到网页写着哪一份是几帧的，记在这里。返回 (各档, 没查成的原因)：verify、timeout，查过了、没法查的是空的"""
         if not page_fetch:
             return [], ''
         from . import douyin_detail
@@ -820,22 +820,23 @@ class DouyinShareIE(InfoExtractor):
                             _douyin_pace.entry = time.monotonic() + _douyin_pace.REST
                         douyin_detail.rest()
                     continue
-                if head and (size, *probe_mp4_header(head)) == tuple(g[k] for k in ('filesize', 'width', 'height', 'vcodec')):
+                if head and (size, *probe_mp4_header(head)) == douyin_detail.which(g):
                     if more and entry and not shut:
                         url, verified = entry, verified or url
-                    return {**{k: v for k, v in g.items() if k not in ('urls', 'rate', 'at')}, 'url': url, 'vd_verified_url': verified,
+                    return {**{k: v for k, v in g.items() if k not in ('urls', 'at')}, 'url': url, 'vd_verified_url': verified,
                             'format_note': None, 'ext': 'mp4', 'acodec': 'aac', 'http_headers': self._HEADERS}
                 reached = reached or bool(head)
             if not reached:
                 lost.append(g)
-        out = {}                                # 核实好的。早先记着的打不开、换了新的再来一遍时也留着，不再问
+        out = {}                                # 核实好的。早先记着的打不开、换了新的再来一遍时也留着，不再问；换来的是更大的一份，才再核实
         while True:
             gears, why = douyin_detail.higher(aweme_id, seconds, None if done else have, want, more, part)
+            fps.update(douyin_detail.frames(aweme_id))
             lost.clear()
             with ThreadPoolExecutor(3) as pool:
-                out.update((f['format_id'], f) for f in pool.map(check, [g for g in gears if g['format_id'] not in out]) if f)
-            best = max([(have, not part), *map(douyin_detail.grade, out.values())])
-            miss = [g for g in lost if g['format_id'] in want or douyin_detail.grade(g) > best]         # 最清楚的、原来选的没连上，也是没查到
+                out.update((f['format_id'], f) for f in pool.map(check, [g for g in gears if g['filesize'] > out.get(g['format_id'], {'filesize': 0})['filesize']]) if f)
+            got = [*map(douyin_detail.rank, out.values())]
+            miss = [g for g in lost if g['format_id'] in want or not douyin_detail.covered(g, got)]     # 最清楚的、原来选的没连上，也是没查到
             if why or not douyin_detail.forget(aweme_id, miss):
                 return sorted(out.values(), key=douyin_detail.rank), why or miss and ('verify' if shut else 'timeout') or ''
 
@@ -866,7 +867,7 @@ class DouyinShareIE(InfoExtractor):
             return [{'url': play.replace('/playwm/', '/play/'), 'format_id': 'default', 'ext': 'mp4',
                      'width': src_w, 'height': src_h, 'http_headers': self._HEADERS}]
 
-        formats, seen_sizes, shut, told, self._silent = [], {}, None, False, ()
+        formats, seen_sizes, files, shut, told, self._silent = [], {}, {}, None, False, ()          # files：播放入口的哪一档给的是哪一份
         source_side, seconds = _source_side(video), (int_or_none(video.get('duration')) or 0) / 1000
         given = self._at_hand(aweme_id, video) if self.get_param('vd_more') else {}
         for ratio in self._RATIOS:
@@ -886,6 +887,7 @@ class DouyinShareIE(InfoExtractor):
             width, height, vcodec = probe_mp4_header(head)
             identity = size, width, height, vcodec
             if size and identity in seen_sizes:
+                files[ratio] = seen_sizes[identity]
                 if ratio == 'default':
                     # 同一份文件也必须换成原画入口，低档地址下次可能返回另一份。
                     seen_sizes[identity].update(format_note='原画', format_id='original', url=play_url, vd_verified_url=verified)
@@ -904,28 +906,26 @@ class DouyinShareIE(InfoExtractor):
                 'http_headers': self._HEADERS,
             }
             formats.append(fmt)
+            files[ratio] = fmt
             if size:
                 seen_sizes[identity] = fmt
         have = max((min(f['width'] or 0, f['height'] or 0) for f in formats), default=0)
         done = 0 < source_side <= have
         # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
         want = {i for i in self.get_param('vd_want') or () if re.search(r'-h26[45](-hdr)?$', i)}
-        why, part = '', bool(shut or {'1080p', 'default'} & set(self._silent))      # part：播放入口最清楚的是哪一份，这次没有都问到
+        why, part, new, fps = '', bool(shut or {'1080p', 'default'} & set(self._silent)), [], douyin_detail.frames(aweme_id)         # part：播放入口最清楚的是哪一份，这次没有都问到。new：网页另外给的
         if want or not done and (source_side or shut):
-            higher, why = self._page_formats(aweme_id, seconds, have, done, want, part)
-            for f in higher:
-                same = seen_sizes.get(tuple(f[k] for k in ('filesize', 'width', 'height', 'vcodec')))
-                if same:                        # 同一份文件，播放入口没说是几帧：补上，60 帧的在菜单里才单独一行
-                    same['fps'] = f['fps']
-                if not same or f['format_id'] in want:
-                    formats.append(f)
-        left = set(self.get_param('vd_want') or ()) - {f['format_id'] for f in formats}
+            higher, why = self._page_formats(aweme_id, seconds, have, done, want, part, fps)
+            new = [f for f in higher if douyin_detail.which(f) not in seen_sizes]
+            formats += [f for f in higher if f in new or f['format_id'] in want]
+        chosen = {i: files.get({'original': 'default'}.get(i, i)) for i in self.get_param('vd_want') or ()}       # 原来选的是播放入口给的哪一份
+        left = {i for i in chosen if not chosen[i]} - {f['format_id'] for f in formats}
         if why == 'verify' and want & left:         # 原来选的那一档只有网页才给：说清楚是要验证，才有「去验证」
             _douyin_pace.captcha()
         if shut and left:               # 是播放入口才给的，也一样
             raise shut
-        # 手里只有列表自带的那份低清的，播放入口一次都没答：作者传的就这么大、网页列着没有更高的了，才算解析好，不然几十集悄悄都下成 576p，后面排着的也停不住
-        only = given and not told and max(min(f['width'], f['height']) for f in formats) == have
+        # 手里只有列表自带的那份低清的，播放入口一次都没答，网页也没给出更好的：作者传的就这么大、网页列着没有更高的了，才算解析好，不然几十集悄悄都下成 576p，后面排着的也停不住
+        only = given and not told and not new
         if not formats or only and not (done or not why and douyin_detail.listed(aweme_id, seconds, have, part)):
             if why == 'verify' and not shut and (not self._lost or 0 < getattr(self._lost.cause, 'status', 0) < 500):     # 作品的网页在等验证，做完就有了：说这个，才有「去验证」。断了网、服务器出错的会自己再试
                 _douyin_pace.captcha()
@@ -945,6 +945,14 @@ class DouyinShareIE(InfoExtractor):
                     f['vd_gate'] = human_check.page(human_check.DOUYIN, 'https://www.douyin.com/video/' + aweme_id)
             if f['format_note'] and (rank(f) < best or f['quality'] < source_side):
                 f.update(format_note=None, format_id='default')
+        # 播放入口没说是几帧。网页里写着的，同一份文件就补上：60 帧的在菜单里才单独一行。原画不知道是几帧的，和它同一档的也不写：不然压过的那一份排到它前面，默认选的就不是原画了
+        blind = {f['quality'] for f in formats if f['format_note'] and douyin_detail.which(f) not in fps}
+        for f in formats:
+            if f['quality'] not in blind and douyin_detail.which(f) in fps:
+                f['fps'] = fps[douyin_detail.which(f)]
+        for i, f in chosen.items():             # 接着下一半的：同一份文件这次换了叫法（1080p 和原画正好是同一份），照原来的叫，不然对不上
+            if f and i not in {f['format_id'] for f in formats}:
+                f['format_id'] = i
         return formats
 
 

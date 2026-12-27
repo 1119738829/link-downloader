@@ -386,6 +386,17 @@ class VerifiedParseTest(_Clean):
         meta, cookies, took = self.dc._work(WORK.format('812'), None)
         self.assertEqual((meta['title'], {c.name: c.value for c in cookies}, took), ('标题812', {'ttwid': 'new', 's_v_web_id': 'verify_1'}, at))
 
+    def test_comments_on_another_network(self):
+        """被拦以后换了网络，先点的是抓评论、没有解析别的：原来那个网络上被拦的不算数了。没换的还歇着，不去问"""
+        from app import comments
+        for _ in range(2):
+            with self.assertRaisesRegex(comments.CommentError, '要求人机验证'):
+                self.dc._work(WORK.format('812'), None)
+            self.share_shut = False
+        with mock.patch.object(self.ex, '_outlet', lambda: '10.20.30.40'):
+            self.assertEqual(self.dc._work(WORK.format('812'), None)[0]['title'], '标题812')
+        self.assertEqual(len(self.shares), 2)
+
     def test_lists(self):
         """合集、短剧的列表要人机验证时照实说，去验证的是这份列表自己的网页。以前说成网站改版了"""
         asked, clean = [], json.dumps({'aweme_list': [self.item('812')], 'has_more': 0})
@@ -669,7 +680,11 @@ class VerifiedParseTest(_Clean):
             for _ in range(2):
                 got.append((posts.more('MS4w', {'next': 2, 'session': 'k', 'total': 9}, set())[1]['verify'], self.ex._douyin_pace.blocked))
                 self.now += 100
-        self.assertEqual((got[0][0], got[1], len(reads)), (posts.HOME + 'MS4w', got[0], 1))
+            self.assertEqual((got[0][0], got[1], len(reads)), (posts.HOME + 'MS4w', got[0], 1))
+            # 拿到的还是上次那一份，可是这回换了网络：原来那个网络上被拦的也不算数了，接着抓评论、解析别的不用等它歇完
+            with mock.patch.object(self.ex, '_outlet', lambda: '10.20.30.40'):
+                posts.more('MS4w', {'next': 2, 'session': 'k', 'total': 9}, set())
+        self.assertEqual((self.ex._douyin_pace.blocked, len(reads)), (0, 1))
 
     def test_entry_is_asked_slowly(self):
         """播放入口也有总的快慢：解析一两个感觉不到，一口气解析几十个时，先放行一批，往后平均三四秒才多问一次"""
@@ -987,6 +1002,17 @@ class VerifiedParseTest(_Clean):
         self.refused('813')
         self.assertEqual([a for a, _ in self.tabs], ['812', '813'])
 
+    def test_page_is_opened_once(self):
+        """分享页拦着，刚打开过作品的网页，它一档也没写：早先的列表里只写着低的，也不为这个再开一次"""
+        self.refused()
+        self.done()
+        self.play_shut = False
+        bare, low = self.item('812'), self.item('812')
+        bare['video']['bit_rate'], low['video']['bit_rate'] = [], self.GEARS[2:]
+        self.dd.keep(low)
+        self.gone = {'812': {'aweme_detail': bare}}
+        self.assertEqual((self.parse(), len(self.tabs)), (('标题812', ['720p', '1080p']), 1))
+
     def test_page_not_opened_is_not_gone(self):
         """分享页验证过了还拦着，要看作品自己的网页，它这次没给、正歇着没有打开：说的还是要验证。
         早先从前一集的网页里记下过这一集有哪几档，不等于这次看到了，不能说成作品没有了"""
@@ -1123,10 +1149,11 @@ class GatePageTest(_Clean):
     GATES = ('Just a moment...', 'Attention Required! | Cloudflare', '验证码中间页', '百度安全验证', 'Verify you are human', 'Verifying you are human. This may take a few seconds.',
              'Checking your browser before accessing a.example', 'Checking if the site connection is secure', 'Are you a robot?', 'Bloomberg - Are you a robot?', 'Are you human?',
              'Please verify you are human', 'Please verify that you are a human', 'Verify you are not a robot', "Verifying that you're not a bot", 'Verifying your browser...', 'Checking your connection', 'Checking your connection...',
+             'Verifying your browser, please wait...', 'Verifying your browser... Please wait', 'Verifying your browser. This may take a few seconds.', 'Checking your connection, please wait', '请稍后…',
              'Please verify your browser', 'Please verify your browser before accessing this site', 'Please verify that you are not an automated bot', 'Vercel Security Checkpoint', 'Security Check Required | a.example',
              'Captcha Interception', 'Human Verification', 'Access to this page has been denied.', 'One moment, please...',
              '请稍候…', '请稍等...', '人机验证', '滑动验证页面', '请输入验证码', 'Access denied | a.example used Cloudflare to restrict access', 'Security Check')
-    PLAIN = ('Please verify your browser settings', 'Please verify your browser is up to date', 'Please verify your browser supports HTML5 video', 'Please verify your connection and try again', 'Please verify that you are connected to the Internet', 'Verify you are using the latest version',
+    PLAIN = ('Please verify your browser settings', 'Verifying Your Browser Extensions Are Safe', '请稍后再试一次', 'Please verify your browser is up to date', 'Please verify your browser supports HTML5 video', 'Please verify your connection and try again', 'Please verify that you are connected to the Internet', 'Verify you are using the latest version',
              'Who Are You: School 2015 Episode 3', 'Where Are You Now - Official Video', 'Are You the One? S01E03', 'How Are You Bread EP02', '短信验证码登录怎么做 第 3 课',
              'Are You Human Too? Episode 5', 'Just a Moment (feat. Quan) - Official Video', 'Checking Your Email Like a Pro', 'Checking Your Connection Speed on Windows 11', '精彩马上开始，请稍候 - 第 8 集',
              '微信安全验证怎么解除_某某教程网', 'Security Checkpoint Simulator Gameplay', 'Airport Security Checkpoint fight caught on camera', 'Security Check Required Reading EP3', 'Human Verification Is Broken - Ep 12', 'One Moment, Please Mr. Postman', 'Captcha Interception Explained')

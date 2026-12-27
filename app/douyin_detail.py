@@ -19,7 +19,8 @@ _DETAIL = '/aweme/v1/web/aweme/detail/'
 _LISTS = '/aweme/v1/web/series/aweme/', '/aweme/v1/web/mix/aweme/'
 _REST, _KEEP = 1800, 9000
 _lock = threading.Lock()        # 一次只开一个网页
-_seen = {}                      # {作品编号: (最早的一档是什么时候记下的, 长几秒, 各档, 是不是它自己的网页说的)}：合集后面几集、重试、刷新下载地址时不用再打开
+_seen = {}                      # {作品编号: (最早的一档是什么时候记下的, 长几秒, 各档, 它自己的网页说过没有)}：合集后面几集、重试、刷新下载地址时不用再打开。
+#                                 最后一个：0 只有列表写过，1 它自己的网页看过了、一档也没写，2 写了
 _fails, _again, _why = 0, 0.0, ''       # 连着几次没拿到；到什么时候才再打开；为什么歇着
 _none = False                   # 打不开网页：没有浏览器，或者手机的网页组件太旧。查不了，不算没查到
 _asked = 0.0                    # 用户上一次点「再查一次」是什么时候
@@ -36,13 +37,25 @@ def grade(g):
     return side, high or hdr
 
 
+def which(g):
+    """是哪一份文件。大小、长宽、编码都一样的就是同一份"""
+    return g['filesize'], g['width'], g['height'], g['vcodec']
+
+
+def covered(g, got):
+    """got（各是 rank 给的）里有没有顶得上 g 的：更清楚；或者一样大，g 是 60 帧的它也是。
+    HDR 的顶不了普通的（设置里关掉了 HDR 就看不到它），普通的要更清楚才顶得了 HDR 的"""
+    side, high, _, hdr = rank(g)
+    return any(h <= hdr and (s, h, f) >= (side, hdr, high) for s, f, _, h in got)
+
+
 def _gears(video):
     """详情里的各档 → [{…}]，从低到高。只要能直接用的：dash 那一份没有声音，H.266 还没有播放器能放。
-    同样大小、帧率、编码的有好几档，留码率最高的"""
+    同一档有好几份的，留最大的那份（真的抖音上，最大的都是码率最高的）"""
     best = {}
     for g in video.get('bit_rate') or []:
         addr = g.get('play_addr') or {}
-        w, h, size, fps, rate = (int(x or 0) for x in (addr.get('width'), addr.get('height'), addr.get('data_size'), g.get('FPS'), g.get('bit_rate')))
+        w, h, size, fps = (int(x or 0) for x in (addr.get('width'), addr.get('height'), addr.get('data_size'), g.get('FPS')))
         codec = {0: 'h264', 1: 'h265'}.get(g.get('is_bytevc1') or g.get('is_h265') or 0)
         # 带签名的播放入口每次转到新的地址，放前面；直接的地址三个多小时就过期。各留一个：第三个很少用得上，合集、主页一次又记下很多个
         urls = [u for u in addr.get('url_list') or [] if urlparse(u).scheme == 'https']
@@ -52,8 +65,8 @@ def _gears(video):
             continue
         hdr = bool(g.get('HDR_type') or g.get('HDR_bit'))
         got = {'format_id': f'{min(w, h)}p{fps if fps > 32 else ""}-{codec}{"-hdr" if hdr else ""}', 'width': w, 'height': h, 'vcodec': codec,
-               'fps': fps or None, 'filesize': size, 'rate': rate, 'dynamic_range': 'HDR10' if hdr else 'SDR', 'urls': urls}
-        if rate > best.get(rank(got), {'rate': 0})['rate']:
+               'fps': fps or None, 'filesize': size, 'dynamic_range': 'HDR10' if hdr else 'SDR', 'urls': urls}
+        if size > best.get(rank(got), {'filesize': 0})['filesize']:
             best[rank(got)] = got
     return [best[k] for k in sorted(best)]
 
@@ -63,26 +76,35 @@ def _top(gears):
 
 
 def keep(item, own=False):
-    """记下网页给的一个作品的各档，和记着的合在一起：同一档换成新给的地址，这次没写的留着（列表里常常不全，哪一份先来也说不准）。打不打得开，用的时候会核实。
+    """记下网页给的一个作品的各档，和记着的合在一起：同一份文件换成新给的地址，这次没写的留着（列表里常常不全，哪一份先来也说不准）。打不打得开，用的时候会核实。
+    同一档先后给了两份文件，留大的，和 _gears 一样：编号是一样的，换成了另一份，下到一半的就接不上了。
     own：这是它自己的详情。一档也没写的（没给全、不给看）说明不了什么，原来的照样留着；加密的才不要了。
     长短对不上，不是同一个片子：听它自己的详情的，列表里的不算"""
     video = item.get('video') or {}
     locked = any(video.get(k) for k in ('is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'))
     gears, aid, seconds, now = [] if locked else _gears(video), str(item.get('aweme_id')), (video.get('duration') or 0) / 1000, time.time()
-    _, length, old, was = known(aid) or (0, 0, [], False)
-    same = abs(length - seconds) <= 1
-    if own and (gears or locked or not old) or gears and (same or not old):
-        every = {g['format_id']: g for g in (*(old if same and not locked else ()), *({**g, 'at': now} for g in gears))}
+    _, length, old, said = known(aid) or (0, 0, [], 0)
+    same = not length or abs(length - seconds) <= 1 or own and not seconds       # 不给看的，没写多长
+    if own or gears and same:
+        every = {}
+        for g in (*(old if same and not locked else ()), *({**g, 'at': now} for g in gears)):
+            if g['filesize'] >= every.get(g['format_id'], g)['filesize']:
+                every[g['format_id']] = g
         _seen.pop(aid, None)
         while len(_seen) >= 1000:
             _seen.pop(next(iter(_seen)))
-        _seen[aid] = min((g['at'] for g in every.values()), default=now), seconds, sorted(every.values(), key=rank), own or was and bool(old)
+        _seen[aid] = min((g['at'] for g in every.values()), default=now), seconds or length, sorted(every.values(), key=rank), 2 if own and gears else max(own, said if same else 0)
 
 
 def known(aweme_id):
-    """这个作品的各档，记着的 → (什么时候记下的, 长几秒, 各档, 是不是它自己的网页说的)，没有是 None"""
+    """这个作品的各档，记着的 → _seen 里的一行，没有是 None"""
     row = _seen.get(aweme_id)
     return row if row and time.time() - row[0] <= _KEEP else None
+
+
+def frames(aweme_id):
+    """记着的 {哪一份文件: 几帧}：播放入口给的没说是几帧，对得上的就知道了"""
+    return {which(g): g['fps'] for g in (known(aweme_id) or (0, 0, ()))[2]}
 
 
 def listed(aweme_id, seconds, best, part=False):
@@ -91,11 +113,11 @@ def listed(aweme_id, seconds, best, part=False):
     row = known(aweme_id)
     if not row or not row[2] or abs(row[1] - seconds) > 1:
         return False
-    return _top(row[2]) <= best if row[3] else _top(row[2]) == best and not part
+    return _top(row[2]) <= best if row[3] == 2 else _top(row[2]) == best and not part
 
 
 def _enough(row, seconds, above, want, part):
-    """记着的这些（row）够不够用，够了就不打开作品的网页。它自己的网页说的就是全部。列表里写的可能不全：长短一样，要的那几档（want）都在里面，
+    """记着的这些（row）够不够用，够了就不打开作品的网页。它自己的网页看过了，再看也一样。列表里写的可能不全：长短一样，要的那几档（want）都在里面，
     写着比 above 更清楚的，或者最清楚的和 above 一样、播放入口又都答上来了（不是 part），才够。above 是 None：手里的已经和原片一样清楚，只差 want"""
     if not row or row[3]:
         return bool(row)
@@ -221,19 +243,29 @@ def visit(aweme_id):
         return _open(aweme_id, False, lambda _row: False)
 
 
+def _fit(aweme_id, seconds):
+    """记着的一行。只有列表写过、长短又对不上的，不是同一个片子：不要了，免得把后面对得上的挡在外面"""
+    row = known(aweme_id)
+    if row and not row[3] and abs(row[1] - seconds) > 1:
+        _seen.pop(aweme_id, None)
+        return None
+    return row
+
+
 def higher(aweme_id, seconds, above, want=(), more=False, part=False):
     """比短边 above 更清楚的各档，还有 want 里的那几档，从低到高；以及没查成的原因：verify 要人机验证，timeout 一时没拿到，空的 = 查到了。没查成的，记着的照样给。
     above 是 None：手里的已经和原片一样清楚，只要 want。part：播放入口没有都答上来，手里的不一定是最好的那一份，一样清楚的 60 帧、HDR 也要。
     more：一口气解析很多个，一时没拿到的隔几秒再试一次。没有浏览器的查不了，再查也一样，不算没查成"""
     want = set(want)
     with _lock:
-        row, why = known(aweme_id), ''
+        row, why = _fit(aweme_id, seconds), ''
         if not _enough(row, seconds, above, want, part):
             def enough(got):
                 return _enough(got, seconds, above, want, part)
             why = _open(aweme_id, more, enough)
             if why == 'timeout' and more and time.monotonic() >= _again:
                 time.sleep(random.uniform(4, 8))
+                _fit(aweme_id, seconds)
                 why = _open(aweme_id, more, enough)
             row = known(aweme_id)
     why = '' if why == 'none' else why or ('' if row else 'timeout')

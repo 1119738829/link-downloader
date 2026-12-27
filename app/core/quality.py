@@ -1,4 +1,5 @@
 """清晰度选项"""
+import re
 from dataclasses import dataclass, field
 from .. import core
 
@@ -293,6 +294,13 @@ def best_res(options):
     return max((o.res for o in options if o.kind == 'video' and o.res), default=0)
 
 
+def got_less(old, new):
+    """重新解析还是没查全的，给的是不是比原来少：最高的低了；或者一样高，原来有的 60 帧、HDR、原画那一行没了。多了 60 帧的不算少"""
+    best = best_res(new)
+    have = {tag for o in new for tag in (o.tag, re.sub(r'(?<=p)\d+', '', o.tag))}
+    return any(o.kind == 'video' and (o.res > best or o.res == best and o.tag not in have) for o in old)
+
+
 def wants_more(info, options, preset):
     """没查到的更高画质，是不是正好是用户要的：设的清晰度比列出来的最高一档还高（preset 是几 P，别的都算要最高的；只要音频的不算）"""
     if not unseen(info) or preset in ('audio', 'mp3'):
@@ -306,7 +314,7 @@ def preview_note(info):
         n = _locked_chapters(info['vd_novel'])
         return f'有 {n} 章当前账号看不了（作者没有公开，或者账号没打开 R-18 显示），下载时跳过' if n else ''
     if why := unseen(info):
-        return f'作者传的是 {_res_name(info.get("vd_source_side") or 0)}，' + (
+        return f'作者传的是 {_res_name(short_side({"height": info.get("vd_source_side")}))}，' + (
             '抖音的网页要人机验证，这次没查到。过一个小时左右，或者换一个网络再查' if why == 'verify' else '抖音的网页这次没有给，可以再查一次')
     text = next((f['vd_preview'] for f in (info or {}).get('formats') or [] if f.get('vd_preview')), '')
     part, _, full = text.removeprefix('试听 ').partition(' / 整首 ')

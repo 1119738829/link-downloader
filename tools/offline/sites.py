@@ -845,7 +845,7 @@ class DouyinDetailTest(unittest.TestCase):
                     self.dd.keep(json.loads(low[2])['aweme_list'][0])
                 self.got, start = got, self.clock.now
                 gears, why = self.dd.higher('812', 82, 720, more=more, part=True)
-                self.assertEqual(([g['format_id'] for g in gears][-1:], why, self.dd.known('812')[3], self.clock.now - start < 5), (['2160p60-h265'], '', opened, True))
+                self.assertEqual(([g['format_id'] for g in gears][-1:], why, self.dd.known('812')[3], self.clock.now - start < 5), (['2160p60-h265'], '', 2 * opened, True))
         empty = self.detail([], mix={'mix_id': '1'})                # 它自己的详情里一档能用的都没有，列表里有低的：不能算成它自己说的
         self.dd._seen.clear()
         self.got = [empty, low]
@@ -907,6 +907,28 @@ class DouyinDetailTest(unittest.TestCase):
         """画面高 1088 的（编码要凑成 16 的倍数）就是 1080p：分享页给的已经是最清楚的，不用打开网页，也不能说没查到"""
         out = self.parse(((720, 'h264', 1000), (1080, 'h264', 2000)), source=(1920, 1088))
         self.assertEqual(([f['format_id'] for f in out], [f.get('vd_unconfirmed') for f in out], self.tabs), (['720p', '1080p'], [None] * 2, []))
+
+    def test_a_few_lines_less(self):
+        """剪辑软件凑出来的 1072、1066、716：比 1080、720 小一点点，手里那份就是原片。不能当成没查全：多开网页、写「原画未确认」、不自动下载"""
+        for w, h in ((1920, 1072), (1896, 1066), (1072, 1920), (1280, 716)):
+            with self.subTest(w=w, h=h):
+                side = min(w, h)
+                out = self.parse(((540, 'h264', 1000), (side, 'h264', 2000), (side, 'h264', 90000)), source=(w, h))
+                self.assertEqual(([f['format_id'] for f in out], out[-1]['format_note'], [f.get('vd_unconfirmed') for f in out], self.tabs),
+                                 (['720p', '1080p', 'original'], '原画', [None] * 3, []))
+        # 真的没查全时，说的还是平常的叫法
+        info = {'vd_source_side': 1072, 'formats': [{'vd_unconfirmed': 'timeout'}]}
+        self.assertIn('作者传的是 1080P，', core.preview_note(info))
+
+    def test_second_look_got_less(self):
+        """「再查一次」还是没查全：最高的低了，或者一样高、原来有的 60 帧、HDR、原画那一行没了，就是比原来少。多了 60 帧的不算少。手机的 ParseLinesTest 里是同一张表"""
+        def opts(tags):
+            return [core.QualityOption('', t, t, 'video' if t[0].isdigit() or t[0] == '原' else 'audio', int(''.join(x for x in t.split('p')[0] if x.isdigit()) or 0)) for t in tags.split()]
+        for old, new, less in (('1080p 720p 音频', '720p 音频', True), ('1080p 720p', '1080p', False), ('720p', '1080p 720p', False),
+                               ('1080p60 1080pHDR 1080p', '1080p 720p', True), ('1080p60 1080p', '1080p', True), ('1080pHDR 1080p', '1080p60 1080p', True),
+                               ('1080p', '1080p60', False), ('1080p', '1080pHDR', True), ('1080pHDR 1080p', '1080p60HDR 1080p', False),
+                               ('原画1080p 1080p', '1080p', True), ('1080p60 720p60', '1080p60 720p', False), ('1080p', '音频', True), ('音频', '1080p', False)):
+            self.assertEqual(core.got_less(opts(old), opts(new)), less, (old, new))
 
     def test_line_waits_once(self):
         """一口气解析很多个，网页一直打不开（网站不给、网络不通）：排着的只陪着等一次，不能越等越久。先给分享页的，写明没查到；歇够了再试一次网页"""
@@ -987,6 +1009,75 @@ class DouyinDetailTest(unittest.TestCase):
         with self.assertRaisesRegex(self.ex.ExtractorError, '要求人机验证'):         # 真的没记着的，才去看，看不成照实说
             self.parse(entry, want=('1440p60-h265',))
         self.assertEqual(len(self.tabs), 1)
+
+    def test_too_old_to_keep(self):
+        """合在一起记的，按最早给的那一档算时间：地址过几个小时就失效，不能靠新来的一直续下去"""
+        def tell(gear):
+            self.dd.keep({'aweme_id': '812', 'video': {'duration': 82034, 'bit_rate': [gear]}})
+        tell(self.GEARS[0])
+        self.clock.now += 5000
+        tell(self.GEARS[6])
+        self.assertEqual([g['format_id'] for g in self.dd.known('812')[2]], ['576p-h264', '2160p60-h265'])
+        self.clock.now += 5000
+        self.assertIsNone(self.dd.known('812'))
+
+    def test_late_detail(self):
+        """列表先到、写的不够用（或者是别的作品的），它自己的详情过了七秒才来：等得到"""
+        for first in (self.list_of(self.GEARS[6:7], '812'), self.list_of(self.GEARS, '999')):
+            self.dd._seen.clear()
+            self.got = [first, *[None] * 13, self.detail(self.GEARS)]
+            self.assertEqual(self.parse()[-1]['format_id'], '2160p60-h265')
+
+    def test_series_waits_too(self):
+        """短剧和合集一样，等它一下：后面几集不用再打开网页"""
+        url, code, body = self.detail(self.GEARS)
+        body = json.loads(body)
+        body['aweme_detail']['series_info'] = {'series_id': '1'}
+        self.got = [(url, code, json.dumps(body)), None, None, self.list_of(self.GEARS, '812', '813')]
+        self.assertEqual([self.parse(aid=a, more=True)[-1]['format_id'] for a in ('812', '813')], ['2160p60-h265'] * 2)
+        self.assertEqual(len(self.tabs), 1)
+
+    def test_captcha_while_waiting_for_the_rest(self):
+        """它自己的详情拿到了，等后面几集时弹出验证：这一个照样解析成，后面的不再去撞。用户这时候已经做完了的，照样去开"""
+        for done in (False, True):
+            self.dd._seen.clear()
+            self.dd._again = 0
+            self.got, self.captcha = [self.detail(self.GEARS, mix={'mix_id': '1'})], 'yes'
+            with mock.patch('app.human_check.refused', lambda *_a, done=done: not done):
+                self.assertEqual(self.parse(more=True)[-1]['format_id'], '2160p60-h265')
+            self.assertEqual(self.dd.shut(), not done)
+
+    def test_one_page_at_a_time(self):
+        """几个作品同时来看：同一时候只开着一个网页"""
+        most, real, self.got = [], self.dc.open_tab, [self.detail(self.GEARS, aid=n) for n in '1234']
+
+        def slow(*a):
+            most.append(1 + sum(not t.closed for t in self.tabs))
+            tab = real(*a)
+            time.sleep(.05)
+            return tab
+        with mock.patch.object(self.dc, 'open_tab', slow):
+            jobs = [threading.Thread(target=t, args=a) for t, a in ((self.dd.higher, ('1', 82, 1080)), (self.dd.higher, ('2', 82, 1080)), (self.dd.visit, ('3',)), (self.dd.visit, ('4',)))]
+            [j.start() for j in jobs]
+            [j.join() for j in jobs]
+        self.assertEqual((len(most), max(most)), (4, 1))
+
+    def test_who_waits(self):
+        """抖音的网页歇着的时候谁陪着等：要人机验证的不等（要很久，马上去说原因）；信息都有、不用打开网页的也不等；没有浏览器的不用排"""
+        now, link = time.time(), 'https://www.douyin.com/video/'
+        self.dd.rest()
+        self.assertEqual(self.ex.resting(link + '999'), 0)
+        self.dd.rest('timeout', 30)
+        with mock.patch.dict(self.ex._douyin_items, {n: (now, {'aweme_id': n, 'video': {'width': w, 'height': h}}) for n, w, h in (('7', 1080, 1920), ('8', 2160, 3840))}):
+            self.assertEqual([round(self.ex.resting(link + n)) for n in ('7', '8', '999')], [0, 30, 30])
+            self.dd._again = 0
+            with mock.patch.object(self.dc, 'open_tab', side_effect=self.dc.NoPage('没有')):
+                self.dd.higher('8', 82, 1080)
+            self.assertFalse(self.ex.needs_queue(link + '8'))
+        self.dd._fails = 5
+        self.dd.rest('timeout', 900)
+        self.dd.wake()                  # 用户自己点了再试：从头算，后面的也还陪着等一次
+        self.assertEqual((self.dd.resting(), self.dd._fails), (0, 0))
 
     def test_list_says_less(self):
         """合集列表里写的各档比作品自己的详情少：留着详情的"""
