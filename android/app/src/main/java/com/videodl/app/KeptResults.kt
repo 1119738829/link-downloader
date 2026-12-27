@@ -66,7 +66,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     /** 一张卡片现在的样子。[small] 常常改（选了哪种清晰度）；[big] 换了，解析出来的东西才要重新存一遍。[head] 存进去的 */
     private class Look(item: VideoItem, val head: JSONObject? = null) {
         var stale = false           // 没写进去，或者解析出来的东西里面变了：整份再存一遍
-        val small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo, stop) }
+        val small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo, stop, again) }
         val big = with(item) { listOf(key, sheet?.episodes, sheet?.source, sheet?.posts) }
         val at = System.nanoTime()
         fun sameBig(o: Look) = big.indices.all { big[it] === o.big[it] }
@@ -228,7 +228,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
             if (state != "ok" && state != "list" || it.keepOld || it.sheet != null || it.state !in setOf("error", "paused", "parsing")) return false
             if (it.state != "parsing") return@let remove(it)
             it.sid = sid
-            it.picked = head.optString("picked")
+            if (it.autoRes == null) it.picked = head.optString("picked")        // 这次又从选集里指定了清晰度的，照这次的来
             it.put(head, state, result!!)
             it.keepOld = true
             looks[sid] = Look(it, head)
@@ -244,7 +244,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
         }
         item.state = state
         items.add(item)
-        looks[sid] = Look(item, head)
+        looks[sid] = Look(item, head).apply { stale = item.picked != head.optString("picked") }     // 自己挑的不算了，存着的也要跟着改
         return true
     }
 
@@ -289,6 +289,7 @@ internal fun VideoItem.keptHead() = JSONObject().apply {
     autoRes?.let { put("auto", it) }
     if (picked.isNotEmpty()) put("picked", picked)
     // 拦人的是别的卡片的网页，不存在这里：那张删掉了，它的链接也不该还留着
+    if (again) put("again", true)
     stop?.takeIf { it.gate || state == "paused" }?.let { put("stop", JSONObject().put("why", it.head).put("site", it.site).put("gate", it.gate)) }
     when (state) {
         "ok" -> {
@@ -310,6 +311,7 @@ private fun VideoItem.reopen(head: JSONObject, state: String) {
     playlet = head.optString("playlet")
     autoRes = if (head.has("auto")) head.getInt("auto") else null
     picked = head.optString("picked")
+    again = head.optBoolean("again")
     stop = head.optJSONObject("stop")?.run { Stop(getString("why"), getString("site"), getBoolean("gate"), url) }
     if (state != "error") return
     error = head.optString("error")

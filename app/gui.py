@@ -159,6 +159,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._kept_again: float
         self._kept_opening: list
         self._kept_done: bool
+        self._repicked: set
         self._parse_gate: threading.Lock
         self._kept_last: list
         self._kept_older: list
@@ -1228,9 +1229,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         elif key == 'douyin_live':
             core.page_fetch = _page_fetch if s.douyin_live else None
         elif key == 'novel_epub':
+            self._repicked.add('text')
             for row in self.rows.values():
-                if row.state == 'ok' and core.is_novel(row.video.info):
+                if row.picked in ('txt', 'epub'):       # 正在重新解析的也是
                     row.picked = None
+                if row.state == 'ok' and core.is_novel(row.video.info):
                     self._apply_preset(row)
         elif key == 'avatar':
             self._update_account()
@@ -1465,14 +1468,16 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         active = [t for t in self.manager.tasks if t.status in (core.RUNNING, core.MERGING, core.QUEUED)]
         pc = self._pan_counts()
         n_own, n_ai, talks = len(active) + pc['running'] + pc['queued'], self.ai.pending(), self._talks()
-        waiting = sum(bool(r.auto_download) and r.state == 'parsing' for r in self.rows.values())
-        if (n_own or n_ai or talks or waiting) and not self._force_quit:
+        later = [r for r in self.rows.values() if r.auto_download and r.state == 'parsing']
+        waiting = sum(map(self._stays, later))
+        if (n_own or n_ai or talks or later) and not self._force_quit:
             what = '重启' if self._restart_pending else '退出'
             notes = (['已下载的部分会保留：视频下次下载同一清晰度时自动续传，网盘文件下次打开软件自动继续。' + self._live_note(active)] * bool(n_own)
                      + [f'还没解析完的 {waiting} 个会留着：下次打开先点首页的「回到上次的解析结果」，再点「继续解析」，解析完照样自动下载。'] * bool(waiting)
+                     + [f'还没解析完的 {len(later) - waiting} 个不会留着：从网页里找到的、Pixiv 私密收藏里的、链接里带着密码的都不存，下次要重新加。'] * (len(later) > waiting)
                      + ['AI 工具让下的会中断，要回到那边让它重试，从头下。'] * bool(n_ai)
                      + ['正在抓的评论会停下，已经抓到的先存好。'] * bool(talks))
-            left = n_own + n_ai + waiting
+            left = n_own + n_ai + len(later)
             head = f'还有 {left} 个任务没下完' if left else '评论还没抓完'
             front = [d for d in self._comment_dialogs if d.isVisible()]     # 总在主窗口前面，会把这一问盖住：先收起来
             for d in front:

@@ -1343,6 +1343,9 @@ MainWindow	按钮	回到上次的 N 个解析结果
 MainWindow	按钮	重试 N 个
 MainWindow	文字	N / N 个作品 · N 个列表 · N 个先停着
 
+[QuitTest.test_waiting_in_line]
+Dialog	文字	还没解析完的 N 个不会留着：从网页里找到的、Pixiv 私密收藏里的、链接里带着密码的都不存，下次要重新加。
+
 [WindowTest.test_bili_check]
 MainWindow	按钮	B站 · 小明
 MainWindow	按钮	B站 · 已登录

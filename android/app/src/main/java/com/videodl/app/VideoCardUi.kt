@@ -188,11 +188,12 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
         } else if (item.state == "list") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
-                Spacer(Modifier.weight(1f))
-                OutlineButton("重新解析", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
-                Spacer(Modifier.width(8.dp))
-                PrimaryButton(if (item.sheet?.hasOpus == true || item.sheet?.isPixiv == true) "选择作品" else "选择视频",
-                    icon = LineIcons.List) { vm.openList(item) }
+                // 屏幕窄、字体大时一行放不下：换行
+                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlineButton("重新解析", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
+                    PrimaryButton(if (item.sheet?.hasOpus == true || item.sheet?.isPixiv == true) "选择作品" else "选择视频",
+                        icon = LineIcons.List) { vm.openList(item) }
+                }
             }
         } else {
             // 按钮多、字体大时一行放不下：换行

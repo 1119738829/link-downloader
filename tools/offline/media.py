@@ -27,7 +27,7 @@ class IwaraQualityTest(unittest.TestCase):
         self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
         import android_bridge as b
         self.b = b
-        self.enterContext(mock.patch.multiple(b, _core=core, _codec_pref='compat', _show_hdr=True, _history=mock.Mock(lookup=lambda _: [])))
+        self.enterContext(mock.patch.multiple(b, _core=core, _codec_pref='compat', _show_hdr=True, _history=mock.Mock(lookup=lambda *_: [])))
 
     @staticmethod
     def info(*ids):
@@ -126,14 +126,19 @@ class IwaraQualityTest(unittest.TestCase):
             combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
             ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: preset), types.SimpleNamespace(combo=combo))
             self.assertEqual(opts[picked[0]].format, want, preset)
-        # 都比要的高：最低的那一档，默认排在前面的那一行。原来取的是最后一行，选成了压过的 60 帧
+        # 都比要的高：最低那一档里最普通的那一行（菜单里的最后一行），不是最大的原画、60 帧、HDR
         one = {'url': 'https://example.invalid/v', 'ext': 'mp4', 'vcodec': 'h264', 'acodec': 'aac', 'width': 1920, 'height': 1080, 'filesize': 300}
         opts = core.build_options({'extractor_key': 'DouyinShare', 'formats': [{**one, 'format_id': 'original', 'format_note': '原画', 'fps': 30}, {**one, 'format_id': '1080p60-h264', 'fps': 60},
                                                                               {**one, 'format_id': '2160p-h265', 'width': 3840, 'height': 2160, 'vcodec': 'h265'}]})
         self.assertEqual([o.format for o in opts if o.kind == 'video'], ['2160p-h265', 'original', '1080p60-h264'])
         combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
         ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: 720), types.SimpleNamespace(combo=combo))
-        self.assertEqual(opts[picked[-1]].format, 'original')
+        self.assertEqual(opts[picked[-1]].format, '1080p60-h264')
+        opts = core.build_options({'extractor_key': 'Youtube', 'formats': [{**one, 'format_id': 'plain', 'fps': 30}, {**one, 'format_id': 'fast', 'fps': 60},
+                                                                          {**one, 'format_id': 'hdr', 'fps': 60, 'dynamic_range': 'HDR10'}]})
+        self.assertEqual([o.format for o in opts if o.kind == 'video'], ['hdr', 'fast', 'plain'])
+        ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: 480), types.SimpleNamespace(combo=combo))
+        self.assertEqual(opts[picked[-1]].format, 'plain')
 
     def test_audio(self):
         info = self.info()
@@ -650,6 +655,10 @@ class ClipTest(unittest.TestCase):
         # 转去的那台没有反应，入口又过期了：再试它一次，还是没有反应就重新解析。原来等上四十几秒，说剪不了
         r, asked, _said = self.reader([{'url': 'cdn1'}, OSError('没有反应'), 403, OSError('没有反应')], urls=['entry'], renew=lambda: ['new'])
         self.assertEqual((r.open(), len(r.read(0, 100)), asked), (5000, 100, ['entry', 'cdn1', 'entry', 'cdn1', 'new']))
+        # 转去的那台说太忙：和没有反应不一样，等一会儿再来，不马上又去问一次入口
+        for code in (429, 503):
+            r, asked, said = self.reader([{'url': 'cdn1'}, code, code, code, {'url': 'cdn2'}], urls=['entry'], renew=lambda: ['new'])
+            self.assertEqual((r.open(), len(r.read(0, 100)), asked, len(said)), (5000, 100, ['entry', 'cdn1', 'entry', 'cdn1', 'entry'], 3))
         # 只是断了一下的，不用重新解析
         r, asked, _said = self.reader([{'url': 'cdn1'}, OSError('断开'), 403], urls=['entry'], renew=lambda: ['new'])
         self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100)], asked), (5000, [100] * 2, ['entry', 'cdn1', 'entry', 'cdn1', 'cdn1']))
@@ -1686,6 +1695,10 @@ class SameNameTest(unittest.TestCase):
                                         ('文件名一样，换了一集', one('main', '1/main.mp4'), (a, one('main', '2/main.mp4')), False), ('没有同一档', one('page-2', 's/b.mp4', fid='w'), (a, b), False), ('别的解析器，换了先后', one('page-2', 's/a.mp4', key='HTML5MediaEmbed'), (a, one('page-2', 's/b.mp4', key='HTML5MediaEmbed')), False),
                                         ('只差 ? 后面的编号，没变', one('page-2', 'play?id=b&Expires=1&sign=1'), (one('page-1', 'play?id=a&Expires=2&sign=2'), one('page-2', 'play?id=b&Expires=2&sign=2')), True),
                                         ('只差 ? 后面的编号，换了先后', one('page-2', 'play?id=a&sign=1'), (one('page-1', 'play?id=b&sign=2'), one('page-2', 'play?id=c&sign=2')), False),
+                                        ('过期时间叫 exp，照样认得出', one('page-2', 'play?video_id=b&sig=0&exp=1798400000'), (one('page-1', 'play?video_id=a&sig=1&exp=1798403600'), one('page-2', 'play?video_id=b&sig=1&exp=1798403600')), True),
+                                        ('? 后面的换了先后，还是那几样', one('page-2', 'play?id=b&q=1080&sign=1'), (one('page-1', 'play?sign=2&q=1080&id=a'), one('page-2', 'play?sign=2&q=1080&id=b')), True),
+                                        ('照作者、从第几秒开始分得出', one('page-2', 'play?author_id=2&start_time=30&wsTime=1'), (one('page-1', 'play?author_id=1&start_time=30&wsTime=2'), one('page-2', 'play?author_id=2&start_time=30&wsTime=2')), True),
+                                        ('作者换了', one('page-2', 'play?author_id=2&auth_key=1'), (one('page-1', 'play?author_id=3&auth_key=2'), one('page-2', 'play?author_id=4&auth_key=2')), False),
                                         ('只有签名不一样，分不清', one('page-2', 'play?token=a'), (one('page-1', 'play?token=b'), one('page-2', 'play?token=c')), False),
                                         ('没有原来的地址', dict(one('page-2', 's/b.mp4'), formats=[{**b['formats'][0], 'url': None}]), (a, b), False),
                                         ('网站自己的编号正好这样结尾，换了服务器', one('777_121', 'old/b.mp4', key='VKWallPost'), (one('777_120', 'a.mp4', key='VKWallPost'), one('777_121', 'new/b.mp4', key='VKWallPost')), True),
@@ -1734,6 +1747,39 @@ class SameNameTest(unittest.TestCase):
         with patch.object(core, 'extract', return_value=dict(info, formats=[new(low, width=1920, height=1080, filesize=200)])), \
                 self.assertRaisesRegex(core.yt().DownloadError, '没拿到原来的抖音画质'):
             self.manager._reparse(task, got, core._Logger())
+
+    def test_not_given_this_time(self):
+        """重新解析成了，这次没给选的那一档（一个网页一个视频的、好几个的都一样）：卡片还照原来的，过一会儿点「重试」再问一次。
+        原来换成了没有那一档的，以后点多少次都说「所选清晰度已不可用」，一个请求也不发"""
+        from pathlib import Path
+        from unittest.mock import patch
+        for several in (False, True):
+            task = self.task(1, f'missing-{several}')
+            info, page = task.video.info, 'https://example.invalid/page'
+            high = dict(info['formats'][0], width=1920, height=1080)
+            low = dict(high, format_id='low', width=1280, height=720, url=f'http://127.0.0.1:{self.srv.port}/2.mp4')
+            info.update(id='page-1', webpage_url=page, formats=[low, dict(high, url=high['url'] + '?sign=1')])
+            task.option.streams = [('v', 0)]
+
+            def now(*formats, info=info, several=several):
+                one = dict(info, formats=[*formats])
+                return {'_type': 'playlist', 'id': 'page', 'entries': [one, dict(one, id='page-2', formats=[dict(low, url='https://example.invalid/other')])]} if several else one
+            self.data['/1.mp4?sign=2'] = self.data['/1.mp4']
+            asked = []
+
+            def refused(_ydl, name, info, *a, _dl=__import__('yt_dlp').YoutubeDL.dl, **kw):          # 原来的地址过期了
+                asked.append(info['url'].partition('?')[2])
+                if asked[-1] == 'sign=1':
+                    raise core.yt().DownloadError('ERROR: unable to download video data: HTTP Error 403: Forbidden')
+                return _dl(_ydl, name, info, *a, **kw)
+            with self.subTest(several=several), patch.object(__import__('yt_dlp').YoutubeDL, 'dl', refused):
+                with patch.object(core, 'extract', return_value=now(low)):
+                    self.manager._download(task)
+                self.assertEqual((task.status, task.error, [f['format_id'] for f in task.video.info['formats']]), (core.FAILED, core.FORMAT_GONE, ['low', 'v']), task.error_raw)
+                with patch.object(core, 'extract', return_value=now(low, dict(high, url=high['url'] + '?sign=2'))):
+                    self.manager._download(task)
+                self.assertEqual((task.status, asked[-1]), (core.DONE, 'sign=2'), task.error)
+                self.assertEqual(Path(task.filepath).read_bytes(), self.data['/1.mp4'])
 
     def test_two_refreshes_of_one_card(self):
         """同一张卡片的两个任务先后重新解析：先回来的多给了 1080p，卡片上列了出来，用户又挑了它；后回来的那次，同一个入口给的是 720p。1080p 那一行不能换掉。

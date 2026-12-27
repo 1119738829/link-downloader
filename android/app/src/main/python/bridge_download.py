@@ -95,8 +95,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
                     if new is not None:
                         continue            # 同一个格式用新地址再下：已经下了的部分留着，接着下
-            if frag.can_skip() and not gone:
-                continue                    # 就差几片一直下不下来：再来一轮，还是不行就跳过它们（和电脑版一样）。这次没给原来那一份的，过一会儿还能下全，不跳
+            if frag.can_skip() and (not gone or frag.waited):
+                continue                    # 就差几片一直下不下来：再来一轮，还是不行就跳过它们（和电脑版一样）。这次没给原来那一份的，过一会儿也许能下全：先停一回，点「重试」还是没给再跳
             half = _half_done(out_dir)
             # 换网络时地址失效，重新解析的这一下又没连上：别的清晰度的地址多半也失效了，等网络好了再来
             lost = why is not None and _try_later(why, half)
@@ -118,8 +118,11 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                         time.sleep(0.2)
                     tries += 1
                     continue
-            elif why is not None and half:
-                # 网站不肯再给地址（YouTube 要验证「不是机器人」、登录失效了、这次没给原来那一份）：已经下好的留着，处理好了点「重试」接着下
+            elif why is not None and (_half_done(out_dir, 1 << 20) if gone else half):
+                # 网站不肯再给地址（YouTube 要验证「不是机器人」、登录失效了、这次没给原来那一份）：已经下好的留着，处理好了点「重试」接着下。
+                # 没给原来那一份、又才下了一点点的，没有什么好留的：换低一档
+                if gone and not frag.waited:
+                    frag.dead, frag.waited = {}, True
                 _halfway[out_dir] = i, frag
                 first_error = why
                 break
@@ -303,20 +306,19 @@ def _answers(info, opt, callback, refused=True):
         return False
 
 
-def _half_done(out_dir):
-    """临时文件夹里有没有已经下好的数据（多连接下载的文件一开始就是完整大小，要看进度文件）"""
+def _half_done(out_dir, over=0):
+    """临时文件夹里有没有已经下好的数据，超过 over 字节才算（多连接下载的文件一开始就是完整大小，要看进度文件）"""
     from app import fastdl
-    names = os.listdir(out_dir) if os.path.isdir(out_dir) else []
+    names, size = os.listdir(out_dir) if os.path.isdir(out_dir) else [], 0
     for n in names:
         if n == '.job-owner' or n.endswith('.vdready'):
             continue
         p = os.path.join(out_dir, n)
         if n + '.vdstate' in names:
-            if fastdl.saved_progress(p, p + '.vdstate')[0] > 0:
-                return True
-        elif not n.endswith(('.vdstate', '.tmp', '.ytdl')) and os.path.isfile(p) and os.path.getsize(p) > 0:
-            return True
-    return False
+            size += fastdl.saved_progress(p, p + '.vdstate')[0]
+        elif not n.endswith(('.vdstate', '.tmp', '.ytdl')) and os.path.isfile(p):
+            size += os.path.getsize(p)
+    return size > over
 
 
 def _on_disk(fid, out_dir):

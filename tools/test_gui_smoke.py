@@ -2311,11 +2311,25 @@ class CardTest(kit.Smoke):
         kit.reset()
         row, _other = kit.parse('unseen', 'video')
         before = row.video
-        with self.held_back() as calls:                                 # 「再查一次」排着队的：原来的结果还在，停下来就变回去
+        with self.held_back() as calls:                                 # 「再查一次」排着队的：原来的结果还在，停下来就变回去。点继续，接着查
             WIN._look_again(row.token)
             kit.toggle_parse()
             kit.spin()
-            self.assertEqual((calls[0].wanted(), row.state, row.video is before, row.held, button()), (False, 'ok', True, False, False))
+            self.assertEqual((calls[0].wanted(), row.state, row.video is before, row.held, button()), (False, 'ok', True, False, '继续解析 1 个'))
+            WIN.hold_btn.click()
+            self.assertEqual(([c.url for c in calls], row.state), ([row.url] * 2, 'parsing'))
+            calls[1].begin()
+            kit.spin()
+            self.assertFalse(button())
+        kit.reset()
+        row = kit.list_row()
+        with self.held_back() as calls:                                 # 主页、收藏夹从头再读的也一样
+            WIN._look_again(row.token)
+            kit.toggle_parse()
+            kit.spin()
+            self.assertEqual((row.state, button()), ('list', '继续解析 1 个'))
+            WIN.hold_btn.click()
+            self.assertEqual((len(calls), row.state), (2, 'parsing'))
         kit.reset()
         with self.held_back() as calls:                                 # 停着的时候登录了 B站：别的重新解析，停着的还停着
             WIN._submit_urls([f'https://www.bilibili.com/video/BV{i}' for i in range(2)])
@@ -2325,13 +2339,20 @@ class CardTest(kit.Smoke):
         kit.reset()
         one, two = kit.parse('video', 'live')
         before = one.video
-        with self.held_back() as calls, kit.expect('解析失败'):          # 登录了 B站，解析好的也重新解析：停下来、没解析成，原来的都还在
+        with self.held_back() as calls, kit.expect('解析失败'):          # 登录了 B站，解析好的也重新解析：停下来、没解析成，原来的都还在。停下来的点继续，接着去查
             self.assertEqual(WIN._reparse_bilibili(), 2)
             calls[1].begin()
             kit.toggle_parse()
             calls[1].bad()
             kit.spin(lambda: two.state != 'parsing', why='没解析成')
-        self.assertEqual((one.state, one.video is before, one.held, two.state), ('ok', True, False, 'ok'))
+            self.assertEqual((one.state, one.video is before, one.held, two.state), ('ok', True, False, 'ok'))
+            kit.spin(lambda: button() == '继续解析 1 个', why='还差一个没查')
+            self.assertEqual(WIN.res_label._full, '2 / 2 个视频 · 1 个先停着')
+            WIN.hold_btn.click()
+            self.assertEqual(([c.url for c in calls[2:]], one.state), ([one.url], 'parsing'))
+            calls[2].bad()
+            kit.spin(lambda: one.state != 'parsing', why='没查成')
+            self.assertEqual((one.state, one.video is before, button()), ('ok', True, False))
         kit.reset()
         with self.held_back() as calls:                                 # 正要点「暂停解析」，最后一个刚好轮到了，字还没来得及换：不能变成全部继续
             WIN._submit_urls([f'https://example.com/{i}/video' for i in range(3)])
@@ -5037,6 +5058,12 @@ class QuitTest(kit.Smoke):
             kit.step(WIN._quit, (ui.Dialog, lambda d: said.extend(x.text() for x in d.findChildren(QLabel))))         # 按 Esc：不退
             self.assertTrue(WIN.isVisible())
             self.assertRegex(' '.join(said), '还有 2 个任务没下完.*还没解析完的 2 个会留着')
+            one, two = WIN.rows.values()
+            one.extra, two.private_pick = {'title': '网页里找到的', 'headers': {}, 'cookies': []}, True      # 这两种不存：不能说下次打开还在
+            said.clear()
+            kit.step(WIN._quit, (ui.Dialog, lambda d: said.extend(x.text() for x in d.findChildren(QLabel))))
+            self.assertRegex(' '.join(said), '还有 2 个任务没下完.*还没解析完的 2 个不会留着')
+            self.assertNotIn('回到上次的解析结果', ' '.join(said))
 
     def test_comment_window_in_front(self):
         """评论窗口总在主窗口前面。开着它退出，「确定退出吗」会整个被盖住，看着像点了没反应：问的时候先收起来，不退再放回去"""
@@ -5447,6 +5474,92 @@ class QuitTest(kit.Smoke):
                 kit.spin()
                 self.assertEqual((row.state, row.video.title, row.held, row.video is video), ('ok', video.title, False, how == 'ok'))
                 self.assertEqual(self.kept()['video'][0]['state'], 'ok')
+
+    def test_presets_changed_before_opening(self):
+        """重开以后先换了「清晰度」，再把上次的摆出来：照新换的选，和已经摆着的一样，上次自己挑的不再盖过它。小说存成哪一种看设置里那个开关。
+        这次又从选集里勾了「自动下载」、还在解析的，也照这次的来"""
+        def last_time(*names, n=1):
+            kit.reset()
+            for row in kit.parse(*names):
+                row.combo.setCurrentIndex(n)
+                row.combo.activated.emit(n)
+            self.restart()
+
+        def now():
+            return {r.url.rsplit('/', 1)[-1]: (r.combo.currentData().tag, r.picked) for r in WIN.rows.values()}
+        preset = WIN.settings.preset
+        with mock.patch.dict(kit.INFOS, book=CardTest._pixiv_book(3).info):
+            last_time('video', 'book')
+            self.open_all()
+            self.assertEqual(now(), {'video': ('720p', '720'), 'book': ('EPUB · 3 章', 'epub')})
+            last_time('video', 'book')
+            WIN._set_preset('audio')
+            self.open_all()
+            self.assertEqual(now(), {'video': ('音频', None), 'book': ('EPUB · 3 章', 'epub')})
+            WIN._set_preset(preset)
+            self.restart()
+            self.open_all()
+            self.assertEqual(now(), {'video': ('1080p', None), 'book': ('EPUB · 3 章', 'epub')})             # 上次挑的不会又回来
+            last_time('video', 'book')
+            for on in (True, False):
+                WIN.settings.novel_epub = on
+                WIN.setting_changed('novel_epub')
+            self.open_all()
+            self.assertEqual(now(), {'video': ('720p', '720'), 'book': ('TXT · 3 章', None)})
+        video = next(r for r in WIN.rows.values() if r.url.endswith('video')).video
+        last_time('video', n=3)
+        with CardTest.held_back(self) as calls:
+            WIN._submit_urls(['https://example.com/video'], auto_download=True)
+            self.open_all()
+            calls[0].ok(video)
+            kit.spin(lambda: WIN.manager.tasks, why='自动下载')
+        self.assertEqual([t.option.tag for t in WIN.manager.tasks], ['1080p'])
+
+    def test_paused_look_is_kept(self):
+        """登录 B站 以后重新解析到一半，点了「暂停解析」又关掉软件：重开以后结果都在，「继续解析」也还在"""
+        rows = kit.parse('video', 'live')
+        with CardTest.held_back(self):
+            self.assertEqual(WIN._reparse_bilibili(), 2)
+            kit.toggle_parse()
+            kit.spin()
+        self.assertEqual([r.state for r in rows], ['ok', 'ok'])
+        self.restart()
+        self.open_all()
+        with CardTest.held_back(self) as calls:
+            self.assertEqual((WIN.hold_btn.isVisibleTo(WIN), WIN.hold_btn.text()), (True, '继续解析 2 个'))
+            WIN.hold_btn.click()
+            self.assertEqual([c.url.rsplit('/', 1)[-1] for c in calls], ['video', 'live'])
+        kit.reset()
+        row = kit.list_row()
+        row.collection.update(source='watchlater', sources=[{'key': 'watchlater', 'label': '稍后再看'}])         # 只留链接，重开以后本来就要重新读。只算一个
+        with CardTest.held_back(self):
+            WIN._look_again(row.token)
+            kit.toggle_parse()
+            kit.spin()
+            self.assertEqual((row.state, WIN.hold_btn.text()), ('list', '继续解析 1 个'))
+        self.restart()
+        self.open_all()
+        row, = WIN.rows.values()
+        self.assertEqual((row.held, WIN.hold_btn.text(), WIN.res_label._full), (True, '继续解析 1 个', '0 / 1 个视频 · 1 个先停着'))
+
+    def test_history_already_here(self):
+        """历史记录里选了一个，它已经在列表里了：只回到解析结果。上次留下来、还没摆出来的不跟着出来，不然「全部下载」会多下"""
+        kit.parse('page', 'douyin')
+        self.restart()
+        kit.parse('video')
+        WIN._go('history')
+        kit.settle()
+        WIN._filter_kind(None)
+        kit.settle()
+        WIN.hist_pick.click()
+        row, = [r for r in WIN.hist_rows if r.rec['url'] == kit.INFOS['video']['webpage_url']]
+        with mock.patch.dict(row.rec, url='https://example.com/video'):
+            WIN.hist_targets = dict.fromkeys(WIN.hist_targets, 'https://example.com/video')
+            row.pick.click()
+            WIN.hist_send.click()
+            kit.spin(lambda: not WIN.hist_submitting, why='对过一遍')
+            kit.spin(least=100)
+        self.assertEqual((WIN.page, WIN._kept_n, self.names()), ('parse', 2, ['video']))
 
     def test_busy_opening(self):
         """上次的还在读：这时清空，不再往外摆，留着下次点；这时粘贴了新的、接着退出，新的和上次的都还在"""

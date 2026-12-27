@@ -77,6 +77,7 @@ class FragState:
         self.known = {}         # 前几轮下不下来的片：这一轮再不行就跳过
         self.dead = {}          # 这一轮下不下来的片
         self.over = False       # 要跳过的太多，不再试
+        self.waited = False     # 手机版：因为这次没给原来那一档停下过一回了，再来还是没给的就跳过（bridge_download.download）
         self.reconnect = None   # 只有探测也连不上才保存，内存中临时使用
         self.offline = False    # 这一轮是因为断网停下的，不怪哪一片
         self._tries = {}

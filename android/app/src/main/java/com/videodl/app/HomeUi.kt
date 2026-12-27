@@ -294,7 +294,7 @@ private fun PauseRow(vm: MainViewModel) {
     }
     if (!shown || queued + paused == 0) return
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (queued > 0) "还有 $queued 个排着队" + (if (paused > 0) "，$paused 个先停着" else "") else "$paused 个先停着，还没解析",
+        Text(if (queued > 0) "还有 $queued 个排着队" + (if (paused > 0) "，$paused 个先停着" else "") else "$paused 个先停着" + if (vm.items.any { it.state == "paused" }) "，还没解析" else "",
             fontSize = 13.sp, color = P.text2, modifier = Modifier.weight(1f))
         if (queued > 0) OutlineButton("暂停解析", icon = LineIcons.Pause) { vm.pauseParsing() }
         else OutlineButton("继续解析", icon = LineIcons.Play) { vm.resumeParsing() }

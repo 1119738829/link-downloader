@@ -337,10 +337,11 @@ class PageWatchTest(unittest.TestCase):
         def cut(*_a, **_k):
             yield b'#EXTM3U\n<MPD '
             raise TimeoutError('时间到了')
-        for kind, body in (('hls', b'#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n'), ('dash', b'<?xml version="1.0"?>\n<MPD mediaPresentationDuration="PT4S"></MPD>')):
+        for kind, body in (('hls', b'#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n'), ('dash', b'<?xml version="1.0"?>\n<MPD mediaPresentationDuration="PT4S"></MPD>'),
+                           ('dash', b'<dash:MPD xmlns:dash="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT4S"></dash:MPD>')):
             for name, read, good in (('好的', lambda *_a, body=body, **_k: iter([body]), True), ('给的是网页', lambda *_a, **_k: iter([b'<html>']), False), ('没读完', cut, False)):
                 get = lambda url, headers, read=read, **_k: types.SimpleNamespace(status_code=200 if 'Referer' in headers else 403, url=url, headers={}, iter_content=read, close=lambda: None, encoding='utf-8')         # noqa: E731
-                with self.subTest(kind, name=name):
+                with self.subTest(body[:9], name=name):
                     got, = page_sniff._resources(types.SimpleNamespace(get=get), [(f'https://v26-web.douyinvod.com/a.{kind}', kind, '视频', '')], page, '')
                     self.assertEqual((got.headers.get('Referer'), got.duration), (page, 4) if good else (None, 0))
 

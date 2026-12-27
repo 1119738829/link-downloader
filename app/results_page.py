@@ -75,7 +75,10 @@ class ResultsPage:
     def _back_to_results(self):
         if not self.fresh and self._kept_n:     # 上次关掉软件前留下来的，还没摆出来
             self._open_kept()
-            return
+        else:
+            self._show_results()
+
+    def _show_results(self):
         self.fresh = False
         self._update_parse_mode()
         self._go('parse')
@@ -638,7 +641,7 @@ class ResultsPage:
 
     def _start_parse(self, token, line=None):
         row = self.rows[token]
-        row.state, row.error, row.status_text, row.outdated, row.why, row.held, row.gate, row.busy = 'parsing', '', '', False, None, False, '', ''
+        row.state, row.error, row.status_text, row.outdated, row.why, row.held, row.again, row.gate, row.busy = 'parsing', '', '', False, None, False, False, '', ''
         self._asked += 1
         row.asked = self._asked
         row.run += 1
@@ -1391,6 +1394,7 @@ class ResultsPage:
         txt = ' · '.join(b for b in bits if b)
         if busy:
             txt += f' · 正在解析 {busy} 个'
+        held = sum(1 for r in self.rows.values() if r.held or r.again)
         if held:
             txt += f' · {held} 个先停着'
         self.res_label.set_full_text(txt)
@@ -1491,12 +1495,13 @@ class ResultsPage:
             fit = [(i, o) for i, o in videos if o.res and o.res <= preset]
             if fit:
                 idx = fit[0][0]
-            elif videos:            # 都比它高：最低的那一档，默认选的那一行（原画排在压过的 60 帧前面）
-                idx = next(i for i, o in videos if o.res == videos[-1][1].res) if videos[-1][1].res else videos[-1][0]
+            elif videos:            # 都比它高：最后一行，最低那一档里最普通、最小的
+                idx = videos[-1][0]
         combo.setCurrentIndex(idx)
 
     def _apply_preset_all(self, redraw=False):
         """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。小说存成什么和它没有关系。redraw：下拉框里要不要列视频变了，整张重画"""
+        self._repicked.add('video')
         for row in self.rows.values():
             if row.picked in ('txt', 'epub'):         # 正在重新解析的小说也是
                 continue

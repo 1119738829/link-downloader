@@ -306,7 +306,7 @@ def _probe(session, res, timeout=12, *, deadline=None, stopped=None):
             r.close()
             return True
         body = _text(r, 2_000_000, remaining)
-        if ('#EXTM3U' not in body[:2000]) if res.kind == 'hls' else '<MPD' not in body:
+        if ('#EXTM3U' not in body[:2000]) if res.kind == 'hls' else not re.search(r'<([\w.-]+:)?MPD\b', body):
             return True                 # 地址没有后缀、配置里写着 hls：内容不像播放列表也先留着，不算要到了
         res.status = r.status_code
         if res.kind == 'hls':

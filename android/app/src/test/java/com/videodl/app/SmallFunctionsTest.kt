@@ -386,8 +386,8 @@ class PickByResTest {
         assertEquals("只有音频", 0, pickByRes(opts("audio" to 0), 1080))
         assertEquals("动图、图文：默认的存法", 0, pickByRes(opts("image" to 0, "video" to 720), 720))
         assertEquals("网站没说多高的，不当成合适的", 1, pickByRes(opts("video" to 0, "video" to 720), 1080))
-        // 都比要的高：最低的那一档，默认排在前面的那一行（原画在压过的 60 帧前面）。都没说多高的，还是最后一行
-        table(720 to 1, 360 to 1, 1080 to 1) { pickByRes(opts("video" to 2160, "video" to 1080, "video" to 1080, "audio" to 0), it) }
+        // 都比要的高：最低那一档里最普通的那一行，不是最大的原画、60 帧、HDR
+        table(720 to 2, 360 to 2, 1080 to 1) { pickByRes(opts("video" to 2160, "video" to 1080, "video" to 1080, "audio" to 0), it) }
         assertEquals(1, pickByRes(opts("video" to 0, "video" to 0, "audio" to 0), 720))
     }
 }

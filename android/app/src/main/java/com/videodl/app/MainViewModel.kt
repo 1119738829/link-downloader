@@ -280,7 +280,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val slowSlots = Semaphore(2)        // 抖音单独排队：别的网站不用陪着等
     /** 上次的解析结果。划掉后台、重启手机以后还能接着用 */
     internal val kept = KeptResults(items, viewModelScope, ids::getAndIncrement,
-        { item, r -> item.fill(r, emptySet(), ::uriExists) { defaultQuality(item, it) } }, ::remove, ::toast)
+        { item, r -> item.fill(r, emptySet(), ::uriExists) { defaultQuality(item, it) }; settingsModel.repicks.follow(item) }, ::remove, ::toast)
 
     // 新手帮助（文字在 app/help_guide.py）；第一次装好打开时弹 4 页引导，只出现一次
     var help by mutableStateOf<JSONObject?>(null)
@@ -746,7 +746,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 排着队、还没轮到的有几个；先停着的有几个 */
     val queuedCount get() = items.count { it.state == "parsing" && !it.begun }
-    val pausedCount get() = items.count { it.state == "paused" }
+    val pausedCount get() = items.count { it.state == "paused" || it.again }
 
     /** 暂停解析：排着队的先停着，正在解析的做完。换好网络、改好间隔再继续 */
     fun pauseParsing() = items.forEach { it.pause() }

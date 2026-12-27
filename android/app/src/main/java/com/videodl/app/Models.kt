@@ -34,12 +34,11 @@ internal fun pickAudio(opts: List<QualityOpt>): Int {
 internal val VIDEO_RESOLUTIONS = mapOf(0 to "最高", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
 internal fun savedResolution(value: Int) = value.takeIf { it in VIDEO_RESOLUTIONS } ?: 0
 
-/** 0 = 最高。优先选不超过该档位的最高画质，都超过时取最低一档。同一档有好几行的，都是第一行（原画排在压过的 60 帧前面）。 */
+/** 0 = 最高。优先选不超过该档位的最高画质，都超过时取最后一行：最低那一档里最普通、最小的。 */
 internal fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
     if (res <= 0 || opts.firstOrNull()?.kind in listOf("image", "gallery")) return 0
     val videos = opts.withIndex().filter { it.value.kind == "video" && !it.value.preview }
-    val lowest = videos.lastOrNull() ?: return 0
-    return (videos.firstOrNull { it.value.res in 1..res } ?: videos.first { it.value.res == lowest.value.res && lowest.value.res > 0 || it === lowest }).index
+    return videos.firstOrNull { it.value.res in 1..res }?.index ?: videos.lastOrNull()?.index ?: 0
 }
 
 /** 选集自动下载按这次在面板上选的档位。普通解析先看「仅音频」，没有声音可选时仍按默认清晰度。小说看设置里默认存成哪一种。 */
@@ -51,6 +50,33 @@ internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boo
         if (opts.getOrNull(index)?.kind == "audio") return index
     }
     return pickByRes(opts, res)
+}
+
+/** 换了默认清晰度、「仅音频」、小说存成哪一种：已经在 [items] 里的跟着换，自己挑过的不再算。
+ *  上次留下来、还没摆出来的，摆出来时照着再换一遍（[follow]），不然又变回上次自己挑的 */
+internal class Repicks(private val items: List<VideoItem>) {
+    private val changes = LinkedHashMap<String, (VideoItem) -> Unit>()
+
+    private fun change(what: String, how: (VideoItem) -> Unit) {
+        changes.remove(what)
+        changes[what] = how
+        items.forEach(how)
+    }
+
+    fun follow(item: VideoItem) = changes.values.forEach { it(item) }
+
+    /** 只管视频：选着音频的、图文、动图不动 */
+    fun resolution(res: Int) = change("清晰度") {
+        if (it.options.firstOrNull()?.kind == "video" && it.options.getOrNull(it.selected)?.kind == "video") it.settle(pickByRes(it.options, res))
+    }
+
+    /** 打开时选声音，关闭时选着声音的回到默认画质，手动挑过的视频不动 */
+    fun audioOnly(on: Boolean, res: Int) = change("仅音频") {
+        val index = if (on) pickAudio(it.options) else it.selected
+        if (it.options.getOrNull(index)?.kind == "audio") it.settle(if (on) index else pickByRes(it.options, res))
+    }
+
+    fun novels(epub: Boolean) = change("小说") { if (it.isText) it.settle(pickDefaultQuality(it.options, 0, false, epub = epub)) }
 }
 
 /** 解析完本来要自动下载，可是要的清晰度这次没查到（[unseen]：抖音的网页要人机验证，或者一时没给）：先不下。autoRes：0 = 最高。
@@ -125,6 +151,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     var waiting by mutableStateOf(false)           // parsing 时：还在排队，没轮到
     var note by mutableStateOf("")                 // parsing 时：为什么要多等一会儿（YouTube 拦了一下，自动再试）
     internal var stop by mutableStateOf<Stop?>(null)       // 不是用户自己点的，是网站要人机验证、说太频繁才停住的（见 ParseStops）
+    internal var again by mutableStateOf(false)    // 重新解析（登录了 B站、再查一次）还排着队就点了「暂停解析」：原来的结果先用着，点「继续解析」接着查
     internal var site = ""                         // 是哪个网站的（app/pacing.py 的 site），同一个网站的一起停
     internal var asked = 0L                        // 加进来要解析、轮到了问出去，各是什么时候（ParseStops 数的）
     internal var sent = 0L
@@ -185,9 +212,9 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     var listInfo by mutableStateOf("")      // 投稿视频 305 个 · 共 19 个列表
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
     var autoRes by mutableStateOf<Int?>(null)      // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
-    /** 用户要再试一次：没查全清晰度的、读过的列表，原来的先留着。[all]：解析好的都留 */
+    /** 用户要再试一次：没查全清晰度的、重新解析到一半停下来的、读过的列表，原来的先留着。[all]：解析好的都留 */
     internal fun keepForNow(all: Boolean = false) {
-        if (state != "parsing") keepOld = sheet != null || state == "ok" && (all || unseen.isNotEmpty())
+        if (state != "parsing") keepOld = sheet != null || state == "ok" && (all || again || unseen.isNotEmpty())
     }
     /** 选集里指定的清晰度用掉了：记成自己挑的，重开以后、重新解析还是它，不然「全部下载」又按默认的再下一份 */
     internal fun useAuto() {
@@ -211,6 +238,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
         note = ""
         waiting = false
         state = if (!keepOld) "paused" else if (sheet != null) "list" else "ok"
+        again = keepOld && why == null
         stop = why.takeIf { state != "ok" || unseen.isNotEmpty() }
         keepOld = false
     }

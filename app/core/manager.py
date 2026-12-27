@@ -1149,6 +1149,9 @@ class DownloadManager:
             if douyin and (new.get('extractor_key') != 'DouyinShare' or not {fid for fid, _ in task.option.streams} <= core.renewed_formats(now, new)):
                 core.need_verify(new)
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
+            had, have = ({f.get('format_id') for f in core._listed(i)} for i in (now, new))
+            if not douyin and {fid for fid, _ in task.option.streams} & had - have:         # 这次没给选的那一档：卡片还照原来的，点「重试」再问一次。换成没有它的，以后就一次也不问了
+                raise y.DownloadError('Requested format is not available')
             new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
             new.update({k: now[k] for k in _IDENTITY_KEYS if k in now})
             if task._stop:

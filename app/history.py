@@ -13,6 +13,7 @@ import collections
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -46,6 +47,9 @@ _COLS = ('id', 'title', 'platform', 'uploader', 'url', 'quality', 'filepath', 's
 _BATCH_COLS = ('id', 'provider', 'share_id', 'title', 'url', 'save_dir', 'task_ids', 'ts', 'state', 'record_id')
 _PARSE_COLS = ('id', 'kind', 'pkey', 'title', 'orig_title', 'platform', 'uploader', 'url', 'info', 'count', 'size', 'ts',
                'section_id')
+
+
+_FRAMES = re.compile(r'(?<=p)\d+')        # 「1080p60」里的几帧
 
 
 def like_arg(search):
@@ -330,8 +334,8 @@ class History:
         row = self.conn.execute('SELECT id FROM sections WHERE builtin=1 AND platform=?', (key,)).fetchone()
         return row[0] if row else None
 
-    def lookup(self, info):
-        """这个视频下载过的记录（最新在前）：[{id, quality, filepath, ts, exists}]"""
+    def lookup(self, info, tags=()):
+        """这个视频下载过的记录（最新在前）：[{id, quality, filepath, ts, exists}]。tags：这次列着的几种叫什么"""
         key = video_key(info)
         with self._lock:
             rows = self.conn.execute(
@@ -365,6 +369,12 @@ class History:
             now = [novel_tag(info['vd_novel'], ext) for ext in ('txt', 'epub')]
             for r in recs:
                 r['exists'] = r['exists'] and r['quality'] in now
+        elif (info.get('extractor_key') or '').startswith('Douyin'):
+            # 抖音的 60 帧，有时候查不到是几帧，就没有写：这次列着的只有一种对得上，就是它。不换成这次的叫法，下过的会再下一遍
+            for r in recs:
+                same = [t for t in tags if _FRAMES.sub('', t) == _FRAMES.sub('', r['quality'] or '')]
+                if len(same) == 1:
+                    r['quality'] = same[0]
         return recs
 
     @staticmethod

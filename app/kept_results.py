@@ -14,7 +14,7 @@ from .config import DATA
 from .result_store import ResultStore, clean, has_password, open_list, public, slim
 
 log = logging.getLogger('app')
-HEAD = dict(state='wait', gate='', busy='', auto=False, listed=False, playlet=None, extra=None, pick=None, picked=None, why=None, raw='', outdated=False)
+HEAD = dict(state='wait', gate='', busy='', again=False, auto=False, listed=False, playlet=None, extra=None, pick=None, picked=None, why=None, raw='', outdated=False)
 
 
 @dataclass
@@ -48,6 +48,7 @@ class KeptResults:
         self._kept_again = 0.0          # 什么时候可以再写
         self._kept_opening = []         # 正在读出来：摆好以后接着做什么
         self._kept_done = False         # 正在退出，不再存了
+        self._repicked = set()          # 打开软件以后换过「清晰度」（video）、小说存成哪一种（text）的：还没摆出来的，上次自己挑的跟着不算
         self._parse_gate = threading.Lock()     # 轮到了、开始解析，和点「暂停解析」，只算一个
         self._asked = 0                 # 一共去解析过多少个
         self._busy_run, self._passed = Counter(), {}    # {网站: 连着几个说太频繁}；{网站: 用户什么时候做完验证、说要接着来的}
@@ -74,11 +75,11 @@ class KeptResults:
             self._hold_queued()
 
     def _go_on(self, site=''):
-        """继续解析：先停着的都接着来，等着做人机验证的也算（说要验证的那一张、「再查画质」没轮到的），不用再单独点。
+        """继续解析：先停着的都接着来，重新解析到一半停下来的、等着做人机验证的也算（说要验证的那一张、「再查画质」没轮到的），不用再单独点。
         site：只要因为它说太频繁停住的，用户自己停的、别的网站的不动"""
         rows = list(self.rows.values())
         gates = {r.gate for r in rows} - {''}
-        self._look_again(*[r.token for r in rows if (r.held and r.busy == site if site else r.held or r.gate or
+        self._look_again(*[r.token for r in rows if (r.held and r.busy == site if site else r.held or r.again or r.gate or
                                                      r.state == 'error' and r.why.act == explain.VERIFY and pacing.site(r.url) in gates)])
 
     def _fresh(self, *sites):
@@ -108,6 +109,7 @@ class KeptResults:
         self._render_later(rows)
         for row in rows:
             row.gate, row.busy = (site, '') if gate else ('', site)
+            row.again = not site and bool(row.before or row.collection)
             if row.before:              # 「再查一次」的：原来的结果还在
                 row.state, row.video, row.before, row.kept = 'ok', row.before, None, None
                 if not core.unseen(row.video.info):         # 原来就查全了的（重开以后同一批又粘贴了一遍）：不用再去问
@@ -211,9 +213,17 @@ class KeptResults:
         from . import pixiv_lists
         return pixiv_lists.is_private_tab((pixiv_lists.match(row.url) or {}).get('tab'))
 
+    def _stays(self, row):
+        """关掉软件以后还留着的"""
+        return not (self._is_private(row) or row.extra or has_password(row.url))
+
+    def _mine(self, head):
+        """上次自己挑的是哪一种。后来换过「清晰度」、小说存成哪一种的，和已经摆着的一样，照新换的选"""
+        return None if ('text' if head['picked'] in ('txt', 'epub') else 'video') in self._repicked else head['picked']
+
     @staticmethod
     def _kept_head(row):
-        head = {'url': row.url, 'state': 'wait' if row.state == 'parsing' else row.state, 'gate': row.gate, 'busy': row.busy if row.held else '',
+        head = {'url': row.url, 'state': 'wait' if row.state == 'parsing' else row.state, 'gate': row.gate, 'busy': row.busy if row.held else '', 'again': row.again,
                 'auto': row.auto_download, 'listed': row.from_collection,
                 'playlet': row.playlet, 'extra': clean(row.extra), 'pick': row.pick, 'picked': row.picked,
                 'why': asdict(row.why) if row.why else None, 'raw': row.error_raw, 'outdated': row.outdated}
@@ -236,8 +246,8 @@ class KeptResults:
             self._kept_bad -= bad
         ids = []
         for row in sorted(self.rows.values(), key=lambda r: self.res_list.indexOf(r.card)):
-            if self._is_private(row) or row.extra or has_password(row.url):
-                row.kept = None         # 不留的
+            if not self._stays(row):
+                row.kept = None
                 continue
             ids.append(row.sid)
             old = row.kept
@@ -340,7 +350,7 @@ class KeptResults:
                 return False
             if wait:
                 row.sid, row.kept, row.before, row.collection = sid, (head, video, col), video, col
-                row.pick, row.picked = head['pick'], head['picked']
+                row.pick, row.picked = head['pick'], None if row.auto_download else self._mine(head)        # 这次又从选集里勾了自动下载的，照这次的来
                 return True
             self._remove_result(before.pop(head['url']).token)
         self._show_kept(sid, head, video, col, why)
@@ -372,12 +382,13 @@ class KeptResults:
         if row.state == 'wait':
             row.state, row.held = 'parsing', True
         row.from_collection, row.playlet, row.extra = head['listed'], head['playlet'], head['extra']
-        row.gate, row.busy, row.pick, row.picked, row.auto_download = (head[k] for k in ('gate', 'busy', 'pick', 'picked', 'auto'))
+        row.gate, row.busy, row.again, row.pick, row.auto_download = (head[k] for k in ('gate', 'busy', 'again', 'pick', 'auto'))
+        row.picked = self._mine(head)
         if video and not self._held(row):       # 已经解析好的不接着自动下载，只有「等查到更高的再下」的还等着
             row.auto_download = False
         if why:
             row.why, row.error, row.error_raw, row.outdated = why, why.text, head['raw'], head['outdated']
-        row.kept = self._kept_head(row), video, col
+        row.kept = {**self._kept_head(row), 'picked': head['picked']}, video, col       # 自己挑的不算了，存着的也要跟着改
 
     def _drop_kept_pixiv(self, keep_login, again):
         """换了 Pixiv 账号：上次留下来、还没摆出来的也去掉，和摆着的一样，keep_login 时留着等登录的。again：正在摆出来的，摆好了再去一遍"""

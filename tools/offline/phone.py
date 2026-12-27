@@ -678,6 +678,10 @@ class VideoRestoreTest(unittest.TestCase):
                                          ('前面不是网页的编号，也是照第几个起的', one('777_2', 's/old.mp4', key='VKWallPost'), (one('777_1', 's/a.mp4', key='VKWallPost'), one('777_2', 's/b.mp4?t=2', key='VKWallPost')), False),
                                          ('有几个没解析成，数字比个数大', one('page-7', 's/old.mp4', key='Gab'), (one('page-5', 's/a.mp4', key='Gab'), one('page-7', 's/b.mp4?t=2', key='Gab')), False),
                                          ('只差 ? 后面的编号，换了先后', one('page-2', 'play?id=a&sign=1'), (one('page-1', 'play?id=b&sign=2'), one('page-2', 'play?id=c&sign=2')), False),
+                                         ('过期时间叫 exp', one('page-2', 'play?video_id=b&sig=0&exp=1'), (one('page-1', 'play?video_id=a&sig=1&exp=2'), one('page-2', 'play?video_id=b&sig=1&exp=2')), True),
+                                         ('? 后面换了先后', one('page-2', 'play?id=b&q=1080&sign=1'), (one('page-1', 'play?sign=2&q=1080&id=a'), one('page-2', 'play?sign=2&q=1080&id=b')), True),
+                                         ('照作者的编号分得出', one('page-2', 'play?author_id=2&auth_key=1'), (one('page-1', 'play?author_id=1&auth_key=2'), one('page-2', 'play?author_id=2&auth_key=2')), True),
+                                         ('照从第几秒开始分得出', one('page-2', 'play?start_time=30&wsTime=1'), (one('page-1', 'play?start_time=0&wsTime=2'), one('page-2', 'play?start_time=30&wsTime=2')), True),
                                          ('网站自己的编号正好这样结尾', one('777_121', 's/old.mp4', key='VKWallPost'), (one('777_120', 's/a.mp4', key='VKWallPost'), one('777_121', 's/b.mp4?t=2', key='VKWallPost')), True)):
             self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
             key = self.b.results.remember((info, self.opts))
@@ -686,7 +690,7 @@ class VideoRestoreTest(unittest.TestCase):
             core.extract.return_value = {'_type': 'playlist', 'id': 'page', 'entries': list(given)}
             with self.subTest(name):
                 got = self.b._refresh_info(key, self.opts[0], self.cb)
-                self.assertEqual({f['url'] for f in got['formats']} if got else got, {'https://cdn.example.invalid/s/b.mp4?t=2'} if found else None)
+                self.assertEqual({f['url'] for f in got['formats']} if got else got, {given[-1]['formats'][0]['url']} if found else None)
                 self.assertEqual(bool(self.restore(token).get('choice')), name == '网站自己的编号正好这样结尾')
         # 有好几档的，看的是选的那一档：网页只换了没选的低清，选的照样接着下。原来不接，把下好的清掉，换成了旧地址还能用的低一档
         mine, now = one('page-2', 's/b.mp4?t=1'), one('page-2', 's/b.mp4?t=2')
@@ -1624,12 +1628,27 @@ class PhoneOfflineTest(unittest.TestCase):
                 self.complete(self.again())
                 self.assertLess(self.net.sent['hi'] - before, 9_000_000)
                 self.b._clear_dir(self.dir)
-        with self.subTest('就差一片'), mock.patch.object(core, 'extract', side_effect=extract):
-            self.net.denied = {'s40'}
-            r = self.run_phone('hls', options=1)
-            self.assertEqual(('没拿到原来的画质' in r.get('error', ''), self.b._half_done(self.dir)), (True, True), r)
-            self.net.denied = set()
-            self.complete(self.again(), 'hls')
+        for back in (True, False):          # 点「重试」先再问一次地址：给了就下全。还是没给，和原来一样跳过那一片、写明缺了多少，不能一直停在 99%
+            with self.subTest('就差一片', back=back), mock.patch.object(core, 'extract', side_effect=extract) as asked:
+                self.net.denied = {'s40'}
+                r = self.run_phone('hls', options=1)
+                self.assertEqual(('没拿到原来的画质' in r.get('error', ''), self.b._half_done(self.dir)), (True, True), r)
+                asked.reset_mock()
+                if back:
+                    asked.side_effect = lambda *_a, **_k: self.net.denied.clear() or {**extract(None, self.page), 'url': None, 'formats': self.net.formats('hls')}
+                r = self.again()
+                self.assertEqual(asked.call_count, 1)
+                if back:
+                    self.complete(r, 'hls')
+                else:
+                    self.assertIn('一直下不下来，已跳过', r.get('note', ''), r)
+                self.b._clear_dir(self.dir)
+        with self.subTest('刚开了个头'), mock.patch.object(core, 'extract', side_effect=extract):          # 才几十 KB，没有什么好留的：照旧换低一档
+            self.net.tail_cut = 'hi'
+            self.net.at.append((60_000, lambda: self.net.soft.add('hi')))
+            r = self.run_phone()
+            self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
+            self.net.soft, self.net.tail_cut = set(), ''
             self.b._clear_dir(self.dir)
         with self.subTest('已经换到低一档'), mock.patch.object(core, 'extract', side_effect=extract):
             self.net.soft, self.net.sent = {'hi'}, dict.fromkeys(self.net.sent, 0)

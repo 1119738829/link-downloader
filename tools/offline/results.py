@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-from testkit import BRIDGE
+from testkit import BRIDGE, needs
 from app import core, result_store
 from app.result_store import ResultStore
 from . import _TMP
@@ -212,8 +212,8 @@ class PhoneResultsTest(unittest.TestCase):
         sys.path.insert(0, BRIDGE)
         self.addCleanup(sys.path.remove, BRIDGE)
         import android_bridge as b
-        from app.history import History
-        self.b = b
+        from app.history import History, video_key
+        self.b, self.video_key = b, video_key
         history = History(':memory:')
         self.addCleanup(history.conn.close)
         self.path = os.path.join(tempfile.mkdtemp(dir=_TMP), 'results.db')
@@ -277,6 +277,40 @@ class PhoneResultsTest(unittest.TestCase):
                         self.assertGreaterEqual(self.b.results.selection(key, row['choice'])[2], 0)
                     self.b.release_result(key)
         self.assertEqual(self.b._history.parse_count(), len(infos))         # 读回来不再记一次解析记录
+
+    def downloaded_before(self, look):
+        """抖音的 60 帧，2.9.8 不知道是几帧，记的是「原画1080p」，现在叫「原画1080p60」：还是同一份，不能当成没下过。两种都列着的分得开；别的网站两种本来就是两份。
+        look：给一个视频，返回卡片上写着下过哪几种"""
+        def quality(info, *rows):
+            return dict(info, formats=[{'format_id': f'{note}{fps}', 'url': 'https://a/v', 'ext': 'mp4', 'vcodec': 'h264', 'acodec': 'aac', 'width': 1920, 'height': 1080,
+                                        'fps': fps, 'format_note': note} for note, fps in rows])
+        douyin = {**_video(5), 'extractor_key': 'DouyinShare'}
+        other = {**_video(6), 'extractor_key': 'Youtube'}
+        for name, info, rows, was, want in (
+                ('60 帧', douyin, [('原画', 60), (None, 60)], ['原画1080p', '1080p'], ['原画1080p60', '1080p60']),
+                ('这次没查到几帧', douyin, [('原画', None)], ['原画1080p60'], ['原画1080p']),
+                ('两种都有', douyin, [(None, 60), (None, 30)], ['1080p', '1080p60'], ['1080p', '1080p60']),
+                ('只剪了一段的', douyin, [('原画', 60)], ['原画1080p] [片段 0m02s-0m05s'], ['原画1080p] [片段 0m02s-0m05s']),
+                ('别的网站', other, [(None, 60)], ['1080p'], ['1080p'])):
+            with self.subTest(name):
+                self.b._history.conn.execute('DELETE FROM downloads')
+                info = quality(info, *rows)
+                for n, tag in enumerate(was):
+                    self.b._history.add_record(self.video_key(info), 't', '抖音', '', info['webpage_url'], tag, f'content://{n}', 1)
+                self.assertEqual(sorted(h['quality'] for h in look(info)), sorted(want))
+
+    def test_downloaded_before(self):
+        def phone(info):
+            got = self.parsed(info)
+            self.b.release_result(got['key'])
+            return got['history']
+        self.downloaded_before(phone)
+
+    @needs('PySide6')
+    def test_downloaded_before_on_desktop(self):
+        from app.history_page import HistoryPage
+        self.downloaded_before(lambda info: HistoryPage._history_of(types.SimpleNamespace(history=self.b._history),
+                                                                    types.SimpleNamespace(info=info, options=core.build_options(info))))
 
     def test_lists(self):
         """主页、收藏夹：翻到第几页、正在看哪个来源都在；播放列表没有来源，也照样"""

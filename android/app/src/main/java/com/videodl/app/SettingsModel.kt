@@ -198,16 +198,15 @@ internal class SettingsModel(private val vm: MainViewModel) {
         vm.prefs.edit().putBoolean("want_cover", on).apply()
     }
 
-    /** 也改当前视频卡片，不动音频、图文和动图。已加入下载的任务用的是加入时的选项。 */
+    internal val repicks = Repicks(vm.items)
+
+    /** 也改当前视频卡片。已加入下载的任务用的是加入时的选项。 */
     fun chooseDefaultRes(value: Int) {
         val res = savedResolution(value)
         if (res == defaultRes) return
         defaultRes = res
         vm.prefs.edit { putInt("default_resolution", res) }
-        for (item in vm.items) {
-            if (item.state == "ok" && item.options.firstOrNull()?.kind == "video" &&
-                    item.options.getOrNull(item.selected)?.kind == "video") item.settle(pickByRes(item.options, res))
-        }
+        repicks.resolution(res)
     }
 
     var novelEpub by mutableStateOf(vm.prefs.getBoolean("novel_epub", false))        // Pixiv 小说默认选 EPUB，不然选 TXT
@@ -216,20 +215,13 @@ internal class SettingsModel(private val vm: MainViewModel) {
     fun toggleNovelEpub(on: Boolean) {
         novelEpub = on
         vm.prefs.edit { putBoolean("novel_epub", on) }
-        for (item in vm.items) if (item.isText) item.settle(pickDefaultQuality(item.options, 0, false, epub = on))
+        repicks.novels(on)
     }
 
-    /** 打开时选声音，关闭时选着声音的回到默认画质，手动挑过的视频不动。 */
     fun toggleAudioOnly(on: Boolean) {
         wantAudioOnly = on
         vm.prefs.edit().putBoolean("audio_only", on).apply()
-        for (item in vm.items) {
-            if (item.state != "ok") continue
-            if (on) {
-                val index = pickAudio(item.options)
-                if (item.options.getOrNull(index)?.kind == "audio") item.settle(index)
-            } else if (item.options.getOrNull(item.selected)?.kind == "audio") item.settle(pickByRes(item.options, defaultRes))
-        }
+        repicks.audioOnly(on, defaultRes)
     }
 
     // ------------------------------------------------------------ 保存位置（设置 → 下载）

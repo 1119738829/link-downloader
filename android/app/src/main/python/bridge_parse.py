@@ -382,7 +382,7 @@ def _video_card(key, info, options, url, col, locked, private=False):
     hist = []
     try:
         hist = [{'id': h['id'], 'quality': h['quality'], 'uri': h['filepath'], 'ts': h['ts']}
-                for h in bridge._history.lookup(info)]
+                for h in bridge._history.lookup(info, [o.tag for o in options])]
     except Exception:  # noqa: BLE001
         pass
     series = pixiv_novel.series_url(info)

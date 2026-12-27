@@ -299,7 +299,7 @@ class HistoryPage:
         if not self.history or not video:
             return []
         try:
-            return self.history.lookup(video.info)
+            return self.history.lookup(video.info, [o.tag for o in video.options])
         except Exception as fallback:  # noqa: BLE001
             logging.getLogger(__name__).info('读取下载历史失败：%s', type(fallback).__name__)
             return []
@@ -452,7 +452,7 @@ class HistoryPage:
             self.hist_clear_btn.setEnabled(True)
             added, total = res or (0, 0)
             if total and not added:
-                self._back_to_results()
+                self._show_results()
             self.notify(f'选中 {len(picked)} 条，开始解析 {added} 条，重复或已有 {len(picked) - len(urls) + total - added} 条，'
                         f'未识别 {max(0, len(urls) - total)} 条', 'info' if total else 'error')
 
@@ -656,10 +656,7 @@ class HistoryPage:
             if res and res[0]:
                 self.notify('已加入解析列表')
             elif res and res[1]:
-                if self.fresh:
-                    self._back_to_results()
-                else:
-                    self._go('parse')
+                self._show_results()
                 card = self._pan_last_hit or next((r.card for r in self.rows.values() if r.url == url), None)
                 if card is not None and shiboken6.isValid(card):
                     QTimer.singleShot(50, lambda: shiboken6.isValid(card) and self.res_scroll.ensureWidgetVisible(card, 0, 40))

@@ -21,6 +21,7 @@ internal class ParseStops(private val items: List<VideoItem>) {
     fun start(item: VideoItem) {
         item.asked = ++count
         item.stop = null
+        item.again = false
     }
 
     /** 轮到 [item]，这就去问 */
@@ -132,9 +133,9 @@ internal fun List<VideoItem>.withStopped(all: List<VideoItem>): List<VideoItem> 
 }
 
 /** 点「继续解析」时接着来的。[busy]：只要因为这个网站说太频繁停住的，用户自己停的、别的网站的不动。
- *  空的是先停着的全部；等着做人机验证的也算（说要验证的那一张、「再查一次」没轮到的），不用再单独点 */
+ *  空的是先停着的全部，重新解析到一半停下来的也在里面；等着做人机验证的也算（说要验证的那一张、「再查一次」没轮到的），不用再单独点 */
 internal fun List<VideoItem>.toGoOn(busy: String = ""): List<VideoItem> {
     if (busy.isNotEmpty()) return filter { it.state == "paused" && it.stop?.run { !gate && site == busy } == true }
     val gates = mapNotNull { x -> x.stop?.takeIf { it.gate }?.site }.toSet()
-    return filter { x -> x.state == "paused" || x.stop?.gate == true || x.state == "error" && x.act == "verify" && x.loginSite in gates }
+    return filter { x -> x.state == "paused" || x.again || x.stop?.gate == true || x.state == "error" && x.act == "verify" && x.loginSite in gates }
 }

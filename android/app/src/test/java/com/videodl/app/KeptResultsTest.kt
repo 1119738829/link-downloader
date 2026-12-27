@@ -57,7 +57,8 @@ class KeptResultsTest {
         val items = ArrayList<VideoItem>()
         val said = ArrayList<String>()
         private var ids = 0L
-        val kept = KeptResults(items, scope, { ++ids }, { item, r -> item.fill(r, emptySet(), { true }) { 0 } }, { items.remove(it) }, { said += it },
+        val repicks = Repicks(items)
+        val kept = KeptResults(items, scope, { ++ids }, { item, r -> item.fill(r, emptySet(), { true }) { 0 }; repicks.follow(item) }, { items.remove(it) }, { said += it },
             Later(scope), shelf, wait = 1)
 
         fun add(url: String, state: String = "ok", key: String = "k:$url") = VideoItem(++ids, url, 1).also {
@@ -234,14 +235,13 @@ class KeptResultsTest {
         one.sync()
         val two = start()
         val now = listOf("a", "list", "bad").map { two.add(it, "parsing") }
-        now[0].autoRes = 720                    // 这次从选集里勾的，解析完要自动下载：不变
         two.sync()
         two.open()
         assertEquals(listOf("bad", "list", "a"), two.urls)
         assertEquals(List(3) { "parsing" }, two.items.map { it.state })
         assertEquals(listOf(true, true, false), now.map { it.keepOld })
         assertEquals(old.sid, now[0].sid)
-        assertEquals(listOf("标题", 1, 720), listOf(now[0].title, now[0].selected, now[0].autoRes))
+        assertEquals(listOf("标题", 1), listOf(now[0].title, now[0].selected))
         assertEquals(1, now[1].sheet?.episodes?.size)
         two.sync()
         assertEquals("ok", shelf.head(now[0]).getString("state"))           // 存着的还是解析好的那一份
@@ -250,6 +250,59 @@ class KeptResultsTest {
         two.sync()
         assertEquals(3, start().kept.count)
         assertEquals(emptyList<String>(), two.said)
+    }
+
+    /** 上次自己挑了 720p。重开以后先换了默认清晰度、「仅音频」，再摆出来：照新换的选，和已经摆着的一样。存着的也跟着改，再重开不会又回来。
+     *  这次又从选集里指定了清晰度、还在解析的，照这次指定的 */
+    @Test fun newDefaultsFirst() = lives { shelf, start ->
+        val one = start()
+        one.add("a").choose(1)
+        one.sync()
+        val same = start()
+        same.open()
+        assertEquals(listOf("c720" to 1), same.items.map { it.picked to it.selected })
+        val asked = start()
+        asked.add("a", "parsing").autoRes = 0
+        asked.open()
+        assertEquals(listOf(Triple("", 0, 0 as Int?)), asked.items.map { Triple(it.picked, it.selected, it.autoRes) })
+        val two = start()
+        two.repicks.resolution(1080)
+        two.open()
+        assertEquals(listOf("" to 0), two.items.map { it.picked to it.selected })
+        two.sync()
+        assertFalse(shelf.head(two.items.single()).has("picked"))
+        val three = start()
+        three.open()
+        assertEquals(listOf("" to 0), three.items.map { it.picked to it.selected })
+    }
+
+    /** 换默认选法时，已经摆着的跟着换；「仅音频」「小说存成哪一种」也一样。正在重新解析的也算，不然解析完又变回去 */
+    @Test fun repicks() {
+        fun item(vararg kinds: Pair<String, Int>) = VideoItem(1, "a", 1).apply {
+            options = kinds.map { (kind, res) -> QualityOpt("$kind$res", "$kind$res", kind, 0, res, 1, choice = "$kind$res") }
+            state = "ok"
+        }
+        val video = item("video" to 1080, "video" to 720, "audio" to 0).apply { choose(1) }
+        val again = item("video" to 1080, "video" to 720, "audio" to 0).apply { choose(0); state = "parsing" }
+        val pictures = item("gallery" to 0, "gallery" to 1).apply { choose(1) }
+        val book = item("text" to 0, "text" to 1).apply { choose(1) }
+        val all = listOf(video, again, pictures, book)
+        val repicks = Repicks(all + VideoItem(2, "b", 1))       // 还没解析好的，没有可选的
+        fun now() = all.map { it.selected to it.picked.isNotEmpty() }
+        assertEquals(listOf(1 to true, 0 to true, 1 to true, 1 to true), now())
+        repicks.resolution(720)
+        assertEquals(listOf(1 to false, 1 to false, 1 to true, 1 to true), now())
+        repicks.audioOnly(true, 720)
+        assertEquals(listOf(2 to false, 2 to false, 1 to true, 1 to true), now())
+        repicks.resolution(1080)            // 选着声音的不动
+        assertEquals(listOf(2 to false, 2 to false, 1 to true, 1 to true), now())
+        repicks.audioOnly(false, 1080)
+        assertEquals(listOf(0 to false, 0 to false, 1 to true, 1 to true), now())
+        repicks.novels(false)
+        assertEquals(listOf(0 to false, 0 to false, 1 to true, 0 to false), now())
+        val old = item("video" to 1080, "video" to 720, "audio" to 0).apply { choose(2) }
+        repicks.follow(old)                 // 上次挑的是声音，这次把「仅音频」关掉了
+        assertEquals(0 to "", old.selected to old.picked)
     }
 
     /** 这次读过的列表又重新解析、没读成：卡片上还能「用原来的列表」，那是这次读到的，不能换成上次的 */
@@ -531,6 +584,27 @@ class KeptResultsTest {
         assertEquals(listOf(4, 3, 4, 3), listOf(queued, running, again, done).map { it.generation })
         assertEquals(listOf("", "排队中"), listOf(queued.note, running.note))
         assertFalse(again.keepOld)
+        val all = listOf(queued, running, again, done, list)
+        assertEquals("登录 B站 以后重新解析到一半停下来的：原来的结果还在，点「继续解析」接着查", listOf(queued, again, list), all.toGoOn())
+        val stops = ParseStops(all)
+        all.toGoOn().forEach { it.keepForNow(); it.state = "parsing"; stops.start(it) }
+        assertEquals("这次没成，还用原来的", listOf(false, true, true), listOf(queued, again, list).map { it.keepOld })
+        assertEquals("又问出去了，不再算停着", listOf(false, false), listOf(again.again, list.again))
+        assertTrue(again.pause(Stop("解析得太频繁", "bilibili.com", false)))
+        assertEquals("网站自己停住的，还照原来的规矩", listOf("ok", false), listOf(again.state, again.again))
+    }
+
+    /** 重新解析到一半点了「暂停解析」，又划掉后台：重开以后「继续解析」还在 */
+    @Test fun pausedLookIsKept() = lives { shelf, start ->
+        val one = start()
+        one.add("a").apply { keepForNow(all = true); state = "parsing"; pause() }
+        one.add("b")
+        one.sync()
+        assertTrue(shelf.head(one.items[1]).getBoolean("again"))
+        val two = start()
+        two.open()
+        assertEquals(listOf("ok", "ok"), two.items.map { it.state })
+        assertEquals(listOf("a"), two.items.toGoOn().map { it.url })
     }
 
     /** 主页、收藏夹又读了一次没读成：存着的、重开以后摆出来的还是读到过的那一份 */
