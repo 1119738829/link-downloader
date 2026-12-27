@@ -717,7 +717,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 list.zip(plan) { item, (_, _, site) -> item.site = site }
                 stops.again(again, at)                  // 重开以后才摆出来的，这时候才知道是哪个网站的
-                stops.begin(list, going)
+                stops.begin(list, going, at)
             }
             runs.forEachIndexed { i, (item, generation, privatePick) ->
                 val (line, many) = plan.getOrNull(i) ?: Triple("", 0, "")

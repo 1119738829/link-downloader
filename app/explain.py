@@ -166,7 +166,7 @@ def _closed(name):
 _GATE_RE = re.compile(r'^.{0,8}(?:(?:安全|人[机機]|访问|訪問|滑动|身份)[验驗][证證]|验证码)(?:.{0,4}$|\s*[-|_—])|^[请請]稍[候等][\s.…。]*$|^(?:just a|one) moment(?:, please)?[\s.…]*$|^attention required\b|'
                       r'^(?:vercel )?security check(?:point| required)?\s*(?:$|[-|])|^.{0,24}captcha(?:.{0,12}| interception)$|^(?:human|bot) verification[\s.…]*$|^access (?:denied|to this page has been denied)\b|'
                       r'^(?:please )?verify(?:ing)? (?:that |if )?you(?:\'re| are) (?:not )?(?:an? )?(?:real |automated )?(?:human|robot|bot|person)\b|'
-                      r'^(?:please )?verify(?:ing)? your (?:browser|identity)\b|^(?:verify|check)ing your connection[\s.…]*$|^checking (?:your browser|if (?:you|the site)\b)|\bare you (?:a |not a )?(?:human|robot)[\s?.]*$', re.I)
+                      r'^(?:please )?verify(?:ing)? your (?:browser|identity)(?:[\s.…!]*$|\s*[-|:]| before | to (?:continue|proceed|access|enter|view|visit|log|sign) ?)|^(?:verify|check)ing your connection[\s.…]*$|^checking (?:your browser|if (?:you|the site)\b)|\bare you (?:a |not a )?(?:human|robot)[\s?.]*$', re.I)
 
 
 # 作品的标题里也可能有「验证」这几个字：抖音、快手自己的网页，后面都带着网站的名字

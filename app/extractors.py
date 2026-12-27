@@ -823,21 +823,21 @@ class DouyinShareIE(InfoExtractor):
                 if head and (size, *probe_mp4_header(head)) == tuple(g[k] for k in ('filesize', 'width', 'height', 'vcodec')):
                     if more and entry and not shut:
                         url, verified = entry, verified or url
-                    return {**{k: v for k, v in g.items() if k not in ('urls', 'rate')}, 'url': url, 'vd_verified_url': verified,
+                    return {**{k: v for k, v in g.items() if k not in ('urls', 'rate', 'at')}, 'url': url, 'vd_verified_url': verified,
                             'format_note': None, 'ext': 'mp4', 'acodec': 'aac', 'http_headers': self._HEADERS}
                 reached = reached or bool(head)
             if not reached:
                 lost.append(g)
-        out, side = [], lambda f: min(f['width'], f['height'])
+        out = {}                                # 核实好的。早先记着的打不开、换了新的再来一遍时也留着，不再问
         while True:
             gears, why = douyin_detail.higher(aweme_id, seconds, None if done else have, want, more, part)
             lost.clear()
             with ThreadPoolExecutor(3) as pool:
-                out = [f for f in pool.map(check, gears) if f] or out
-            best = max([have, *map(side, out)])
-            miss = [g for g in lost if g['format_id'] in want or side(g) > best]        # 最清楚的、原来选的没连上，也是没查到
-            if why or not miss or not douyin_detail.forget(aweme_id):
-                return out, why or miss and ('verify' if shut else 'timeout') or ''
+                out.update((f['format_id'], f) for f in pool.map(check, [g for g in gears if g['format_id'] not in out]) if f)
+            best = max([(have, not part), *map(douyin_detail.grade, out.values())])
+            miss = [g for g in lost if g['format_id'] in want or douyin_detail.grade(g) > best]         # 最清楚的、原来选的没连上，也是没查到
+            if why or not douyin_detail.forget(aweme_id, miss):
+                return sorted(out.values(), key=douyin_detail.rank), why or miss and ('verify' if shut else 'timeout') or ''
 
     def _at_hand(self, aweme_id, video):
         """一口气解析很多个时：合集、主页的列表里写着一个直接的地址（540p 或 720p），和播放入口给的是同一个文件（真的抖音上一个个对过大小）。
@@ -913,12 +913,17 @@ class DouyinShareIE(InfoExtractor):
         why, part = '', bool(shut or {'1080p', 'default'} & set(self._silent))      # part：播放入口最清楚的是哪一份，这次没有都问到
         if want or not done and (source_side or shut):
             higher, why = self._page_formats(aweme_id, seconds, have, done, want, part)
-            formats += [f for f in higher if f['format_id'] in want or tuple(f[k] for k in ('filesize', 'width', 'height', 'vcodec')) not in seen_sizes]
-            left = set(self.get_param('vd_want') or ()) - {f['format_id'] for f in formats}
-            if why == 'verify' and want & left:         # 原来选的那一档只有网页才给：说清楚是要验证，才有「去验证」
-                _douyin_pace.captcha()
-            if shut and left:           # 是播放入口才给的，也一样
-                raise shut
+            for f in higher:
+                same = seen_sizes.get(tuple(f[k] for k in ('filesize', 'width', 'height', 'vcodec')))
+                if same:                        # 同一份文件，播放入口没说是几帧：补上，60 帧的在菜单里才单独一行
+                    same['fps'] = f['fps']
+                if not same or f['format_id'] in want:
+                    formats.append(f)
+        left = set(self.get_param('vd_want') or ()) - {f['format_id'] for f in formats}
+        if why == 'verify' and want & left:         # 原来选的那一档只有网页才给：说清楚是要验证，才有「去验证」
+            _douyin_pace.captcha()
+        if shut and left:               # 是播放入口才给的，也一样
+            raise shut
         # 手里只有列表自带的那份低清的，播放入口一次都没答：作者传的就这么大、网页列着没有更高的了，才算解析好，不然几十集悄悄都下成 576p，后面排着的也停不住
         only = given and not told and max(min(f['width'], f['height']) for f in formats) == have
         if not formats or only and not (done or not why and douyin_detail.listed(aweme_id, seconds, have, part)):

@@ -368,6 +368,26 @@ class ParseStopsTest {
         assertEquals(listOf("paused", "paused"), more.map { it.state })
     }
 
+    /** 点了「重试」以后才问出去的那一个，在认出要重试的是哪个网站以前就回话说太频繁：认出来以后照样接着数，只有点以前的才从头数 */
+    @Test fun saidAfterTheClick() {
+        val (other, again) = add(2, "bilibili.com")
+        again.state = "error"
+        again.site = ""                         // 重开以后摆出来的，还不知道是哪个网站的
+        val at = stops.again(listOf(again))
+        val going = stops.going(listOf(again))
+        start(again)
+        begin(other)
+        assertEquals(0, stops.failed(other, 1, busy))
+        other.state = "error"
+        again.site = "bilibili.com"
+        stops.again(listOf(again), at)
+        stops.begin(listOf(again), going, at)
+        val more = add(2, "bilibili.com")
+        begin(again)
+        assertEquals("连着两个了", 2, stops.failed(again, 1, busy))
+        assertEquals(listOf("paused", "paused"), more.map { it.state })
+    }
+
     private fun told(site: String): Pair<String, Boolean>? {
         var out: Pair<String, Boolean>? = null
         stops.tell(site) { said, news -> out = said to news }

@@ -19,10 +19,21 @@ _DETAIL = '/aweme/v1/web/aweme/detail/'
 _LISTS = '/aweme/v1/web/series/aweme/', '/aweme/v1/web/mix/aweme/'
 _REST, _KEEP = 1800, 9000
 _lock = threading.Lock()        # 一次只开一个网页
-_seen = {}                      # {作品编号: (什么时候记下的, 长几秒, 各档, 是不是它自己的网页说的)}：合集后面几集、重试、刷新下载地址时不用再打开
+_seen = {}                      # {作品编号: (最早的一档是什么时候记下的, 长几秒, 各档, 是不是它自己的网页说的)}：合集后面几集、重试、刷新下载地址时不用再打开
 _fails, _again, _why = 0, 0.0, ''       # 连着几次没拿到；到什么时候才再打开；为什么歇着
 _none = False                   # 打不开网页：没有浏览器，或者手机的网页组件太旧。查不了，不算没查到
 _asked = 0.0                    # 用户上一次点「再查一次」是什么时候
+
+
+def rank(g):
+    """各档从低到高怎么排：短边、60 帧、编码、HDR"""
+    return min(g['width'], g['height']), (g['fps'] or 0) > 32, g['vcodec'] == 'h265', g['dynamic_range'] != 'SDR'
+
+
+def grade(g):
+    """多清楚：短边，是不是 60 帧、HDR 的（一样清楚也是另外一行）"""
+    side, high, _, hdr = rank(g)
+    return side, high or hdr
 
 
 def _gears(video):
@@ -39,11 +50,11 @@ def _gears(video):
         urls = [*entry[:1], *plain[:1]] if entry and plain else urls[:2]
         if g.get('format') != 'mp4' or not (codec and w and h and size and urls):
             continue
-        side, high, hdr = min(w, h), fps > 32, bool(g.get('HDR_type') or g.get('HDR_bit'))
-        key = side, high, codec == 'h265', hdr
-        if rate > best.get(key, {'rate': 0})['rate']:
-            best[key] = {'format_id': f'{side}p{fps if high else ""}-{codec}{"-hdr" if hdr else ""}', 'width': w, 'height': h, 'vcodec': codec,
-                         'fps': fps or None, 'filesize': size, 'rate': rate, 'dynamic_range': 'HDR10' if hdr else 'SDR', 'urls': urls}
+        hdr = bool(g.get('HDR_type') or g.get('HDR_bit'))
+        got = {'format_id': f'{min(w, h)}p{fps if fps > 32 else ""}-{codec}{"-hdr" if hdr else ""}', 'width': w, 'height': h, 'vcodec': codec,
+               'fps': fps or None, 'filesize': size, 'rate': rate, 'dynamic_range': 'HDR10' if hdr else 'SDR', 'urls': urls}
+        if rate > best.get(rank(got), {'rate': 0})['rate']:
+            best[rank(got)] = got
     return [best[k] for k in sorted(best)]
 
 
@@ -52,16 +63,20 @@ def _top(gears):
 
 
 def keep(item, own=False):
-    """记下网页给的一个作品的各档。own：这是它自己的详情，写着没有就是没有；列表里的没写各档、写得比详情少，都不能说明什么"""
+    """记下网页给的一个作品的各档，和记着的合在一起：同一档换成新给的地址，这次没写的留着（列表里常常不全，哪一份先来也说不准）。打不打得开，用的时候会核实。
+    own：这是它自己的详情。一档也没写的（没给全、不给看）说明不了什么，原来的照样留着；加密的才不要了。
+    长短对不上，不是同一个片子：听它自己的详情的，列表里的不算"""
     video = item.get('video') or {}
     locked = any(video.get(k) for k in ('is_drm_source', 'is_drm', 'is_encrypted', 'drm_type'))
-    gears, aid = [] if locked else _gears(video), str(item.get('aweme_id'))
-    old = known(aid) or (0, 0, [], False)
-    if own or gears and _top(gears) >= _top(old[2]):        # 它自己的网页也说最高是这么多的，换成列表里的新地址，照样算它自己说的
+    gears, aid, seconds, now = [] if locked else _gears(video), str(item.get('aweme_id')), (video.get('duration') or 0) / 1000, time.time()
+    _, length, old, was = known(aid) or (0, 0, [], False)
+    same = abs(length - seconds) <= 1
+    if own and (gears or locked or not old) or gears and (same or not old):
+        every = {g['format_id']: g for g in (*(old if same and not locked else ()), *({**g, 'at': now} for g in gears))}
         _seen.pop(aid, None)
         while len(_seen) >= 1000:
             _seen.pop(next(iter(_seen)))
-        _seen[aid] = time.time(), (video.get('duration') or 0) / 1000, gears, own or old[3] and _top(gears) == _top(old[2])
+        _seen[aid] = min((g['at'] for g in every.values()), default=now), seconds, sorted(every.values(), key=rank), own or was and bool(old)
 
 
 def known(aweme_id):
@@ -88,10 +103,9 @@ def _enough(row, seconds, above, want, part):
     return abs(row[1] - seconds) <= 1 and want <= {g['format_id'] for g in row[2]} and (above is None or top > above or top == above and not part)
 
 
-def forget(aweme_id):
-    """早先记下的地址打不开了（会过期）：忘掉，让 higher 再打开一次网页。刚记下的不算（除非用户点了「再查一次」），返回 False"""
-    row = _seen.get(aweme_id)
-    return bool(row and (row[0] <= _asked or time.time() - row[0] > 600) and _seen.pop(aweme_id, None))
+def forget(aweme_id, lost):
+    """lost 这几档的地址打不开了。有早先记下的（会过期）：全忘掉，让 higher 再打开一次网页。都是刚记下的不算（除非用户点了「再查一次」），返回 False"""
+    return any(g['at'] <= _asked or time.time() - g['at'] > 600 for g in lost) and bool(_seen.pop(aweme_id, None))
 
 
 def _look(aweme_id, more, enough):
@@ -128,7 +142,7 @@ def _look(aweme_id, more, enough):
                     if not item:                    # 空白、只有一句报错：再等也没有。说了这个作品为什么不给看的，不是网页不给了
                         if data.get('filter_detail'):
                             keep({'aweme_id': aweme_id}, own=True)
-                        return bool(data.get('filter_detail'))
+                        return bool(data.get('filter_detail')) or came and enough(known(aweme_id))
                     if str(item.get('aweme_id')) == aweme_id:
                         keep(item, own=True)
                         _keep_douyin_item(item)
@@ -226,7 +240,4 @@ def higher(aweme_id, seconds, above, want=(), more=False, part=False):
     if not row or abs(row[1] - seconds) > 1:
         return [], why
 
-    def better(g):
-        side = min(g['width'], g['height'])
-        return side > above or part and side == above and ((g['fps'] or 0) > 32 or g['dynamic_range'] != 'SDR')
-    return [g for g in row[2] if g['format_id'] in want or above is not None and better(g)], why
+    return [g for g in row[2] if g['format_id'] in want or above is not None and grade(g) > (above, not part)], why

@@ -658,6 +658,19 @@ class VerifiedParseTest(_Clean):
                     posts.more('MS4w', {'next': 2, 'session': 'k', 'total': 9}, set())
                     self.assertEqual((self.ex._douyin_pace.blocked > 0, human_check.verified('douyin.com')), (rests, not rests))
 
+    def test_home_page_read_again(self):
+        """往下一页时要验证，点了「停止」又接着读：拿到的还是上次那一份，不是又被拦了一次。以前每点一回就再歇 90 秒，别的作品、评论一个也不去问，换了网络也一样"""
+        from app import douyin_posts as posts
+        clock, reads = mock.Mock(monotonic=lambda: self.now, sleep=lambda s: setattr(self, 'now', self.now + s)), []
+        with mock.patch.object(posts, 'time', clock), mock.patch('app.webpage.PostsTab', lambda *_a: mock.Mock(readPosts=lambda *a: reads.append(a) or json.dumps({'block': 'verify', 'items': []}))):
+            posts._pages['k'] = page = posts._Page('k', 'MS4w', [])
+            page.last = 1
+            got = []
+            for _ in range(2):
+                got.append((posts.more('MS4w', {'next': 2, 'session': 'k', 'total': 9}, set())[1]['verify'], self.ex._douyin_pace.blocked))
+                self.now += 100
+        self.assertEqual((got[0][0], got[1], len(reads)), (posts.HOME + 'MS4w', got[0], 1))
+
     def test_entry_is_asked_slowly(self):
         """播放入口也有总的快慢：解析一两个感觉不到，一口气解析几十个时，先放行一批，往后平均三四秒才多问一次"""
         self.share_shut = self.play_shut = False
@@ -958,18 +971,21 @@ class VerifiedParseTest(_Clean):
         self.assertEqual((self.tabs, human_check.verified('douyin.com')), ([], True))
 
     def test_list_comes_first(self):
-        """分享页拦着，去看作品自己的网页：网页先要到的是带着它的列表，要接着等它自己的详情。以前看到列表就走，手里没有作品的信息，说成「可能已删除」"""
+        """分享页拦着，去看作品自己的网页：网页先要到的是带着它的列表，要接着等它自己的详情。以前看到列表就走，手里没有作品的信息，说成「可能已删除」。
+        它自己的详情一直不来的，说的还是要验证"""
         real = self.dc.open_tab
 
         def tab(url, cookies, watch):
             t = real(url, cookies, watch)
-            rows = json.dumps({'status_code': 0, 'aweme_list': [self.item('812')]})
-            t.got = [*t.got, None, ('https://www-hj.douyin.com/aweme/v1/web/mix/aweme/?mix_id=7', 200, rows)]       # 从后往前取
+            rows = json.dumps({'status_code': 0, 'aweme_list': [self.item('812'), self.item('813')]})
+            t.got = [*(t.got if t.aid == '812' else ()), None, ('https://www-hj.douyin.com/aweme/v1/web/mix/aweme/?mix_id=7', 200, rows)]       # 从后往前取
             return t
         self.enterContext(mock.patch.object(self.dc, 'open_tab', tab))
         self.refused()
         self.done()
         self.assertEqual(self.parse(), ('标题812', self.ALL))
+        self.refused('813')
+        self.assertEqual([a for a, _ in self.tabs], ['812', '813'])
 
     def test_page_not_opened_is_not_gone(self):
         """分享页验证过了还拦着，要看作品自己的网页，它这次没给、正歇着没有打开：说的还是要验证。
@@ -1110,7 +1126,7 @@ class GatePageTest(_Clean):
              'Please verify your browser', 'Please verify your browser before accessing this site', 'Please verify that you are not an automated bot', 'Vercel Security Checkpoint', 'Security Check Required | a.example',
              'Captcha Interception', 'Human Verification', 'Access to this page has been denied.', 'One moment, please...',
              '请稍候…', '请稍等...', '人机验证', '滑动验证页面', '请输入验证码', 'Access denied | a.example used Cloudflare to restrict access', 'Security Check')
-    PLAIN = ('Please verify your connection and try again', 'Please verify that you are connected to the Internet', 'Verify you are using the latest version',
+    PLAIN = ('Please verify your browser settings', 'Please verify your browser is up to date', 'Please verify your browser supports HTML5 video', 'Please verify your connection and try again', 'Please verify that you are connected to the Internet', 'Verify you are using the latest version',
              'Who Are You: School 2015 Episode 3', 'Where Are You Now - Official Video', 'Are You the One? S01E03', 'How Are You Bread EP02', '短信验证码登录怎么做 第 3 课',
              'Are You Human Too? Episode 5', 'Just a Moment (feat. Quan) - Official Video', 'Checking Your Email Like a Pro', 'Checking Your Connection Speed on Windows 11', '精彩马上开始，请稍候 - 第 8 集',
              '微信安全验证怎么解除_某某教程网', 'Security Checkpoint Simulator Gameplay', 'Airport Security Checkpoint fight caught on camera', 'Security Check Required Reading EP3', 'Human Verification Is Broken - Ep 12', 'One Moment, Please Mr. Postman', 'Captcha Interception Explained')

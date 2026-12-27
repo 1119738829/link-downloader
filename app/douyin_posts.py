@@ -183,9 +183,11 @@ def _parse(uid, key, pn, data, seen, total=0):
     block = data.get('block')
     note = _MESSAGES.get(block, _MESSAGES['failed'] if block else '')
     gate = data.get('gate')
-    if block == 'verify' and not gate and human_check.refused(HOME + uid, data.get('asked'), data.get('opened')):       # 说太频繁、空白的不算：排着的会跟着停住，「去验证」打开又没有东西可点
-        from .extractors import _douyin_pace
-        _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
+    if block == 'verify' and not gate:          # 说太频繁、空白的不算：排着的会跟着停住，「去验证」打开又没有东西可点
+        gate = data['gate'] = HOME + uid        # 记在这一页上：停止以后再接着读，拿到的还是它，不能又算一次被拦
+        if human_check.refused(gate, data.get('asked'), data.get('opened')):
+            from .extractors import _douyin_pace
+            _douyin_pace.blocked = time.monotonic() + _douyin_pace.REST
     count = len(seen) + len(rows)
     more = bool(data.get('more') and rows and not note)
     if not note and not rows:
@@ -202,7 +204,7 @@ def _parse(uid, key, pn, data, seen, total=0):
             if page:
                 page.release()
     return rows, dict(session=key, next=pn + 1 if more else 0, total=total, note=note,
-                      verify=(gate or HOME + uid) if block == 'verify' else '')
+                      verify=gate if block == 'verify' else '')
 
 
 def first(uid, cookies):

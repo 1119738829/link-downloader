@@ -15,7 +15,7 @@ internal class ParseStops(private val items: List<VideoItem>) {
 
     private var count = 0L                          // 加进来、问出去、用户说接着来，都往前数一个：只看先后，不看钟
     private val halts = HashMap<String, Halt>()
-    private val busy = HashMap<String, Int>()       // {网站: 连着几个说太频繁}
+    private val busy = HashMap<String, MutableList<Long>>()         // {网站: 连着说太频繁的那几个，各是什么时候问出去的}
     private val passed = HashMap<String, Long>()    // {网站: 用户做完人机验证、说要接着来是什么时候}
 
     fun start(item: VideoItem) {
@@ -32,9 +32,12 @@ internal class ParseStops(private val items: List<VideoItem>) {
     /** 除了 [list]，正在解析的是哪些网站的 */
     fun going(list: List<VideoItem>) = items.filter { it.state == "parsing" && it !in list }.map { it.site }.toSet()
 
+    /** [site] 从头数：[at] 以前问出去的不算了 */
+    private fun calm(site: String, at: Long) { busy[site]?.removeAll { it < at } }
+
     /** [list] 要开始解析了，刚知道各是哪个网站的。[going]：点下去的时候别的正在解析的。这个网站没有别的正在解析：前一批都完了，
-     *  那时候说过一次太频繁，不算到这一批头上 */
-    fun begin(list: List<VideoItem>, going: Set<String> = going(list)) = list.forEach { if (it.site !in going) busy.remove(it.site) }
+     *  那时候说过一次太频繁，不算到这一批头上。[at]：什么时候点的，那以后问出去的照样接着数 */
+    fun begin(list: List<VideoItem>, going: Set<String> = going(list), at: Long = Long.MAX_VALUE) = list.forEach { if (it.site !in going) calm(it.site, at) }
 
     fun ok(item: VideoItem) { busy.remove(item.site) }
 
@@ -49,7 +52,7 @@ internal class ParseStops(private val items: List<VideoItem>) {
     fun again(list: List<VideoItem>, at: Long = ++count): Long {
         for (site in list.map { it.site }.toSet()) if ((passed[site] ?: 0) < at) {
             passed[site] = at
-            busy.remove(site)
+            calm(site, at)
         }
         return at
     }
@@ -69,8 +72,8 @@ internal class ParseStops(private val items: List<VideoItem>) {
      *  返回后面停住了几个；null = 这一张自己也算先停着：一起加进来的里面，已经有一张写着要验证了 */
     fun failed(item: VideoItem, level: Int, why: Stop, atHand: Set<String> = emptySet()): Int? {
         val site = item.site
-        if (level == 1) busy.merge(site, 1, Int::plus)
-        if (site.isEmpty() || level == 0 || level == 1 && busy.getValue(site) < 2) return 0
+        if (level == 1) busy.getOrPut(site) { ArrayList() } += item.sent
+        if (site.isEmpty() || level == 0 || level == 1 && busy.getValue(site).size < 2) return 0
         val old = now(site)
         // 停住以前就加进来的，这时候才没成：还算那一次，后来新加的不跟着停
         val late = old != null && item.asked <= old.upto && (old.why.gate || level == 1)
