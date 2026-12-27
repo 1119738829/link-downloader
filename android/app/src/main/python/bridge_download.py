@@ -335,13 +335,14 @@ def _on_disk(fid, out_dir):
 _EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|收到的是一个网页|分片和上次的对不上', re.I)
 
 
-def _parse_again(url, callback, want=()):
+def _parse_again(old, callback, opt=None):
     from app import fastdl
+    from app.history import video_key
     core = bridge._core
-    o = dict(core.base_options(bridge._settings(), core._Logger()), vd_want=want,
+    o = dict(core.base_options(bridge._settings(), core._Logger()), vd_want=core.wanted(old, opt) if opt else {},
              writesubtitles=True)           # 和解析时一样把字幕列表也取回来（不会下载）
-    return core.yt().YoutubeDL.sanitize_info(fastdl.cancellable(
-        lambda: core.extract(o, url, again=lambda _text: not callback.is_cancelled()), callback.is_cancelled), True)
+    raw = fastdl.cancellable(lambda: core.extract(o, old.get('webpage_url') or old.get('original_url'), again=lambda _text: not callback.is_cancelled()), callback.is_cancelled)
+    return core.yt().YoutubeDL.sanitize_info(core.same_one(raw, video_key(old)), True)
 
 
 def _refresh_gallery(key, callback):
@@ -349,7 +350,7 @@ def _refresh_gallery(key, callback):
     from app import fastdl
     old, options = results.video(key)
     try:
-        new = _parse_again(old['webpage_url'], callback)
+        new = _parse_again(old, callback)
     except fastdl.Cancelled:
         raise _Cancelled() from None
     if len(new.get('vd_gallery') or ()) == len(old['vd_gallery']):
@@ -369,8 +370,11 @@ def _merge(old, new):
     """重新解析出来的 new 接在原来的 old 后面用。标题、ID 这些不变，文件名才不变，能接着已经下了一半的文件下；界面上列着的各档还照原来的，
     new 里没有的留着旧的：选项还能点，再过期时再解析一次，说不定又有了。返回这次有新地址的是哪几档"""
     core = bridge._core
-    if core.is_gallery(old) and len(new.get('vd_gallery') or ()) != len(old['vd_gallery']):
-        new['vd_gallery'] = old['vd_gallery']       # 图片改过了，这次又只要声音：界面上还是原来那几张
+    if core.is_gallery(old):
+        if len(new.get('vd_gallery') or ()) == len(old['vd_gallery']):
+            core.keep_lives(old, new)
+        else:
+            new['vd_gallery'] = old['vd_gallery']       # 图片改过了，这次又只要声音：界面上还是原来那几张
     if old.get('extractor_key') == 'DouyinShare':   # 照文件认：名字一样的不一定还是那一份（配乐都叫 music，这次给的也许是 MP3）
         given = core.renewed_formats(old, new)
     else:                                           # 别的网站，格式 ID 是网站给的，不会变
@@ -388,12 +392,11 @@ def _refresh_info(key, opt, callback, strict=False):
     core = bridge._core
     from app import fastdl
     old = results.video(key)[0]
-    url = old and (old.get('webpage_url') or old.get('original_url'))
-    if not url:
+    if not (old and (old.get('webpage_url') or old.get('original_url'))):
         return None
     try:
-        new = _parse_again(url, callback, [fid for fid, _ in opt.streams])
-        if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
+        new = _parse_again(old, callback, opt)
+        if new.get('_type') == 'playlist' or new.get('is_live') or not (new.get('formats') or new.get('url')):         # 直播在手机上录不了
             return None
         new, _ = bridge._phone_options(new)
         core.same_song(old, new)
@@ -401,16 +404,15 @@ def _refresh_info(key, opt, callback, strict=False):
             old, options = results.video(key)       # 等着解析的时候，同一张卡片的别的任务也许先换过了：接在现在这份后面
             if not old:                             # 卡片不要了
                 return None
-            fixed = _fixed_quality(old)
+            fixed = _fixed_quality(old) or old.get('vd_single') or new.get('vd_single')
             if fixed:
                 from app.history import video_key
                 from bridge_resume import GONE, _signature
-                if video_key(new) != video_key(old):
-                    return None
                 new['_vd_restored'] = old.get('_vd_restored', False)
-                kept = _signature(new, opt) == _signature(old, opt)         # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
+                # 这次的列表里不一定还列着它：看的是作品是不是那一个，那几条流还在不在、变没变
+                kept = video_key(new) == video_key(old) and (old.get('extractor_key') == 'DouyinShare' or _signature(new, opt) == _signature(old, opt))
             given = {fid for fid, _ in opt.streams} <= _merge(old, new)
-            if fixed and not (given if old.get('extractor_key') == 'DouyinShare' else kept):
+            if fixed and not (given and kept):
                 core.need_verify(new)
                 raise core.yt().DownloadError(GONE)
             return new if results.refresh(key, new, options) and given else None

@@ -254,6 +254,18 @@ class Session(TestCase):
         self.assertEqual([*zip(asked, ('Referer' in sent for sent in self.wire.sent))],
                          [('aweme', False), ('web', False), ('web', True), ('aweme', False), ('gone', False), ('gone', True)])
 
+    def test_asks_the_entry_again(self):
+        """换了来源就给了的，不算不给：手里的没有原片清楚，会再问一次入口，说不定这次转到有原片的那台。原来只记着「入口不给」，没有再问，又拿了一遍第一次那份低的"""
+        for host, codes in (('web', (403, 206)), ('best', (206,))):
+            self.wire.queue(302, [f'Location: https://{host}.example.com/a/1.mp4'])
+            for code in codes:
+                self.wire.queue(code, ['Content-Range: bytes 0-31/99'], b'x' * 32)
+        ask, asked = Request('https://aweme.snssdk.com/aweme/v1/play/?ratio=default', headers={'Referer': 'https://www.douyin.com/', 'Range': 'bytes=0-31'}), []
+        with mock.patch.dict(douyin_source._wants, clear=True), Reader(self.insp, '抖音') as reader, \
+                mock.patch.object(self.insp.net, 'connection', lambda u: asked.append(u.hostname.split('.')[0]) or self.wire):
+            self.assertEqual([reader.urlopen(ask).url for _ in range(2)], ['https://web.example.com/a/1.mp4', 'https://best.example.com/a/1.mp4'])
+        self.assertEqual(asked, ['aweme', 'web', 'web', 'aweme', 'best'])
+
     def test_server_that_refuses_the_source(self):
         """抖音的播放入口有时转到一台看到 Referer 就回 403 的下载服务器，网页给的地址又非要它不可（WEB-59）：
         不给的，不带再要一次，记住是哪一台。真的过期了的，不当成它嫌这个；别的网站的不多问"""

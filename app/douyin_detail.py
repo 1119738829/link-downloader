@@ -79,6 +79,11 @@ def plain(fid):
     return re.sub(r'(?<=p)\d+(?=-)|-hdr$', '', fid)
 
 
+def chosen(g, want):
+    """g 是不是原来选的那一份。知道是哪一份文件的照文件认；只知道叫什么的，这次写明了是 60 帧、HDR 的也算，最后还要照文件核对"""
+    return which(g) in want or plain(g['format_id']) in {plain(w) for w in want if isinstance(w, str)}
+
+
 def named(aweme_id, g):
     """记下 g 写着是几帧、是不是 HDR。同一份文件写过好几次的，哪一次写了都算：列表里、它自己的详情里写的不一定一样全。编号是照这两样叫的"""
     told = _told.get(aweme_id, {})
@@ -137,12 +142,12 @@ def listed(aweme_id, seconds, best, part=False):
 
 
 def _enough(row, seconds, above, want, part):
-    """记着的这些（row）够不够用，够了就不打开作品的网页。它自己的网页看过了，再看也一样。列表里写的可能不全：长短一样，要的那几档（want）都在里面，
+    """记着的这些（row）够不够用，够了就不打开作品的网页。它自己的网页看过了，再看也一样。列表里写的可能不全：长短一样，要的那几份（want，见 higher）都在里面，
     写着比 above 更清楚的，或者最清楚的和 above 一样、播放入口又都答上来了（不是 part），才够。above 是 None：手里的已经和原片一样清楚，只差 want"""
     if not row or row[3]:
         return bool(row)
     top = _top(row[2])
-    return abs(row[1] - seconds) <= 1 and want <= {g['format_id'] for g in row[2]} and (above is None or top > above or top == above and not part)
+    return abs(row[1] - seconds) <= 1 and want <= {x for g in row[2] for x in (g['format_id'], which(g))} and (above is None or top > above or top == above and not part)
 
 
 def forget(aweme_id, lost):
@@ -273,7 +278,7 @@ def _fit(aweme_id, seconds):
 
 
 def higher(aweme_id, seconds, above, want=(), more=False, part=False):
-    """比短边 above 更清楚的各档，还有 want 里的那几档，从低到高；以及没查成的原因：verify 要人机验证，timeout 一时没拿到，空的 = 查到了。没查成的，记着的照样给。
+    """比短边 above 更清楚的各档，还有原来选的那几份（want：哪一份文件，见 which；不知道的，写叫什么），从低到高；以及没查成的原因：verify 要人机验证，timeout 一时没拿到，空的 = 查到了。没查成的，记着的照样给。
     above 是 None：手里的已经和原片一样清楚，只要 want。part：播放入口没有都答上来，手里的不一定是最好的那一份，一样清楚的 60 帧、HDR 也要。
     more：一口气解析很多个，一时没拿到的隔几秒再试一次。没有浏览器的查不了，再查也一样，不算没查成"""
     want = set(want)
@@ -292,7 +297,6 @@ def higher(aweme_id, seconds, above, want=(), more=False, part=False):
     if not row or abs(row[1] - seconds) > 1:
         return [], why
 
-    # 同一档有好几份的只要最大的（真的抖音上，最大的都是码率最高的）。编号是一样的，换成了另一份，下到一半的就接不上了
-    same = {*map(plain, want)}          # 原来选的那一份，这次写明了是 60 帧、HDR 的也要拿来：是不是同一份，最后照文件认
-    return [*{g['format_id']: g for g in sorted((named(aweme_id, g) for g in row[2]), key=_order)
-              if plain(g['format_id']) in same or above is not None and grade(g) > (above, not part)}.values()], why
+    # 同一档有好几份的只要一份，编号是一样的：原来选的那份；没有选过的是最大的（真的抖音上，最大的都是码率最高的）
+    return [*{g['format_id']: g for g in sorted((named(aweme_id, g) for g in row[2]), key=lambda g: (which(g) in want, _order(g)))
+              if chosen(g, want) or above is not None and grade(g) > (above, not part)}.values()], why

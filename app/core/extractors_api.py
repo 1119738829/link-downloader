@@ -19,7 +19,7 @@ def _site_cookies(ydl, domains):
 def _endless(ydl, info):
     """地址直接是 .flv 的（抖音这类直播间的网页里找到的就是这种）：服务器不说有多大的，是还在播的直播，不是文件"""
     from yt_dlp.networking import Request
-    fs = info.get('formats') or []
+    fs = core._listed(info)
     if info.get('is_live') or not info.get('direct') or len(fs) != 1 or fs[0].get('ext') != 'flv':
         return False
     try:
@@ -37,7 +37,7 @@ def tidy_live(info, ydl=None):
         info['is_live'] = True          # 解析器没有标明（虎牙也是）：不按直播录的话会一直下、停了也存不下来
     if info.get('is_live'):
         info['title'] = info['vd_title'] = re.sub(r' \d{4}-\d\d-\d\d \d\d:\d\d$', '', info.get('title') or '')
-        for f in info.get('formats') or []:
+        for f in core._listed(info):
             if f.get('vcodec') != 'none' and f.get('ext') in ('flv', 'fmp4', 'mp4'):
                 f['ext'] = 'ts'
     return info
@@ -101,6 +101,13 @@ def one_list(info):
                 out.append(e)
         info['entries'] = out
     return info
+
+
+def same_one(info, key):
+    """重新解析出来的是一串（一个网页、一条推文里有好几个视频，卡片是一个视频一张）：作品编号是 key 的那一个。没有、分不清的，原样返回"""
+    from ..history import video_key
+    same = [e for e in info.get('entries') or () if e and video_key(e) == key] if info.get('_type') == 'playlist' else ()
+    return same[0] if len(same) == 1 else info
 
 
 # YouTube 说「Sign in to confirm you're not a bot」：同一个代理节点、同一个视频，这一次拦、下一次又不拦。2026-12-12 量过两轮，

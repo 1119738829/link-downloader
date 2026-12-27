@@ -30,8 +30,9 @@ def media(url):
     return bool(_ENTRY.match(url) or _SERVER.match(url) or _host(url) in _wants)
 
 
-def wrap(send):
-    """send(请求) 外面包一层。回 403 的，换一种向转到的那台再要一次，不回头问入口：入口问得多了要人机验证。还不给，照头一次的说（多半是地址过期了）"""
+def wrap(send, stopped=lambda: False):
+    """send(请求) 外面包一层。回 403 的，换一种向转到的那台再要一次，不回头问入口：入口问得多了要人机验证。还不给，照头一次的说（多半是地址过期了）。
+    来源写着别家的不管：汽水音乐的歌也放在这几台上，要的是它自己的。stopped()：用户已经点了取消，就不再要"""
     from yt_dlp.networking.exceptions import HTTPError, RequestError
 
     def dressed(req, url, want=None):
@@ -39,28 +40,30 @@ def wrap(send):
         new.url = url
         if want is None:
             want = wants(url, 'Referer' in req.headers)
-        if not want:
-            new.headers.pop('Referer', None)
-        elif 'Referer' not in new.headers:
+        if want:
             new.headers['Referer'] = SOURCE
+        else:
+            new.headers.pop('Referer', None)
         return new, want
 
     def ask(req):
         url = getattr(req, 'url', '')
-        if not media(url):
+        if not media(url) or not _ENTRY.match(url) and req.headers.get('Referer', SOURCE) != SOURCE:
             return send(req)
         new, want = dressed(req, url)
         try:
             r = send(new)
         except HTTPError as e:
-            if e.status != 403 or _ENTRY.match(at := e.response.url):
+            if e.status != 403 or _ENTRY.match(at := e.response.url) or stopped():
                 raise
-            e.response.close()
             new, want = dressed(req, at, not want)
             try:
                 r = send(new)
-            except RequestError:
-                raise e from None
+            except RequestError as again:
+                if isinstance(again, HTTPError):
+                    again.close()
+                raise e from None           # 头一次的不能先关：拿到的人还要读它写了什么
+            e.close()
         if not _ENTRY.match(r.url):
             _wants[_host(r.url)] = want
         return r

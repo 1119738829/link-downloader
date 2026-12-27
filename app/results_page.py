@@ -342,12 +342,7 @@ class ResultsPage:
         self.settings.preset = key
         self._save_settings()
         self._update_preset_btn()
-        if audio_changed:           # 下拉框里要不要列视频变了：重画解析结果
-            for row in self.rows.values():
-                if row.state == 'ok':
-                    self._render_result(row)
-        else:
-            self._apply_preset_all()
+        self._apply_preset_all(audio_changed)
         for row in held:
             if not self._held(row):         # 等着查更高的，改成要的清晰度现在就有：接着下
                 self._render_result(row)
@@ -626,9 +621,9 @@ class ResultsPage:
         for token, line in zip(tokens, pacing.plan([self.rows[t].url for t in tokens], self.settings.parse_gap)):
             self._start_parse(token, line)
 
-    def _look_again(self, *tokens, keep=False):
+    def _look_again(self, *tokens):
         """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇；重试的是要验证的那一张，因为它停住的也一起接着来。
-        原来有结果、只是没查全清晰度的（keep：解析好了的都算），这次没成、停下来，就留着原来的"""
+        解析好了的，这次没成、停下来，就留着原来的"""
         gates = {pacing.site(r.url) for r in map(self.rows.get, tokens) if r.state == 'error' and r.why.act == explain.VERIFY} - {''}
         tokens = list(dict.fromkeys([*tokens, *(t for t, r in self.rows.items() if r.gate in gates)]))
         self._fresh(*{pacing.site(self.rows[t].url) for t in tokens})
@@ -638,7 +633,7 @@ class ResultsPage:
         for token in tokens:
             row = self.rows[token]
             if row.state != 'parsing':          # 上一次「再查一次」还没回来又点的：要留的还是那一个
-                row.before = row.video if row.state == 'ok' and row.video and (keep or core.unseen(row.video.info)) else None
+                row.before = row.video if row.state == 'ok' else None
         self._start_many(tokens)
 
     def _start_parse(self, token, line=None):
@@ -912,9 +907,12 @@ class ResultsPage:
         后一种不变的话，卡片还写着没查到，「去验证」「再查一次」却当成已经查全了"""
         row = self.rows.get(self.task_row.get(task.id))
         if row and row.state == 'ok' and row.video is task.video and row.listed != self._listed(row.video):
+            if not core.unseen(row.video.info):         # 查全了，不用再等验证、等继续：不然别的卡片重试时又带上它，没成的话好好的结果就没了
+                row.gate = row.busy = ''
             self._render_result(row)
             self._keep_again(row)
             self._autodownload_ready(row)       # 等着查到更高的再下的
+            self._update_res_label()
 
     @staticmethod
     def _listed(video):
@@ -1054,7 +1052,7 @@ class ResultsPage:
                 more.addWidget(hint, 1)
                 if core.unseen(v.info) == 'verify':
                     more.addWidget(button('去验证', lambda: self.verify_for_url(v.info.get('webpage_url') or row.url, core.gate(v.info)), 'link', explain.VERIFY_TIP, 'user'), 0, Qt.AlignTop)
-                more.addWidget(button('再查一次', lambda: self._look_again(token, keep=True), 'link', '再看一次抖音给不给更高的清晰度', 'refresh'), 0, Qt.AlignTop)
+                more.addWidget(button('再查一次', lambda: self._look_again(token), 'link', '再看一次抖音给不给更高的清晰度', 'refresh'), 0, Qt.AlignTop)
                 col.addLayout(more)
             else:
                 col.addWidget(hint)
@@ -1484,14 +1482,14 @@ class ResultsPage:
                 idx = next(i for i, o in videos if o.res == videos[-1][1].res) if videos[-1][1].res else videos[-1][0]
         combo.setCurrentIndex(idx)
 
-    def _apply_preset_all(self):
-        """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。小说存成什么和它没有关系"""
+    def _apply_preset_all(self, redraw=False):
+        """换了「清晰度」预设：所有卡片都按新的预设选（之前手动选的不再保留）。小说存成什么和它没有关系。redraw：下拉框里要不要列视频变了，整张重画"""
         for row in self.rows.values():
             if row.state == 'ok' and core.is_novel(row.video.info):
                 continue
             row.picked = None
             if row.state == 'ok':
-                self._apply_preset(row)
+                (self._render_result if redraw else self._apply_preset)(row)
         self._update_res_label()
 
     # ------------------------------------------------------------ 下载

@@ -584,10 +584,13 @@ class ClipTest(unittest.TestCase):
         for a in (0, 1000, 2000):
             self.assertEqual(len(r.read(a, a + 1000)), 1000)
         self.assertEqual(asked, ['old', 'entry', 'cdn1', 'cdn1', 'cdn1'])
-        # 转去的也过期了：再去问入口，不用重新解析
-        r, asked, _said = self.reader([{'url': 'cdn1'}, 'ok', 403], urls=['entry'])
-        r.open(), r.read(0, 100), r.read(100, 200), r.read(200, 300)
-        self.assertEqual(asked, ['entry', 'cdn1', 'cdn1', 'entry', 'entry'])
+        # 转去的也过期了：再问一次入口，后面的直接去新转去的那里，不用重新解析。过期几次都一样
+        r, asked, _said = self.reader([{'url': 'cdn1'}, 'ok', 403, {'url': 'cdn2'}, 'ok', 'ok', 403, {'url': 'cdn3'}], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in range(0, 700, 100)]), (5000, [100] * 7))
+        self.assertEqual((asked, r.urls), (['entry', 'cdn1', 'cdn1', 'entry', 'cdn2', 'cdn2', 'cdn2', 'entry', 'cdn3', 'cdn3'], ['cdn3', 'entry']))
+        # 转去的地址只让用一次的网站：每一块都要重新问，不在它那里每次多碰一回钉子
+        r, asked, _said = self.reader([{'url': 'one1'}, 403, {'url': 'one2'}, {'url': 'one3'}, {'url': 'one4'}], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100, 200)], asked), (5000, [100] * 3, ['entry', 'one1', 'entry', 'entry', 'entry']))
         # 没有转的，地址还是那几个
         r, asked, _said = self.reader([{'url': 'u1'}], urls=['u1', 'u2'])
         r.open(), r.read(0, 100)
@@ -1326,7 +1329,7 @@ class SameNameTest(unittest.TestCase):
         with patch.object(core, 'extract', return_value=info) as again:
             self.manager._reparse(task, task.video.info, core._Logger())
         self.assertEqual(task.video.info['formats'][0]['height'], 2160)
-        self.assertEqual(again.call_args.args[0]['vd_want'], ['v'])         # 抖音只在作品网页里给的那几档，说了要它才会再去拿
+        self.assertEqual(again.call_args.args[0]['vd_want'], {'v': (520, 3840, 2160, 'avc1')})         # 抖音只在作品网页里给的那几档，说了要它、是哪一份，才会再去拿
 
     def test_original_restart_from_older_version(self):
         """2.9.0 存下的失败抖音任务只有身份字段，没有画质记录。升级后重试不能永远报「没拿到原来的画质」。"""
@@ -1441,6 +1444,23 @@ class SameNameTest(unittest.TestCase):
                         self.assertEqual([f['url'] for f in self.manager._reparse(task, info, core._Logger())['formats']], [m4a['url'] + '?new'])
                     else:
                         self.assertRaisesRegex(core.yt().DownloadError, '没拿到原来的抖音画质', self.manager._reparse, task, info, core._Logger())
+
+    def test_refresh_one_of_several(self):
+        """一个网页、一条推文里有好几个视频，一个一张卡片：地址过期了重新解析，拿到的是一串，从里面找回原来那个。没关过软件的、失败以后重开的都一样。手机上是 VideoRestoreTest 里同名的那条"""
+        from unittest.mock import patch
+        for again in (False, True):
+            task = self.task(2, 'second')
+            if again:
+                task.status = core.FAILED
+                task, = self.restart(task)
+            info = task.video.info
+            one = lambda n: dict(id=n, title='t', extractor='generic', extractor_key='Generic', webpage_url=info['webpage_url'], formats=[dict(format_id='v', url=f'https://example.invalid/{n}', ext='mp4', vcodec='avc1', acodec='aac')])         # noqa: E731
+            for given, want in (('123', 'https://example.invalid/2'), ('13', ''), ('122', '')):          # 没有它了、有两个分不清是哪一个的，照实说
+                with self.subTest(given, again=again), patch.object(core, 'extract', return_value={'_type': 'playlist', 'id': 'page', 'entries': [one(n) for n in given]}):
+                    if want:
+                        self.assertEqual([f['url'] for f in self.manager._reparse(task, info, core._Logger())['formats']], [want])
+                    else:
+                        self.assertRaisesRegex(core.yt().DownloadError, '没有拿到下载地址', self.manager._reparse, task, info, core._Logger())
 
     def test_refresh_leaves_the_others(self):
         """同一张卡片下两种清晰度，原画的地址过期、重新解析：另一种这次给的是别的文件（编号没变）的话，留着原来那一份。

@@ -1035,7 +1035,7 @@ class VerifiedParseTest(_Clean):
         self.done()
 
         def again(want):
-            with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'skip_download': True, 'vd_want': [want]}) as ydl:
+            with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'skip_download': True, 'vd_want': {want: None}}) as ydl:
                 info = self.ex.DouyinShareIE(ydl)._real_extract(WORK.format('812'))
                 return info['vd_shut'], '2160p60-h265' in [f['format_id'] for f in info['formats']]
         for want in ('720p', 'default', 'original', '2160p60-h265'):

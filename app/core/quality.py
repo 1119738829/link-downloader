@@ -62,7 +62,7 @@ _HINT_VCODEC = {'H.265': 'hvc1', 'H.264': 'avc1', 'AV1': 'av01', 'VP9': 'vp09'}
 
 def _apply_sniff_hint(info, extra):
     """网页嗅探时从播放列表 / 初始化段读到的编码和分辨率：yt-dlp 自己看不出来时（只有一个没写分辨率的格式）补上。"""
-    formats = info.get('formats') or []
+    formats = _listed(info)
     if len(formats) != 1:
         return
     f = formats[0]
@@ -315,6 +315,13 @@ def called(f, fid):
             'fps': f.get('fps') or fast and int(fast[1])}
 
 
+def wanted(info, opt):
+    """重新解析的时候说清楚原来选的是哪几档：{编号: 哪一份文件（大小、长宽、编码；有一样不知道的是 None）}。抖音只在作品网页里给的，说了要它才会去拿"""
+    fmts = {f.get('format_id'): f for f in (info or {}).get('formats') or ()}
+    files = {fid: tuple(fmts.get(fid, {}).get(k) for k in ('filesize', 'width', 'height', 'vcodec')) for fid, _ in opt.streams}
+    return {fid: file if all(file) else None for fid, file in files.items()}
+
+
 _UNSURE = 'vd_unconfirmed', 'vd_all_there_is', 'vd_gate'        # 「原画未确认」「抖音只给到这档」，为什么，去哪里验证
 
 
@@ -333,17 +340,17 @@ def renewed_formats(old, new):
             now = called(now, f['format_id'])
         return {**now, **{k: f.get(k) for k in ('format_id', 'format_note', 'dynamic_range') if k in f or f.get('url')}, 'fps': f.get('fps') or now.get('fps')}
 
-    def says(formats):          # 最清楚的那几行怎么说的
-        return next(({k: f[k] for k in _UNSURE if f.get(k)} for f in formats if (f.get('quality') or 0) == best), {})
+    def says(formats):          # 最清楚的一档有多清楚；那几行怎么说的
+        top = max((f.get('quality') or 0 for f in formats), default=0)
+        return top, next(({k: f[k] for k in _UNSURE if f.get(k)} for f in formats if (f.get('quality') or 0) == top), {})
     rows = [row(f) for f in was if which_file(f) in fresh or f.get('url')] + more
-    best = max((f.get('quality') or 0 for f in rows), default=0)
     # 一样清楚的几行只能有一种说法。以前没查全的，照这次说的：查全了就不再写没查到，做完验证的不再叫人去验证。以前查全了的，这次没查全也不算
-    said, now, top = says(was), says(new.get('formats') or []), max((f.get('quality') or 0 for f in fresh.values()), default=0)
-    new['vd_source_side'] = new.get('vd_source_side') or old.get('vd_source_side') or (top if top > best else 0)       # 「作者传的是 4K，这次没查到」：这次没写的，照原来的说
+    (best, _), (had, said), (top, now) = says(rows), says(was), says(new.get('formats') or [])
+    side = new['vd_source_side'] = new.get('vd_source_side') or old.get('vd_source_side') or (top if top > best else 0)       # 「作者传的是 4K，这次没查到」：这次没写的，照原来的说
     if top > best:          # 这次更清楚的那份和原来的一档重名，没有列：再查一次就看得到
         said = {'vd_unconfirmed': 'timeout'}
-    elif now and not said.get('vd_all_there_is') and (said or not old.get('vd_source_side') or not any((f.get('quality') or 0) == best for f in was)):
-        said = now              # 原来没说作者传的有多清楚，谈不上查全了
+    elif best > had or now and side > best and not said.get('vd_all_there_is') and (said or not old.get('vd_source_side')):
+        said = now              # 原来没说作者传的有多清楚，谈不上查全了。这次给的比原来的还低，也照这次说的：为什么没有更清楚的，是一样的原因
     new['formats'] = [{**{k: v for k, v in f.items() if k not in _UNSURE}, **(said if (f.get('quality') or 0) == best else {})} for f in rows]        # 这次多了更清楚的，下面的就不再写「原画未确认」
     return {f.get('format_id') for f in (*(f for f in was if which_file(f) in fresh), *more)}
 

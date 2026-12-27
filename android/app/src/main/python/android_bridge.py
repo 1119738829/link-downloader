@@ -215,6 +215,7 @@ def set_codec_pref(pref):
 _only_audio = _part_formats._only_audio
 _is_aac = _part_formats._is_aac
 _is_opus = _part_formats._is_opus
+_formats = _part_formats._formats
 _phone_formats = _part_formats._phone_formats
 _vp9_first = _part_formats._vp9_first
 _phone_options = _part_formats._phone_options

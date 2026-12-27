@@ -164,7 +164,6 @@ def _patch_urlopen(ydl):
     send = ydl.urlopen
     if not callable(send):
         raise TypeError('urlopen 不可用')
-    send = douyin_source.wrap(_bili_name(send))
     asked = collections.Counter()
     downloading = ydl.params.get('vd_frag') is not None
     stop = ydl.params.get('vd_cancel')
@@ -172,6 +171,7 @@ def _patch_urlopen(ydl):
     stop_http = ydl.params.get('vd_cancel_http')  # 所有请求都能马上停：没有回应的服务器要等 10 到 20 秒才超时
     # 过期重解析的等待由调用方打断，旧解析器返回后不能发起后续请求。
     stop_request = ydl.params.get('vd_reparse_stop') or stop_http
+    send = douyin_source.wrap(_bili_name(send), lambda: bool(stop_request and stop_request()))
 
     def urlopen(req):
         if stop_request and stop_request():

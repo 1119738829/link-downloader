@@ -11,7 +11,7 @@ import threading
 import time
 import unittest
 from unittest import mock
-from testkit import PROGRAMS, needs, needs_program
+from testkit import BRIDGE, PROGRAMS, needs, needs_program
 from app import core, ffdl, ffprog, task_store
 from .support import _Server, _cookie, core_settings
 from . import _TMP
@@ -655,44 +655,51 @@ class LiveTest(unittest.TestCase):
         self.addCleanup(srv.close)
         site, s = f'http://127.0.0.1:{srv.port}/', core_settings()
         s.embed_cover = True
-        info = {'id': '1', 'title': '某某的直播', 'is_live': True, 'extractor': 'generic', 'extractor_key': 'Generic', 'webpage_url': site,
-                'thumbnail': site + 'cover.jpg', 'formats': [{'format_id': '0', 'ext': 'ts', 'vcodec': 'avc1', 'acodec': 'mp4a', 'url': site + 'live.flv'}]}
-        t = self.task(info)
-        t.out_dir = out = tempfile.mkdtemp(dir=_TMP)
-        core.DownloadManager(lambda: s, lambda _t: None, lambda *a: None)._download(t)
-        self.assertEqual((t.status, os.listdir(out), t.filepath[-4:]), (core.DONE, [os.path.basename(t.filepath)], '.mp4'), t.error)
-        with open(t.filepath, 'rb') as f:
-            data = f.read()
-        self.assertLess(data.index(b'mdat'), data.index(b'moov'))
-        self.assertIn(b'covr', data)
-        self.assertEqual(*(ff('-i', name, '-map', '0:v:0', '-map', '0:a:0', '-f', 'md5', '-') for name in ('live.flv', t.filepath)))
+        one = {'format_id': '0', 'ext': 'ts', 'vcodec': 'avc1', 'acodec': 'mp4a', 'url': site + 'live.flv'}
+        for given in ({'formats': [one]}, one):         # 后一种：内核只给了一个地址，没有另外列出各档
+            t = self.task({'id': '1', 'title': '某某的直播', 'is_live': True, 'extractor': 'generic', 'extractor_key': 'Generic', 'webpage_url': site, 'thumbnail': site + 'cover.jpg', **given})
+            t.out_dir = out = tempfile.mkdtemp(dir=_TMP)
+            with self.subTest(given):
+                core.DownloadManager(lambda: s, lambda _t: None, lambda *a: None)._download(t)
+                self.assertEqual((t.status, os.listdir(out), t.filepath[-4:]), (core.DONE, [os.path.basename(t.filepath)], '.mp4'), t.error)
+                with open(t.filepath, 'rb') as f:
+                    data = f.read()
+                self.assertLess(data.index(b'mdat'), data.index(b'moov'))
+                self.assertIn(b'covr', data)
+                self.assertEqual(*(ff('-i', name, '-map', '0:v:0', '-map', '0:a:0', '-f', 'md5', '-') for name in ('live.flv', t.filepath)))
 
     @needs('yt_dlp')
     def test_flv_address(self):
-        """直播间网页里找到的 .flv 地址：服务器不说有多大的是直播，说了的是普通文件"""
+        """直播间网页里找到的 .flv 地址：服务器不说有多大的是直播，说了的是普通文件。不说是什么类型的（内核只给一个地址，没有各档）也一样，
+        原来当成了普通文件，手机上一直下、停了也存不下来"""
         def handler(h, _n):
             whole = b'FLV' + bytes(4000)
-            part = h.path == '/range.flv' and h.headers.get('Range')
+            live, part = 'live' in h.path, 'range' in h.path and h.headers.get('Range')
             h.send_response(206 if part else 200)
-            h.send_header('Content-Type', 'video/x-flv')
+            h.send_header('Content-Type', 'application/octet-stream' if h.path.startswith('/plain') else 'video/x-flv')
             if part:
                 whole = whole[:2]
                 h.send_header('Content-Range', 'bytes 0-1/4003')
-            if h.path != '/live.flv':
+            if not live:
                 h.send_header('Content-Length', str(len(whole)))
             h.end_headers()
             h.wfile.write(whole)
-            for _ in range(100 if h.path == '/live.flv' else 0):        # 一直有新内容，等对方断开
+            for _ in range(100 if live else 0):         # 一直有新内容，等对方断开
                 time.sleep(0.05)
                 h.wfile.write(whole)
         srv = _Server(handler)
         try:
             opts = core.base_options(core_settings(), core._Logger())
-            got = {p: core.extract(opts, f'http://127.0.0.1:{srv.port}/{p}.flv') for p in ('live', 'range', 'file')}
+            got = {p: core.extract(opts, f'http://127.0.0.1:{srv.port}/{p}.flv') for p in ('live', 'range', 'file', 'plain-live', 'plain-range', 'plain-file')}
         finally:
             srv.close()
-        self.assertEqual({p: (bool(i.get('is_live')), i['formats'][0]['ext']) for p, i in got.items()},
-                         {'live': (True, 'ts'), 'range': (False, 'flv'), 'file': (False, 'flv')})
+        self.assertEqual({p: (bool(i.get('is_live')), 'formats' in i, *{f['ext'] for f in core._listed(i)}) for p, i in got.items()},
+                         {k + p: (live, not k, 'ts' if live else 'flv') for k in ('', 'plain-') for p, live in (('live', True), ('range', False), ('file', False))})
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as b
+        with mock.patch.object(b, '_core', core):
+            for p in ('live', 'plain-live'):
+                self.assertIn('正在直播的在手机上录不了', b._video_result(got[p], got[p]['webpage_url'], None, core._Logger(), probe=False).get('error', ''))
 
     def test_not_saved_for_next_time(self):
         t = self.task(self.info())

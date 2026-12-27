@@ -149,16 +149,16 @@ def video_resume(token, out_dir, callback):
     except (ValueError, TypeError, OverflowError):
         return gone
     try:
-        opts = dict(core.base_options(bridge._settings(), core._Logger()), writesubtitles=True, extract_flat='in_playlist', vd_want=want[0] if want else [])
+        opts = dict(core.base_options(bridge._settings(), core._Logger()), writesubtitles=True, extract_flat='in_playlist', vd_want=dict.fromkeys(want[0]) if want else {})
         raw = fastdl.cancellable(lambda: core.extract(opts, row[2], again=lambda _: not callback.is_cancelled()), callback.is_cancelled)
-        info = core.yt().YoutubeDL.sanitize_info(raw, True)
+        info = core.yt().YoutubeDL.sanitize_info(core.same_one(raw, row[1]), True)
         if info.get('_type') == 'playlist' or info.get('is_live') or video_key(info) != row[1]:
             return gone
         given = info
         # 已经选好的，和现在列不列 HDR、偏好哪种编码没有关系：照现在的找不到，换着设置再列。提取声音的，选的时候列没列 HDR，挑的也不一定是同一份
         for codec, hdr in itertools.product(dict.fromkeys((bridge._codec_pref, *core.CODEC_PREFS)), (True, False)):
             info, options = bridge._phone_options(given, hdr=hdr, codec=codec)
-            opt = next((o for o in options if _signature(info, o) == signature), None)
+            opt = next((o for o in options if signature in (_signature(info, o), info.get('vd_single') and _signature({'formats': []}, o))), None)          # 后一种：2.9.8 留下的，那时没有记是哪一档
             if opt:
                 break
         for f in info.get('formats') or [] if want and not opt else ():

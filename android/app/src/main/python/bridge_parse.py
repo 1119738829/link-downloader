@@ -470,10 +470,10 @@ def _first_video(found, title, opts):
             continue
         if info.get('_type') == 'playlist':
             continue
+        formats = bridge._formats(info)
         info = dict(info, title=title or res.host, id=res.stable_id(), webpage_url=res.page_url,
-                    extractor_key='Generic')
+                    extractor_key='Generic', formats=formats)
         core._apply_sniff_hint(info, {'codec': res.codec, 'height': res.heights[0] if len(res.heights) == 1 else 0})
-        formats = info.get('formats') or []
         if formats and all(f.get('vcodec') == 'none' for f in formats):
             res.mime = 'audio/unknown'
             continue

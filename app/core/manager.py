@@ -1118,7 +1118,7 @@ class DownloadManager:
             core.ensure_js_runtime(url, settings, None, self.log)
             # 不能沿用下载器的 on_retry，迟到的提示会改动下一次尝试的进度。
             opts = core.base_options(settings, core._Logger(self.log, getattr(logger, 'prefix', '')))
-            opts.update(writesubtitles=True, vd_reparse_stop=stopped, vd_want=[fid for fid, _ in task.option.streams])
+            opts.update(writesubtitles=True, vd_reparse_stop=stopped, vd_want=core.wanted(old, task.option))
             if stopped():
                 raise fastdl.Cancelled()
             return core.extract(opts, url, log=self.log, again=again)
@@ -1129,7 +1129,7 @@ class DownloadManager:
             retired.set()
         if task._stop:
             raise fastdl.Cancelled()
-        new = y.YoutubeDL.sanitize_info(result, True)
+        new = y.YoutubeDL.sanitize_info(core.same_one(result, video_key(old)), True)
         if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
             raise y.DownloadError(f'重新解析 {url} 没有拿到下载地址')
         expected = old.get('vd_source_id') or old.get('id')
@@ -1143,6 +1143,8 @@ class DownloadManager:
                 if task.option.kind == 'gallery':
                     core.renewed_files(now, new, ())        # 分不清哪张是哪张：照实说，卡片还照原来的
                 new['vd_gallery'] = now['vd_gallery']       # 只要声音的不受影响
+            elif core.is_gallery(now):
+                core.keep_lives(now, new)
             # 2.9.0 存下的失败任务没有画质记录：这次给的都算多出来的，只核对作品和格式编号，不然永远重试不了
             if douyin and (new.get('extractor_key') != 'DouyinShare' or not {fid for fid, _ in task.option.streams} <= core.renewed_formats(now, new)):
                 core.need_verify(new)

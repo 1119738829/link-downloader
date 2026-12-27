@@ -1993,6 +1993,21 @@ class CardTest(kit.Smoke):
                     now = row.combo.currentData()
                     self.assertEqual((now.convert, now.selection == was, row.picked), (sound, False, now.selection))         # 真的换了一份来取，记着的也跟着换
 
+    def test_all_changed_over_a_picked_sound(self):
+        """自己选好了「提取 M4A」，再把全部改成「全部转为 MP3」：下的就是 MP3，反过来、改回最高画质也一样。原来菜单里要不要列视频一变，卡片还照自己选的那一行，说好全部转为 MP3 的下成了 M4A"""
+        self.addCleanup(WIN._set_preset, WIN.settings.preset)
+        for sound, key, want in (('m4a', 'mp3', 'mp3'), ('mp3', 'audio', 'm4a'), ('mp3', 'best', '')):
+            WIN._set_preset('best')
+            kit.reset()
+            row, = kit.parse('unseen')
+            at = next(i for i in range(row.combo.count()) if row.combo.itemData(i) is not None and row.combo.itemData(i).convert == sound)
+            row.combo.setCurrentIndex(at)
+            row.combo.activated.emit(at)
+            WIN._set_preset(key)
+            with self.subTest(sound, key=key):
+                self.assertTrue(WIN._download_row(row.token))
+                self.assertEqual([(t.option.convert, t.option.kind) for t in WIN.manager.tasks], [(want, 'audio' if want else 'video')])
+
     def test_quality_not_seen(self):
         """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""
         url, full = 'https://example.com/unseen', {**kit.VIDEO, 'id': 'u', 'formats': [kit._format(720), kit._format(2160)]}
@@ -2733,7 +2748,7 @@ class CardTest(kit.Smoke):
             r.url = f'https://www.douyin.com/video/{i}'
         with self.held_back() as calls, kit.expect('解析失败'):
             WIN._submit_urls(['https://www.douyin.com/video/9'])
-            WIN._look_again(*[r.token for r in rows], keep=True)            # 和摆出上次的时候一样：原来的都垫着
+            WIN._look_again(*[r.token for r in rows])            # 和摆出上次的时候一样：原来的都垫着
             new, = (r for r in WIN.rows.values() if r not in rows)
             for again in range(2):
                 calls[-4 if not again else -2].bad(self.GATE)
@@ -2742,6 +2757,35 @@ class CardTest(kit.Smoke):
                                  (True, '抖音要求人机验证，剩下的 1 个先停着', ['', '', 'douyin.com']))
                 WIN._look_again(new.token)
                 self.assertEqual([c.url[-1] for c in calls[-2:]], ['9', '2'])
+
+    def test_found_out_while_stopped(self):
+        """「再查一次」时别的卡片要人机验证，它跟着先停着，留着原来的结果；这时下载重新解析，查全了：不算停着的了，提示条收起来，点「重试失败的」只再问没成的那张。
+        原来又带上它，再没成的话，好好的结果就没了。查全了的自己点「重新解析」没成也一样，原来的留着"""
+        row, = kit.parse('2/unseen')
+        row.url = 'https://www.douyin.com/video/2'
+        self.assertTrue(WIN._download_row(row.token))
+        task, = WIN.manager.tasks
+        info = {**kit.fresh_info('unseen'), 'formats': [dict(f, quality=f['height'], url='https://a/new') for f in (*kit.fresh_info('douyin')['formats'][2:], kit._format(2160))]}
+        with self.held_back() as calls, kit.expect('解析失败'):
+            WIN._submit_urls(['https://www.douyin.com/video/9'])
+            WIN._look_again(row.token)
+            new, = (r for r in WIN.rows.values() if r is not row)
+            calls[0].bad(self.GATE)
+            kit.spin(lambda: WIN.notice.isVisibleTo(WIN) and row.state == 'ok', why='停住')
+            self.assertEqual((row.gate, WIN.notice.label.text()), ('douyin.com', '抖音要求人机验证，剩下的 1 个先停着'))
+            with mock.patch.object(core, 'extract', return_value=info):
+                WIN.manager._reparse(task, task.video.info, core._Logger())
+            WIN._on_task_updated(task)
+            kit.spin(lambda: not WIN.notice.isVisibleTo(WIN), why='提示条收起来')
+            video = row.video
+            WIN._retry_failed()
+            self.assertEqual((row.gate, [c.url[-1] for c in calls[2:]]), ('', ['9']))
+            WIN._look_again(row.token)
+            calls[-1].bad()
+            kit.spin(lambda: row.state != 'parsing', why='没成')
+            self.assertEqual((row.state, row.video is video, [o.res for o in row.video.options if o.kind == 'video'][0]), ('ok', True, 2160))
+            calls[2].bad(self.GATE)
+            kit.spin(lambda: new.state == 'error', why='没成')
 
     def test_looked_at_go_on_too(self):
         """「再查画质」的和新粘贴的一起停住：点「继续解析」都接着来。不然新的都好了，提示条还写着「剩下的几个先停着」，又没有地方点"""

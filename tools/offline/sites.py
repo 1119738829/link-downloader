@@ -781,7 +781,7 @@ class DouyinDetailTest(unittest.TestCase):
             g = next(g for g in self.GEARS if g['gear_name'] in url)
             a = g['play_addr']
             return (real or {}).get(name) or (a['data_size'], (a['width'], a['height'], 'h265' if g['is_h265'] else 'h264'), 'https://cdn.example.invalid/x')
-        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'vd_want': want, 'vd_more': more}) as ydl, mock.patch.object(ex.DouyinShareIE, '_probe', probe), \
+        with core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger(), 'vd_want': dict.fromkeys(want), 'vd_more': more}) as ydl, mock.patch.object(ex.DouyinShareIE, '_probe', probe), \
                 mock.patch.object(ex, 'probe_mp4_header', lambda head: head), mock.patch.object(ex, 'page_fetch', lambda *a: None):
             self.asked, self.ie = asked, ex.DouyinShareIE(ydl)
             return self.ie._extract_formats(aid, {'width': source[0], 'height': source[1], 'duration': 82034, 'play_addr': {'uri': 'v'}})

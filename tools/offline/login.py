@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 from testkit import PROGRAMS, needs, needs_program, BRIDGE, ROOT
 from app import core, page_sniff
-from .support import _Server, _cookie
+from .support import _Server, _cookie, core_settings
 from . import _TMP
 
 
@@ -252,12 +252,18 @@ class PageWatchTest(unittest.TestCase):
         self.assertLessEqual(len(self.asked), 20)
 
     def test_phone_retains_same_video_qualities(self):
+        """网页里找到同一个视频的三种清晰度：手机上一张卡片三行。服务器不说是什么类型的，内核只给一个地址、没有各档，也一样。原来那样的只列一行「原画质」，设了 720p 下的还是 1080p"""
         sys.path.insert(0, BRIDGE)
         import android_bridge as b
+        for name, answer in (('有各档', lambda url, **_k: {'formats': [dict(url=url, format_id='http', ext='mp4')]}), ('只有一个地址', lambda url, **_k: dict(url=url, format_id='0', ext='mp4', direct=True))):
+            with self.subTest(name):
+                self.retained(b, answer)
+
+    def retained(self, b, answer):
         hits = [(f'/stream/main.mp4?quality={n}&t={i}', '') for i, n in enumerate((360, 720, 720, 1080))]
         _, found, _ = self.look(hits)
         ydl = mock.MagicMock()
-        ydl.extract_info.side_effect = lambda url, **kw: {'formats': [dict(url=url, format_id='http', ext='mp4')]}
+        ydl.extract_info.side_effect = answer
         ydl.sanitize_info.side_effect = lambda x: x
         with mock.patch.object(b, '_core', core), mock.patch.object(core, 'new_ydl', lambda o: contextlib.nullcontext(ydl)), \
                 mock.patch.object(core, 'name_hls_audio', lambda y, x: x), mock.patch.object(core, 'tidy_live', lambda x, y: x):
@@ -271,6 +277,35 @@ class PageWatchTest(unittest.TestCase):
             self.assertEqual(len({r.stable_id() for r in equal}), 2)
         self.assertEqual([o.res for o in core.build_options(info) if o.kind == 'video'], [1080, 720, 360])
         self.assertEqual(len({f['format_id'] for f in info['formats']}), 3)
+
+    def test_douyin_server_without_a_source(self):
+        """抖音的下载服务器，有的看到来源（Referer）就不给（WEB-59）。网页组件没说是带着来源要的，就不写来源；说了的照旧，别的网站的照旧补上网页的地址。
+        原来都补上网页的地址，内核下载时又给每个请求都带着，去也去不掉"""
+        from app import douyin_source
+        from yt_dlp.networking import Request, Response
+        asked, page, cdn = [], 'https://site.com/v/1', 'https://v96-hcc.douyinvod.com/a/1.mp4'
+
+        def answer(url, headers, **_k):
+            asked.append(('Referer' in headers, 'Origin' in headers))
+            r = mock.Mock(status_code=403 if 'Referer' in headers and 'v96' in url else 200, url=url, headers={'Content-Type': 'video/mp4', 'Content-Length': '9000000'})
+            return r
+        session = types.SimpleNamespace(head=answer, get=answer)
+        self.enterContext(mock.patch.dict(douyin_source._wants, clear=True))
+        for url, referer, want, big in ((cdn, {cdn: ''}, '', 9000000), (cdn, {}, '', 9000000), (cdn, {cdn: 'https://www.douyin.com/'}, 'https://www.douyin.com/', 0), ('https://cdn.site.com/1.mp4', {}, page, 9000000)):
+            with self.subTest(url, referer=referer):
+                res, = page_sniff._resources(session, [(url, 'file', '视频', '')], page, '', referer=referer)
+                self.assertEqual((res.headers.get('Referer', ''), res.headers.get('Origin', ''), res.size or 0), (want, want and want.rstrip('/').replace('/v/1', ''), big))
+
+        def send(req):
+            asked.append('Referer' in {**ydl.params['http_headers'], **req.headers})           # 内核真正发出去时，两处的合在一起
+            if asked[-1]:
+                raise OSError('403')
+            return Response(io.BytesIO(b'x'), req.url, {}, 200)
+        res, = page_sniff._resources(session, [(cdn, 'file', '视频', '')], page, '', referer={cdn: ''})
+        ydl = core.new_ydl({**core.base_options(core_settings(), core._Logger()), 'http_headers': page_sniff.extra_for(res)['headers']})
+        ydl._request_director.send = send
+        asked.clear()
+        self.assertEqual((ydl.urlopen(Request(cdn)).status, asked), (200, [False]))
 
     def test_dynamic_desktop(self):
         from app import sniffer

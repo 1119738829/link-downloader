@@ -18,6 +18,7 @@ import re
 import time
 from urllib.parse import urljoin, urlparse
 
+from . import douyin_source
 from .login_check import main_domain
 from .sniffer import AD, SMALL, Resource, _PREVIEW, _addr, _ext, parse_m3u8, parse_mpd, whole_page
 
@@ -403,9 +404,9 @@ def _resources(session, found, page, title, ua=UA, referer=None, stopped=None, o
         if AD.search(urlparse(u).path) or key in seen:
             continue
         seen.add(key)
-        ref = (referer or {}).get(u) or page
+        ref = (referer or {}).get(u) or ('' if douyin_source.media(u) else page)         # 抖音的下载服务器，有的看到来源就不给；要的，douyin_source 会补上
         res = Resource(f'{kind}:{key}', kind, u, label, page_url=whole_page(page, opened), page_title=title,
-                       headers={'Referer': ref, 'Origin': f'{urlparse(ref).scheme}://{urlparse(ref).netloc}', 'User-Agent': ua},
+                       headers={**({'Referer': ref, 'Origin': f'{urlparse(ref).scheme}://{urlparse(ref).netloc}'} if ref else {}), 'User-Agent': ua},
                        codec=_codec_of_hint(hint))
         if _probe(session, res, deadline=deadline, stopped=stopped):
             res.small = res.small or bool(_PREVIEW.search(urlparse(u).path))

@@ -796,7 +796,7 @@ class DouyinShareIE(InfoExtractor):
         return None, b'', None
 
     def _page_formats(self, aweme_id, seconds, above, want, part, seen, fps):
-        """分享页给的没有原片清楚：看作品的网页给不给比 above 更高的，一档一档核实过才列。want：原来选的那几档，也要；above 是 None 的只差它们。
+        """分享页给的没有原片清楚：看作品的网页给不给比 above 更高的，一档一档核实过才列。want：原来选的那几份（见 douyin_detail.higher），也要；above 是 None 的只差它们。
         part：播放入口没有都答上来。seen：播放入口给了哪几份，同一份的不用再要。fps：看到网页写着哪一份是几帧的，记在这里。返回 (各档, 没查成的原因)：verify、timeout，查过了、没法查的是空的"""
         if not page_fetch:
             return [], ''
@@ -841,21 +841,24 @@ class DouyinShareIE(InfoExtractor):
             if barred or not reached:
                 lost.append(g)
 
+        def order(g):
+            return douyin_detail.which(g) in want, g['filesize']
+
         def best():
-            """核实好的 {哪一档: 哪一份}。同一档先后核实过两份的，是大的那份"""
-            return {f['format_id']: f for f in sorted(out.values(), key=lambda f: f['filesize'])}
-        out, wanted = {}, {*map(douyin_detail.plain, want)}         # out：{哪一份文件: 核实好的}。早先记着的打不开、换了新的再来一遍时也留着，不再问；换来的是更大的一份，才再核实
+            """核实好的 {哪一档: 哪一份}。同一档先后核实过两份的，是原来选的那份、大的那份"""
+            return {f['format_id']: f for f in sorted(out.values(), key=order)}
+        out = {}            # {哪一份文件: 核实好的}。早先记着的打不开、换了新的再来一遍时也留着，不再问；换来的是更该列的一份，才再核实
         while True:
             gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more, part)
             fps.update(douyin_detail.frames(aweme_id))
             lost.clear()
             out = {k: douyin_detail.named(aweme_id, f) for k, f in out.items()}         # 这次才写明是 60 帧、HDR 的，改叫现在的名字：还是那一份，不能列成两行
             have = best()
-            gears = [g for g in gears if douyin_detail.which(g) not in seen and g['filesize'] > have.get(g['format_id'], {'filesize': 0})['filesize']]
+            gears = [g for g in gears if douyin_detail.which(g) not in seen and (g['format_id'] not in have or order(g) > order(have[g['format_id']]))]
             with ThreadPoolExecutor(3) as pool:
                 out.update((douyin_detail.which(f), f) for f in pool.map(check, gears) if f)
             got = [*out.values(), *({**f, 'fps': fps[k], 'dynamic_range': 'SDR'} for k, f in seen.items() if k in fps)]
-            miss = [g for g in lost if douyin_detail.plain(g['format_id']) in wanted or not douyin_detail.covered(g, got)]          # 最清楚的、原来选的没连上，也是没查到
+            miss = [g for g in lost if douyin_detail.chosen(g, want) or not douyin_detail.covered(g, got)]          # 最清楚的、原来选的没连上，也是没查到
             if why or not douyin_detail.forget(aweme_id, miss):         # 入口说了要验证的先说这个：做完就拿得到，网页这次没有给也一样
                 return sorted(best().values(), key=douyin_detail.rank), 'verify' if miss and shut else why or ('timeout' if miss else '')
 
@@ -887,7 +890,7 @@ class DouyinShareIE(InfoExtractor):
             return [{'url': play.replace('/playwm/', '/play/'), 'format_id': 'default', 'ext': 'mp4',
                      'width': src_w, 'height': src_h, 'http_headers': self._as(play)}]
 
-        formats, seen_sizes, shut, told, picked = [], {}, None, False, self.get_param('vd_want') or ()          # picked：重新解析的，原来选的是哪几档
+        formats, seen_sizes, shut, told, picked = [], {}, None, False, self.get_param('vd_want') or {}          # picked：重新解析的，原来选的是哪几档（quality.wanted）
         source_side, seconds = _source_side(video), (int_or_none(video.get('duration')) or 0) / 1000
         given = self._at_hand(aweme_id, video) if self.get_param('vd_more') else {}
         for ratio in self._RATIOS:
@@ -932,7 +935,7 @@ class DouyinShareIE(InfoExtractor):
         have = max((min(f['width'] or 0, f['height'] or 0) for f in formats), default=0)
         done = 0 < source_side <= have
         # 重新解析时原来选的是网页给的那种：分享页这次给得更清楚也照样去拿，不然接不上已经下了一半的
-        want = {i for i in picked if re.search(r'-h26[45](-hdr)?$', i)}
+        want = {file or i for i, file in picked.items() if re.search(r'-h26[45](-hdr)?$', i)}
         why, part, new, fps = '', bool(shut or {'1080p', 'default'} & set(self._silent)), [], douyin_detail.frames(aweme_id)         # part：播放入口最清楚的是哪一份，这次没有都问到。new：网页另外给的
         if (want or not done and (source_side or shut)) and (not shut or self._page_open()):
             new, why = self._page_formats(aweme_id, seconds, None if done else have, want, part, seen_sizes, fps)

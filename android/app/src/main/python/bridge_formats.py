@@ -19,12 +19,16 @@ def _is_opus(a):
     return (a.get('acodec') or '').lower().startswith('opus')
 
 
+def _formats(info):
+    """各档。整个网站只给一个地址的，内核不另外列出来：它自己就是一档，不写出来，下载时就说「没有找到视频格式」"""
+    return info.get('formats') or [{k: v for k, v in f.items() if k == 'http_headers' or not isinstance(v, (dict, list))} for f in bridge._core._listed(info)]
+
+
 def _phone_formats(info):
     """去掉这台手机合并不了 / 播放不了的 AV1、VP9 视频流，其余标上合并成哪种文件。
     VP9 只能合并成 WebM（配 Opus 音频），在 _phone_options 里另外列出。"""
     core = bridge._core
-    # 整个网站只给一个地址的，内核不另外列出各档：它自己就是一档，不写出来，下载时就说「没有找到视频格式」
-    formats = info.get('formats') or ([{k: v for k, v in info.items() if k == 'http_headers' or not isinstance(v, (dict, list))}] if info.get('url') else [])
+    formats = _formats(info)
     has_opus = any(_is_opus(f) and f.get('vcodec') == 'none' for f in formats)
     cache, keep = {}, []
     for f in formats:
@@ -44,7 +48,8 @@ def _phone_formats(info):
             f[bridge._CONTAINER] = c
         keep.append(f)
 
-    return {**info, 'formats': keep}
+    # vd_single：只有这一个地址，编号是内核凑的。下次换成了别的清晰度也还叫这个，重新解析时要核对（_refresh_info）
+    return {**info, 'formats': keep, **({'vd_single': True} if keep and not info.get('formats') else {})}
 
 
 def _vp9_first(main, vp9, codec):

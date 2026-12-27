@@ -430,9 +430,9 @@ class VideoRestoreTest(unittest.TestCase):
         """重新解析时说明原来选的是哪一档：抖音只写在作品网页里的那几档，说了要它才会再去拿。以前的版本存下来的记录里没有这一项，照样能接着下"""
         token = self.b.video_resume_token(self.key, self.choice)
         self.assertEqual(self.restore(token)['choice'], self.choice)
-        self.assertEqual(core.extract.call_args.args[0]['vd_want'], ['hi'])
+        self.assertEqual(core.extract.call_args.args[0]['vd_want'], {'hi': None})
         self.assertTrue(self.b._refresh_info(self.key, self.opts[1], self.cb))
-        self.assertEqual(core.extract.call_args.args[0]['vd_want'], ['lo'])
+        self.assertEqual(core.extract.call_args.args[0]['vd_want'], {'lo': None})
         self.assertEqual(self.restore(json.dumps(json.loads(token)[:4]))['choice'], self.choice)
 
     def test_refresh_leaves_the_others(self):
@@ -621,6 +621,71 @@ class VideoRestoreTest(unittest.TestCase):
         restored = self.b.results.remember((dict(one, formats=self.fs, _vd_restored=True), self.opts))          # 原来有好几档的，这次只给了一个地址、不是那一份：说没拿到，不说要登录
         self.addCleanup(self.b.release_result, restored)
         self.assertRaisesRegex(Exception, '没拿到原来的画质', self.b._refresh_info, restored, self.opts[0], self.cb, True)
+
+    def test_only_one_address_again(self):
+        """只给一个地址的网站，编号是内核凑的，换成了别的清晰度、别的一集也还叫这个：过期了重新解析，要看是不是原来那一份，不是就照实说，原来的不动。
+        原来 1080p 的后半截接成了 720p，或者下成了另一集。2.9.8 留下的任务没有记是哪一档，重开以后也接得上"""
+        import bridge_resume
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        one = dict(self.i, extractor_key='Small', format_id='0', url='https://example.invalid/old', ext='mp4', protocol='https', width=1920, height=1080, vcodec='avc1', acodec='mp4a')
+        del one['formats']
+        self.h.add_parse('video', self.video_key(one), 'Test', '', '', self.url)
+        info, opts = self.real_options(one)
+        choice = self.b.results._choice(opts[0])
+        for now, same in (({}, True), ({'width': 1280, 'height': 720}, False), ({'id': 'other'}, False), ({'is_live': True}, False)):
+            key = self.b.results.remember((info, opts))
+            self.addCleanup(self.b.release_result, key)
+            token = self.b.video_resume_token(key, choice)
+            before = json.loads(token)[:3] + [bridge_resume._signature({**info, 'formats': []}, opts[0])]
+            core.extract.return_value = {**one, 'url': 'https://example.invalid/new', **now}
+            with self.subTest(now):
+                if same:
+                    self.assertEqual(self.b._refresh_info(key, opts[0], self.cb)['formats'][0]['url'], 'https://example.invalid/new')
+                else:
+                    said = ''
+                    try:
+                        self.assertIsNone(self.b._refresh_info(key, opts[0], self.cb, True))
+                    except core.yt().DownloadError as e:
+                        said = str(e)
+                    self.assertEqual(('没拿到原来的画质' in said, self.b.results.video(key)[0]), ('is_live' not in now, info))
+                for saved in (token, json.dumps(before)):
+                    self.assertEqual(self.restore(saved).get('choice'), choice if same else None)
+
+    def test_refresh_one_of_several(self):
+        """一个网页、一条推文里有好几个视频，一个一张卡片：地址过期了重新解析，拿到的是一串，从里面找回原来那个。没关过软件的、重开以后的都一样。
+        原来说「找不到对应的解析记录」。电脑上是 media.py 里同名的那条"""
+        info = dict(self.i, extractor_key='Generic')
+        self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
+        key = self.b.results.remember((info, self.opts))
+        self.addCleanup(self.b.release_result, key)
+        token = self.b.video_resume_token(key, self.choice)
+        mine, other = (dict(info, id=n, formats=[{**f, 'url': f'https://example.invalid/{n}'} for f in self.fs]) for n in ('video', 'other'))
+        for given, found in (((other, mine), True), ((other,), False), ((mine, mine), False)):
+            core.extract.return_value = {'_type': 'playlist', 'id': 'page', 'entries': list(given)}
+            with self.subTest([x['id'] for x in given]):
+                got = self.b._refresh_info(key, self.opts[0], self.cb)
+                self.assertEqual({f['url'] for f in got['formats']} if got else got, {'https://example.invalid/video'} if found else None)
+                self.assertEqual(self.restore(token).get('choice'), self.choice if found else None)
+
+    def test_lives_not_seen_again(self):
+        """图片的地址过期了，重新解析：张数一样，这次没能打开作品的网页，不知道哪几张带着实况视频。原来就知道的照旧要。电脑上是 GalleryCancelTest 里同名的那条"""
+        import bridge_download
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+
+        def post(where, live):
+            return dict(self.i, formats=[dict(format_id='music', url=f'https://example.invalid/{where}.m4a', ext='m4a', vcodec='none', acodec='aac')], vd_gallery=[
+                {'url': f'https://example.invalid/{where}{i}.jpg', 'ext': 'jpg', **({'live': {'url': f'https://example.invalid/{where}{i}.mp4'}} if live and i == 2 else {})} for i in (1, 2)])
+        info, opts = self.real_options(post('old', True))
+        core.extract.return_value = post('new', False)
+        for how in ('下着图片', '先换了配乐'):
+            key = self.b.results.remember((info, opts))
+            self.addCleanup(self.b.release_result, key)
+            with self.subTest(how):
+                if how == '下着图片':
+                    self.assertEqual(core.gallery_files(bridge_download._refresh_gallery(key, self.cb))[2][1], ['https://example.invalid/old2.mp4'])
+                else:
+                    self.assertTrue(self.b._refresh_info(key, next(o for o in opts if o.kind == 'audio'), self.cb))
+                self.assertEqual([urls[0].rpartition('/')[2] for _, urls, *_ in core.gallery_files(self.b.results.video(key)[0])], ['new1.jpg', 'new2.jpg', 'old2.mp4'])
 
     def test_codec_switched(self):
         """下到一半改了「编码偏好」：重开以后照样接着下。照新的偏好，同一个清晰度列的是另一种编码，原来那一份网站明明还在给"""

@@ -17,7 +17,7 @@ import types
 import unittest
 from unittest import mock
 from testkit import PROGRAMS, needs, needs_program, net_drive, ROOT, unplugged
-from app import core, gdrive, task_store
+from app import core, fastdl, gdrive, task_store
 from .support import core_settings
 from . import _TMP
 
@@ -417,6 +417,34 @@ class GalleryCancelTest(unittest.TestCase):
         now = self.manager._reparse(task, info, core._Logger())
         self.assertEqual((core.gallery_summary(now), now['vd_gallery'], now['formats'][0]['url']), ('8 张图片', info['vd_gallery'], 'https://example.invalid/new.mp3'))
         self.assertIn('8 张', task.video.options[0].label)
+
+    def test_lives_not_seen_again(self):
+        """图片的地址过期了，重新解析：张数一样，这次没能打开作品的网页，不知道哪几张带着实况视频。原来就知道的照旧要，下不了的照实说没下成。原来只下了图片，就写着「已完成」。手机上是 VideoRestoreTest 里同名的那条"""
+        def post(where, live):
+            return {'id': 'g1', 'title': '旅行', 'extractor_key': 'DouyinShare', 'webpage_url': 'https://www.douyin.com/note/1', 'vd_gallery': [
+                {'url': f'https://example.invalid/{where}/{i}.jpg', 'ext': 'jpg', **({'live': {'url': f'https://example.invalid/{where}/{i}.mp4'}} if live and i == 2 else {})} for i in (1, 2)],
+                'formats': [{'format_id': i, 'url': f'https://example.invalid/{where}.{ext}', 'ext': ext, 'vcodec': 'none', 'acodec': codec} for i, ext, codec in (('gallery', 'jpg', 'none'), ('music', 'mp3', 'mp3'))]}
+        for expired, want in (('', core.DONE), ('old', core.FAILED)):          # 实况视频的地址还能用；也过期了
+            info, self.expired = post('old', True), ''
+            self.enterContext(mock.patch.object(core, 'extract', side_effect=lambda *_a, **_k: post('new', False)))
+            options = core.build_options(info)
+            video = core.ParsedVideo(info['webpage_url'], info, '旅行', '抖音', 0, '', options)
+            music = core.DownloadTask(video, next(o for o in options if o.kind == 'audio'), str(self.dest))
+            self.manager._reparse(music, info, core._Logger())              # 同一张卡片的配乐先换了新的
+            task = core.DownloadTask(video, options[0], tempfile.mkdtemp(dir=self.dest))
+            self.asked.clear()
+            real = self.fetch
+
+            def fetch(ydl, urls, *a):
+                if '.mp4' in urls[0] and expired:
+                    self.asked.append(9)
+                    raise OSError('HTTP Error 403: Forbidden')
+                return real(ydl, urls, *a)
+            with self.subTest(expired=expired), mock.patch.object(core, 'fetch_file', fetch):
+                self.manager.add(task)
+                self.settle(task)
+                self.assertEqual((task.status, core.gallery_summary(task.video.info)), (want, '2 张图片 · 1 段实况'), task.error)
+                self.assertEqual(sorted(self.asked), [1, 2, 9, 9] if expired else [1, 2, 2])
 
     def test_pictures_another_task_finished_with(self):
         """两个任务存进同一个文件夹，后一个用了前一个下好的图：它下完了，这几张就归它，前一个再取消也不能删"""
@@ -974,8 +1002,8 @@ class RefererTest(unittest.TestCase):
         if rule == '入口不给':
             at = req.url
         if rule in ('过期', '断了', '没了', '入口不给', '不许带' if sent else '要带'):
-            self.refused.append(io.BytesIO())
-            raise HTTPError(Response(self.refused[-1], at, {}, 404 if rule == '没了' else 403))
+            self.refused.append(Response(io.BytesIO(b'gone'), at, {}, 404 if rule == '没了' else 403))         # 留着整个回话：没人拿着的，Python 自己会关，就看不出漏没漏关
+            raise HTTPError(self.refused[-1])
         span = re.fullmatch(r'bytes=(\d+)-(\d+)', req.headers.get('Range') or '')
         a, b = (int(span[1]), min(int(span[2]) + 1, len(self.data))) if span else (0, len(self.data))
         return Response(io.BytesIO(self.data[a:b]), at, {'Content-Type': 'video/mp4', 'Content-Length': str(b - a), **({'Content-Range': f'bytes {a}-{b - 1}/{len(self.data)}'} if span else {})}, 206 if span else 200)
@@ -995,6 +1023,7 @@ class RefererTest(unittest.TestCase):
         self.assertEqual(self.fetch(entry), ([('aweme', False)], True))                 # 入口一律不带
         self.lands = 'v26-web.douyinvod.com'
         self.assertEqual(self.fetch(entry), ([('aweme', False), ('v26-web', True)], True))          # 换一种，直接向转到的那台要，不再多问一次入口
+        self.assertEqual([r.closed for r in self.refused], [True])              # 要到了，头一次的关掉
         self.assertEqual(self.fetch('https://www.douyin.com/aweme/v1/play/?sign=s', headers=bare), ([('www', True)], True))          # 带签名的入口没有就不给
         self.assertEqual(self.fetch('https://v26-web.douyinvod.com/1', headers=bare), ([('v26-web', True)], True))          # 知道它的脾气了
         self.assertEqual(self.fetch('https://v96-hcc.douyinvod.com/1'), ([('v96-hcc', False)], True))
@@ -1007,7 +1036,7 @@ class RefererTest(unittest.TestCase):
         self.assertEqual(self.fetch('https://v5-b.douyinvod.com/1', entry), ([('v5-b', False), ('v5-b', True), ('aweme', False), ('v26-web', True)], True))
         self.rules['v5-c'] = '断了'
         self.assertEqual(self.fetch('https://v5-c.douyinvod.com/1'), ([('v5-c', True), ('v5-c', False)], bad))         # 再要一次时没连上：说的还是头一次的
-        self.assertTrue(self.refused[0].closed)                 # 换一种再要之前，前一个关掉了
+        self.assertFalse(self.refused[0].closed)                # 头一次的还开着：拿到的人要读它写了什么
         self.assertEqual(self.fetch('https://v5-d.douyinvod.com/1'), ([('v5-d', True)], 'HTTP Error 404: Not Found'))          # 不是 403 的，和来源没有关系
         self.lands = 'v5-e.douyinvod.com'
         self.assertEqual(self.fetch(entry), ([('aweme', False)], bad))          # 入口自己不给的，也没有关系
@@ -1015,6 +1044,40 @@ class RefererTest(unittest.TestCase):
         self.lands, self.rules['odd'] = 'odd.example.invalid', '不许带'           # 入口转去没见过的地方，也记得住
         self.assertEqual(self.fetch(entry), ([('aweme', False)], True))
         self.assertEqual(self.fetch('https://odd.example.invalid/1'), ([('odd', False)], True))
+
+    def test_refused_both_ways(self):
+        """两种都不给的（多半是真过期了），头一次的那个交出去时还读得到服务器写了什么：内核要看那几个字才知道是为什么。原来已经关掉了，说成「数据传到一半断开」"""
+        from yt_dlp.networking import Request
+        from yt_dlp.networking.exceptions import HTTPError
+        self.rules['v5-b'] = '过期'
+        with self.assertRaises(HTTPError) as e:
+            self.ydl.urlopen(Request('https://v5-b.douyinvod.com/1', headers=self.OLD))
+        self.assertEqual((self.asked, [r.closed for r in self.refused]), ([('v5-b', True), ('v5-b', False)], [False, True]))
+        self.assertIs(e.exception.response, self.refused[0])
+        self.assertEqual(e.exception.response.read(), b'gone')
+        self.assertRaisesRegex(core.yt().DownloadError, 'HTTP Error 403', self.ydl.extract_info, 'https://v5-b.douyinvod.com/1.mp4', download=False)
+
+    def test_other_site_on_the_same_server(self):
+        """汽水音乐的歌也放在抖音的下载服务器上，要的是它自己的来源：照给的带，过期了也只要一次，不记成那台的脾气"""
+        from app import douyin_source
+        song = {'User-Agent': 'UA', 'Referer': 'https://music.douyin.com/'}
+        self.rules['v1-luna'] = '过期'
+        self.assertEqual(self.fetch('https://v1-luna.douyinvod.com/1', headers=song), ([('v1-luna', True)], 'HTTP Error 403: Forbidden'))
+        del self.rules['v1-luna']
+        self.assertEqual(self.fetch('https://v1-luna.douyinvod.com/1', headers=song), ([('v1-luna', True)], True))
+        self.assertEqual(douyin_source._wants, {})
+
+    def test_cancelled_between_the_two(self):
+        """头一次还没回话，用户就点了取消：不再要第二次"""
+        from yt_dlp.networking import Request
+        from yt_dlp.networking.exceptions import HTTPError
+        for name in ('vd_reparse_stop', 'vd_cancel_http'):
+            self.asked, self.refused = [], []
+            ydl = core.new_ydl({**core.base_options(core_settings(), core._Logger()), name: lambda: bool(self.asked)})
+            ydl._request_director.send = self.send
+            with self.subTest(name):
+                self.assertRaises((HTTPError, fastdl.Cancelled), ydl.urlopen, Request('https://v96-hcc.douyinvod.com/1', headers=self.OLD))
+                self.assertEqual(self.asked, [('v96-hcc', True)])
 
     def test_old_headers_when_reading_a_part(self):
         """手机只下一段：重新解析换来了新的地址，手里的请求头还是旧的，照样读得到。原来那台服务器不给，改成先下整个视频"""
