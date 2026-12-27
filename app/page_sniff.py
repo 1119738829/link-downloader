@@ -301,15 +301,15 @@ def _probe(session, res, timeout=12, *, deadline=None, stopped=None):
                 return False
             return True
         r = session.get(res.url, headers=res.headers, timeout=remaining(), stream=True)
-        res.status = r.status_code
-        if res.status >= 400:
+        if r.status_code >= 400:
+            res.status = r.status_code
             r.close()
             return True
         body = _text(r, 2_000_000, remaining)
+        if ('#EXTM3U' not in body[:2000]) if res.kind == 'hls' else '<MPD' not in body:
+            return True                 # 地址没有后缀、配置里写着 hls：内容不像播放列表也先留着，不算要到了
+        res.status = r.status_code
         if res.kind == 'hls':
-            if '#EXTM3U' not in body[:2000]:
-                res.status = 0
-                return True             # 地址没有后缀、配置里写着 hls：内容不像播放列表也先留着
             info = parse_m3u8(body, str(r.url))
             res.protected = info['protected']
             if info['master']:
@@ -415,7 +415,7 @@ def _resources(session, found, page, title, ua=UA, referer=None, stopped=None, o
             tries.append((res, _probe(session, res, deadline=deadline, stopped=stopped)))
             if res.status != 403:           # 过期了、没有了、问得太多的，换一种也一样
                 break
-        res, keep = tries[-1 if 0 < tries[-1][0].status < 400 and tries[-1][1] else 0]          # 后一种也没给、没问成、给的是网页：照不带的来，下载时 douyin_source 还会两种都试
+        res, keep = tries[-1 if 0 < tries[-1][0].status < 400 else 0]           # 后一种也没给、没问成：照不带的来，下载时 douyin_source 还会两种都试。给的是网页、图片的，不是视频
         if keep:
             res.small = res.small or bool(_PREVIEW.search(urlparse(u).path))
             out.append(res)

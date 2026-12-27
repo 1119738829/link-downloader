@@ -273,6 +273,8 @@ def short_summary(info, options, length=''):
     if (info or {}).get('vd_gif'):
         return 'GIF 动图'
     best = next((o.tag for o in options if o.kind == 'video'), '')
+    if any(f.get('vd_unconfirmed') for f in (info or {}).get('formats') or ()):         # 后来才知道作者传的更清楚：和菜单里一样，不说它是原画
+        best = best.removeprefix('原画')
     if (info or {}).get('is_live'):
         length = '正在直播'
     return ' · '.join(x for x in (length, f'最高 {best}' if best else '') if x)

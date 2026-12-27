@@ -771,7 +771,7 @@ class ResultsPage:
                 core.mark_unseen(before.info, 'verify', why.page)
             row.state, row.video, row.kept = 'ok', before, None         # 存着的也重写：为什么没查到改了，这期间下载时也许又查到了更高的
             text = f'这次没查成：{why.head}'
-            if why.act == explain.VERIFY and not core.unseen(before.info) and not self._stop_up():         # 提示条上正说着哪些停住了的，不去盖掉它
+            if why.act == explain.VERIFY and not core.unseen(before.info):
                 self._ask_verify(row, text, why.page)
             else:
                 self.notify(text + (f'，剩下的 {rest} 个先不查了' if rest and why.act != explain.VERIFY else ''), 'error')
@@ -916,7 +916,8 @@ class ResultsPage:
                 self._no_longer_waits(row)
                 self._render_result(row)
                 self._keep_again(row)
-            self._autodownload_ready(row)       # 等着查到更高的再下的。消息还没到，卡片就因为别的重画过了，也是现在下
+            if row.video.platform != 'Pixiv' or not self.history:       # 小说要等查完下过没有（见 history_page）
+                self._autodownload_ready(row)   # 等着查到更高的再下的。消息还没到，卡片就因为别的重画过了，也是现在下
 
     @staticmethod
     def _no_longer_waits(row):

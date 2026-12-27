@@ -167,7 +167,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._passed: dict
         self._stopped: dict
         self._stop_note: str
-        self._one_note: tuple | None
+        self._one: object
         self.res_list: QVBoxLayout
         self.res_scroll: ui.SmoothScrollArea
         self.dock_slot: QVBoxLayout
@@ -1185,17 +1185,14 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.chip_hdr.setChecked(s.show_hdr)
             self.chip_hdr.blockSignals(False)
             self.chip_hdr.update()
-        if key in ('codec_preference', 'show_hdr'):
+        if key in ('codec_preference', 'show_hdr', 'sub_langs'):
             for row in self.rows.values():
-                if video := row.before or row.state == 'ok' and row.video:          # 正在「再查一次」的，原来的那一份也要重新列：没查成还要用
+                video = row.before or row.state == 'ok' and row.video           # 正在「再查一次」的，原来的那一份也要重新列：没查成还要用
+                if video and key != 'sub_langs':
                     core.relist(video, s)
                 if row.state == 'ok':
                     self._render_result(row)
             self._update_res_label()            # 重画时也许才看到下载那边已经查全了（见 _render_video）：提示条、存着的跟着变
-        elif key == 'sub_langs':
-            for row in self.rows.values():
-                if row.state == 'ok':
-                    self._render_result(row)
         elif key in ('save_cover', 'save_danmaku', 'save_subs') or (key == 'cloud_upload' and self.chip_cloud):
             chip = {'save_cover': self.chip_cover, 'save_danmaku': self.chip_dm, 'save_subs': self.chip_sub,
                     'cloud_upload': self.chip_cloud}[key]

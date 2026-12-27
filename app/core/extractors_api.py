@@ -103,15 +103,21 @@ def one_list(info):
     return info
 
 
+_SIGNED = re.compile(r'sign|token|expir|secret|auth|md5|hmac|policy|credential|verify|time|^(sig|e|t|ts|st|se|_)$|^x-(amz|goog|oss)-|^hdn', re.I)
+
+
 def _places(info):
-    """{格式的编号: (地址, 宽, 高)}。地址后面带的签名每次都变，不算"""
-    return {f.get('format_id'): (urllib.parse.urlsplit(f.get('url') or '')[:3], f.get('width'), f.get('height')) for f in core._listed(info)}
+    """{格式的编号: (地址, 宽, 高)}。地址 ? 后面的签名、什么时候过期，每次都变，不算；别的（?video_id=）说的是哪一个视频"""
+    def at(url):
+        u = urllib.parse.urlsplit(url or '')
+        return *u[:3], *((k, v) for k, v in urllib.parse.parse_qsl(u.query, True) if not _SIGNED.search(k))
+    return {f.get('format_id'): (at(f.get('url')), f.get('width'), f.get('height')) for f in core._listed(info)}
 
 
 def same_one(info, key, old=None, opt=None):
     """重新解析出来的是一串（一个网页、一条推文里有好几个视频，卡片是一个视频一张）：作品编号是 key 的那一个。没有、分不清的，原样返回。
-    网站没给编号，内核照第几个、照文件名起的（〈网页〉-1、main）：网页改过以后，同一个叫法就是另一个视频、另一种清晰度了，选的那一档（opt）和原来那份（old）的地址、长宽都一样才算，
-    别的几档变了的当成这次没给。网站自己的编号也有这样结尾的（VK 的 12345678_121）：前面不是这个网页的编号、数字又比这一串还多的，是它自己的"""
+    网站没给编号，内核照第几个、照文件名起的（〈网页〉-1、main）：网页改过以后，同一个叫法就是另一个视频、另一种清晰度了，和原来那份（old）的地址、长宽都一样才算。
+    选的那一档（opt）变了就不是它；别的几档变了的，留着原来的地址。网站自己的编号也有这样结尾的（VK 的 12345678_121）：前面不是这个网页的编号、数字又比这一串还多的，是它自己的"""
     from ..history import video_key
     same = [e for e in info.get('entries') or () if e and video_key(e) == key] if info.get('_type') == 'playlist' else ()
     if len(same) != 1:
@@ -119,11 +125,13 @@ def same_one(info, key, old=None, opt=None):
     nth = re.fullmatch(r'(.+)[-_](\d{1,3})', str(same[0].get('id')))
     if same[0].get('extractor_key') == 'Generic' or nth and (nth[1] == str(info.get('id')) or int(nth[2]) <= len(info['entries'])):
         was, now = _places(old or {}), _places(same[0])
-        mine = {fid for fid, _ in opt.streams} if opt and opt.streams else was.keys() & now.keys()
-        if not mine or any(i not in was or was[i] != now.get(i) for i in mine):
+        others = {at for e in info['entries'] if e and e is not same[0] for at, *_ in _places(e).values()}         # 只有签名不一样的，说不清是哪一个
+        good = {i for i in was if was[i] == now.get(i) and was[i][0] not in others}
+        if not good or opt and {i for i, _ in opt.streams} & now.keys() - good:
             return info
         if same[0].get('formats'):
-            same[0]['formats'] = [f for f in same[0]['formats'] if was.get(i := f.get('format_id'), now[i]) == now[i]]
+            ours = {f.get('format_id'): f for f in core._listed(old)}
+            return {**same[0], 'formats': [f if (i := f.get('format_id')) in good else ours.get(i, f) for f in same[0]['formats']]}
     return same[0]
 
 

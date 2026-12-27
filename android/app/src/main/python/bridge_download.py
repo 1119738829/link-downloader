@@ -95,14 +95,12 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     info = results.video(key)[0] or info      # 这个清晰度没有了的话，换别的清晰度也要用新地址
                     if new is not None:
                         continue            # 同一个格式用新地址再下：已经下了的部分留着，接着下
-            if frag.can_skip():
-                continue                    # 就差几片一直下不下来：再来一轮，还是不行就跳过它们（和电脑版一样）
+            if frag.can_skip() and not gone:
+                continue                    # 就差几片一直下不下来：再来一轮，还是不行就跳过它们（和电脑版一样）。这次没给原来那一份的，过一会儿还能下全，不跳
             half = _half_done(out_dir)
             # 换网络时地址失效，重新解析的这一下又没连上：别的清晰度的地址多半也失效了，等网络好了再来
             lost = why is not None and _try_later(why, half)
-            if gone:
-                pass            # 网是好的，旧地址再试多少次也一样：直接换下一个；没有可以换的就停下，下好的留着
-            elif lost or frag.offline or not frag.dead and _try_later(e, half):
+            if not gone and (lost or frag.offline or not frag.dead and _try_later(e, half)):         # 没给原来那一份的，网是好的，旧地址再试多少次也一样
                 # 断网、换了网络（连回 Wi-Fi 时 VPN 往往还没连好）、服务器一时忙不过来：等一会儿接着下，已经下好的不重下。
                 # 马上换别的清晰度也一样连不上，还会把已经下好的清掉（2026-12-12 在一加上碰到过：连回 Wi-Fi 后从头下）。
                 # 网络是好的、就是这个清晰度的文件给不出来（下一个候选的服务器有回应）：连着几次都这样才换
@@ -121,7 +119,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                     tries += 1
                     continue
             elif why is not None and half:
-                # 网站不肯再给地址（YouTube 要验证「不是机器人」、登录失效了）：换清晰度也一样，已经下好的留着，处理好了点「重试」接着下
+                # 网站不肯再给地址（YouTube 要验证「不是机器人」、登录失效了、这次没给原来那一份）：已经下好的留着，处理好了点「重试」接着下
                 _halfway[out_dir] = i, frag
                 first_error = why
                 break

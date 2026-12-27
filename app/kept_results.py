@@ -29,6 +29,16 @@ class _Stop:
     held: bool = False      # 有停着的了：以后一个也没有了，这一次就过去了
 
 
+@dataclass
+class _One:
+    """原来就查全了的那一张，重新解析时要人机验证（见 _ask_verify）"""
+    row: object
+    run: int                # 第几次解析
+    text: str
+    go: object              # 点「去验证」做什么
+    waits: bool = True      # 还没摆到提示条上，或者被停住的那条盖住了
+
+
 class KeptResults:
     def _kept_init(self):
         self._kept = ResultStore(os.path.join(DATA, 'results.db'))
@@ -42,7 +52,7 @@ class KeptResults:
         self._asked = 0                 # 一共去解析过多少个
         self._busy_run, self._passed = Counter(), {}    # {网站: 连着几个说太频繁}；{网站: 用户什么时候做完验证、说要接着来的}
         self._stopped, self._stop_note = {}, ''         # {(网站, 是不是要人机验证): 停住的那一次}，后停住的在后面；提示条上怎么说的
-        self._one_note = None           # 提示条上说的是哪一张解析好的（卡片, 第几次解析, 「去验证」做什么），见 _ask_verify
+        self._one = None                # 提示条上要说的那一张解析好的（_One）
         self._kept_last, self._kept_older = self._kept.ids()        # 还没摆出来的：上次摆着的、上次就没摆出来的
 
     @property
@@ -146,24 +156,24 @@ class KeptResults:
         return bool(self._stop_note) and not self.notice.isHidden() and self.notice.label.text() == self._stop_note
 
     def _ask_verify(self, row, text, page):
-        """原来就查全了的，重新解析时要人机验证：结果还留着，卡片上没有「去验证」，在提示条上给。它又解析了、移除了，就收起来（_tell_stopped）"""
+        """原来就查全了的，重新解析时要人机验证：结果还留着，卡片上没有「去验证」，在提示条上给（_tell_stopped）"""
         run = row.run
 
         def go():
             self.notice.hide()
             self.verify_for_url(row.url, page, then=lambda: self._look_again(row.token) if self.rows.get(row.token) is row and row.run == run else None)
-        self._one_note = row, run, go
-        self.notice.show_notice(text, '去验证', go)
+        self._one = _One(row, run, text, go)
+        if self._stop_up():         # 正说着哪些停住了：不去盖掉它，先说一声，等它收起来再摆
+            self.notify(text, 'error')
 
     def _tell_stopped(self):
         """停住了：提示条上写着现在停着几个（正在解析的那一两个随后没成，也算进来）。都接着来了、移除了就收起来，用户自己关掉的不再弹。
-        停着好几次的（几个网站，或者同一个网站先要验证、后来的又说太频繁），先说后停住的那个，它好了再说前面的"""
-        if self._one_note:
-            row, run, go = self._one_note
-            if self.rows.get(row.token) is not row or row.run != run:
-                self._one_note = None
-                if self.notice._on_click is go:
-                    self.notice.hide()
+        停着好几次的（几个网站，或者同一个网站先要验证、后来的又说太频繁），先说后停住的那个，它好了再说前面的，最后说 _ask_verify 的那一张：它又解析了、移除了也收起来"""
+        one, on = self._one, bool(self._one) and self.notice._on_click is self._one.go
+        if one and (self.rows.get(one.row.token) is not one.row or one.row.run != one.run):
+            one = self._one = None
+            if on:
+                self.notice.hide()
         last = None
         for (site, gate), stop in list(self._stopped.items()):
             rows = [r for r in self.rows.values() if r.asked <= stop.upto]
@@ -175,6 +185,10 @@ class KeptResults:
         if last and (up or not last[1].told):
             site, stop, n = last
             url, why = stop.url, stop.why
+            if one and pacing.site(one.row.url) == site:            # 同一个网站的，这一条上就有「去验证」
+                one = self._one = None
+            elif one and on and not self.notice.isHidden():
+                one.waits = True
             self._stop_note = re.sub('，(过一会儿|请稍后)再试$', '', why.head) + (f'，剩下的 {n} 个先停着' if stop.gate else f'：剩下的 {n} 个先停着，过几分钟再点「继续解析」')
             self.notice.show_notice(self._stop_note, *('去验证', lambda: self.verify_for_url(url, why.page)) if stop.gate else ('继续解析', lambda: self._go_on(site)))
             if not stop.told and self.settings.notify_done and not self.isActiveWindow():
@@ -182,6 +196,9 @@ class KeptResults:
             stop.told = True
         elif up and not last:
             self.notice.hide()
+        if one and one.waits and not self._stop_up():
+            one.waits = False
+            self.notice.show_notice(one.text, '去验证', one.go)
 
     # ------------------------------------------------------------ 存
     @staticmethod

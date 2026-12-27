@@ -677,6 +677,7 @@ class VideoRestoreTest(unittest.TestCase):
                                          ('别的解析器，换了先后', one('page-2', 's/a.mp4', key='HTML5MediaEmbed'), (first, one('page-2', 's/b.mp4', key='HTML5MediaEmbed')), False),
                                          ('前面不是网页的编号，也是照第几个起的', one('777_2', 's/old.mp4', key='VKWallPost'), (one('777_1', 's/a.mp4', key='VKWallPost'), one('777_2', 's/b.mp4?t=2', key='VKWallPost')), False),
                                          ('有几个没解析成，数字比个数大', one('page-7', 's/old.mp4', key='Gab'), (one('page-5', 's/a.mp4', key='Gab'), one('page-7', 's/b.mp4?t=2', key='Gab')), False),
+                                         ('只差 ? 后面的编号，换了先后', one('page-2', 'play?id=a&sign=1'), (one('page-1', 'play?id=b&sign=2'), one('page-2', 'play?id=c&sign=2')), False),
                                          ('网站自己的编号正好这样结尾', one('777_121', 's/old.mp4', key='VKWallPost'), (one('777_120', 's/a.mp4', key='VKWallPost'), one('777_121', 's/b.mp4?t=2', key='VKWallPost')), True)):
             self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
             key = self.b.results.remember((info, self.opts))
@@ -698,6 +699,41 @@ class VideoRestoreTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(bool(self.b._refresh_info(key, opt, self.cb)), found)
                 self.assertEqual({f['format_id']: f['url'] for f in self.b.results.video(key)[0]['formats']}['low'], 'https://cdn.example.invalid/s/low.mp4')       # 换过了的那一档还是原来的地址，不能悄悄换成别的
+
+    def test_named_by_its_place_every_way(self):
+        """上一条，网页改过以后的样子都走一遍（电脑、手机用的是同一个 same_one）：原来的网页上有甲、乙两个，现在多了、少了、换了先后，每个少了一档、换了一档、排得不一样；视频是哪一个，写在路径里、写在 ? 后面、
+        两种混着。接上的，列着的每一档都还是原来那个视频的那一档；还在原来的位置、选的那一档没变，就接得上。只有签名不一样的，还有别的视频在就不接"""
+        from itertools import permutations, product
+
+        from app.history import video_key
+        where = {'路径': lambda v, q: f'{v}/{q}.mp4?', '? 后面': lambda v, q: f'play.mp4?video_id={v}&q={q}&', '混着': lambda v, q: f'play.mp4?video_id={v}&' if q == 1080 else f'{v}/{q}.mp4?', '只有签名': lambda v, q: f'play.mp4?token={v}{q}&'}
+
+        def entry(n, v, qs, how, numbered, sign):
+            return dict(id=f'page-{n}', extractor='html5', extractor_key='HTML5MediaEmbed', webpage_url='https://example.invalid/page', what=v,
+                        formats=[dict(format_id=str(i) if numbered else f'{q}p', url=f'https://cdn.example.invalid/{where[how](v, q)}sign={sign}', width=q * 16 // 9, height=q, what=(v, q)) for i, q in enumerate(qs)])
+        seen = [0, 0]
+        for how, numbered, at, chosen in product(where, (True, False), (1, 2), (0, 1, None)):
+            old = entry(at, 'ab'[at - 1], (720, 1080), how, numbered, 1)
+            had = {f['format_id']: f['what'] for f in old['formats']}
+            fid = None if chosen is None else old['formats'][chosen]['format_id']
+            opt = None if fid is None else core.QualityOption('', '', fid, 'video', streams=[(fid, 0)])
+            for videos, qs in product((p for n in (1, 2, 3) for p in permutations('abc', n)), ((720, 1080), (1080, 720), (1080,), (720,), (540, 1080), (720, 1440), (540,), (540, 720, 1080))):
+                new = [entry(n, v, qs, how, numbered, 2) for n, v in enumerate(videos, 1)]
+                given = {'_type': 'playlist', 'id': 'page', 'entries': new}
+                now = {f['format_id']: f['what'] for f in new[at - 1]['formats']} if len(new) >= at else {}
+                same = {i for i in had if now.get(i) == had[i]}
+                want = bool(same) and (fid not in now or fid in same) and (how != '只有签名' or len(videos) == 1)
+                if how == '只有签名' and len(videos) == 1 and now and videos[0] != old['what']:
+                    continue            # 原来那个不在了，剩下的又只有签名不一样：看不出来
+                got = core.same_one(given, video_key(old), old, opt)
+                seen[want] += 1
+                with self.subTest(how=how, numbered=numbered, at=at, chosen=fid, videos=videos, qs=qs):
+                    self.assertEqual(got is not given, want)
+                    if want:
+                        self.assertFalse([f for f in got['formats'] if had.get(f['format_id'], f['what']) != f['what']])
+                        self.assertEqual({f['format_id'] for f in got['formats'] if 'sign=2' in f['url']}, set(now) - (had.keys() - same))
+                        self.assertEqual({f['format_id'] for f in got['formats']}, set(now))            # 变了的留着原来的地址，不是没有了
+        self.assertGreater(min(seen), 200)
 
     def test_found_in_a_page_expired(self):
         """在网页里找到的（sniff_ 开头），地址过期了：拿网页的地址去解析，给的是网页上别的视频，不能当成它。照实说要重新解析，和电脑一样。原来接到了别的视频上，还写着原来的 1080p"""
@@ -1159,6 +1195,7 @@ class _FakeNet:
         self.at = []                # [(直链一共发了多少字节时, 做什么)]
         self.before = lambda q, name: None      # 每个请求回答之前
         self.gone = set()           # 服务器上没有的片
+        self.denied = set()         # 这几片不给（403）
         self.cut = set()            # 一要这几片就断开（网络是好的）
         self.soft = set()           # 这几片（或者这个清晰度）给的是网页，不是 404
         self.empty = set()          # 这几片是空的
@@ -1244,7 +1281,7 @@ class _FakeNet:
             return h.wfile.write(self.SAY)
         if mode in ('page', 'bare') or not mode and (name in self.soft or q in self.soft or self.page_if_range and rng):
             return self.page(h, '' if mode == 'bare' else 'text/html; charset=utf-8')
-        if mode or int(ip) != self.ip and not (self.free_list and name == 'i.m3u8') or name in self.gone:
+        if mode or int(ip) != self.ip and not (self.free_list and name == 'i.m3u8') or name in self.gone | self.denied:
             return self.reply(h, mode or (404 if name in self.gone else 403))
         if name in self.empty:
             return self.reply(h, 200)
@@ -1570,6 +1607,39 @@ class PhoneOfflineTest(unittest.TestCase):
         self.b._infos['off'][0]['id'] = 'sniff_1'
         r = self.again()
         self.assertEqual((r.get('tag'), len(calls), [x for x in self.stages if '重新解析' in x]), ('720p', 1, []), r)
+
+    def test_not_given_when_half_done(self):
+        """下了一半，重新解析成功、这次没给原来那一档：下好的留着，照实说，不能清掉去换低一档，也不能跳过还差的那几片当成下完了。
+        已经换到低一档、下到一半才这样的，点「重试」接着低的那一档下"""
+        def extract(_opts, url, **_k):
+            return {'id': 'v', 'title': 'v', 'extractor_key': 'T', 'webpage_url': url, 'format_id': '0', 'url': 'http://127.0.0.1:9/x.mp4', 'ext': 'mp4', 'protocol': 'https'}
+        self.enterContext(mock.patch.object(self.b, '_phone_options', lambda info: (self.b._phone_formats(info), [])))
+        for how in ('403', '网页'):
+            with self.subTest(how), mock.patch.object(core, 'extract', side_effect=extract) as asked:
+                self.net.sent = dict.fromkeys(self.net.sent, 0)
+                self.net.at.append((8_000_000, (lambda: setattr(self.net, 'ip', 1)) if how == '403' else lambda: (self.net.soft.add('hi'), setattr(self.net, 'tail_cut', 'hi'))))
+                r = self.run_phone()
+                self.assertEqual(('没拿到原来的画质' in r['error'], asked.call_count, self.net.sent['lo'], self.b._half_done(self.dir)), (True, 1, 0, True), r)
+                self.net.ip, self.net.soft, self.net.tail_cut, before = 0, set(), '', self.net.sent['hi']
+                self.complete(self.again())
+                self.assertLess(self.net.sent['hi'] - before, 9_000_000)
+                self.b._clear_dir(self.dir)
+        with self.subTest('就差一片'), mock.patch.object(core, 'extract', side_effect=extract):
+            self.net.denied = {'s40'}
+            r = self.run_phone('hls', options=1)
+            self.assertEqual(('没拿到原来的画质' in r.get('error', ''), self.b._half_done(self.dir)), (True, True), r)
+            self.net.denied = set()
+            self.complete(self.again(), 'hls')
+            self.b._clear_dir(self.dir)
+        with self.subTest('已经换到低一档'), mock.patch.object(core, 'extract', side_effect=extract):
+            self.net.soft, self.net.sent = {'hi'}, dict.fromkeys(self.net.sent, 0)
+            self.net.at.append((8_000_000, lambda: setattr(self.net, 'ip', 1)))
+            r = self.run_phone()
+            self.assertEqual(('没拿到原来的画质' in r.get('error', ''), self.b._half_done(self.dir)), (True, True), r)
+            self.net.ip, before = 0, self.net.sent['lo']
+            r = self.again()
+            self.assertEqual((r.get('tag'), r.get('fallback')), ('720p', '1080p'), r)
+            self.assertLess(self.net.sent['lo'] - before, 9_000_000)
 
     def test_every_quality_is_gone_after_parsing_again(self):
         """重新解析以后原来的清晰度一个都没有了：换哪一档都下不了，已经下好的要留着"""

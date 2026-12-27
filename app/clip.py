@@ -179,8 +179,8 @@ class RangeReader:
         self.total = 0
         self.closed = False
         self.error = None               # 试到最后还是不行的那个错误
-        self._known = []                # 要得到的地址，刚刚要到的在前面；最近转去的也在里面
-        self._direct, self._spurned = False, 0      # 直接向转去的地址要：要到过没有；不给的有几次
+        self._at = self._good = None    # 上一块要到的：转去了哪里；问的是给的哪一个
+        self._trust, self._turn = 2, 0  # 转去的地址能不能直接去要：要到过就是 3，不给一次减 1，减完了不再去碰。几条一起不给的只算一次（_turn）
         self._lock = threading.Lock()
 
     def open(self):
@@ -193,30 +193,34 @@ class RangeReader:
     def read(self, start, end, refused=TRIES):
         """[start, end) 的内容。服务器不支持只读一段时抛 fastdl.RangeUnsupported；试了几次还不行抛最后一次的错误。
         refused：服务器回了报错（4xx / 5xx）时最多试几次"""
-        urls, gone, n = self.urls, set(), 0
+        urls, gone, lost, n, turn, spurned = self.urls, set(), set(), 0, self._turn, False
         while True:
             self._check()
+            at = self._at
             left = [u for u in self._order(urls) if u not in gone] or urls          # 前面的过期了，不用每一块都去碰一次
             url = left[n % len(left)]
             try:
-                part, at = self._get(url, start, end)
-                self._keep(urls, url, at, gone)
+                part, where = self._get(url, start, end)
+                self._keep(urls, url, where, turn, spurned)
                 return part
             except fastdl.Cancelled:
                 raise
-            except fastdl.RangeUnsupported as e:
-                self.error = e
-                raise
             except Exception as e:  # noqa: BLE001 - 断开、超时：过一会儿换个地址再试
-                code = fastdl._http_code(e)
-                if code in (403, 404, 410) or isinstance(e, fastdl.ChangedStream):
+                code, landed = fastdl._http_code(e), url == at or url not in urls
+                if isinstance(e, fastdl.RangeUnsupported) and not landed:
+                    self.error = e
+                    raise
+                no = code in (403, 404, 410) or isinstance(e, (fastdl.ChangedStream, fastdl.RangeUnsupported))
+                if no or landed and url in lost:            # 转去的那台接连两次没有反应：不再等它，别的也不给的话就重新解析
                     gone.add(url)
+                    spurned = spurned or landed
                     if not set(self._order(urls)) - gone:
-                        urls, gone = self._fresh(urls), set()
+                        urls, gone, turn, spurned = self._fresh(urls), set(), self._turn, False
                         if not urls:
                             self.error = self.error or e
                             raise
                     continue
+                lost.add(url)
                 n += 1
                 if n >= (refused if code else self.TRIES):
                     self.error = self.error or e
@@ -227,22 +231,24 @@ class RangeReader:
             self._wait(min(0.5 * 2 ** (n - 1), 8))
 
     def _order(self, urls):
-        """这一块先问谁：记着的几个，再是给的那几个"""
-        return [*dict.fromkeys((*self._known, *urls))]
+        """这一块先问谁：上一块要到的，再是给的那几个"""
+        return [*dict.fromkeys(u for u in (self._at, self._good, *urls) if u)]
 
-    def _keep(self, urls, url, at, gone):
+    def _keep(self, urls, url, at, turn, spurned):
         """读成了，记下来，下一块先问它。抖音的播放入口每次转去一台下载服务器：下一块直接去那里要，不用每一块都问一次入口；那里不给了（过期），再问一次入口。
-        直接去要、接连两次都不给，也从来没给过的（地址只让用一次，只认从入口转来的），以后不去碰，一直问入口。url：问的是谁。at：最后是哪里给的。gone：这一块问过、不给的"""
+        直接去要，接连几次都不给的（地址只让用一次，只认从入口转来的），以后不去碰，一直问入口。只记一个：它和入口都不给了就重新解析。
+        url：问的是谁。at：最后是哪里给的。turn：这一块开始时的 _turn。spurned：直接去要，没给"""
         if not self._lock.acquire(blocking=False):          # 正在重新解析
             return
         try:
             if self.urls is not urls:
                 return
-            self._spurned += any(u in gone and u not in urls for u in self._known)
-            self._direct = self._direct or url not in urls
-            # 转去的那台自己也转到别处：还先问它，别处的说不定只让用一次。没有明说不给的留在后面：只是断了网，说不定还能用
-            first = (url, at) if url == at or url not in urls else (at, url) if self._direct or self._spurned < 2 else (url,)
-            self._known = [*dict.fromkeys((*first, *(u for u in self._known if u not in gone)))][:3]
+            if spurned and turn == self._turn:
+                self._trust, self._turn = self._trust - 1, turn + 1
+            if url not in urls or url == self._at:          # 直接去要到了。它自己又转到别处的，还是先问它：别处的说不定只让用一次
+                self._trust = 3
+            else:
+                self._good, self._at = url, at if at != url and self._trust > 0 else None
         finally:
             self._lock.release()
 
@@ -290,7 +296,7 @@ class RangeReader:
                     self.error = e
                     raise
                 if new:
-                    self.urls, self._known, self._direct, self._spurned = new, [], False, 0
+                    self.urls, self._at, self._good, self._trust, self._turn = new, None, None, 2, self._turn + 1
             return None if self.urls is old else self.urls
 
     def _wait(self, sec):

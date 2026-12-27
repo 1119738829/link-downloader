@@ -1625,6 +1625,27 @@ class CardTest(kit.Smoke):
             kit.spin(lambda: bool(WIN.manager.tasks), why='移走文件后再点全部下载')
         self.assertEqual(1, len(WIN.manager.tasks))
 
+    def test_pixiv_waits_while_another_is_downloading(self):
+        """小说的 TXT 下过、文件被移走了，点「全部下载」正在核对，这时候同一张卡片的 EPUB 来了进度：照样等核对完，把 TXT 补上。原来照旧的记录当成下过了，不补"""
+        book = self._pixiv_book(6)
+        token = WIN._new_row(book.url)
+        WIN._on_parsed(token, book)
+        kit.parsed()
+        row = WIN.rows[token]
+        record = dict(quality=row.combo.currentData().tag, exists=True, ts=time.time(), filepath='book.txt')
+        row.hist = [record]
+        epub = core.DownloadTask(row.video, next(o for o in row.video.options if o.format == 'epub'), WIN.settings.download_dir)
+        WIN.task_row[epub.id] = token
+        WIN.manager.add(epub)
+        found = threading.Event()
+        with mock.patch.object(WIN, '_history_of', side_effect=lambda _v: [dict(record, exists=False)] * found.wait(10)):
+            WIN._download_all()
+            WIN._on_task_updated(epub)
+            self.assertTrue(row.auto_download)
+            found.set()
+            kit.spin(lambda: not row.auto_download, why='核对完')
+        self.assertEqual([t.option.format for t in WIN.manager.tasks], ['epub', 'txt'])
+
     def test_pixiv_bulk_reselect_clears_old_page_numbers(self):
         row, = kit.parse('gallery')
         row.url = 'https://www.pixiv.net/artworks/123'
@@ -2820,7 +2841,8 @@ class CardTest(kit.Smoke):
         def hdr():
             WIN.settings.show_hdr = not WIN.settings.show_hdr
             WIN.setting_changed('show_hdr')
-        for name, change, back in (('换预设', lambda: WIN._set_preset('audio'), lambda: WIN._set_preset('best')), ('切换 HDR', hdr, hdr)):
+        for name, change, back in (('换预设', lambda: WIN._set_preset('audio'), lambda: WIN._set_preset('best')), ('切换 HDR', hdr, hdr),
+                                   ('改字幕语言', lambda: WIN.setting_changed('sub_langs'), lambda: None)):
             WIN._set_preset('best')
             kit.reset()
             row, = kit.parse('2/unseen')
@@ -2897,7 +2919,7 @@ class CardTest(kit.Smoke):
                 r.url = f'https://www.douyin.com/video/{i}'
             return out
         up = lambda: WIN.notice.isVisibleTo(WIN) and WIN.notice.label.text()           # noqa: E731
-        said = '这次没查成：抖音要求人机验证'
+        said, kuaishou = '这次没查成：抖音要求人机验证', dataclasses.replace(self.GATE, head='快手要求人机验证', site='kuaishou.com')
         with kit.expect('解析失败'):
             for name, then in (('又解析了', lambda row: WIN._look_again(row.token)), ('移除了', lambda row: WIN._remove_result(row.token)), ('都清空了', lambda row: WIN._clear_results())):
                 row, _other = rows()
@@ -2916,15 +2938,44 @@ class CardTest(kit.Smoke):
                 kit.spin(lambda: up(), why='两张一起的')
                 self.assertEqual((up(), WIN.notice.btn.text(), [r.state for r in both]), (said, '去验证', ['ok'] * 2))
             row, _other = rows()
-            with self.held_back() as calls:
+            with self.held_back() as calls, mock.patch.object(login_ui, 'verify', return_value=True):
                 WIN._submit_urls(['https://v.kuaishou.com/a', 'https://v.kuaishou.com/b'])
                 calls[0].begin()
-                calls[0].bad(dataclasses.replace(self.GATE, head='快手要求人机验证', site='kuaishou.com'))
+                calls[0].bad(kuaishou)
                 kit.spin(lambda: up() == '快手要求人机验证，剩下的 1 个先停着', why='快手停住')
                 WIN._look_again(row.token)
                 calls[-1].bad(self.GATE)
                 kit.spin(lambda: row.state == 'ok', why='抖音那张没查成')
                 self.assertEqual((up(), WIN.toast._text), ('快手要求人机验证，剩下的 1 个先停着', said))
+                # 快手的做完验证、都接着来了，提示条收起来：再说抖音那一张，不然没有地方点「去验证」
+                WIN.notice.btn.click()
+                kit.spin(lambda: up() == said, why='说抖音那一张')
+                # 正说着它，快手又停住了：盖住它，好了再说一次。用户自己关掉的，不再弹
+                WIN._submit_urls(['https://v.kuaishou.com/c', 'https://v.kuaishou.com/d'])
+                calls[-2].begin()
+                calls[-2].bad(kuaishou)
+                kit.spin(lambda: '快手' in (up() or ''), why='快手又停住')
+                WIN.notice.btn.click()
+                kit.spin(lambda: up() == said, why='再说一次')
+                WIN.notice.hide()
+                WIN._update_res_label()
+                kit.spin()
+                self.assertFalse(up())
+            # 快手那条是用户自己关掉的，抖音这张还没说过：也说出来。同一个网站停住了的，停住的那条上就有「去验证」，做完了不再单独说这一张
+            for site, name in (('v.kuaishou.com', '快手'), ('www.douyin.com/video', '抖音')):
+                row, _other = rows()
+                with self.subTest(site), self.held_back() as calls:
+                    WIN._submit_urls([f'https://{site}/{n}' for n in (77, 78)])
+                    calls[0].begin()
+                    calls[0].bad(kuaishou if name == '快手' else self.GATE)
+                    kit.spin(lambda name=name: name in (up() or ''), why='停住')
+                    WIN._look_again(row.token)
+                    calls[-1].bad(self.GATE)
+                    kit.spin(lambda: row.state == 'ok', why='抖音那张没查成')
+                    WIN.notice.hide()
+                    WIN._update_res_label()
+                    kit.spin()
+                    self.assertEqual(up(), said if name == '快手' else False)
 
     def test_looked_at_go_on_too(self):
         """「再查画质」的和新粘贴的一起停住：点「继续解析」都接着来。不然新的都好了，提示条还写着「剩下的几个先停着」，又没有地方点"""
