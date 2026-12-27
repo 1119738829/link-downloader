@@ -810,7 +810,7 @@ class DownloadManager:
                         self._fail_task(task, error=fragfix.TOO_MANY if task._frag.over else '下载地址可能已经过期：回到网页重新找一次视频（重新嗅探）',
                                          error_raw=text, speed=0, eta=None)
                         return
-                elif idle < self.REPARSE_IDLE and reparsed < self.REPARSE_MAX:
+                elif idle < (1 if task._frag.over else self.REPARSE_IDLE) and reparsed < self.REPARSE_MAX:      # 缺得太多：新地址也不行，就不再问了
                     if not self._network_again(task):
                         break
                     idle += 1
@@ -1158,10 +1158,10 @@ class DownloadManager:
             if douyin and (new.get('extractor_key') != 'DouyinShare' or not {fid for fid, _ in task.option.streams} <= core.renewed_formats(now, new)):
                 core.need_verify(new)
                 raise y.DownloadError('这次没拿到原来的抖音画质，已保留进度，请稍后重试')
-            had, have = ({f.get('format_id') for f in core._listed(i)} for i in (now, new))
-            mine = {fid for fid, _ in task.option.streams}
+            had, have = ({str(f.get('format_id')) for f in core._listed(i)} for i in (now, new))
+            mine = {str(fid) for fid, _ in task.option.streams if fid is not None}      # 更早的版本存下的编号有的是数字
             # 这次没给选的那一档：卡片还照原来的，点「重试」再问一次。换成没有它的，以后就一次也不问了。重开以后的（refresh_source）没存着原来有哪几档，有编号的就是有
-            if not douyin and (mine - {None, 'best'} if task.refresh_source and new.get('formats') else mine & had) - have:
+            if not douyin and (mine - {'best'} if task.refresh_source and new.get('formats') else mine & had) - have:
                 raise y.DownloadError(NOT_GIVEN)
             new['vd_source_id'] = new.get('id')  # 文件名仍用原 ID，续传核对这次真正解析出的 ID
             new.update({k: now[k] for k in _IDENTITY_KEYS if k in now})

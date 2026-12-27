@@ -803,8 +803,15 @@ class FragFixTest(unittest.TestCase):
                 self.assertEqual((task.status, task.error, len(asked)), (core.FAILED, core.FORMAT_GONE, n))
             self.bad = {}
             self.run_task(task, again)
-        self.assertEqual((task.status, len(asked)), (core.DONE, 4), task.error)
-        self.assertTrue(self.content() == self.expect(()))
+            self.assertEqual((task.status, len(asked)), (core.DONE, 4), task.error)
+            self.assertTrue(self.content() == self.expect(()))
+            # 更早的版本存下的编号有的是数字：一样认得出来
+            self.dir = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)
+            old = self.task()
+            old.video.info, old.refresh_source = info, True
+            old.option.streams = [(0, 0)]
+            self.run_task(old, again)
+            self.assertEqual(old.status, core.DONE, old.error)
 
     def test_too_many_are_gone(self):
         """服务器上缺了一大半：再点几次「重试」，说的都是缺得太多，不能说成网络不好。
@@ -816,11 +823,12 @@ class FragFixTest(unittest.TestCase):
             def reparse(_task, info, _log, asked=asked):
                 asked.append(1)
                 return info
-            for _ in range(3):
+            for tap in range(3):
                 asked.clear()
                 self.run_task(task, reparse)
-                said.append((task.status, task.error, bool(asked)))
-            self.assertEqual(said, [(core.FAILED, fragfix.TOO_MANY, not sniffed)] * 3)
+                said.append((task.status, task.error))
+                self.assertIn(len(asked), (0,) if sniffed else (1,) if tap else (1, 2))         # 点一次只问一次，和手机一样
+            self.assertEqual(said, [(core.FAILED, fragfix.TOO_MANY)] * 3)
 
             def mended(_task, info, _log):
                 self.bad = {}
@@ -836,6 +844,16 @@ class FragFixTest(unittest.TestCase):
         t = self.task()
         self.run_task(t)
         self.assertEqual(t.status, core.FAILED)
+
+    def test_only_a_few_are_missing(self):
+        """是不是就差那么几片：一次只有八片在下，整批都不行也只记下八片。很长的视频能跳过 1%，不能照那个数算"""
+        for total, dead, few in ((900, range(2, 10), False), (900, (5, 6, 7), True), (60, range(2, 10), False), (60, (12,), True),
+                                 (60, (60,), False), (60, (1,), False)):
+            state = fragfix.FragState()
+            state.seen('v', total)
+            for n in dead:
+                state.failed(('v', n), 'refused')
+            self.assertEqual(state.few(), few, (total, *dead))
 
     def test_no_skip_without_network(self):
         st, asked, up = fragfix.FragState(), [], ['down']

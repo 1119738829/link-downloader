@@ -108,10 +108,11 @@ class FragState:
                     and all(n > 1 for _s, n in self.dead))
 
     def few(self):
-        """就差那么几片，而且都跳得过去。can_skip 不管有几片：地址过期了成批下不下来的，它也说再来一轮"""
+        """就差那么几片，而且都跳得过去。can_skip 不管有几片：地址过期了成批下不下来的，它也说再来一轮。
+        不照 _most 算：同时在下的才八片，整批都不行也只记下八片，很长的视频会当成只差几片"""
         with self._lock:
             lost = {*self.missing, *self.dead}
-            return all(1 < n < self.total.get(s, 0) and sum(t == s for t, _n in lost) <= self._most(s) for s, n in lost)
+            return all(1 < n < self.total.get(s, 0) and sum(t == s for t, _n in lost) <= 3 for s, n in lost)
 
     def _most(self, stream):
         """这一路最多跳过几片"""
