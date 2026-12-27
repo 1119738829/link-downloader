@@ -2812,27 +2812,53 @@ class CardTest(kit.Smoke):
             kit.spin(lambda: new.state == 'error', why='没成')
 
     def test_found_out_then_repainted(self):
-        """和上一条一样，下载那边已经查全了，界面还没收到消息，用户先换了「清晰度」预设，卡片重画了一遍：照样不算停着的，存着的也是新的。原来提示条一直写着「剩下的 1 个先停着」，重开以后还是低的"""
+        """和上一条一样，下载那边已经查全了，界面还没收到消息，用户先换了「清晰度」预设、切换了「显示 HDR」，卡片重画了一遍：照样不算停着的，存着的也是新的。
+        原来提示条一直写着「剩下的 1 个先停着」，重开以后还是低的"""
         self.addCleanup(WIN._set_preset, WIN.settings.preset)
-        WIN._set_preset('best')
-        row, = kit.parse('2/unseen')
-        row.url = 'https://www.douyin.com/video/2'
-        self.assertTrue(WIN._download_row(row.token))
-        task, = WIN.manager.tasks
         info = {**kit.fresh_info('unseen'), 'formats': [dict(f, quality=f['height'], url='https://a/new') for f in (*kit.fresh_info('douyin')['formats'][2:], kit._format(2160))]}
-        with self.held_back() as calls, kit.expect('解析失败'):
-            WIN._submit_urls(['https://www.douyin.com/video/9'])
-            WIN._look_again(row.token)
-            calls[0].bad(self.GATE)
-            kit.spin(lambda: WIN.notice.isVisibleTo(WIN) and row.gate, why='停住')
-            with mock.patch.object(core, 'extract', return_value=info):
-                WIN.manager._reparse(task, task.video.info, core._Logger())
-            WIN._set_preset('audio')
-            WIN._on_task_updated(task)
-            kit.spin(lambda: not WIN.notice.isVisibleTo(WIN), why='提示条收起来')
-            self.assertEqual(row.gate, '')
-            WIN._kept_io.submit(int).result()
-            self.assertEqual(max(f['height'] for f in WIN._kept.one(row.sid)[1]['info']['formats']), 2160)
+
+        def hdr():
+            WIN.settings.show_hdr = not WIN.settings.show_hdr
+            WIN.setting_changed('show_hdr')
+        for name, change, back in (('换预设', lambda: WIN._set_preset('audio'), lambda: WIN._set_preset('best')), ('切换 HDR', hdr, hdr)):
+            WIN._set_preset('best')
+            kit.reset()
+            row, = kit.parse('2/unseen')
+            row.url = 'https://www.douyin.com/video/2'
+            self.assertTrue(WIN._download_row(row.token))
+            task, = WIN.manager.tasks
+            with self.subTest(name), self.held_back() as calls, kit.expect('解析失败'):
+                WIN._submit_urls(['https://www.douyin.com/video/9'])
+                WIN._look_again(row.token)
+                calls[0].bad(self.GATE)
+                kit.spin(lambda: WIN.notice.isVisibleTo(WIN) and row.gate, why='停住')
+                with mock.patch.object(core, 'extract', return_value=info):
+                    WIN.manager._reparse(task, task.video.info, core._Logger())
+                change()
+                kit.spin(lambda: not WIN.notice.isVisibleTo(WIN), why='提示条收起来')
+                self.assertEqual(row.gate, '')
+                WIN._kept_io.submit(int).result()
+                self.assertEqual(max(f['height'] for f in WIN._kept.one(row.sid)[1]['info']['formats']), 2160)
+                back()
+                WIN._on_task_updated(task)
+        # 解析完要自动下载的，等着查到更高的；先剪了一段，剪的时候查到了，卡片也先重画过了：整条的照样接着下。原来一直不下
+        WIN._set_preset('best')
+        kit.reset()
+        WIN._submit_urls(['https://example.com/unseen'], auto_download=True)
+        kit.parsed()
+        row, = WIN.rows.values()
+        piece = core.DownloadTask(row.video, row.combo.currentData(), WIN.settings.download_dir)
+        piece.section = (0, 3)
+        WIN.task_row[piece.id] = row.token
+        self.assertFalse(WIN.manager.tasks)
+        WIN.manager.add(piece)
+        WIN._on_task_updated(piece)
+        self.assertEqual((WIN.manager.tasks, row.auto_download), ([piece], True))
+        with mock.patch.object(core, 'extract', return_value=dict(info, id=row.video.info['id'])):
+            WIN.manager._reparse(piece, piece.video.info, core._Logger())
+        WIN._render_result(row)
+        WIN._on_task_updated(piece)
+        self.assertEqual(([t.option.res for t in WIN.manager.tasks if t is not piece], row.auto_download), ([2160], False))
 
     def test_good_one_is_not_looked_for_in_the_page(self):
         """解析好了的，自己点「重新解析」，网站这次不让读（403）、说不支持：原来的结果留着，不转去网页里找视频。原来先把卡片删了，又没找到，什么都没有了"""
@@ -2861,6 +2887,44 @@ class CardTest(kit.Smoke):
             kit.spin(lambda: WIN.notice.isVisibleTo(WIN), why='提示条')
             WIN.notice.btn.click()
             self.assertEqual(([c.url for c in calls[2:]], [c.args[1:3] for c in asked.call_args_list], WIN.notice.isVisibleTo(WIN)), ([row.url], [(row.url, self.PAGE)] * 2, False))
+
+    def test_note_about_a_good_one(self):
+        """上一条那个「去验证」：没点它，自己又解析成了、把卡片移除了，就收起来，不然点了还会再解析一次；两张一起重新解析的也有；提示条上正说着别的网站停住了几个，不盖掉它：盖掉就再也不回来，停着的没有地方点了"""
+        def rows():
+            kit.reset()
+            out = kit.parse('1/video', '2/video')
+            for i, r in enumerate(out):
+                r.url = f'https://www.douyin.com/video/{i}'
+            return out
+        up = lambda: WIN.notice.isVisibleTo(WIN) and WIN.notice.label.text()           # noqa: E731
+        said = '这次没查成：抖音要求人机验证'
+        with kit.expect('解析失败'):
+            for name, then in (('又解析了', lambda row: WIN._look_again(row.token)), ('移除了', lambda row: WIN._remove_result(row.token)), ('都清空了', lambda row: WIN._clear_results())):
+                row, _other = rows()
+                with self.subTest(name), self.held_back() as calls:
+                    WIN._look_again(row.token)
+                    calls[0].bad(self.GATE)
+                    kit.spin(lambda: up() == said, why='提示条')
+                    then(row)
+                    kit.spin()
+                    self.assertFalse(up())
+            both = rows()
+            with self.held_back() as calls:
+                WIN._look_again(*[r.token for r in both])
+                calls[0].begin()
+                calls[0].bad(self.GATE)
+                kit.spin(lambda: up(), why='两张一起的')
+                self.assertEqual((up(), WIN.notice.btn.text(), [r.state for r in both]), (said, '去验证', ['ok'] * 2))
+            row, _other = rows()
+            with self.held_back() as calls:
+                WIN._submit_urls(['https://v.kuaishou.com/a', 'https://v.kuaishou.com/b'])
+                calls[0].begin()
+                calls[0].bad(dataclasses.replace(self.GATE, head='快手要求人机验证', site='kuaishou.com'))
+                kit.spin(lambda: up() == '快手要求人机验证，剩下的 1 个先停着', why='快手停住')
+                WIN._look_again(row.token)
+                calls[-1].bad(self.GATE)
+                kit.spin(lambda: row.state == 'ok', why='抖音那张没查成')
+                self.assertEqual((up(), WIN.toast._text), ('快手要求人机验证，剩下的 1 个先停着', said))
 
     def test_looked_at_go_on_too(self):
         """「再查画质」的和新粘贴的一起停住：点「继续解析」都接着来。不然新的都好了，提示条还写着「剩下的几个先停着」，又没有地方点"""
@@ -3003,7 +3067,7 @@ class CardTest(kit.Smoke):
 
     def test_looked_again_and_learned_how_sharp(self):
         """原来不知道作者传的有多清楚，重新解析知道了是 4K，可是这次只给了 720p、还要人机验证：1080p 的留着，同时写上「作者传的是 4K」、给「去验证」。已经和作者传的一样清楚的不写"""
-        plain = {**kit.fresh_info('unseen'), 'formats': [dict(kit._format(h), quality=h) for h in (720, 1080)]}
+        plain = {**kit.fresh_info('unseen'), 'formats': [dict(kit._format(720), quality=720), dict(kit._format(1080), quality=1080, format_id='original', format_note='原画')]}
         del plain['vd_source_side']
         for side, want in ((2160, 'verify'), (1080, '')):
             kit.reset()
@@ -3015,7 +3079,8 @@ class CardTest(kit.Smoke):
                 WIN._look_again(row.token)
                 kit.parsed()
                 self.assertEqual((row.video is before, row.combo.currentData().res, core.unseen(row.video.info), core.gate(row.video.info)), (True, 1080, want, self.PAGE if want else ''))
-                self.assertEqual((any('作者传的是 4K' in x.text() for x in row.card.body.findChildren(QLabel)), '未确认' in row.combo.currentText()), (bool(want),) * 2)
+                self.assertEqual(any('作者传的是 4K' in x.text() for x in row.card.body.findChildren(QLabel)), bool(want))
+                self.assertEqual((row.combo.currentText().split(' · ')[0:2][:1 + bool(want)], row.combo.currentData().tag), (['1080p', '原画未确认'] if want else ['原画 1080p'], '原画1080p'))         # 作者传的是 4K，1080p 的就不是原画了；存下来的叫法照旧
 
     def test_all_done_only_once(self):
         """排着队一个一个解析、一个一个下：都完了才说「全部下载完成」，不是每下好一个就说一次、响一声、打开一次文件夹"""

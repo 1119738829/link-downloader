@@ -309,23 +309,34 @@ class PageWatchTest(unittest.TestCase):
 
     def test_douyin_server_that_wants_a_source(self):
         """网页源码里写着的（不知道网页是怎么要的），正好是没有来源就不给的那几台：先不带、不给再带上网页的地址，才知道哪个是正片、哪个是预览；下载、剪一段时带的也是它。
-        两种都不给的，先不带：下载的时候还会再试（douyin_source）"""
+        两种都不给的，后一种没问成的、给的是网页的，照头一种（不带）记着：下载的时候还会两种都试（douyin_source）。记成带着网页地址的就不试了，一直 403。
+        过期了、没有了的（410），换一种也一样，不再问：一共只有 15 秒，后面好好的那几档就轮不到了"""
         from app import douyin_source
         page, sizes = 'https://site.com/v/1', {'101': 250_000, '102': 9_000_000}
         self.enterContext(mock.patch.dict(douyin_source._wants, clear=True))
 
         def answer(url, headers, **_k):
             asked.append(headers.get('Referer', ''))
-            return mock.Mock(status_code=200 if headers.get('Referer') == serve else 403, url=url, headers={'Content-Type': 'video/mp4', 'Content-Length': str(sizes[url[-7:-4]])})
+            if serve == '后一种没问成' and asked[-1]:
+                raise TimeoutError('时间到了')
+            if serve == '后一种给的是网页' and asked[-1]:
+                return mock.Mock(status_code=200, url=url, headers={'Content-Type': 'text/html'})
+            return mock.Mock(status_code=200 if headers.get('Referer') == serve else 410 if serve == '没有了' else 403, url=url, headers={'Content-Type': 'video/mp4', 'Content-Length': str(sizes[url[-7:-4]])})
         session = types.SimpleNamespace(head=answer, get=answer)
         for host in ('v26-web.douyinvod.com', 'v3.365yg.com'):
             found = [(f'https://{host}/{n}.mp4', 'file', '视频', '') for n in sizes]
-            for serve in (page, None, '谁都不给'):
+            for serve in (page, None, '谁都不给', '后一种没问成', '后一种给的是网页', '没有了'):
                 asked = []
                 with self.subTest(host, serve=serve):
                     got = page_sniff._resources(session, found, page, '')
                     self.assertEqual([(r.headers.get('Referer'), r.size, r.small) for r in got], {page: [(page, 250_000, True), (page, 9_000_000, False)], None: [(None, 250_000, True), (None, 9_000_000, False)]}.get(serve, [(None, 0, False)] * 2))
-                    self.assertEqual(asked, ['', '', page] * 2 if serve == page else [''] * 2 if serve is None else ['', '', page, page] * 2)
+                    self.assertEqual(asked, {None: [''], '没有了': ['', ''], '谁都不给': ['', '', page, page]}.get(serve, ['', '', page]) * 2)
+        # 播放列表也一样：后一种给的不是播放列表的，不算
+        for body, want in ((b'#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n', page), (b'<html>', None)):
+            get = lambda url, headers, body=body, **_k: types.SimpleNamespace(status_code=200 if 'Referer' in headers else 403, url=url, headers={}, content=body, iter_content=lambda *_a, **_k: iter([body]), close=lambda: None, encoding='utf-8')         # noqa: E731
+            with self.subTest(body):
+                got, = page_sniff._resources(types.SimpleNamespace(get=get), [('https://v26-web.douyinvod.com/a.m3u8', 'hls', '视频', '')], page, '')
+                self.assertEqual((got.headers.get('Referer'), got.duration), (want, 4 if want else 0))
 
     def test_phone_keeps_a_live_stream_apart(self):
         """同一个路径，1080p 是普通文件、720p 是正在播的直播：不能当成同一个视频的两种清晰度。原来手机上选了 720p 就一直下、停不下来"""

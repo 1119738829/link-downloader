@@ -75,18 +75,18 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             if callback.top > got:
                 idle = 0 if callback.top else idle
                 got, tries, stuck, since = callback.top, 0, 0, now
-            why = None                      # 地址过期了，重新解析又没成功：为什么
+            why, gone = None, False         # 地址过期了，重新解析又没成功：为什么；是不是解析成功了，只是没给原来那一份
             if (isinstance(e, fastdl.ChangedStream) or _EXPIRED_RE.search(str(e))) and not idle and reparsed < 20:
-                callback.say('下载地址过期，重新解析')
+                if not core._sniffed(info):         # 从网页里找到的不去解析（见 _refresh_info）
+                    callback.say('下载地址过期，重新解析')
                 try:
                     new = bridge._refresh_info(key, cand, callback, True)
                 except _Cancelled:
                     _halfway[out_dir] = i, frag
                     return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
                 except Exception as x:  # noqa: BLE001
-                    why = x
-                    # 要用户自己去验证的，反复去问只会拦得更久；解析成功了、只是没给原来那一份的，旧地址再试多少次也一样，又没有别的清晰度可以换。马上停下，下好的留着
-                    if str(x) == GONE and len(cands) == 1 or human_check.asked(str(x), info.get('webpage_url')):
+                    why, gone = x, str(x) == GONE
+                    if human_check.asked(str(x), info.get('webpage_url')):          # 要用户自己去验证的，反复去问只会拦得更久。马上停下，下好的留着
                         _halfway[out_dir] = i, frag
                         first_error = x
                         break
@@ -100,7 +100,9 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             half = _half_done(out_dir)
             # 换网络时地址失效，重新解析的这一下又没连上：别的清晰度的地址多半也失效了，等网络好了再来
             lost = why is not None and _try_later(why, half)
-            if lost or frag.offline or not frag.dead and _try_later(e, half):
+            if gone:
+                pass            # 网是好的，旧地址再试多少次也一样：直接换下一个；没有可以换的就停下，下好的留着
+            elif lost or frag.offline or not frag.dead and _try_later(e, half):
                 # 断网、换了网络（连回 Wi-Fi 时 VPN 往往还没连好）、服务器一时忙不过来：等一会儿接着下，已经下好的不重下。
                 # 马上换别的清晰度也一样连不上，还会把已经下好的清掉（2026-12-12 在一加上碰到过：连回 Wi-Fi 后从头下）。
                 # 网络是好的、就是这个清晰度的文件给不出来（下一个候选的服务器有回应）：连着几次都这样才换
@@ -342,7 +344,7 @@ def _parse_again(old, callback, opt=None):
     o = dict(core.base_options(bridge._settings(), core._Logger()), vd_want=core.wanted(old, opt) if opt else {}, vd_reparse_stop=callback.is_cancelled,
              writesubtitles=True)           # 和解析时一样把字幕列表也取回来（不会下载）
     raw = fastdl.cancellable(lambda: core.extract(o, old.get('webpage_url') or old.get('original_url'), again=lambda _text: not callback.is_cancelled()), callback.is_cancelled)
-    return core.yt().YoutubeDL.sanitize_info(core.same_one(raw, video_key(old), old), True)
+    return core.yt().YoutubeDL.sanitize_info(core.same_one(raw, video_key(old), old, opt), True)
 
 
 def _refresh_gallery(key, callback):

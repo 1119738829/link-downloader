@@ -20,7 +20,7 @@ def _endless(ydl, info):
     """地址直接是 .flv 的（抖音这类直播间的网页里找到的就是这种）：服务器不说有多大的，是还在播的直播，不是文件"""
     from yt_dlp.networking import Request
     fs = core._listed(info)
-    if info.get('is_live') or not info.get('direct') or len(fs) != 1 or fs[0].get('ext') != 'flv' or info.get('duration') or fs[0].get('filesize'):
+    if info.get('is_live') or not info.get('direct') or len(fs) != 1 or fs[0].get('ext') != 'flv' or info.get('duration') or info.get('filesize'):
         return False
     try:
         with ydl.urlopen(Request(fs[0]['url'], headers={**(fs[0].get('http_headers') or {}), 'Range': 'bytes=0-1'})) as r:
@@ -108,18 +108,22 @@ def _places(info):
     return {f.get('format_id'): (urllib.parse.urlsplit(f.get('url') or '')[:3], f.get('width'), f.get('height')) for f in core._listed(info)}
 
 
-def same_one(info, key, old=None):
+def same_one(info, key, old=None, opt=None):
     """重新解析出来的是一串（一个网页、一条推文里有好几个视频，卡片是一个视频一张）：作品编号是 key 的那一个。没有、分不清的，原样返回。
-    网站没给编号，内核照第几个、照文件名起的（〈网页〉-1、main）：网页改过以后，同一个叫法就是另一个视频、另一种清晰度了，和原来那份（old）的地址、长宽都一样才算"""
+    网站没给编号，内核照第几个、照文件名起的（〈网页〉-1、main）：网页改过以后，同一个叫法就是另一个视频、另一种清晰度了，选的那一档（opt）和原来那份（old）的地址、长宽都一样才算，
+    别的几档变了的当成这次没给。网站自己的编号也有这样结尾的（VK 的 12345678_121）：前面不是这个网页的编号、数字又比这一串还多的，是它自己的"""
     from ..history import video_key
     same = [e for e in info.get('entries') or () if e and video_key(e) == key] if info.get('_type') == 'playlist' else ()
     if len(same) != 1:
         return info
-    if same[0].get('extractor_key') == 'Generic' or re.search(r'[-_]\d{1,3}$', str(same[0].get('id'))):
+    nth = re.fullmatch(r'(.+)[-_](\d{1,3})', str(same[0].get('id')))
+    if same[0].get('extractor_key') == 'Generic' or nth and (nth[1] == str(info.get('id')) or int(nth[2]) <= len(info['entries'])):
         was, now = _places(old or {}), _places(same[0])
-        both = was.keys() & now.keys()
-        if not both or any(was[i] != now[i] for i in both):
+        mine = {fid for fid, _ in opt.streams} if opt and opt.streams else was.keys() & now.keys()
+        if not mine or any(i not in was or was[i] != now.get(i) for i in mine):
             return info
+        if same[0].get('formats'):
+            same[0]['formats'] = [f for f in same[0]['formats'] if was.get(i := f.get('format_id'), now[i]) == now[i]]
     return same[0]
 
 

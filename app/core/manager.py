@@ -1129,7 +1129,7 @@ class DownloadManager:
             retired.set()
         if task._stop:
             raise fastdl.Cancelled()
-        new = y.YoutubeDL.sanitize_info(core.same_one(result, video_key(old), old), True)
+        new = y.YoutubeDL.sanitize_info(core.same_one(result, video_key(old), old, task.option), True)
         if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
             raise y.DownloadError(f'重新解析 {url} 没有拿到下载地址')
         expected = old.get('vd_source_id') or old.get('id')

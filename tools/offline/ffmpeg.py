@@ -676,7 +676,7 @@ class LiveTest(unittest.TestCase):
         def handler(h, _n):
             whole = b'FLV' + bytes(4000)
             if h.path[1:] in pages:         # 网页里写明了有多长、有多大：是普通视频，只是服务器不说有多大
-                whole = ('<title>x</title><script type="application/ld+json">' + json.dumps({'@context': 'https://schema.org', '@type': 'VideoObject', 'name': 'x', 'contentUrl': f'http://127.0.0.1:{srv.port}/plain-live.flv', **pages[h.path[1:]]}) + '</script>').encode()
+                whole = ('<title>x</title><script type="application/ld+json">' + json.dumps({'@context': 'https://schema.org', '@type': 'VideoObject', 'name': 'x', 'contentUrl': f'http://127.0.0.1:{srv.port}/{"plain-" * (h.path[1:] != "typed")}live.flv', **pages[h.path[1:]]}) + '</script>').encode()
                 h.send_response(200)
                 h.send_header('Content-Type', 'text/html')
                 h.send_header('Content-Length', str(len(whole)))
@@ -695,7 +695,7 @@ class LiveTest(unittest.TestCase):
             for _ in range(100 if live else 0):         # 一直有新内容，等对方断开
                 time.sleep(0.05)
                 h.wfile.write(whole)
-        pages = {'long': {'duration': 'PT10S'}, 'big': {'contentSize': 4003}, 'unknown': {}}
+        pages = {'long': {'duration': 'PT10S'}, 'big': {'contentSize': 4003}, 'typed': {'contentSize': 4003}, 'unknown': {}}          # typed：服务器说了是 FLV 的，内核列得出各档，多大写在外面
         srv = _Server(handler)
         try:
             opts = core.base_options(core_settings(), core._Logger())
@@ -705,7 +705,7 @@ class LiveTest(unittest.TestCase):
             srv.close()
         self.assertEqual({p: (bool(i.get('is_live')), 'formats' in i, *{f['ext'] for f in core._listed(i)}) for p, i in got.items()},
                          {k + p: (live, not k, 'ts' if live else 'flv') for k in ('', 'plain-') for p, live in (('live', True), ('range', False), ('file', False))})
-        self.assertEqual({p: bool((i.get('entries') or [i])[0].get('is_live')) for p, i in told.items()}, {'long': False, 'big': False, 'unknown': True})
+        self.assertEqual({p: bool((i.get('entries') or [i])[0].get('is_live')) for p, i in told.items()}, {'long': False, 'big': False, 'typed': False, 'unknown': True})
         self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
         import android_bridge as b
         with mock.patch.object(b, '_core', core):

@@ -771,11 +771,8 @@ class ResultsPage:
                 core.mark_unseen(before.info, 'verify', why.page)
             row.state, row.video, row.kept = 'ok', before, None         # 存着的也重写：为什么没查到改了，这期间下载时也许又查到了更高的
             text = f'这次没查成：{why.head}'
-            if why.act == explain.VERIFY and not rest and not core.unseen(before.info):          # 原来就查全了的，卡片上没有「去验证」：在这里给
-                def go():
-                    self.notice.hide()
-                    self.verify_for_url(row.url, why.page, then=lambda: self._look_again(token) if self.rows.get(token) is row else None)
-                self.notice.show_notice(text, '去验证', go)
+            if why.act == explain.VERIFY and not core.unseen(before.info) and not self._stop_up():         # 提示条上正说着哪些停住了的，不去盖掉它
+                self._ask_verify(row, text, why.page)
             else:
                 self.notify(text + (f'，剩下的 {rest} 个先不查了' if rest and why.act != explain.VERIFY else ''), 'error')
         else:
@@ -914,11 +911,12 @@ class ResultsPage:
         """下载时才知道的，卡片跟着变：小说能看的章数和解析时不一样了；抖音的地址过期、重新解析，这次查到了更高的清晰度。
         后一种不变的话，卡片还写着没查到，「去验证」「再查一次」却当成已经查全了"""
         row = self.rows.get(self.task_row.get(task.id))
-        if row and row.state == 'ok' and row.video is task.video and row.listed != self._listed(row.video):
-            self._no_longer_waits(row)
-            self._render_result(row)
-            self._keep_again(row)
-            self._autodownload_ready(row)       # 等着查到更高的再下的
+        if row and row.state == 'ok' and row.video is task.video:
+            if row.listed != self._listed(row.video):
+                self._no_longer_waits(row)
+                self._render_result(row)
+                self._keep_again(row)
+            self._autodownload_ready(row)       # 等着查到更高的再下的。消息还没到，卡片就因为别的重画过了，也是现在下
 
     @staticmethod
     def _no_longer_waits(row):

@@ -556,8 +556,8 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         if not rate and total and duration:
             rate = total * 8 / duration / 1000
         parts = [tag]
-        if f.get('vd_unconfirmed'):
-            parts.append('抖音只给到这档' if f.get('vd_all_there_is') else '原画未确认')
+        if f.get('vd_unconfirmed'):             # 后来才知道作者传的更清楚的，那一档就不是原画了：只是不这样写，存下来的叫法照旧
+            parts = [res_txt, '抖音只给到这档' if f.get('vd_all_there_is') else '原画未确认']
         if fam:
             parts.append(_CODEC_LABEL.get(fam, fam))
         if rate:

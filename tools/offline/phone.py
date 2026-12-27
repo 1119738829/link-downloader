@@ -674,7 +674,10 @@ class VideoRestoreTest(unittest.TestCase):
         first, second = one('page-1', 's/a.mp4?t=2'), one('page-2', 's/b.mp4?t=2')
         for name, info, given, found in (('先后没变', one('page-2', 's/b.mp4?t=1'), (first, second), True), ('换了先后', one('page-2', 's/a.mp4?t=1'), (first, second), False),
                                          ('变成了低的', one('page-2', 's/b.mp4?t=1', -2), (first, second), False), ('换了一集', one('main', '1/main.mp4'), (first, one('main', '2/main.mp4')), False),
-                                         ('别的解析器，换了先后', one('page-2', 's/a.mp4', key='HTML5MediaEmbed'), (first, one('page-2', 's/b.mp4', key='HTML5MediaEmbed')), False)):
+                                         ('别的解析器，换了先后', one('page-2', 's/a.mp4', key='HTML5MediaEmbed'), (first, one('page-2', 's/b.mp4', key='HTML5MediaEmbed')), False),
+                                         ('前面不是网页的编号，也是照第几个起的', one('777_2', 's/old.mp4', key='VKWallPost'), (one('777_1', 's/a.mp4', key='VKWallPost'), one('777_2', 's/b.mp4?t=2', key='VKWallPost')), False),
+                                         ('有几个没解析成，数字比个数大', one('page-7', 's/old.mp4', key='Gab'), (one('page-5', 's/a.mp4', key='Gab'), one('page-7', 's/b.mp4?t=2', key='Gab')), False),
+                                         ('网站自己的编号正好这样结尾', one('777_121', 's/old.mp4', key='VKWallPost'), (one('777_120', 's/a.mp4', key='VKWallPost'), one('777_121', 's/b.mp4?t=2', key='VKWallPost')), True)):
             self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
             key = self.b.results.remember((info, self.opts))
             self.addCleanup(self.b.release_result, key)
@@ -683,7 +686,18 @@ class VideoRestoreTest(unittest.TestCase):
             with self.subTest(name):
                 got = self.b._refresh_info(key, self.opts[0], self.cb)
                 self.assertEqual({f['url'] for f in got['formats']} if got else got, {'https://cdn.example.invalid/s/b.mp4?t=2'} if found else None)
-                self.assertIsNone(self.restore(token).get('choice'))
+                self.assertEqual(bool(self.restore(token).get('choice')), name == '网站自己的编号正好这样结尾')
+        # 有好几档的，看的是选的那一档：网页只换了没选的低清，选的照样接着下。原来不接，把下好的清掉，换成了旧地址还能用的低一档
+        mine, now = one('page-2', 's/b.mp4?t=1'), one('page-2', 's/b.mp4?t=2')
+        for info, where in ((mine, 's/low.mp4'), (now, 's/low_new.mp4')):
+            info['formats'].append(dict(info['formats'][0], format_id='low', height=360, url=f'https://cdn.example.invalid/{where}'))
+        for name, opt, found in (('选的没变', self.opts[0], True), ('选的变了', core.QualityOption('360p', '360p', 'low', 'video', res=360, streams=[('low', 1)]), False)):
+            key = self.b.results.remember((mine, [self.opts[0], opt]))
+            self.addCleanup(self.b.release_result, key)
+            core.extract.return_value = {'_type': 'playlist', 'id': 'page', 'entries': [first, now]}
+            with self.subTest(name):
+                self.assertEqual(bool(self.b._refresh_info(key, opt, self.cb)), found)
+                self.assertEqual({f['format_id']: f['url'] for f in self.b.results.video(key)[0]['formats']}['low'], 'https://cdn.example.invalid/s/low.mp4')       # 换过了的那一档还是原来的地址，不能悄悄换成别的
 
     def test_found_in_a_page_expired(self):
         """在网页里找到的（sniff_ 开头），地址过期了：拿网页的地址去解析，给的是网页上别的视频，不能当成它。照实说要重新解析，和电脑一样。原来接到了别的视频上，还写着原来的 1080p"""
@@ -1526,9 +1540,9 @@ class PhoneOfflineTest(unittest.TestCase):
         self.assertEqual((r.get('tag'), r.get('fallback'), len(calls)), ('720p', '1080p', 1), r)
 
     def test_only_one_address_this_time(self):
-        """原来有好几档，过期以后重新解析，网站这次只给了一个地址、不是选的那一份：不能拿它当成 1080p。别的清晰度还能下的照旧换低一档，不能整个停下"""
+        """原来有好几档，过期以后重新解析，网站这次只给了一个地址、不是选的那一份：不能拿它当成 1080p。别的清晰度还能下的照旧换低一档，不能整个停下。
+        过期了回 403 的、给一个网页的都一样；只重新解析一次，不能当成断了网反复去问"""
         fs, calls = self.net.formats('direct'), []
-        fs[0]['url'] = fs[0]['url'].replace('/0/hi/', '/1/hi/')          # 过期了
 
         def extract(_opts, url, **_k):
             calls.append(url)
@@ -1536,10 +1550,26 @@ class PhoneOfflineTest(unittest.TestCase):
         self.enterContext(mock.patch.object(self.net, 'formats', return_value=fs))
         self.enterContext(mock.patch.object(core, 'extract', extract))
         self.enterContext(mock.patch.object(self.b, '_phone_options', lambda info: (self.b._phone_formats(info), [])))
-        r = self.run_phone()
-        self.assertEqual((r.get('tag'), r.get('fallback'), len(calls)), ('720p', '1080p', 1), r)
-        with open(r['files'][0], 'rb') as f:
-            self.assertTrue(f.read() == self.net.data['lo'])
+        good = fs[0]['url']
+        for how in ('403', '网页'):
+            fs[0]['url'], self.net.soft = (good.replace('/0/hi/', '/1/hi/'), set()) if how == '403' else (good, {'hi'})
+            calls.clear()
+            with self.subTest(how):
+                r = self.run_phone()
+                self.assertEqual((r.get('tag'), r.get('fallback'), len(calls)), ('720p', '1080p', 1), r)
+                with open(r['files'][0], 'rb') as f:
+                    self.assertTrue(f.read() == self.net.data['lo'])
+            self.b._clear_dir(self.dir)
+        # 从网页里找到的：不去重新解析，就不能说正在重新解析
+        self.stages.clear()
+        calls.clear()
+        self.run_phone()
+        self.assertIn('下载地址过期，重新解析', self.stages)
+        self.b._clear_dir(self.dir)
+        self.stages.clear()
+        self.b._infos['off'][0]['id'] = 'sniff_1'
+        r = self.again()
+        self.assertEqual((r.get('tag'), len(calls), [x for x in self.stages if '重新解析' in x]), ('720p', 1, []), r)
 
     def test_every_quality_is_gone_after_parsing_again(self):
         """重新解析以后原来的清晰度一个都没有了：换哪一档都下不了，已经下好的要留着"""

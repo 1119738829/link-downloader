@@ -179,8 +179,8 @@ class RangeReader:
         self.total = 0
         self.closed = False
         self.error = None               # 试到最后还是不行的那个错误
-        self._good = ''                 # 上次读成的那个地址
-        self._moved, self._proved = '', False           # 转去的地址（None：试过，直接去要不给）；直接向它要，要到过没有
+        self._known = []                # 要得到的地址，刚刚要到的在前面；最近转去的也在里面
+        self._direct, self._spurned = False, 0      # 直接向转去的地址要：要到过没有；不给的有几次
         self._lock = threading.Lock()
 
     def open(self):
@@ -196,7 +196,7 @@ class RangeReader:
         urls, gone, n = self.urls, set(), 0
         while True:
             self._check()
-            left = sorted((u for u in urls if u not in gone), key=lambda u: u != self._good)       # 先用上次读成的：前面的过期了，不用每一块都去碰一次
+            left = [u for u in self._order(urls) if u not in gone] or urls          # 前面的过期了，不用每一块都去碰一次
             url = left[n % len(left)]
             try:
                 part, at = self._get(url, start, end)
@@ -211,7 +211,7 @@ class RangeReader:
                 code = fastdl._http_code(e)
                 if code in (403, 404, 410) or isinstance(e, fastdl.ChangedStream):
                     gone.add(url)
-                    if len(gone) == len(urls):
+                    if not set(self._order(urls)) - gone:
                         urls, gone = self._fresh(urls), set()
                         if not urls:
                             self.error = self.error or e
@@ -226,21 +226,23 @@ class RangeReader:
                     self.on_retry(e, n + 1, self.TRIES)
             self._wait(min(0.5 * 2 ** (n - 1), 8))
 
+    def _order(self, urls):
+        """这一块先问谁：记着的几个，再是给的那几个"""
+        return [*dict.fromkeys((*self._known, *urls))]
+
     def _keep(self, urls, url, at, gone):
-        """读成了，后面的先用它。转过去的（抖音的播放入口 → 下载服务器），下一块直接去那里要，不用每一块都问一次入口；那里给过、后来过期了，再问一次入口，换成新转去的。
-        直接去要、一次也没给过的（地址只让用一次，只认从入口转来的），不要它了，一直问入口。几个线程一起读，别的已经换过了，照它换的来。gone：这一块问过、不给的"""
+        """读成了，记下来，下一块先问它。抖音的播放入口每次转去一台下载服务器：下一块直接去那里要，不用每一块都问一次入口；那里不给了（过期），再问一次入口。
+        直接去要、接连两次都不给，也从来没给过的（地址只让用一次，只认从入口转来的），以后不去碰，一直问入口。url：问的是谁。at：最后是哪里给的。gone：这一块问过、不给的"""
         if not self._lock.acquire(blocking=False):          # 正在重新解析
             return
         try:
             if self.urls is not urls:
                 return
-            self._good, rest = url, [u for u in urls if u != self._moved]
-            if url == self._moved:          # 它自己也许还要再转一次：照样用它，再转到的说不定只让用一次
-                self._proved = True
-            elif self._moved in gone and not self._proved:
-                self.urls, self._moved = rest, None
-            elif at not in rest and self._moved is not None:
-                self.urls, self._good, self._moved, self._proved = [at, *rest], at, at, False
+            self._spurned += any(u in gone and u not in urls for u in self._known)
+            self._direct = self._direct or url not in urls
+            # 转去的那台自己也转到别处：还先问它，别处的说不定只让用一次。没有明说不给的留在后面：只是断了网，说不定还能用
+            first = (url, at) if url == at or url not in urls else (at, url) if self._direct or self._spurned < 2 else (url,)
+            self._known = [*dict.fromkeys((*first, *(u for u in self._known if u not in gone)))][:3]
         finally:
             self._lock.release()
 
@@ -288,7 +290,7 @@ class RangeReader:
                     self.error = e
                     raise
                 if new:
-                    self.urls, self._good, self._moved, self._proved = new, '', '', False
+                    self.urls, self._known, self._direct, self._spurned = new, [], False, 0
             return None if self.urls is old else self.urls
 
     def _wait(self, sec):

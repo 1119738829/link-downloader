@@ -591,43 +591,103 @@ class ClipTest(unittest.TestCase):
         # 转去的也过期了：再问一次入口，后面的直接去新转去的那里，不用重新解析。过期几次都一样
         r, asked, _said = self.reader([{'url': 'cdn1'}, 'ok', 403, {'url': 'cdn2'}, 'ok', 'ok', 403, {'url': 'cdn3'}], urls=['entry'])
         self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in range(0, 700, 100)]), (5000, [100] * 7))
-        self.assertEqual((asked, r.urls), (['entry', 'cdn1', 'cdn1', 'entry', 'cdn2', 'cdn2', 'cdn2', 'entry', 'cdn3', 'cdn3'], ['cdn3', 'entry']))
-        # 转去的地址只让用一次的网站：每一块都要重新问，不在它那里每次多碰一回钉子
-        r, asked, _said = self.reader([{'url': 'one1'}, 403, {'url': 'one2'}, {'url': 'one3'}, {'url': 'one4'}], urls=['entry'])
-        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100, 200)], asked), (5000, [100] * 3, ['entry', 'one1', 'entry', 'entry', 'entry']))
+        self.assertEqual((asked, r._order(r.urls)), (['entry', 'cdn1', 'cdn1', 'entry', 'cdn2', 'cdn2', 'cdn2', 'entry', 'cdn3', 'cdn3'], ['cdn3', 'entry']))
+        # 转去的地址只让用一次的网站：每一块都要重新问，不在它那里每次多碰一回钉子。只碰一回看不出来，也许正好那一次没给，换一台再看
+        r, asked, _said = self.reader([{'url': 'one1'}, 403, {'url': 'one2'}, 403, {'url': 'one3'}, {'url': 'one4'}, {'url': 'one5'}], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100, 200, 300)], asked), (5000, [100] * 4, ['entry', 'one1', 'entry', 'one2', 'entry', 'entry', 'entry']))
         # 没有转的，地址还是那几个
         r, asked, _said = self.reader([{'url': 'u1'}], urls=['u1', 'u2'])
         r.open(), r.read(0, 100)
-        self.assertEqual((asked, r.urls), (['u1', 'u1'], ['u1', 'u2']))
-        # 直接去要的第一次断了网，不是人家不给：换了入口问到的那个照样记着
-        r, asked, _said = self.reader([{'url': 'cdn1'}, OSError('断开'), {'url': 'cdn2'}], urls=['entry'])
-        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100, 200)], asked), (5000, [100] * 3, ['entry', 'cdn1', 'entry', 'cdn2', 'cdn2']))
+        self.assertEqual((asked, r._order(r.urls)), (['u1', 'u1'], ['u1', 'u2']))
+        # 直接去要的断了网，两次也不是人家不给：换了入口问到的那个照样记着
+        r, asked, _said = self.reader([{'url': 'cdn1'}, OSError('断开'), {'url': 'cdn2'}, OSError('断开'), {'url': 'cdn3'}], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100, 200, 300)], asked), (5000, [100] * 4, ['entry', 'cdn1', 'entry', 'cdn2', 'entry', 'cdn3', 'cdn3']))
+        # 直接去要给过的，换到的下一台头一回就不给：再换一台，不能从此每一块都问入口
+        r, asked, _said = self.reader([{'url': 'cdn1'}, 'ok', 403, {'url': 'cdn2'}, 403, {'url': 'cdn3'}], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in range(0, 500, 100)]), (5000, [100] * 5))
+        self.assertEqual(asked, ['entry', 'cdn1', 'cdn1', 'entry', 'cdn2', 'entry', 'cdn3', 'cdn3'])
+        # 转去的那台后来自己也转到别处：两个都记着，入口和它都过期了，转到的那里还能用。原来只记得一个，改成先下整个视频
+        r, asked, _said = self.reader([{'url': 'cdn1'}, {'url': 'far'}, {'url': 'far'}, 403], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in range(0, 400, 100)], asked), (5000, [100] * 4, ['entry', 'cdn1', 'cdn1', 'cdn1', 'far', 'far']))
+        # 每次转到的地方都不一样的，不能越记越多：过期的时候每一个都要碰一次钉子
+        r, asked, _said = self.reader([{'url': 'cdn'}, *({'url': f'once{n}'} for n in range(1, 6)), 403, 403, 403, {'url': 'cdn'}], urls=['entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in range(0, 600, 100)], asked), (5000, [100] * 6, ['entry', *['cdn'] * 6, 'once5', 'once4', 'entry']))
+        # 原来给的地址过期了，不算转去的那台不给
+        r, asked, _said = self.reader(['ok', 403, {'url': 'cdn1'}, 403, {'url': 'cdn2'}], urls=['u1', 'entry'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in range(0, 300, 100)], asked), (5000, [100] * 3, ['u1', 'u1', 'entry', 'cdn1', 'entry', 'cdn2']))
+        self.assertEqual((len(r.read(300, 400)), asked[-1]), (100, 'cdn2'))
+        # 转去的正好也在给的那几个地址里：一样直接去
+        r, asked, _said = self.reader([{'url': 'cdn1'}], urls=['entry', 'cdn1'])
+        self.assertEqual((r.open(), [len(r.read(a, a + 100)) for a in (0, 100)], asked), (5000, [100] * 2, ['entry', 'cdn1', 'cdn1']))
+
+    def test_range_reader_one_fails_while_others_read(self):
+        """几条一起读，转去的那台不给其中一条（断了网也是），别的照给，谁先回来都有可能：是能直接去要的，后面照样直接去。原来不给的先回来，就当成不让直接要，剩下的每一块都去问一次播放入口；
+        断了网的那条换了一台，就把好好的那一台忘了，入口再一过期，只好先下整个视频"""
+        from app import clip
+        for refused_first, code in ((True, 403), (False, 403), (True, None), (False, None)):
+            asked, dead, back = [], set(), {100: threading.Event(), 200: threading.Event()}
+
+            def urlopen(url, headers, refused_first=refused_first, code=code):
+                a, b = map(int, re.match(r'bytes=(\d+)-(\d+)', headers['Range']).groups())
+                asked.append(url)
+                if url == 'cdn1' and a == (200 if refused_first else 100):
+                    self.assertTrue(back[100 if refused_first else 200].wait(10))        # 等另一条读完
+                if url in dead or url == 'cdn1' and a == 100:
+                    e = OSError('没给')
+                    e.status = 403 if url in dead else code
+                    raise e
+                body = io.BytesIO(b'x' * (b - a + 1))
+                return types.SimpleNamespace(status=206, url=url if url != 'entry' else 'cdn2' if a else 'cdn1', read=body.read, close=body.close, headers={'Content-Range': f'bytes {a}-{b}/5000'})
+
+            def read(a):
+                part = r.read(a, a + 100)
+                back[a].set()
+                return len(part)
+            r = clip.RangeReader(['entry'], {}, urlopen)
+            r._wait = lambda sec: None
+            with self.subTest(refused_first=refused_first, code=code), ThreadPoolExecutor(2) as pool:
+                self.assertEqual((r.open(), r._order(r.urls)), (5000, ['cdn1', 'entry']))
+                self.assertEqual(list(pool.map(read, (100, 200))), [100, 100])
+                self.assertEqual([len(r.read(a, a + 100)) for a in range(300, 800, 100)], [100] * 5)
+                self.assertEqual(asked.count('entry'), 2, asked)
+                if not code:            # 不是人家不给：原来那一台还记着
+                    dead.update(('entry', 'cdn2'))
+                    try:
+                        got = len(r.read(300, 400))
+                    except OSError as e:
+                        got = str(e)
+                    self.assertEqual(got, 100)
 
     def test_range_reader_any_server(self):
-        """入口转去的服务器有各种脾气，地址什么时候过期也说不准，随机走几千遍：读到的内容总是对的，有一个给得出来就不报错。一起读的那一批以后，
+        """入口转去的服务器有各种脾气，地址什么时候过期也说不准，随机走几千遍：读到的内容总是对的，有一个给得出来就不报错。一起读过两批以后，
         入口不再反复问（直接要得到的）、不给的地方不再反复去碰（只认从入口转来的）"""
         from app import clip
         data = bytes(range(251)) * 200
 
         class Site:
-            """kind：same 每次转到同一台；rotate 每次换一台；once 转去的只让用一次；gate 只认从入口转来的；resign 转去的那台自己还要再转一次，转到的只让用一次；plain 不转"""
+            """kind：same 每次转到同一台；rotate 每次换一台；once 转去的只让用一次；gate 只认从入口转来的；resign 转去的那台自己还要再转一次，转到的只让用一次；plain 不转。
+            live：{直接问得到的: 最后是哪里给的}"""
             def __init__(self, kind, n):
-                self.kind, self.n, self.alive, self.live, self.count, self.asked = kind, n, True, set(), 0, []
+                self.kind, self.n, self.alive, self.live, self.count, self.sulks, self.drops = kind, n, True, {}, 0, 0, 0
 
             def get(self, url):
                 """→ 最后是哪个地址给的；不给的是空的"""
                 name = url.partition('-')[2]
+                if self.drops:
+                    self.drops -= 1
+                    raise OSError('断开')
                 if name == 'entry':
                     if not self.alive:
                         return ''
                     self.count += 1
                     at = {'plain': 'entry', 'rotate': f'cdn{self.count}', 'once': f'cdn{self.count}'}.get(self.kind, 'cdn')
-                    if at != 'entry':
-                        self.live.add(at)
-                    return f'{self.n}-{at}'
-                if name not in self.live or self.kind in ('once', 'gate'):
+                    return f"{self.n}-{self.live.setdefault(at, at) if self.kind in ('same', 'rotate', 'resign') else at}"
+                if name not in self.live:
                     return ''
-                return url + '?once' if self.kind == 'resign' else url
+                if self.sulks:          # 好好的，偏偏不给这一条
+                    self.sulks -= 1
+                    return ''
+                return f'{self.n}-{self.live[name]}' + '?once' * (self.kind == 'resign')
 
         for seed in range(2000):
             pick = random.Random(seed)
@@ -646,22 +706,28 @@ class ClipTest(unittest.TestCase):
                 body = io.BytesIO(data[a:b + 1])
                 return types.SimpleNamespace(status=206, url=at, read=body.read, close=body.close, headers={'Content-Range': f'bytes {a}-{b}/{len(data)}'})
             r = clip.RangeReader(['0-entry'], {}, urlopen, lambda: ['1-entry'])
+            r._wait = lambda sec: None
             with self.subTest(seed, kinds=kinds), ThreadPoolExecutor(6) as pool:
                 self.assertEqual(r.open(), len(data))
                 now = 0
-                for step in range(6):
+                for step in range(8):
                     site = sites[now]
-                    what = pick.choice(('', '', '转去的过期', '入口过期', '都过期')) if step else ''
+                    what = pick.choice(('', '', '转去的过期', '入口过期', '都过期', '有一条不给', '有一条断了网', '转去的搬了家', '搬走的，原处过期')) if step else pick.choice(('', '有一条不给', '有一条断了网'))
+                    site.sulks, site.drops = int(what == '有一条不给' and site.alive), int(what == '有一条断了网')
+                    if what == '转去的搬了家':
+                        site.live = {**{k: v + 'x' for k, v in site.live.items()}, **{v + 'x': v + 'x' for v in site.live.values()}}
+                    if what == '搬走的，原处过期':
+                        site.live = {k: v for k, v in site.live.items() if k == v}
                     if what in ('转去的过期', '都过期'):
                         site.live.clear()
                     if what in ('入口过期', '都过期'):
                         site.alive = False
                     direct = site.kind in ('same', 'rotate', 'resign')
-                    if not site.alive and not (direct and site.live & {u.partition('-')[2] for u in r.urls}):
+                    if not site.alive and not site.live.keys() & {u.partition('-')[2] for u in r._order(r.urls)}:
                         if now:
                             break           # 新解析的也全过期了
                         now, direct = 1, sites[1].kind in ('same', 'rotate', 'resign')
-                    for again in range(2):
+                    for again in range(3):          # 前两批看得出它的脾气
                         hits.clear()
                         at = [pick.randrange(len(data) - 100) for _ in range(6)]
                         self.assertEqual(list(pool.map(lambda a: r.read(a, a + 100), at)), [data[a:a + 100] for a in at], what)
@@ -1546,11 +1612,26 @@ class SameNameTest(unittest.TestCase):
         for name, mine, given, want in (('先后没变', one('page-2', 's/b.mp4?t=1'), (a, b), True), ('换了先后', one('page-2', 's/a.mp4?t=1'), (a, b), False), ('前面多了一个', one('page-2', 's/x.mp4'), (a, b), False),
                                         ('变成了低的', one('page-2', 's/b.mp4?t=1', 1440), (a, b), False), ('文件名一样', one('main', '1/main.mp4?t=1'), (a, one('main', '1/main.mp4?t=2')), True),
                                         ('文件名一样，换了一集', one('main', '1/main.mp4'), (a, one('main', '2/main.mp4')), False), ('没有同一档', one('page-2', 's/b.mp4', fid='w'), (a, b), False), ('别的解析器，换了先后', one('page-2', 's/a.mp4', key='HTML5MediaEmbed'), (a, one('page-2', 's/b.mp4', key='HTML5MediaEmbed')), False),
-                                        ('没有原来的地址', dict(one('page-2', 's/b.mp4'), formats=[{**b['formats'][0], 'url': None}]), (a, b), False)):
+                                        ('没有原来的地址', dict(one('page-2', 's/b.mp4'), formats=[{**b['formats'][0], 'url': None}]), (a, b), False),
+                                        ('网站自己的编号正好这样结尾，换了服务器', one('777_121', 'old/b.mp4', key='VKWallPost'), (one('777_120', 'a.mp4', key='VKWallPost'), one('777_121', 'new/b.mp4', key='VKWallPost')), True),
+                                        ('前面不是网页的编号，也是照第几个起的', one('777_2', 'old/b.mp4', key='VKWallPost'), (one('777_1', 'a.mp4', key='VKWallPost'), one('777_2', 'new/b.mp4', key='VKWallPost')), False),
+                                        ('有几个没解析成，数字比个数大', one('page-7', 'old/b.mp4', key='Gab'), (one('page-5', 'a.mp4', key='Gab'), one('page-7', 'new/b.mp4', key='Gab')), False)):
             task.video.info = info = mine
             with self.subTest(name), patch.object(core, 'extract', return_value={'_type': 'playlist', 'id': 'page', 'entries': list(given)}):
                 if want:
                     self.assertEqual([f['url'] for f in self.manager._reparse(task, info, core._Logger())['formats']], [given[1]['formats'][0]['url']])
+                else:
+                    self.assertRaisesRegex(core.yt().DownloadError, '没有拿到下载地址', self.manager._reparse, task, info, core._Logger())
+        # 有好几档的，看的是选的那一档：别的换过了不要紧，选的换了就不是它了
+        low = one('page-2', 's/b_low.mp4?t=1', 360, 'low')['formats'][0]
+        for name, other, mine, want in (('没选的那档换了', 's/b_new.mp4', 's/b.mp4', True), ('没选的那档没有了', '', 's/b.mp4', True), ('选的那档换了', 's/b_low.mp4', 's/c.mp4', False)):
+            task.video.info = info = one('page-2', 's/b.mp4?t=1')
+            info['formats'].append(low)
+            now = one('page-2', mine + '?t=2')
+            now['formats'] += [dict(low, url=f'https://cdn.example.invalid/{other}')] if other else []
+            with self.subTest(name), patch.object(task.option, 'streams', [('v', 0)]), patch.object(core, 'extract', return_value={'_type': 'playlist', 'id': 'page', 'entries': [a, now]}):
+                if want:
+                    self.assertEqual([f['url'] for f in self.manager._reparse(task, info, core._Logger())['formats']], [now['formats'][0]['url']])         # 换过了的不能当成原来那一档
                 else:
                     self.assertRaisesRegex(core.yt().DownloadError, '没有拿到下载地址', self.manager._reparse, task, info, core._Logger())
 
