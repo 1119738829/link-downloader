@@ -1772,6 +1772,12 @@ class CardTest(kit.Smoke):
             WIN._sync_kept()                # 存着的那一份也要跟着改：重开以后还有「去验证」
             WIN._kept_io.submit(int).result()
             self.assertEqual(core.gate(WIN._kept.one(row.sid)[1]['info']), page)
+            with mock.patch.dict(kit.INFOS, unseen={**slow, 'formats': [{**kit._format(720), 'vd_unconfirmed': 'timeout', 'vd_gate': ''}]}):
+                ask()                       # 做完了验证再查，这次只是一时没拿到：不再叫人去验证，存着的那一份也是
+            self.assertEqual((row.video is before, shown(), WIN._at_gate(row, 'douyin.com')), (True, ['再查一次'], False))
+            WIN._sync_kept()
+            WIN._kept_io.submit(int).result()
+            self.assertEqual(core.unseen(WIN._kept.one(row.sid)[1]['info']), 'timeout')
 
     def test_collection_needs_a_person(self):
         """抖音的视频点「选集」才去读整个合集，这时候要人机验证：给「去验证」，做完接着读。读的时候卡片移除了、又重新解析了，迟到的不再弹出来"""
@@ -1857,6 +1863,28 @@ class CardTest(kit.Smoke):
                 kit.parsed()
             self.assertEqual((row.video is before, any('原来的结果留着' in str(c) for c in notify.call_args_list)), (kept, kept), (first, then))
             self.assertEqual(row.combo.currentData().tag, '1080p60')
+
+    def test_hdr_off_while_looking_again(self):
+        """正在「再查一次」，关掉了「显示 HDR / 杜比视界版本」：原来的那一份也重新列。不能因为少了 HDR 那一行，就把这次的丢掉；没查成、用回原来的，也不再列着它"""
+        def info(*kinds):
+            return {**kit.fresh_info('unseen'), 'formats': [{**kit._format(1080), 'format_id': dr, 'dynamic_range': dr, 'vd_unconfirmed': 'timeout', 'vd_gate': ''} for dr in kinds]}
+        for good in (True, False):
+            kit.reset()
+            with mock.patch.dict(kit.INFOS, unseen=info('SDR', 'HDR10')):
+                row, = kit.parse('unseen')
+            before, new = row.video, info('SDR', 'HDR10')
+            tags = lambda video: [o.tag for o in video.options if o.kind == 'video']            # noqa: E731
+            self.assertEqual(tags(before), ['1080pHDR', '1080p'])
+            with self.held_back() as calls, mock.patch.object(WIN.settings, 'show_hdr', False):
+                WIN._look_again(row.token)
+                WIN.setting_changed('show_hdr')
+                if good:
+                    calls[0].ok(dataclasses.replace(before, info=new, options=core.build_options(new, hdr=False)))
+                else:
+                    with kit.expect('解析失败'):
+                        calls[0].bad(explain.Why('连不上抖音'))
+                self.assertEqual((row.state, row.video is before, tags(row.video)), ('ok', not good, ['1080p']))
+            WIN.setting_changed('show_hdr')
 
     def test_quality_not_seen(self):
         """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""

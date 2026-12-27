@@ -842,14 +842,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tg.shares.filter { it.state == "error" }.forEach { tg.open(it) }
     }
 
-    /** 「再查一次」时才碰到人机验证：原来的结果还留着，没查到的原因换成这个，旁边才有「去验证」 */
-    private fun markGate(item: VideoItem, page: String) {
+    /** 「再查一次」还是没查到，原来的结果留着：为什么没查到，照这一次说的（[why]，见 [unseenNow]）。要人机验证的旁边才有「去验证」 */
+    private fun markUnseen(item: VideoItem, why: String, page: String) {
         val key = item.key
         viewModelScope.launch(Dispatchers.IO) {
-            val said = runCatching { PyBridge.markGate(key, page) }.getOrDefault("")
+            val said = runCatching { PyBridge.markUnseen(key, why, page) }.getOrDefault("")
             withContext(Dispatchers.Main) {
                 if (said.isEmpty() || item.key != key) return@withContext
-                item.unseen = "verify"
+                item.unseen = why
                 item.gate = page
                 item.notice = said
                 kept.again(item)
@@ -866,7 +866,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val rest = stopRest(item, r, atHand)
         if (rest == null) {
-            if (item.state == "ok") markGate(item, gateOf(r))
+            if (item.state == "ok") markUnseen(item, "verify", gateOf(r))
             return
         }
         if (item.keepOld && item.sheet != null) {
@@ -874,12 +874,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (!r.has("error")) releaseCard(item)      // 没读成的，卡片上还能点「用原来的列表」
         } else if (item.keepOld) {
             item.keepOld = false
-            val less = gotLess(item.options, r)
+            val less = gotLess(item.options, r, showHdr)
             if (less || r.has("error")) {
                 item.state = "ok"
                 val said = if (less) "这次还是没查到更高的清晰度，原来的结果留着" else lookedInVain(r.getString("error"), r.optInt("stop"), rest, items.any { it.waitsFor(item.site) })
                 if (said.isNotEmpty()) toast(said)
-                gateOf(r).takeIf { it.isNotEmpty() }?.let { markGate(item, it) }
+                unseenNow(r).takeIf { it.isNotEmpty() }?.let { markUnseen(item, it, gateOf(r)) }
                 return
             }
             releaseCard(item)

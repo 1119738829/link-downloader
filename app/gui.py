@@ -1190,8 +1190,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.chip_hdr.update()
         if key in ('codec_preference', 'show_hdr'):
             for row in self.rows.values():
+                if video := row.before or row.state == 'ok' and row.video:          # 正在「再查一次」的，原来的那一份也要重新列：没查成还要用
+                    video.options = core.build_options(video.info, s.codec_preference, hdr=s.show_hdr)
                 if row.state == 'ok':
-                    row.video.options = core.build_options(row.video.info, s.codec_preference, hdr=s.show_hdr)
                     self._render_result(row)
         elif key == 'sub_langs':
             for row in self.rows.values():

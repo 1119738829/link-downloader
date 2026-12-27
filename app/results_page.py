@@ -713,9 +713,8 @@ class ResultsPage:
                 return
             video.title = video.info['title']
         if row.before and core.unseen(video.info) and core.got_less(row.before.options, video.options):
-            if page := core.gate(video.info):
-                core.mark_gate(row.before.info, page)
-                row.kept = None         # 存着的那一份也要改
+            core.mark_unseen(row.before.info, core.unseen(video.info), core.gate(video.info))
+            row.kept = None             # 存着的那一份也要改
             video = row.before              # 「再查一次」还是没查到，给的又比原来少
             self.notify('这次还是没查到更高的清晰度，原来的结果留着')
         row.state, row.video, row.before, row.collection = 'ok', video, None, None
@@ -767,14 +766,14 @@ class ResultsPage:
         rest = self._stop_rest(row, why)
         if rest is None:            # 这一张自己也算先停着
             if row.before:
-                core.mark_gate(row.before.info, why.page)
+                core.mark_unseen(row.before.info, 'verify', why.page)
                 row.kept = None
             self._hold([row], site, True)
             return
         before, row.before = row.before, None
         if before:                  # 「再查一次」没查成：原来的结果还能用
             if why.act == explain.VERIFY:
-                core.mark_gate(before.info, why.page)
+                core.mark_unseen(before.info, 'verify', why.page)
                 row.kept = None
             row.state, row.video = 'ok', before
             self.notify(f'这次没查成：{why.head}' + (f'，剩下的 {rest} 个先不查了' if rest and why.act != explain.VERIFY else ''), 'error')

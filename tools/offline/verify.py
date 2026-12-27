@@ -506,10 +506,12 @@ class VerifiedParseTest(_Clean):
         self.assertEqual((core.unseen(info), core.gate(info)), ('verify', WORK.format('812')))
         self.assertEqual((core.unseen({}), core.gate({'formats': [{}]})), ('', ''))
         info = {'vd_source_side': 2160, 'formats': [{'height': 720}, {'height': 1080, 'vd_unconfirmed': 'timeout'}]}        # 「再查一次」时才碰到的
-        core.mark_gate(info, SHARE.format('812'))
+        core.mark_unseen(info, 'verify', SHARE.format('812'))
         self.assertEqual((core.unseen(info), core.gate(info), info['formats'][0]), ('verify', SHARE.format('812'), {'height': 720}))
+        core.mark_unseen(info, 'timeout')                       # 做完了验证再查，这次只是一时没拿到：不再叫人去验证
+        self.assertEqual((core.unseen(info), core.gate(info)), ('timeout', ''))
         info = {'formats': [{'vd_unconfirmed': True}]}          # 已经知道查不到的不动
-        core.mark_gate(info, SHARE.format('812'))
+        core.mark_unseen(info, 'verify', SHARE.format('812'))
         self.assertEqual((core.unseen(info), core.gate(info)), ('', ''))
 
     def test_phone_page_knows_the_visitor(self):
@@ -1353,11 +1355,13 @@ class VerifyWordsTest(_Clean):
         self.assertEqual((got['site'], got['page']), ('douyin.com', lazy))
         self.assertIn('要求人机验证', got['error'])
         self.assertIn('可以再查一次', core.preview_note(info))
-        self.assertIn('点「去验证」', b.mark_gate(key, WORK.format(1)))
+        self.assertIn('点「去验证」', b.mark_unseen(key, 'verify', WORK.format(1)))
         self.assertEqual((core.unseen(info), core.gate(info)), ('verify', WORK.format(1)))
+        self.assertIn('可以再查一次', b.mark_unseen(key, 'timeout', ''))           # 做完了验证再查，这次只是一时没拿到
+        self.assertEqual((core.unseen(info), core.gate(info)), ('timeout', ''))
         whole = b.results.remember((dict(info, formats=[{'format_id': 'original'}]), []))          # 不是没查全的（登录 B站 后重新解析的那些）：不动
         self.addCleanup(b.release_result, whole)
-        self.assertEqual((b.mark_gate(whole, WORK.format(1)), b.mark_gate('没有这个', '')), ('', ''))
+        self.assertEqual((b.mark_unseen(whole, 'verify', WORK.format(1)), b.mark_unseen('没有这个', 'verify', '')), ('', ''))
 
     def test_phone_hands_over(self):
         """手机的网页组件只给名字和内容：抖音、快手的只放在内存里，不存成登录"""

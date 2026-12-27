@@ -482,6 +482,36 @@ class VideoRestoreTest(unittest.TestCase):
         with mock.patch.object(self.b, '_phone_options', self.real_options):
             self.assertIn('没拿到原来的画质', self.restore(token)['error'])   # 解析是成功的，不能说成网络、登录的事
 
+    def test_same_file_other_name(self):
+        """原来选的那一份，这次是从另一个播放入口拿到的，名字就不一样（1080p 和原画常常是同一份文件）：照文件认，没关过软件的、重开以后的都接得上。
+        名字被别的文件占着也一样；大小差一点的不是同一份。电脑上是 media.py 里同名的那条"""
+        def one(fid, height, size, note=None):
+            return dict(format_id=fid, url=f'https://example.invalid/{fid}', width=height * 16 // 9, height=height, vcodec='h264', acodec='aac', ext='mp4', filesize=size, format_note=note)
+        low = one('540p', 576, 50)
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        for was, now, where in (('1080p', [one('original', 1080, 300, '原画')], 'original'), ('original', [one('original', 720, 90), one('1080p', 1080, 300)], '1080p'),
+                                ('original', [one('1080p', 1080, 300)], '1080p'), ('1080p', [one('original', 1080, 301, '原画')], '')):
+            info, opts = self.real_options(dict(self.i, formats=[low, one(was, 1080, 300, '原画' if was == 'original' else None)]))
+            key, opt = self.b.results.remember((info, opts)), opts[0]
+            self.addCleanup(self.b.release_result, key)
+            token = self.b.video_resume_token(key, self.b.results._choice(opt))
+            core.extract.return_value = dict(self.i, formats=[low, *now])
+            want = {'540p': low['url'], was: f'https://example.invalid/{where}'}
+            with self.subTest(was, where=where):
+                self.assertEqual(opt.streams, [(was, 300)])
+                again = self.restore(token)
+                if where:
+                    self.assertEqual({f['format_id']: f['url'] for f in self.b._refresh_info(key, opt, self.cb)['formats']}, want)
+                    self.assertEqual(again['choice'], self.b.results._choice(opt))
+                    fresh, _, _ = self.b.results.selection(again['key'], again['choice'])
+                    self.assertEqual({f['format_id']: f['url'] for f in fresh['formats']}, want)
+                    self.assertEqual(self.b.results.selection(again['key'], again['choice'])[1][0].size, 300)          # 选中的是这一份，不是占着名字的那份
+                else:
+                    self.assertIsNone(self.b._refresh_info(key, opt, self.cb))
+                    self.assertIn('没拿到原来的画质', again['error'])
+        core.extract.return_value = {**{k: v for k, v in self.i.items() if k != 'formats'}, 'vd_gallery': [{'url': 'https://example.invalid/1.jpg'}]}       # 这次成了图文
+        self.assertIn('没拿到原来的画质', self.restore(token)['error'])
+
     def test_needs_a_person(self):
         """重新解析时网站要人机验证：照实说，任务上才有「去验证」。原来说成画质没有了、「请检查网络」"""
         from app import human_check

@@ -153,11 +153,14 @@ def video_resume(token, out_dir, callback):
             return gone
         info, options = bridge._phone_options(info)
         opt = next((o for o in options if _signature(info, o) == signature), None)
-        if not opt and want:        # 同样分辨率的这次多了更合适的编码，列表里就没有列它：只拿原来那一档再列一次
-            left = [f for f in info.get('formats') or [] if f.get('format_id') in want[0]]
-            more = bridge._phone_options(dict(info, formats=left))[1] if left else []
-            opt = next((o for o in more if _signature(info, o) == signature), None)
-            options = [*options, opt]
+        for f in info.get('formats') or [] if want and not opt else ():
+            # 列表里没有列它（同样分辨率的这次多了更合适的编码），或者同一份文件这次从别的播放入口拿到、换了叫法：一份一份照原来的叫，看哪一份是它
+            one, more = bridge._phone_options(dict(info, formats=[dict(f, format_id=want[0][0])]))
+            opt = next((o for o in more if _signature(one, o) == signature), None)
+            if opt:
+                core.named(info, f, want[0][0])
+                options = [opt, *options]
+                break
         if callback.is_cancelled():
             return cancelled
         if not opt:

@@ -377,6 +377,8 @@ def _refresh_info(key, opt, callback, strict=False):
             if video_key(new) != video_key(old):
                 return None
             new, _ = bridge._phone_options(new)
+            if old.get('extractor_key') == 'DouyinShare':
+                core.same_names(old, new, opt)
             if _signature(new, opt) != _signature(old, opt):    # 这次的列表里不一定还列着它：看的是那几条流还在不在、变没变
                 core.need_verify(new)
                 return None

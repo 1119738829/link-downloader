@@ -489,13 +489,13 @@ def _first_video(found, title, opts):
     return first
 
 
-def mark_gate(key, page):
-    """「再查一次」时才碰到人机验证，原来的结果还留着：记下是哪个网页，返回卡片上换上的那句话。原来的不是没查全清晰度的，返回空的"""
+def mark_unseen(key, why, page):
+    """「再查一次」还是没查到，原来的结果留着：记下这一次说的是为什么（见 core.mark_unseen），返回卡片上换上的那句话。原来的不是没查全清晰度的，返回空的"""
     from app import explain
     core, info = bridge._core, results.video(key)[0]
     if not core.unseen(info):
         return ''
-    core.mark_gate(info, page)
+    core.mark_unseen(info, why, page)
     return explain.offer(core.preview_note(info))
 
 

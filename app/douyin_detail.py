@@ -50,9 +50,8 @@ def covered(g, got):
 
 
 def _gears(video):
-    """详情里的各档 → [{…}]，从低到高。只要能直接用的：dash 那一份没有声音，H.266 还没有播放器能放。
-    同一档有好几份的，留最大的那份（真的抖音上，最大的都是码率最高的）"""
-    best = {}
+    """详情里写着的每一份 → [{…}]。只要能直接用的：dash 那一份没有声音，H.266 还没有播放器能放"""
+    out = []
     for g in video.get('bit_rate') or []:
         addr = g.get('play_addr') or {}
         w, h, size, fps = (int(x or 0) for x in (addr.get('width'), addr.get('height'), addr.get('data_size'), g.get('FPS')))
@@ -64,11 +63,9 @@ def _gears(video):
         if g.get('format') != 'mp4' or not (codec and w and h and size and urls):
             continue
         hdr = bool(g.get('HDR_type') or g.get('HDR_bit'))
-        got = {'format_id': f'{min(w, h)}p{fps if fps > 32 else ""}-{codec}{"-hdr" if hdr else ""}', 'width': w, 'height': h, 'vcodec': codec,
-               'fps': fps or None, 'filesize': size, 'dynamic_range': 'HDR10' if hdr else 'SDR', 'urls': urls}
-        if size > best.get(rank(got), {'filesize': 0})['filesize']:
-            best[rank(got)] = got
-    return [best[k] for k in sorted(best)]
+        out.append({'format_id': f'{min(w, h)}p{fps if fps > 32 else ""}-{codec}{"-hdr" if hdr else ""}', 'width': w, 'height': h, 'vcodec': codec,
+                    'fps': fps or None, 'filesize': size, 'dynamic_range': 'HDR10' if hdr else 'SDR', 'urls': urls})
+    return out
 
 
 def _top(gears):
@@ -77,7 +74,7 @@ def _top(gears):
 
 def keep(item, own=False):
     """记下网页给的一个作品的各档，和记着的合在一起：同一份文件换成新给的地址，这次没写的留着（列表里常常不全，哪一份先来也说不准）。打不打得开，用的时候会核实。
-    同一档先后给了两份文件，留大的，和 _gears 一样：编号是一样的，换成了另一份，下到一半的就接不上了。
+    同一档常常有两份文件，都记着：用的是大的那份（higher），小的那份播放入口也会给，要知道它是几帧。
     own：这是它自己的详情。一档也没写的（没给全、不给看）说明不了什么，原来的照样留着；加密的才不要了。
     长短对不上，不是同一个片子：听它自己的详情的，列表里的不算"""
     video = item.get('video') or {}
@@ -86,14 +83,11 @@ def keep(item, own=False):
     _, length, old, said = known(aid) or (0, 0, [], 0)
     same = not length or abs(length - seconds) <= 1 or own and not seconds       # 不给看的，没写多长
     if own or gears and same:
-        every = {}
-        for g in (*(old if same and not locked else ()), *({**g, 'at': now} for g in gears)):
-            if g['filesize'] >= every.get(g['format_id'], g)['filesize']:
-                every[g['format_id']] = g
+        every = {which(g): g for g in (*(old if same and not locked else ()), *({**g, 'at': now} for g in gears))}
         _seen.pop(aid, None)
         while len(_seen) >= 1000:
             _seen.pop(next(iter(_seen)))
-        _seen[aid] = min((g['at'] for g in every.values()), default=now), seconds or length, sorted(every.values(), key=rank), 2 if own and gears else max(own, said if same else 0)
+        _seen[aid] = min((g['at'] for g in every.values()), default=now), seconds or length, sorted(every.values(), key=lambda g: (rank(g), g['filesize'])), 2 if own and gears else max(own, said if same else 0)
 
 
 def known(aweme_id):
@@ -103,8 +97,8 @@ def known(aweme_id):
 
 
 def frames(aweme_id):
-    """记着的 {哪一份文件: 几帧}：播放入口给的没说是几帧，对得上的就知道了"""
-    return {which(g): g['fps'] for g in (known(aweme_id) or (0, 0, ()))[2]}
+    """记着的 {哪一份文件: 几帧}，没写几帧的不算：播放入口给的没说是几帧，对得上的就知道了"""
+    return {which(g): g['fps'] for g in (known(aweme_id) or (0, 0, ()))[2] if g['fps']}
 
 
 def listed(aweme_id, seconds, best, part=False):
@@ -272,4 +266,5 @@ def higher(aweme_id, seconds, above, want=(), more=False, part=False):
     if not row or abs(row[1] - seconds) > 1:
         return [], why
 
-    return [g for g in row[2] if g['format_id'] in want or above is not None and grade(g) > (above, not part)], why
+    # 同一档有好几份的只要最大的（真的抖音上，最大的都是码率最高的）。编号是一样的，换成了另一份，下到一半的就接不上了
+    return [*{g['format_id']: g for g in row[2] if g['format_id'] in want or above is not None and grade(g) > (above, not part)}.values()], why

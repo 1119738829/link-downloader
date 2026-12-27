@@ -277,17 +277,34 @@ def gate(info):
     return next((f['vd_gate'] for f in (info or {}).get('formats') or [] if f.get('vd_gate')), '')
 
 
-def mark_gate(info, page):
-    """「再查一次」时才碰到人机验证，原来的结果还留着：没查到的原因换成这个，旁边才有「去验证」"""
+def mark_unseen(info, why, page=''):
+    """「再查一次」还是没查到，原来的结果留着：为什么没查到，照这一次说的。要人机验证的（page 是哪个网页）旁边才有「去验证」；做完了验证、这次只是一时没拿到的，不再叫人去验证"""
     for f in info.get('formats') or []:
         if isinstance(f.get('vd_unconfirmed'), str):
-            f.update(vd_unconfirmed='verify', vd_gate=page)
+            f.update(vd_unconfirmed=why, vd_gate=page)
 
 
 def need_verify(info):
     """重新解析出来的没有原来那一档，是因为抖音要人机验证：照实说，任务上才有「去验证」。别说成画质没有了"""
     if unseen(info) == 'verify':
         core.yt().extractors._douyin_pace.captcha()
+
+
+def named(info, mine, fid):
+    """info 里的 mine 就是原来叫 fid 的那一份，照原来的叫。名字被别的文件占着的，那一份不要了"""
+    info['formats'] = [f for f in info['formats'] if f is mine or f.get('format_id') != fid]
+    mine['format_id'] = fid
+
+
+def same_names(old, new, option):
+    """抖音重新解析以后，原来选的那一份照文件认，不照名字：1080p 和原画常常是同一份文件，这次从哪个播放入口拿到的，就叫哪个。认出来了照原来的叫，才接得上已经下了一半的"""
+    def which(f):
+        return [f.get(k) for k in ('width', 'height', 'vcodec', 'filesize')]
+    was = {f.get('format_id'): which(f) for f in old.get('formats') or []}
+    for fid, _ in option.streams:
+        same = [f for f in new.get('formats') or [] if all(which(f)) and which(f) == was.get(fid)]
+        if same and fid not in [f.get('format_id') for f in same]:
+            named(new, same[0], fid)
 
 
 def best_res(options):
@@ -367,7 +384,7 @@ def gif_options(info):
 
 def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     """merge_audio：限制哪些音轨可以和视频合并（手机版：MP4 只能配 AAC）；所有音轨仍会列在「仅音频」里。
-    hdr=False：不列 HDR / 杜比视界版本（设置里关掉「解析 HDR 版本」）。"""
+    hdr=False：不列 HDR / 杜比视界版本（设置里关掉「显示 HDR / 杜比视界版本」）。"""
     if is_novel(info):
         book = info['vd_novel']
         scope = '单章' if book.get('series_id') else '单篇'

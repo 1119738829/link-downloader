@@ -1135,6 +1135,8 @@ class DownloadManager:
         if (task.refresh_source or douyin) and expected is not None and str(new.get('id')) != str(expected):
             raise y.DownloadError('重新解析得到的作品与原任务不同，已保留旧文件，请重新选择')
         if douyin:
+            core.same_names(old, new, task.option)
+
             def streams(info):
                 return {f.get('format_id'): tuple(f.get(k) for k in ('width', 'height', 'vcodec', 'acodec', 'filesize'))
                         for f in info.get('formats') or []}

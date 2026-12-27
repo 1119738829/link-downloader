@@ -35,6 +35,9 @@ internal fun gateOf(r: JSONObject): String = when {
     else -> ""
 }
 
+/** 「再查一次」的结果 [r] 说的，更高的清晰度为什么没查到：verify 要人机验证，timeout 一时没拿到。断网这些没说到清晰度的是空的，照原来的 */
+internal fun unseenNow(r: JSONObject): String = if (gateOf(r).isNotEmpty()) "verify" else r.optString("unseen")
+
 /** 登录或导入了 [sites] 以后，这张没解析成的、因为这个网站停住的，要不要跟着重试。停在别的网站的人机验证上的不用：登录了这个，那边照样过不去 */
 internal fun VideoItem.afterLogin(sites: Collection<String>) = sites.any(::waitsFor) ||
     state == "error" && !dead && (act != "verify" || loginSite in sites)

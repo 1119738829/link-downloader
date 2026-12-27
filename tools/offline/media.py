@@ -1344,6 +1344,26 @@ class SameNameTest(unittest.TestCase):
                 self.manager._reparse(task, info, core._Logger())
         self.assertEqual(task.video.info['formats'][0]['height'], 2160)
 
+    def test_refresh_same_file_other_name(self):
+        """原来选的那一份，这次是从另一个播放入口拿到的，名字就不一样（1080p 和原画常常是同一份文件）：照文件认，接得上。名字被别的文件占着也一样；大小差一点的不是同一份。
+        手机上是 VideoRestoreTest 里同名的那条"""
+        from unittest.mock import patch
+        task = self.task(1, 'named')
+        info = task.video.info
+
+        def one(fid, height, size, note=None):
+            return dict(format_id=fid, url=f'{info["webpage_url"]}{fid}', width=height * 16 // 9, height=height, vcodec='h264', acodec='aac', filesize=size, format_note=note)
+        low = one('540p', 576, 50)
+        for was, now, where in (('1080p', [one('original', 1080, 300, '原画')], 'original'), ('original', [one('original', 720, 90), one('1080p', 1080, 300)], '1080p'),
+                                ('original', [one('1080p', 1080, 300)], '1080p'), ('1080p', [one('original', 1080, 301, '原画')], '')):
+            info.update(extractor_key='DouyinShare', formats=[low, one(was, 1080, 300)])
+            task.video.info, task.option.streams = info, [(was, 300)]
+            with self.subTest(was, where=where), patch.object(core, 'extract', return_value=dict(info, formats=[low, *now])):
+                if where:
+                    got = self.manager._reparse(task, info, core._Logger())['formats']
+                    self.assertEqual({f['format_id']: f['url'] for f in got}, {i: info['webpage_url'] + x for i, x in (('540p', '540p'), (was, where))})
+                else:
+                    self.assertRaisesRegex(core.yt().DownloadError, '没拿到原来的抖音画质', self.manager._reparse, task, info, core._Logger())
 
     def test_refresh_leaves_the_others(self):
         """同一张卡片下两种清晰度，原画的地址过期、重新解析：另一种这次给的是别的文件（编号没变）的话，留着原来那一份。

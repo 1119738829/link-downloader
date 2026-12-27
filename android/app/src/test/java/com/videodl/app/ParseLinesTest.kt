@@ -82,21 +82,26 @@ class ParseLinesTest {
         assertFalse(holdDownload(opts, "", 0))
         // 「再查一次」：还是没查到，又比原来少的不要；查到了、一样多的照新的
         fun got(res: Int, unseen: String) = org.json.JSONObject("""{"unseen": "$unseen", "options": [{"label": "", "tag": "${res}p", "kind": "video", "res": $res, "choice": "c"}]}""")
-        assertTrue(gotLess(opts, got(720, "timeout")))
-        assertFalse(gotLess(opts, got(1080, "timeout")))
-        assertFalse(gotLess(opts, got(720, "")))
+        assertTrue(gotLess(opts, got(720, "timeout"), true))
+        assertFalse(gotLess(opts, got(1080, "timeout"), true))
+        assertFalse(gotLess(opts, got(720, ""), true))
         // 一样高，原来有的 60 帧、HDR、原画那一行没了，也是比原来少；多了 60 帧的不算少。电脑的 test_second_look_got_less 里是同一张表
         fun row(tag: String) = QualityOpt("", tag, if (tag == "音频") "audio" else "video", 0, Regex("\\d+").find(tag)?.value?.toInt() ?: 0, 1)
+        fun less(old: String, new: String, hdr: Boolean): Boolean {
+            val options = new.split(" ").map(::row).joinToString { """{"label": "", "tag": "${it.tag}", "kind": "${it.kind}", "res": ${it.res}, "choice": "c"}""" }
+            return gotLess(old.split(" ").map(::row), org.json.JSONObject("""{"unseen": "timeout", "options": [$options]}"""), hdr)
+        }
         for ((old, new, less) in listOf(
             Triple("1080p 720p 音频", "720p 音频", true), Triple("1080p 720p", "1080p", false), Triple("720p", "1080p 720p", false),
             Triple("1080p60 1080pHDR 1080p", "1080p 720p", true), Triple("1080p60 1080p", "1080p", true), Triple("1080pHDR 1080p", "1080p60 1080p", true),
             Triple("1080p", "1080p60", false), Triple("1080p", "1080pHDR", true), Triple("1080pHDR 1080p", "1080p60HDR 1080p", false),
-            Triple("原画1080p 1080p", "1080p", true), Triple("1080p60 720p60", "1080p60 720p", false), Triple("1080p", "音频", true), Triple("音频", "1080p", false))) {
-            val options = new.split(" ").map(::row).joinToString { """{"label": "", "tag": "${it.tag}", "kind": "${it.kind}", "res": ${it.res}, "choice": "c"}""" }
-            assertEquals("$old → $new", less, gotLess(old.split(" ").map(::row), org.json.JSONObject("""{"unseen": "timeout", "options": [$options]}""")))
-        }
+            Triple("原画1080p 1080p", "1080p", true), Triple("1080p60 720p60", "1080p60 720p", false), Triple("1080p", "音频", true), Triple("音频", "1080p", false)))
+            assertEquals("$old → $new", less, less(old, new, true))
+        // 设置里关掉了 HDR 再查：原来的 HDR 那几行不算，不能因为少了它就留着旧的。别的照旧
+        for ((old, new, less) in listOf(Triple("1080pHDR 1080p", "1080p 720p", false), Triple("1440pHDR 1080p", "1080p", false), Triple("1080p60HDR 1080p60 1080p", "1080p", true)))
+            assertEquals("$old → $new", less, less(old, new, false))
         // 一条推文里有好几个视频、变成了列表、没成：里面没有清晰度，不能因为这个闪退
-        for (r in listOf("""{"videos": []}""", """{"playlist": {}}""", """{"error": "没有网络"}""")) assertFalse(gotLess(opts, org.json.JSONObject(r)))
+        for (r in listOf("""{"videos": []}""", """{"playlist": {}}""", """{"error": "没有网络"}""")) assertFalse(gotLess(opts, org.json.JSONObject(r), true))
     }
 
     /** 自己挑过的，重新解析以后还在就还选它；换了默认的，按新的来 */

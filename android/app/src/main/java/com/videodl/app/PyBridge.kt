@@ -140,8 +140,8 @@ object PyBridge {
 
     /** 用户自己在网页（page）里做完了人机验证。cookies：{域名: {名字: 值}}，只放在内存里。什么都没有接到（网页没打开）的，返回 {error} */
     fun verified(site: String, cookies: String, page: String): JSONObject = JSONObject(module.callAttr("verified", site, cookies, page).toString())
-    /** 「再查一次」时才碰到人机验证，原来的结果还留着：返回卡片上换上的那句话 */
-    fun markGate(key: String, page: String): String = module.callAttr("mark_gate", key, page).toString()
+    /** 「再查一次」还是没查到，原来的结果留着：记下这一次说的是为什么（[page] 要人机验证的是哪个网页），返回卡片上换上的那句话 */
+    fun markUnseen(key: String, why: String, page: String): String = module.callAttr("mark_unseen", key, why, page).toString()
 
     /** 下载封面原图到 outDir：{path, ext} 或 {error} */
     fun cover(key: String, outDir: String, cb: DownloadCallback? = null): JSONObject =

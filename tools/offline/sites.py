@@ -705,9 +705,11 @@ class DouyinDetailTest(unittest.TestCase):
                 test.tabs.append(self)
 
             def next(self, timeout):
+                watch = self.watch
                 clock.now += timeout + test.away            # away：手机切出去，整个软件被停住了几秒
                 test.away = 0
-                return self.got.pop(0) if self.got else None
+                got = self.got.pop(0) if self.got else None
+                return got if got and got[0].partition('?')[0].endswith(watch) else None           # 真的浏览器只转告要看的那几种请求（webpage.py）
 
             def readPosts(self, _key, js):
                 return test.captcha
@@ -936,6 +938,7 @@ class DouyinDetailTest(unittest.TestCase):
         for i in range(20):
             waits.append(round(self.dd.resting()))
             self.clock.now += self.dd.resting() + 5
+            self.dd.keep({'aweme_id': str(812 + i), 'video': {'duration': 82034, 'bit_rate': self.GEARS[6:7]}})           # 列表里只写着低的：歇着的时候也不能当成「就这么多」
             self.assertEqual(self.parse(aid=str(812 + i), more=True)[-1]['vd_unconfirmed'], 'timeout')
         self.assertEqual(waits, [0, 60] + [0] * 18)
         self.assertEqual(len(self.tabs), 3)

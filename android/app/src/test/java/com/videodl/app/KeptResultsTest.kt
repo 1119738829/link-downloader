@@ -405,6 +405,9 @@ class KeptResultsTest {
         assertEquals("page1", gateOf(JSONObject("""{"error": "e", "act": "verify", "page": "page1"}""")))
         assertEquals("page2", gateOf(JSONObject("""{"unseen": "verify", "gate": "page2"}""")))
         for (other in listOf("""{"error": "e", "act": "login", "page": ""}""", """{"unseen": "timeout", "gate": ""}""", "{}")) assertEquals("", gateOf(JSONObject(other)))
+        // 「再查一次」还是没查到，为什么照这一次说的：做完了验证、这次只是一时没拿到的，不再叫人去验证。断网这些没说到清晰度的，照原来的
+        for ((r, why) in listOf("""{"error": "e", "act": "verify", "page": "page1"}""" to "verify", """{"unseen": "verify", "gate": "page2"}""" to "verify", """{"unseen": "timeout", "gate": ""}""" to "timeout",
+            """{"error": "没有网络", "act": "", "page": ""}""" to "", "{}" to "")) assertEquals(why, unseenNow(JSONObject(r)))
     }
 
     /** 因为人机验证停住的：锁着屏时软件常常被系统收走，重开以后还写着等什么，做完了、点「继续解析」都一起接着来。用户自己暂停的没有原因 */
