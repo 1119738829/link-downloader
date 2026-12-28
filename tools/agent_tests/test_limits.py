@@ -2,12 +2,14 @@
 import gzip
 import io
 import json
+import struct
 import threading
 import time
 import zlib
-from unittest import TestCase
+from types import SimpleNamespace
+from unittest import TestCase, mock
 
-from link_agent import entry
+from link_agent import entry, inspect
 from link_agent.network import Network
 from link_agent.runtime import Problem, Runtime
 from link_agent.segments import segment, together
@@ -30,6 +32,22 @@ class Limits(TestCase):
         with self.assertRaises(Problem) as caught:
             net.read(io.BytesIO(b'123'), 3)
         self.assertEqual(caught.exception.code, 'too_large')
+
+    def test_long_directory(self):
+        """视频的目录要整个取回来才认得出：比 8 MB 还长的照旧只看 1 MB；剩下的额度不够取完的不取，留给封面和别的"""
+        sizes = []
+
+        def opened(url, span, **_):
+            first, last = map(int, span[6:].split('-'))
+            sizes.append(round((last - first + 1) / 2**20))
+            raise Problem('network', '')
+        for size, left, want in ((2, 32, [2]), (5, 32, [5]), (9, 32, [1]), (5, 5, []), (9, 1, [])):
+            head = struct.pack('>I4s8xI4s', 16, b'ftyp', size << 20, b'moov') + bytes(200)
+            net = SimpleNamespace(open=opened, read_remaining=left << 20)
+            with self.subTest(size=size, left=left), mock.patch.object(inspect, 'probe_bytes', side_effect=Problem('media', '')), self.assertRaises(Problem):
+                sizes.clear()
+                inspect.direct(None, net, 'https://example.org/a.mp4', '', head, 1 << 30, '')
+            self.assertEqual(sizes, want)
 
     def test_segment_expansion_is_bounded(self):
         net = Network(Runtime(ROOT, ROOT, ()))

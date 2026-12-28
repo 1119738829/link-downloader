@@ -65,7 +65,7 @@ Paste a Pixiv link on Windows or Android. Follow the sign-in prompt, finish veri
 - **Results survive a restart.** After reopening the app, bring back the last set of parsed links from the home screen without fetching them again.
 - **Pixiv novels** can be saved as an illustrated EPUB. See [Pixiv](#pixiv).
 - **Douyin quality.** Some videos never offered 720p or the original upload, because one of Douyin's download servers refused the app's requests. They do now. **原画未确认** (original not confirmed) means the app could not check for something better this time. **抖音只给到这档** (this is all Douyin offers) means there is nothing higher.
-- **Paid episodes in Douyin dramas** are marked **付费** (Paid) in the episode list and cannot be selected: the app can only get an encrypted copy, and paying or watching an ad in Douyin does not change that. The free episodes download as usual. These used to fail with a misleading 404.
+- **Paid episodes in Douyin dramas** are marked **付费** (Paid) in the episode list and cannot be selected: the app can only get an encrypted copy, and paying or watching an ad in Douyin does not change that. The free episodes download as usual. The paid ones used to fail with a misleading 404.
 - **Android** opens nested replies in Douyin comments, resumes unfinished Douyin downloads after the app is closed, and can download from sites that offer only one version of a video.
 - **Network drives and slow disks.** Large files no longer sit at 0% before the download starts.
 - **Xunlei Cloud** batches no longer fail partway when the browser restarts itself.

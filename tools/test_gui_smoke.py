@@ -1388,12 +1388,14 @@ class MenuTest(kit.Smoke):
         WIN._set_dir(kit.SAVE)
 
     def test_result_menus(self):
-        def error(**how):
+        def error(raw=''):
             row, = kit.parse('video')
-            kit.fail(row, **how)
+            kit.fail(row, dead=bool(raw))
+            row.error_raw = raw or row.error_raw
             return row
         for what, make in (('视频', lambda: kit.parse('video')[0]), ('图文', lambda: kit.parse('gallery')[0]),
-                           ('直播', lambda: kit.parse('live')[0]), ('没解析成功', error), ('付费的', lambda: error(dead=True)), ('列表', kit.list_row)):
+                           ('直播', lambda: kit.parse('live')[0]), ('没解析成功', error), ('列表', kit.list_row),
+                           ('会员网站的', lambda: error('ERROR: Unsupported URL')), ('抖音付费的', lambda: error('ERROR: [douyin:share] 1: ' + explain.PAID))):
             with self.subTest(what):
                 def show():
                     kit.reset()
@@ -1401,7 +1403,9 @@ class MenuTest(kit.Smoke):
                     if row.cover_url:
                         kit.spin(lambda: WIN.thumbs.has_raw(row.cover_url), why='封面下好')
                     WIN._result_menu(token_of(row), QPoint())
-                kit.menu(show)
+                names = kit.menu(show)
+                if what in ('没解析成功', '会员网站的', '抖音付费的'):            # 会员网站的也有没加密的，照样能找；抖音付费的找得到，放不出来
+                    self.assertEqual('从网页里找视频' in names, what != '抖音付费的')
 
     def test_task_menus(self):
         for what, make in kit.task_states():

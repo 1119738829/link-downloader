@@ -60,8 +60,11 @@ class Formats(Harness):
         ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-metadata', 'title=stsd' + '.' * 12 + 'encv', '-movflags', '+faststart', 'named.mp4')
         # 半个钟头的视频，目录（moov）有两兆，写在最前面、最后面的都有。这里只把目录撑大，不真的做那么长
         ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-movflags', '0', 'plain.mp4')
-        for name, first in [('long.mp4', True), ('long-end.mp4', False)]:
-            cls.site.media['/' + name] = fat_moov((folder/'plain.mp4').read_bytes(), 2 << 20, first)
+        for name, size, first in [('long.mp4', 2, True), ('long-end.mp4', 2, False), ('film.mp4', 5, True), ('film-end.mp4', 5, False)]:
+            cls.site.media['/' + name] = fat_moov((folder/'plain.mp4').read_bytes(), size << 20, first)
+        # 一个多小时的，有八档，一档的目录就有五兆
+        for name in ('film', 'film-end'):
+            cls.site.pages['/' + name] = ('<title>长片</title><video poster="/1.png">' + ''.join(f'<source src="/{name}.mp4?{i}">' for i in range(8)) + '</video>')
         for ext in ('jpg', 'webp', 'gif', 'avif'):
             ffmpeg(folder, '-i', '1.png', '-frames:v', '1', '-threads', '2', 'still.' + ext)
             cls.site.media['/file-' + ext + '.png'] = (folder/('still.' + ext)).read_bytes()
@@ -167,6 +170,18 @@ class Formats(Harness):
                     self.assertEqual({o['kind'] for o in doc['items'][0]['options']}, {'video', 'audio', 'mp3'})
                     path, = await self.finished(client, await self.call(client, 'start_download', **self.choice(doc)))
                     self.assertEqual([t['codec_name'] for t in streams(path)['streams']], ['h264', 'aac'])
+
+    async def test_long_video_leaves_room_for_the_rest(self):
+        """一次给好几条链接，前面有一条特别长：它自己的封面还在，后面的也照样列得出来"""
+        async with self.client() as client:
+            for name in ('/film', '/film-end'):
+                with self.subTest(name=name):
+                    doc = await self.call(client, 'inspect_media', text='\n'.join(self.site.origin + route for route in (name, '/low.mp4', name + '?2', '/video')))
+                    self.assertEqual((doc['status'], doc.get('link_errors')), ('ready', None), doc)
+                    self.assertEqual([item['link_index'] for item in doc['items']], [1, 2, 3, 4])
+                    for item in doc['items']:
+                        self.assertLessEqual({'video', 'audio', 'mp3'}, {o['kind'] for o in item['options']})
+                    self.assertEqual([item['cover_available'] for item in doc['items']], [True, False, True, True])
 
     async def test_encrypted_video(self):
         """画面、声音加了密的 MP4，ffprobe 照样认得出编码和长宽：不能列出来，下下来放不了"""

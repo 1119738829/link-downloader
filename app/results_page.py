@@ -1776,7 +1776,7 @@ class ResultsPage:
             m.addAction(ic('copy'), f'复制{name}', lambda name=name, text=text: (QGuiApplication.clipboard().setText(text), self.notify(f'已复制{name}')))
         m.addAction(ic('external'), '在浏览器中打开', lambda: QDesktopServices.openUrl(QUrl(row.url)))
         if (row.extra is None and row.state != 'list' and not novel and not (row.video and row.video.platform == 'Pixiv')
-                and not (row.state == 'error' and row.why.dead)):           # 付费的、加了密的：找得到，也放不出来
+                and not (row.state == 'error' and explain.PAID in row.error_raw)):          # 找得到，是加了密的，下完放不出来
             m.addAction(ic('globe'), '从网页里找视频', lambda: self.sniff_start(row.url))
         if row.state == 'error':
             m.addAction(ic('copy'), '复制错误信息', lambda: QGuiApplication.clipboard().setText(logsafe.redact(row.error_raw or row.error)))

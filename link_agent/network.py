@@ -17,6 +17,7 @@ from .proxy import AUTH, Route
 from .runtime import Problem
 
 MAX_URL = 8192
+READ_BUDGET = 32 * 1024**2          # 看一条链接最多读这么多
 REDIRECTS = (301, 302, 303, 307, 308)
 LOGIN = '网站要求登录或人工验证。请在本机确认访问权限，不要把登录资料发到聊天中。'
 ACCESS_DENIED = {
@@ -163,7 +164,7 @@ def origin_referer(url):
 
 
 class Network:
-    def __init__(self, runtime, *, check=None, timeout=12, limit=100, read_budget=32 * 1024**2):
+    def __init__(self, runtime, *, check=None, timeout=12, limit=100, read_budget=READ_BUDGET):
         self.sample_origin = runtime.sample_origin
         self.route = Route(runtime.desktop)
         self.check = check or (lambda: None)

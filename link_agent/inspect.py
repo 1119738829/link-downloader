@@ -8,11 +8,12 @@ from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 from .catalog import MAX_IMAGES, MAX_ITEMS, media_item
 from .media import IMAGE_TYPES, MAX_IMAGE, demux, probe_bytes
-from .network import LOGIN, NO_MEDIA, Network
+from .network import LOGIN, NO_MEDIA, READ_BUDGET, Network
 from .runtime import Problem
 
 HEADER = 96 * 1024
 MAX_PAGE = 3 * 1024 * 1024
+MAX_MOOV = 8 * 1024 * 1024
 SHARE_URL = re.compile(r'https?://[^\s"<>“”‘’【】（）。，；、！？：]+', re.I)
 LIMITED = '部分来源无法核实，只列出已查到的选项。'
 
@@ -201,8 +202,11 @@ def direct(runtime, net, url, ref, head, size, etag, playback=None):
 
     prefix = head
     if head[4:8] in (b'ftyp', b'mdat', b'free'):
-        extra = mp4_info_range(head, size, 1 << 23)          # 一分钟约 65 KB，只取 1 MB 的话，超过 17 分钟的视频就认不出来了
-        if extra and extra[1] >= extra[0]:
+        extra = mp4_info_range(head, size, MAX_MOOV)         # 一分钟约 65 KB，只取 1 MB 的话，超过 17 分钟的视频就认不出来了
+        if extra and extra[1] - extra[0] + 1 >= MAX_MOOV:     # 比这还长的取不完，取了也认不出，照旧只看 1 MB
+            extra = mp4_info_range(head, size)
+        # 剩下的额度不够取完就不取，留给封面和别的
+        if extra and 0 <= extra[1] - extra[0] < net.read_remaining - 1024 * 1024:
             start, end = extra
             with net.open(url, referer=ref, span=f'bytes={start}-{end}', playback=playback) as (r, _):
                 if r.status == 206 and r.getheader('Content-Range', '').startswith(f'bytes {start}-'):
@@ -380,6 +384,7 @@ class Inspector:
         for number, url in enumerate(urls, 1):
             start = len(self.warnings)
             site = site_name(url)
+            self.net.read_remaining = READ_BUDGET       # 每条链接各算各的：前面有一条很长的，后面的也还读得到
             try:
                 if site in paused:
                     raise Problem('skipped', f'{site}前一条链接遇到访问限制，本次未再请求同站链接。')
