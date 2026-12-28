@@ -15,7 +15,7 @@ from unittest import mock
 from app import core, human_check
 from testkit import PROGRAMS, needs, needs_program, BRIDGE
 from . import _TMP
-from .sites import _gear
+from .sites import _episode, _gear
 from .support import _cookie
 
 GATE = '<html><title>验证码中间页</title></html>'
@@ -275,7 +275,7 @@ class VerifiedParseTest(_Clean):
         for p in (mock.patch.object(douyin_comments, 'open_tab', Tab), mock.patch.object(self.ex, '_douyin_pace', self.ex._Pace(20, 0)),
                   mock.patch.object(self.ex, '_entry_pace', self.ex._Pace(99, 0)), mock.patch.multiple(self.ex, _outlet=lambda: '192.168.1.5', _was_at=''),
                   mock.patch.object(core, 'page_fetch', lambda *a: None), mock.patch.object(self.ex, 'page_fetch', None), mock.patch.object(self.ex, 'time', clock),
-                  mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.dict(self.ex._douyin_visitor, {'ttwid': 'old'}, clear=True),
+                  mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.dict(self.ex._douyin_paid, clear=True), mock.patch.dict(self.ex._douyin_visitor, {'ttwid': 'old'}, clear=True),
                   mock.patch.object(self.ex.DouyinShareIE, '_download_webpage', webpage), mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', request),
                   mock.patch.object(self.ex.DouyinShareIE, '_download_webpage_handle', short),
                   mock.patch.object(self.ex, 'probe_mp4_header', lambda head: json.loads(head[8:]) if head[4:8] == b'ftyp' else (0, 0, None)),
@@ -360,10 +360,69 @@ class VerifiedParseTest(_Clean):
         self.done()
         self.gone = {'812': {'aweme_detail': None, 'filter_detail': {'detail_msg': '作品不见了'}},
                      '813': {'aweme_detail': {**self.item('813'), 'is_charge_series': 1}}}
-        for aid in self.gone:
-            with self.assertRaisesRegex(self.ex.ExtractorError, '抖音未返回作品数据'):
+        for aid, said in (('812', '抖音未返回作品数据'), ('813', '这是抖音的付费内容')):
+            with self.assertRaisesRegex(self.ex.ExtractorError, said):
                 self.parse(aid)
         self.assertEqual(self.parse('814')[0], '标题814')
+
+    def test_paid_one(self):
+        """单独粘贴一集付费的：分享页照样给，播放入口全是 404，作品的网页才写着要付费，放的是加了密的。直说，不说 404。
+        再解析一次，一次也不去问；用户自己点了再试的，真的再问一遍"""
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
+        from app import explain
+        self.share_shut = self.play_shut = False
+        whole, codec, reply = _gear(1280, 720, 30, 0, 1300), [None], self.ex.DouyinShareIE._request_webpage
+
+        def request(ie, req, *a, **k):
+            if 'snssdk' not in req.url:
+                self.plays.append(req.url)
+                got = reply(ie, req, *a, **k)
+                if codec[0] == '要验证':
+                    return type(got)(req.url, GATE.encode(), 99)
+                return got if codec[0] else type(got)(req.url, b'....ftyp' + json.dumps([1280, 720, None]).encode(), 13000)          # 加了密的：看得出多大，看不出是什么编码
+            self.plays.append(req.url)
+            cause = HTTPError(Response(io.BytesIO(b''), req.url, {}, status=404))
+            raise self.ex.ExtractorError(f'Unable to download webpage: {cause}', cause=cause)
+        self.enterContext(mock.patch.object(self.ex.DouyinShareIE, '_request_webpage', request))
+
+        def fails(said, slow=False):
+            with self.assertRaises(self.ex.ExtractorError) as e:
+                self.parse('706', slow)
+            self.assertIn(said, str(e.exception))
+            return len(self.shares), len([u for u in self.plays if 'snssdk' in u]), len(self.tabs)
+
+        def fresh():
+            self.dd._seen.clear(), self.ex._douyin_items.clear(), self.ex._douyin_paid.clear(), self.shares.clear(), self.plays.clear(), self.tabs.clear()
+        for where in ('要买', '看广告'):
+            for slow in (False, True):
+                with self.subTest(where, slow=slow):
+                    fresh()
+                    page = _episode(6, where)
+                    self.gone = {'706': {'aweme_detail': {**page, 'video': {**page['video'], 'duration': 82034, 'bit_rate': [whole]}}}}
+                    self.assertEqual(fails(explain.PAID, slow), (1, 4, 1))          # 播放入口说没有的，每一档只问一次
+                    self.assertEqual(fails(explain.PAID, slow), (1, 4, 1))
+                    core.try_now([WORK.format('706')])
+                    self.assertEqual(fails(explain.PAID, slow), (2, 8, 2))
+        # 写着付费，可是给的文件能用：照样列出来，以后重新解析（下载时换新地址）也不能被挡住
+        codec[0] = 'h264'
+        fresh()
+        for _ in range(2):
+            self.assertEqual(self.parse('706'), ('标题706', ['720p-h264']))
+            self.ex._note_paid(page)                        # 解析别的集数时，又在列表里看到它写着付费
+        self.assertFalse(self.ex.paid(WORK.format('706')))
+        # 作品的网页没有说为什么（没有浏览器、没写着付费的）：说抖音没有给，不说链接不对
+        codec[0] = None
+        for fetch, detail in ((None, None), (lambda *a: None, {**self.item('706'), 'video': {**self.item('706')['video'], 'bit_rate': []}})):
+            fresh()
+            self.gone = {'706': {'aweme_detail': detail}}
+            with mock.patch.object(self.ex, 'page_fetch', fetch), mock.patch.object(core, 'page_fetch', fetch):
+                fails(explain.NO_FILE)
+        # 网页写明了付费，去要文件时才说要验证：做了也没有用，不能叫用户去做
+        codec[0] = '要验证'
+        fresh()
+        self.gone = {'706': {'aweme_detail': {**page, 'video': {**page['video'], 'duration': 82034, 'bit_rate': [whole]}}}}
+        fails(explain.PAID)
 
     def test_pictures(self):
         """图文也一样：图片用作品网页给的"""
@@ -1223,7 +1282,7 @@ class StopTheRestTest(unittest.TestCase):
                                (1, ours, '抖音这次没有给出作品数据，过一会儿再试'), (1, 'https://www.bilibili.com/video/BV1', 'HTTP Error 412: Precondition Failed'),
                                (1, 'https://a.com/1', 'HTTP Error 429: Too Many Requests'), (1, 'https://www.pixiv.net/artworks/1', 'Pixiv 请求过于频繁，请稍后再试'),
                                (1, 'https://space.bilibili.com/1', '读取 B站 列表失败：B站暂时限制了访问（请求太频繁），过一会儿再试'), (0, ours, '抖音未返回作品数据（可能已删除或设为私密）'),
-                               (1, ours, '无法获取视频地址'), (0, 'https://a.com/1', 'HTTP Error 404: Not Found'), (0, ours, 'timed out')):
+                               (1, ours, '无法获取视频地址'), (0, 'https://a.com/1', 'HTTP Error 404: Not Found'), (0, ours, 'timed out'), (0, ours, explain.PAID), (0, ours, explain.NO_FILE)):
             with self.subTest(raw):
                 self.assertEqual(level(url, raw), want)
 

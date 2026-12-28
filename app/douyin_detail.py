@@ -150,6 +150,11 @@ def _enough(row, seconds, above, want, part):
     return abs(row[1] - seconds) <= 1 and want <= {x for g in row[2] for x in (g['format_id'], which(g))} and (above is None or top > above or top == above and not part)
 
 
+def drop(aweme_id):
+    """不要记着的了，下次重新打开网页"""
+    _seen.pop(aweme_id, None)
+
+
 def forget(aweme_id, lost):
     """lost 这几档的地址打不开了。有早先记下的（会过期）：全忘掉，让 higher 再打开一次网页。都是刚记下的不算（除非用户点了「再查一次」），返回 False"""
     return any(g['at'] <= _asked or time.time() - g['at'] > 600 for g in lost) and bool(_seen.pop(aweme_id, None))
@@ -159,7 +164,7 @@ def _look(aweme_id, more, enough):
     """打开作品的网页，等它请求到这个作品的详情，记下来（作品本身的情况也记，分享页拦着时用得到）。网页不给，返回 False。
     more：后面还有别的要解析。作品在合集里的话多等几秒，后面几集的也记下来。
     列表先到的，也多等几秒它自己的详情；一直不来，看列表里写的够不够用（enough）"""
-    from .extractors import _keep_douyin_item
+    from .extractors import _keep_douyin_item, _note_paid
     page, sent = 'https://www.douyin.com/video/' + aweme_id, time.monotonic()
     tab = douyin_comments.open_tab(page, human_check.cookies(human_check.DOUYIN), (_DETAIL, *_LISTS))
     found = came = False                    # 它自己的详情、带着它的列表，来了没有
@@ -179,6 +184,7 @@ def _look(aweme_id, more, enough):
                     rows = [a for a in data.get('aweme_list') or [] if isinstance(a, dict)]
                     for a in rows:
                         keep(a)
+                        _note_paid(a)
                     came = came or any(str(a.get('aweme_id')) == aweme_id for a in rows)
                     if came and found:
                         return True

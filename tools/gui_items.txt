@@ -1071,6 +1071,7 @@ MotionMenu	菜单	打开所在文件夹 ¦ 重试失败的 N 个文件 ¦ 复制
 [MenuTest.test_result_menus]
 MotionMenu	菜单	选择视频… ¦ 重新解析 ¦ 复制链接 ¦ 在浏览器中打开 ¦ 移除
 MotionMenu	菜单	重新解析 ¦ 复制链接 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 复制错误信息 ¦ 移除
+MotionMenu	菜单	重新解析 ¦ 复制链接 ¦ 在浏览器中打开 ¦ 复制错误信息 ¦ 移除
 
 [MenuTest.test_sidebar_menus]
 Dialog	按钮	取消 ¦ 删除分区

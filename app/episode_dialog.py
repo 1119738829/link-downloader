@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
 )
 
+from .collection import paid_part
 from .explain import VERIFY_TIP
 from .pixiv import PixivLoginRequired
 from .ui import Combo, Modal, plain_tip
@@ -27,6 +28,7 @@ def _dur(sec):
     return f'{h}:{m:02d}:{s:02d}' if h else f'{m:02d}:{s:02d}'
 
 
+NEED_PAY = '是付费内容，软件下不了，付费、看广告解锁以后也只能在抖音里看'
 GROUP = Qt.UserRole + 1         # 分P属于第几集（组名那一行也有）；组名那一行的 Qt.UserRole 是 None
 
 
@@ -203,6 +205,8 @@ class EpisodeDialog(Modal):
                 text += f'　（{eps} 集，展开分P后共 {len(self.entries)} 个视频' + (f'，{bad} 个已失效' if bad else '') + '）'
             else:
                 text += f'　（共 {len(self.entries)} 个视频' + (f'，{bad} 个已失效' if bad else '') + '）'
+            if part := paid_part(self.entries):
+                text += '\n' + part + NEED_PAY
         self.head.setText(text)
 
     def _fill(self, entries, cur=-1, start=0):
@@ -229,6 +233,8 @@ class EpisodeDialog(Modal):
             num = '　　' if group else f'{e.get("no") or i + 1:0{width}d}　'
             if self.col['kind'] == '短剧':
                 num = ''  # 有可靠集号时标题已包含，缺集号时不能拿列表位置代替
+            if e.get('paid'):
+                num += '付费　'      # 写在标题前面：标题长的，后面的看不见
             text = f'{num}{e["title"]}' + (f'　·　{_dur(e.get("duration"))}' if e.get('duration') else '') \
                 + ('　·　已失效' if bad else '') + mark
             if self._pixiv or self.col['kind'] == '抖音主页' or e.get('image'):
@@ -249,6 +255,9 @@ class EpisodeDialog(Modal):
             elif bad:
                 item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
                 item.setToolTip('这个视频已经失效（被删除或下架），没法下载')
+            elif e.get('paid'):
+                item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+                item.setToolTip('这' + NEED_PAY)
             self.list.addItem(item)
             rows[i] = self.list.count() - 1
         self.list.blockSignals(False)
@@ -303,7 +312,8 @@ class EpisodeDialog(Modal):
         note = message or ('正在读取…' if busy else cursor['note'])
         if not note and self._pixiv and self.col.get('private'):
             note = '私密收藏单独勾选，离开时清空选择'
-        self.posts.setText(f'已读 {len(self.entries)}' + (f' / {total}' if total else '') + (f' · {note}' if note else ''))
+        part = paid_part(self.entries)
+        self.posts.setText(f'已读 {len(self.entries)}' + (f' / {total}' if total else '') + (f' · {note}' if note else '') + (f' · {part}{NEED_PAY}' if part else ''))
 
     def _stop(self):
         self._reading = None

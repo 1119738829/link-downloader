@@ -156,25 +156,29 @@ def _rows(uid, data, seen):
         title = ' '.join(str(row.get('title') or '').split()) or ('图文' if image else '视频') + ' ' + aid
         cover = str(row.get('cover') or '')
         stamp, duration = row.get('time'), row.get('duration')
-        if isinstance(row.get('raw'), dict) and str(row['raw'].get('aweme_id')) == aid:
-            _keep(row['raw'])
+        paid = _keep(aid, row)
         date = ''
         if type(stamp) is int and 0 < stamp < 10**10:
             cn = datetime.timezone(datetime.timedelta(hours=8))
             date = datetime.datetime.fromtimestamp(stamp, cn).date().isoformat()
         out.append(dict(id=aid, title=title, url=url, image=image, date=date,
                         thumbnail=cover if cover.startswith('https://') else '',
-                        duration=duration / 1000 if not image and type(duration) is int and duration > 0 else None))
+                        duration=duration / 1000 if not image and type(duration) is int and duration > 0 else None, **({'paid': True} if paid else {})))
     return out
 
 
-def _keep(raw):
+def _keep(aid, row):
+    """记下列表里的一个作品，返回是不是付费内容"""
     from . import douyin_detail, extractors
+    fee, raw = row.get('fee'), row.get('raw')
     try:
-        if extractors._keep_douyin_item(raw):
+        if isinstance(fee, dict):
+            extractors._note_paid({**fee, 'aweme_id': aid})
+        if isinstance(raw, dict) and str(raw.get('aweme_id')) == aid and extractors._keep_douyin_item({**raw, **(fee or {})}):
             douyin_detail.keep(raw)
     except Exception as exc:  # noqa: BLE001 - 网页换了写法：照旧一个一个去问分享页
         logging.getLogger(__name__).info('抖音主页列表里的作品没有记下来：%s', type(exc).__name__)
+    return extractors._known_paid(aid)
 
 
 def _parse(uid, key, pn, data, seen, total=0):
@@ -234,8 +238,12 @@ OBSERVE = r"""
   const state = window.__ldPosts = {pages: [], name: '', total: 0, moved: 1};
   // 原样一个作品上百 KB，只带回解析时用得到的。图文不带：实况图的动态部分列表里不全，照旧去问分享页
   const cut = (o, ...keys) => o && Object.fromEntries(keys.filter(k => o[k] != null).map(k => [k, o[k]]));
+  // 是不是付费内容，写着的几处（见 extractors.charged）：每个作品都带
+  const fee = a => ({...cut(a, 'is_charge_series', 'series_paid_info'), charge_info: cut(a.charge_info, 'is_charge_content'),
+    entertainment_product_info: {...cut(a.entertainment_product_info, 'is_charge_video_origin'),
+      market_info: {limit_free: cut(a.entertainment_product_info?.market_info?.limit_free, 'in_free')}}});
   const raw = a => a.images?.length || !a.video?.bit_rate?.length ? undefined : {
-    ...cut(a, 'aweme_id', 'desc', 'create_time', 'status', 'is_charge_series', 'is_preview', 'series_paid_info', 'entertainment_video_paid_way'),
+    ...cut(a, 'aweme_id', 'desc', 'create_time', 'status', 'is_preview', 'entertainment_video_paid_way'),
     author: cut(a.author, 'nickname', 'unique_id', 'short_id'), statistics: cut(a.statistics, 'digg_count', 'comment_count'),
     mix_info: cut(a.mix_info, 'mix_id', 'mix_name', 'statis', 'is_iaa', 'paid_episodes', 'series_paid_type_list'), playlet_info: cut(a.playlet_info, 'total_episode', 'statis'),
     series_info: cut(a.series_info, 'is_charge_series', 'is_iaa', 'paid_episodes', 'series_paid_type_list'),
@@ -250,7 +258,7 @@ OBSERVE = r"""
       !a.status?.is_prohibited && !a.status?.private_status && !a.is_ads).map(a => ({
         author: uid, id: a.aweme_id, title: a.desc, time: a.create_time,
         image: !!a.images?.length, duration: a.video?.duration || a.duration,
-        cover: a.video?.cover?.url_list?.[0] || a.images?.[0]?.url_list?.[0], raw: raw(a)
+        cover: a.video?.cover?.url_list?.[0] || a.images?.[0]?.url_list?.[0], fee: fee(a), raw: raw(a)
       }));
     if (!state.name) state.name = data.aweme_list.find(a => a?.author?.sec_uid === uid)?.author?.nickname;
     state.pages.push({items, more: !!data.has_more, at: Date.now(),

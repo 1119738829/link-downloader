@@ -94,14 +94,15 @@ def public_sources(values):
 
 
 def media(obj, work):
-    from app.extractors import image_ext
+    from app.extractors import charged, image_ext
 
     if not isinstance(obj, dict) or str(obj.get('aweme_id') or obj.get('awemeId')) != work:
         raise Problem('mismatch', MISMATCH)
     status = obj.get('status') or {}
     if isinstance(status, dict) and any(status.get(k) for k in ('is_delete', 'is_private', 'is_prohibited')):
         raise Problem('access', DENIED)
-    info = dict(id=work, title=' '.join(str(obj.get('desc') or '').split()) or f'抖音_{work}', formats=[])
+    # 写明是付费内容的也先看文件：正在限时免费、已经买了的，说不定放得开。加了密才说下不了，见 sites.checked_formats
+    info = dict(id=work, title=' '.join(str(obj.get('desc') or '').split()) or f'抖音_{work}', formats=[], vd_paid=charged(obj))
     pictures = obj.get('images')
     if pictures:
         if not isinstance(pictures, list) or len(pictures) > MAX_IMAGES:

@@ -128,6 +128,8 @@ _NO_MOVE = ('b23.tv', 'bili2233.cn', 'qishui.douyin.com')
 _LOGIN_PAGE_RE = re.compile(r'(?:^|/)(?:website-)?login\b|^accounts/', re.I)
 DEAD_SHARE = '这条分享链接打不开：可能已经失效，也可能没复制完整。请在原来的 App 里重新复制一次'
 NOT_GIVEN = 'B站没有给出这个作品'
+PAID = '这是抖音的付费内容，软件下不了：付费、看广告解锁以后，也只能在抖音里看，抖音网页上放的是加了密的。短剧里免费的那几集照常能下'
+NO_FILE = '抖音没有给出这个视频的文件：多半是要付费、看广告解锁的内容，也可能刚下架。在抖音里打开看看，不用解锁就能看完整的话，过一会儿再点「重试」'
 
 
 def login_page(url):
@@ -298,6 +300,8 @@ def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.ch
         return replace(plain(DEAD_SHARE), dead=True)
     if '的个人主页，不是某一个视频' in raw:             # 分享短链转到了个人主页：和直接粘贴主页一样，不给「重试」
         return replace(plain(msg), dead=True)
+    if PAID in raw:
+        return replace(plain(PAID), dead=True)
     if to and _SHARE_RE.match(url) and login_page(to[1]):              # 分享链接转到了登录页
         return _login(url, state())
     if key == 'bilibili.com' and re.search(r"KeyError\('(?:result|data)'\)|\[BiliBiliBangumi(?:Season|Media)\] \S+ Unable to extract", raw):

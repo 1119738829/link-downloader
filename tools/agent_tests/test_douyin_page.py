@@ -7,13 +7,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from app.explain import PAID
 from link_agent import douyin_page as page, page_process as process
 from link_agent.entry import parse_timeout
 from link_agent.inspect import Inspector
 from link_agent.local_login import parse_rows
 from link_agent.proxy import Route
 from link_agent.runtime import Problem, Runtime
+from link_agent.segments import PROTECTED
 from link_agent.site_reader import Reader
+from link_agent.sites import checked_formats
 
 from .fixture import isolated_env
 from .test_local_login import TOKEN, YOUTUBE
@@ -153,6 +156,28 @@ class DesktopPage(unittest.TestCase):
             self.assertNotIn('sample-secret', str(raised.exception))
         with self.assertRaisesRegex(Problem, '本人验证'):
             page.from_detail(json.dumps(dict(status_code=1, status_msg='请先登录 sample-secret')), WORK)
+
+    def test_paid_work_is_judged_by_its_file(self):
+        """付费的短剧，同一集，网页这次说要买，下次说看广告解锁。放的多半是加了密的整集，下下来放不了：看到一份就停，直说是付费内容。
+        正在限时免费、已经买了的，放得开就照样列出来"""
+        rates = dict(bit_rate=[dict(play_addr=dict(url_list=[f'{MEDIA}?n={i}'])) for i in range(4)])
+        gone, locked, good = Problem('http', 'HTTP 404'), Problem('protected', PROTECTED), [dict(url=MEDIA, vcodec='h264', acodec='aac', width=720, height=1280)]
+
+        def look(info, *said):
+            with mock.patch.object(self.inspector, 'read', side_effect=[*said]) as read:
+                try:
+                    return len(checked_formats(self.inspector, info, WEB)), read.call_count
+                except Problem as exc:
+                    return exc.code, '付费内容' in str(exc), read.call_count
+        for paid in (dict(charge_info=dict(is_charge_content=True, has_paid=False)), dict(entertainment_product_info=dict(is_charge_video_origin=True))):
+            info = page.from_detail(json.dumps(dict(status_code=0, aweme_detail=dict(aweme_id=WORK, video=rates, **paid))), WORK)
+            self.assertEqual(look(info, gone, locked), ('access', True, 2))
+            self.assertEqual(look(info, gone, gone, gone, gone), ('access', True, 4))
+            self.assertEqual(look(info, gone, good, good, good), (3, 4))
+        free = page.media(dict(aweme_id=WORK, video=rates, series_info=dict(is_charge_series=1)), WORK)         # 整部剧要付费，这一集是免费的
+        self.assertEqual(look(free, gone, gone, gone, gone), ('http', False, 4))
+        with mock.patch.object(self.inspector, 'link', side_effect=[Problem('access', PAID), [dict(title='other')]]):        # 只是这一集：同一批里后面的抖音链接照样看
+            self.assertEqual(len(self.inspector.inspect(SHORT + '\nhttps://v.douyin.com/OtherSample/')['items']), 1)
 
     def test_browser_allows_one_matching_detail_and_denies_other_traffic(self):
         events = [event(), event(responseStatusCode=200), event('https://example.org/xyz', 'Script', '2'),

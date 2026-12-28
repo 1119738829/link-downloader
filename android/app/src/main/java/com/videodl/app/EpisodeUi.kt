@@ -63,7 +63,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
         LazyListState(maxOf(0, if (cur != null && cur.group.isNotEmpty() && cur.p in 1..4) sheet.current + heads - cur.p
                                else sheet.current + heads - 2))
     }
-    fun ok(e: Episode) = !sheet.switching && e.url !in known && e.index != sheet.current && !e.invalid
+    fun ok(e: Episode) = !sheet.switching && e.url !in known && e.index != sheet.current && !e.off
     fun set(e: Episode, on: Boolean) { if (on) picked[e.url] = sheet.source to e else picked.remove(e.url) }
     // 上面那个表不记先后：按列表里的顺序排好再加入（不然解析出来、下载的顺序是乱的）
     fun inOrder() = sheet.sources.map { it.key }.let { keys ->
@@ -89,6 +89,9 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     else -> "（共 ${episodes.size} 个）"
                 },
                 fontSize = 13.sp, color = P.text3, maxLines = 2, modifier = Modifier.padding(horizontal = 6.dp))
+            paidPart(episodes).ifEmpty { null }?.let {
+                Text("${it}是付费内容，软件下不了，付费、看广告解锁以后也只能在抖音里看", fontSize = 13.sp, color = P.text2, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp))
+            }
             if (sheet.sources.size > 1) Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val cur = sheet.sources.firstOrNull { it.key == sheet.source }
                 Row(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(P.surface)
@@ -188,8 +191,8 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(if (e.group.isNotEmpty() || sheet.kind == "短剧") e.title else "${if (e.no > 0) e.no else e.index + 1}. ${e.title}",
                                 fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                color = if (have || e.invalid) P.text3 else P.text)
-                            val meta = listOfNotNull(if (sheet.isPixiv) null else if (e.image) "图文" else if (sheet.isDouyin) "视频" else null,
+                                color = if (have || e.off) P.text3 else P.text)
+                            val meta = listOfNotNull(if (e.paid) "付费" else null, if (sheet.isPixiv) null else if (e.image) "图文" else if (sheet.isDouyin) "视频" else null,
                                 e.date.ifEmpty { null }, fmtDuration(e.duration).ifEmpty { null },
                                 if (e.index == sheet.current) "▶ 当前" else null, if (e.url in known) "已在列表里" else null,
                                 if (e.invalid) "已失效" else null)

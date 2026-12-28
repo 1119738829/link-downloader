@@ -201,7 +201,7 @@ def direct(runtime, net, url, ref, head, size, etag, playback=None):
 
     prefix = head
     if head[4:8] in (b'ftyp', b'mdat', b'free'):
-        extra = mp4_info_range(head, size)
+        extra = mp4_info_range(head, size, 1 << 23)          # 一分钟约 65 KB，只取 1 MB 的话，超过 17 分钟的视频就认不出来了
         if extra and extra[1] >= extra[0]:
             start, end = extra
             with net.open(url, referer=ref, span=f'bytes={start}-{end}', playback=playback) as (r, _):

@@ -665,6 +665,23 @@ class AndroidSyncListTest(unittest.TestCase):
         self.assertIn("os.path.join(DATA, 'results.db')", desk)
         self.assertIn("os.path.join(files_dir, 'results.db')", read(BRIDGE, 'android_bridge.py'))
 
+    def test_paid_episodes(self):
+        """短剧里付费的那几集：选集里、加入解析以后，两端说的一样。手机上的提示里有「没有」「不能」这些字会亮成出错的样子，这一句是加好了"""
+        desk = read('app', 'episode_dialog.py') + read('app', 'results_page.py')
+        phone = read(KOTLIN, 'EpisodeUi.kt') + read(KOTLIN, 'MainViewModel.kt')
+        for text in ('是付费内容，软件下不了，付费、看广告解锁以后也只能在抖音里看', skipped := '是付费内容，跳过了'):
+            with self.subTest(text):
+                self.assertIn(text, desk)
+                self.assertIn(text, phone)
+        bad = re.findall('"(.*?)"', re.search(r'val err = listOf\((.*?)\)', read(KOTLIN, 'Ui.kt'))[1])
+        self.assertGreater(len(bad), 3)
+        self.assertFalse([w for w in bad if w in '已加入 5 个作品，解析完自动下载。第 6～73 集' + skipped])
+        # 手机上：勾不上、那一行写着「付费」、加入以后的两句提示都带着这一句。电脑的在 DouyinMixTest 里真的点
+        ui, model = read(KOTLIN, 'EpisodeUi.kt'), read(KOTLIN, 'MainViewModel.kt')
+        self.assertRegex(ui, r'fun ok\(e: Episode\) = .*!e\.off\b')
+        self.assertIn('if (e.paid) "付费"', ui)
+        self.assertEqual(model.count('$note"'), 2)
+
     def test_bridges_use_listed_modules(self):
         for file, src in sources(BRIDGE, '.py').items():
             for mod, inside in app_imports(src):

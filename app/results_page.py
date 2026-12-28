@@ -867,7 +867,8 @@ class ResultsPage:
                               playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')})
         tip = '，解析完自动下载' if dlg.auto_download else ''
         what = '作品' if pixiv or col['kind'] in ('抖音主页', 'UP 主') else '视频'
-        self.notify(f'已加入 {n} 个{what}{tip}' if n else f'选中的{what}都已经在列表里了', 'ok' if n else 'info')
+        part = collection.paid_part(col['entries'])
+        self.notify(f'已加入 {n} 个{what}{tip}' + (f'。{part}是付费内容，跳过了' if part else '') if n else f'选中的{what}都已经在列表里了', 'ok' if n else 'info')
 
     def _open_collection(self, token):
         row = self.rows.get(token)
@@ -1774,7 +1775,8 @@ class ResultsPage:
         for name, text in copies:
             m.addAction(ic('copy'), f'复制{name}', lambda name=name, text=text: (QGuiApplication.clipboard().setText(text), self.notify(f'已复制{name}')))
         m.addAction(ic('external'), '在浏览器中打开', lambda: QDesktopServices.openUrl(QUrl(row.url)))
-        if row.extra is None and row.state != 'list' and not novel and not (row.video and row.video.platform == 'Pixiv'):
+        if (row.extra is None and row.state != 'list' and not novel and not (row.video and row.video.platform == 'Pixiv')
+                and not (row.state == 'error' and row.why.dead)):           # 付费的、加了密的：找得到，也放不出来
             m.addAction(ic('globe'), '从网页里找视频', lambda: self.sniff_start(row.url))
         if row.state == 'error':
             m.addAction(ic('copy'), '复制错误信息', lambda: QGuiApplication.clipboard().setText(logsafe.redact(row.error_raw or row.error)))

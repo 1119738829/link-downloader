@@ -94,7 +94,8 @@ class KeptResultsTest {
         one.add("list", "parsing").apply {
             fillList(JSONObject("""{"kind": "播放列表", "title": "列表", "label": "播放列表", "summary": "2 个", "platform": "YouTube", "uploader": "甲", "episodes": 3,
                 "entries": [{"url": "https://a/1", "title": "一", "duration": 61.5, "no": 1, "p": 2, "group": "上"},
-                            {"url": "https://a/2", "title": "二", "invalid": true, "image": true, "date": "2026-01-02", "thumbnail": "t", "playlet": {"id": "2"}}]}"""))
+                            {"url": "https://a/2", "title": "二", "invalid": true, "image": true, "date": "2026-01-02", "thumbnail": "t", "playlet": {"id": "2"}},
+                            {"url": "https://a/3", "title": "三", "no": 6, "paid": true}]}"""))
             state = "list"
         }
         one.add("ok").apply { choose(1); pick = setOf(2); fromCollection = true }

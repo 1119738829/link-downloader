@@ -1388,12 +1388,12 @@ class MenuTest(kit.Smoke):
         WIN._set_dir(kit.SAVE)
 
     def test_result_menus(self):
-        def error():
+        def error(**how):
             row, = kit.parse('video')
-            kit.fail(row)
+            kit.fail(row, **how)
             return row
         for what, make in (('视频', lambda: kit.parse('video')[0]), ('图文', lambda: kit.parse('gallery')[0]),
-                           ('直播', lambda: kit.parse('live')[0]), ('没解析成功', error), ('列表', kit.list_row)):
+                           ('直播', lambda: kit.parse('live')[0]), ('没解析成功', error), ('付费的', lambda: error(dead=True)), ('列表', kit.list_row)):
             with self.subTest(what):
                 def show():
                     kit.reset()

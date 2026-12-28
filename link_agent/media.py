@@ -1,6 +1,7 @@
 """只把已收进私有目录的普通文件交给本地媒体工具。强制解复用器，禁用网络协议。"""
 import json
 import math
+import re
 import subprocess
 import tempfile
 from fractions import Fraction
@@ -11,6 +12,7 @@ from app import ffmpeg_runner
 from .runtime import NO_WINDOW, Problem
 
 BAD_MEDIA = '收到的内容不是支持的完整媒体，或站点返回了网页。'
+PROTECTED = '检测到受保护或加密的媒体，已停止处理。'
 CHANGED = '资源、画质或音轨在解析后发生变化，已停止。请重新解析并选择。'
 IMAGE_TYPES = {'jpg': 'mjpeg', 'png': 'png', 'webp': 'webp', 'gif': 'gif', 'avif': 'av1', 'heic': 'hevc'}
 MAX_IMAGE = 32 * 1024**2
@@ -102,7 +104,15 @@ def sound_length(runtime, path):
         return 0
 
 
+def locked(data):
+    """MP4 开头写着画面、声音是加了密的（encv、enca）。ffprobe 照样认得出编码和长宽，下下来却放不了。
+    stsd 后面是版本（全是 0）、有几条、第一条多长，再往后才是它：标题、简介里碰巧有这几个字的不算"""
+    return bool(re.search(rb'stsd\0{7}.{5}enc[va]', data, re.S))
+
+
 def probe_bytes(runtime, data):
+    if locked(data):
+        raise Problem('protected', PROTECTED)
     with tempfile.NamedTemporaryFile(dir=runtime.home, suffix='.probe', delete_on_close=False) as f:
         f.write(data)
         f.close()

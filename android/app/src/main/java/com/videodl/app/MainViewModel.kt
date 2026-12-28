@@ -661,7 +661,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 返回开始解析的个数：新加的，加上以前没解析成功、这次又粘贴的 */
     fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
-                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = ""): Int {
+                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = "", note: String = ""): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
             clearVideos()
             pan.clear()
@@ -696,8 +696,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val n = submittedUrls(fresh, again.map { it.url })
         if (!quiet) toast(when {
             n == 0 -> "这些链接已经在列表里了"
-            autoRes != null -> "已加入 $n 个作品，解析完自动下载"
-            else -> "开始解析 $n 个链接"
+            autoRes != null -> "已加入 $n 个作品，解析完自动下载$note"
+            else -> "开始解析 $n 个链接$note"
         })
         return n
     }
@@ -1146,7 +1146,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fun submit(ticket: String) {
             episodeSheet = null
             submitUrls(selected.map { it.url }, fromCollection = true, autoRes = if (autoDownload) res else null,
-                playlets = selected.filter { it.playlet.isNotEmpty() }.associate { it.url to it.playlet }, privatePick = ticket)
+                playlets = selected.filter { it.playlet.isNotEmpty() }.associate { it.url to it.playlet }, privatePick = ticket,
+                note = paidPart(sheet.episodes).let { if (it.isEmpty()) "" else "。${it}是付费内容，跳过了" })
         }
         if (!sheet.isPrivatePixiv) {
             if (selected.none { it.privatePixiv }) submit("")

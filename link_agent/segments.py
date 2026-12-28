@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 from xml.etree import ElementTree
 
-from .media import probe_bytes
+from .media import PROTECTED, probe_bytes
 from .network import TOO_LARGE, origin_referer
 from .runtime import Problem
 
@@ -17,7 +17,6 @@ MAX_MANIFEST = 2 * 1024 * 1024
 PARTIAL = '部分清单档位无法核实或数量过多，只列出已经探测到的选项。'
 UNSUPPORTED = '这份媒体清单不完整或超出了支持范围，请提供普通点播链接。'
 LIVE = '这是直播或尚未结束的清单，本地助手只保存点播内容。'
-PROTECTED = '检测到受保护或加密的媒体，已停止处理。'
 
 
 def together(work, items, soft=()):

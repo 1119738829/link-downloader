@@ -125,9 +125,10 @@ def probe_mp4_header(data):
     return width, height, codec
 
 
-def mp4_info_range(head, size):
+def mp4_info_range(head, size, most=1 << 20):
     """MP4 开头这一段里没有画面信息时，还要取哪一段（起, 止）：moov 在开头但很长（声音的表放在前面），
-    或者 moov 在文件最后（作者直接上传的原文件）。不用再取、看不出来时返回 None。"""
+    或者 moov 在文件最后（作者直接上传的原文件）。不用再取、看不出来时返回 None。
+    most：最多再取多少。只看长宽、编码，1 MB 够了；AI 助手要整个 moov 才认得出，视频越长它越长"""
     pos = 0
     while pos + 16 <= len(head):
         n, kind = struct.unpack('>I4s', head[pos:pos + 8])
@@ -136,11 +137,11 @@ def mp4_info_range(head, size):
         if n < 8:
             return None
         if kind == b'moov':
-            end = min(pos + n, len(head) + (1 << 20))
+            end = min(pos + n, len(head) + most)
             return (len(head), end - 1) if end > len(head) else None
         pos += n
         if pos > len(head):         # 跳过了一大块画面数据：后面紧跟着的就是 moov
-            return (pos, min(pos + (1 << 20), size) - 1) if size and pos < size else None
+            return (pos, min(pos + most, size) - 1) if size and pos < size else None
     return None
 
 
@@ -202,6 +203,9 @@ _page_again = 0.0       # 连着两次没拿到：半小时里（到这个时刻
 # （勾上百集、每集请求两三次分享页的话，抖音会要求输验证码）。{作品编号: (记下的时间, 作品)}
 _douyin_items = {}
 _DOUYIN_ITEM_AGE = 6 * 3600     # 图片、封面的地址带有效期，放久了就重新去取
+# 抖音写明了是付费内容的作品（短剧里要买、要看广告解锁的那几集）：播放入口没有，网页上放的也加了密，不用再去问（X-201）。
+# {作品编号: 什么时候看到的}，给过能用的文件的是 0，不算
+_douyin_paid = {}
 # 分享页第一次只发一个访客编号（普通 Cookie），不给数据；带着它再去才给。每次解析用的是新的会话，像浏览器一样把它留着，
 # 以后每个作品只要请求一次（实测换了 4 个作品都是第一次就给）。只在内存里，软件关掉就没了
 _douyin_visitor = {}
@@ -210,6 +214,48 @@ _douyin_visitor = {}
 def _known_douyin_item(aweme_id):
     at, item = _douyin_items.get(aweme_id) or (0, None)
     return item if item and time.time() - at < _DOUYIN_ITEM_AGE else None
+
+
+def charged(a):
+    """抖音给的一个作品（短剧、合集、主页的列表，作品自己的网页）是不是付费内容。哪一处写着都算：同一集，短剧的列表写在前两样里，合集的列表里前两样全是 0；
+    作品的网页这次说要买，下次说看广告解锁，写的地方也不一样，只有 is_charge_video_origin 一直在。series_info、mix_info 说的是整部剧，免费的那几集也写着，不能算"""
+    price, fee, goods = (traverse_obj(a, (k, {dict})) or {} for k in ('series_paid_info', 'charge_info', 'entertainment_product_info'))
+    return bool(a.get('is_charge_series') or any(price.get(k) for k in ('item_price', 'series_paid_status', 'series_paid_tatus'))         # 短剧的列表真的写成 tatus
+                or fee.get('is_charge_content') or goods.get('is_charge_video_origin'))
+
+
+def _free_now(a):
+    """付费的内容，正在限时免费：合集、作品的网页直接写着，短剧的列表写的是哪几集免（没碰到过真的在免的，写法是照旁边那份 charge_episodes 想的）"""
+    play = traverse_obj(a, ('playlet_info', {dict})) or {}
+    return bool(traverse_obj(a, ('entertainment_product_info', 'market_info', 'limit_free', 'in_free'))
+                or traverse_obj(play, ('statis', 'current_episode')) in (traverse_obj(play, ('charge_info', 'limit_free_episode', {list})) or ()))
+
+
+def _note_paid(a):
+    """看一个作品是不是付费内容，是的就记下来。照最近一次写的算：不收费了、正在限时免费的，照常去问"""
+    aid, paid = str(a.get('aweme_id')), charged(a)
+    if not paid or _free_now(a):
+        _douyin_paid.pop(aid, None)
+    elif _douyin_paid.get(aid) != 0:
+        while len(_douyin_paid) >= 3000:
+            _douyin_paid.pop(next(iter(_douyin_paid)), None)
+        _douyin_paid[aid] = time.time()
+    return paid
+
+
+def _known_paid(aweme_id):
+    at = _douyin_paid.get(aweme_id)
+    return bool(at) and time.time() - at < _DOUYIN_ITEM_AGE
+
+
+def paid(url):
+    """这个链接已经知道是抖音的付费内容：什么也不用问，马上就能说下不了"""
+    return DouyinShareIE.suitable(url) and _known_paid(DouyinShareIE.work_id(url))
+
+
+def _paid_error():
+    from .explain import PAID
+    return ExtractorError(PAID, expected=True)
 
 
 def _source_side(video):
@@ -223,7 +269,7 @@ def needs_queue(url):
     合集里已经有数据的不用排，除非原片比分享页给的（最高 1080p）清楚：还要一个一个去看作品的网页（见 _page_formats）。"""
     if DouyinUserIE.suitable(url):
         return True
-    if not DouyinShareIE.suitable(url):
+    if not DouyinShareIE.suitable(url) or paid(url):
         return False
     aid = DouyinShareIE.work_id(url)
     item = aid and _known_douyin_item(aid)
@@ -246,16 +292,16 @@ def shut(url):
         return now < _kuaishou_pace.blocked
     if DouyinUserIE.suitable(url):
         return now < _douyin_pace.blocked and not human_check.verified(human_check.DOUYIN)
-    if not DouyinShareIE.suitable(url) or DouyinShareIE._page_open():
+    if not DouyinShareIE.suitable(url) or DouyinShareIE._page_open() or paid(url):
         return False
     item = _known_douyin_item(DouyinShareIE.work_id(url))
     return now < _douyin_pace.entry and not (item or {}).get('images') or now < _douyin_pace.blocked and not item
 
 
 def at_hand(url):
-    """这个作品的信息手里有了（合集、主页的列表给的），播放入口也没拦：分享页要人机验证，它也照样解析得出来，不用跟着停"""
+    """这个作品的信息手里有了（合集、主页的列表给的），播放入口也没拦：分享页要人机验证，它也照样解析得出来，不用跟着停。知道是付费内容的，也不用去问"""
     item = DouyinShareIE.suitable(url) and _known_douyin_item(DouyinShareIE.work_id(url))
-    return bool(item and (item.get('images') or time.monotonic() >= _douyin_pace.entry))
+    return paid(url) or bool(item and (item.get('images') or time.monotonic() >= _douyin_pace.entry))
 
 
 def resting(url):
@@ -276,6 +322,10 @@ def try_now(key=human_check.DOUYIN):
     _page_fails, _page_again = 0, 0.0
     from . import douyin_detail
     douyin_detail.wake()
+    for aid, at in [*_douyin_paid.items()]:
+        if at:                          # 也许刚改成免费的：真的再去问一次，网页也重新打开
+            _douyin_paid.pop(aid, None)
+            douyin_detail.drop(aid)
 
 
 def verified(key, cookies, logged=False, at=''):
@@ -375,7 +425,7 @@ def _keep_douyin_item(a):
     paid, status, way, series, mix = (traverse_obj(a, (k, {dict})) or {} for k in ('series_paid_info', 'status', 'entertainment_video_paid_way', 'series_info', 'mix_info'))
     price = [paid.get('series_paid_status'), paid.get('item_price'), way.get('paid_type'), series.get('is_charge_series')]
     some = [way.get('paid_ways'), *(d.get(k) for d in (series, mix) for k in ('is_iaa', 'paid_episodes', 'series_paid_type_list'))]         # 看广告解锁、只有几集收费
-    if (a.get('is_charge_series') or any(paid.values()) or any(price) or a.get('is_preview') and (price != [0] * 4 or any(some))
+    if (_note_paid(a) or any(paid.values()) or any(price) or a.get('is_preview') and (price != [0] * 4 or any(some))
             or any(status.get(k) for k in ('is_delete', 'is_prohibited', 'private_status', 'part_see'))
             or not (a.get('images') or traverse_obj(a, ('video', 'play_addr', 'uri')))):
         return False
@@ -512,6 +562,8 @@ class DouyinShareIE(InfoExtractor):
             from .explain import DEAD_SHARE, dead_share
             raise ExtractorError(DEAD_SHARE if dead_share(url, at) else '这个抖音链接不是作品，请粘贴作品、合集或作者主页的链接', expected=True)
 
+        if _known_paid(aweme_id):
+            raise _paid_error()
         item = self._fetch_item(aweme_id, page)
         title = self._title(item, aweme_id)
         no = int_or_none(traverse_obj(item, ('playlet_info', 'statis', 'current_episode')))
@@ -542,6 +594,8 @@ class DouyinShareIE(InfoExtractor):
 
         video = item.get('video') or {}
         formats = self._extract_formats(aweme_id, video)
+        if aweme_id in _douyin_paid:
+            _douyin_paid[aweme_id] = 0          # 写着付费，可是给了能用的文件：以后照常解析，下载时重新要地址也不会被挡住
         info.update({
             'vd_source_side': _source_side(video),
             'duration': (int_or_none(video.get('duration')) or 0) / 1000 or None,
@@ -644,7 +698,7 @@ class DouyinShareIE(InfoExtractor):
                 if item := _known_douyin_item(aweme_id):
                     return item
                 if not why:             # 网页打开了，说这个作品不给看；给了的，付费、设了权限的也不用
-                    raise ExtractorError('抖音未返回作品数据（可能已删除、设为私密，或者要付费）', expected=True) from None
+                    raise _paid_error() if _known_paid(aweme_id) else ExtractorError('抖音未返回作品数据（可能已删除、设为私密，或者要付费）', expected=True) from None
             raise
 
     @staticmethod
@@ -728,8 +782,11 @@ class DouyinShareIE(InfoExtractor):
                     aweme_id, f'探测清晰度 {ratio}')
             except ExtractorError as e:
                 self._cut(e, page)
-                if page and getattr(e.cause, 'status', 0) == 403 and '/aweme/v1/play/' not in play_url:
+                status, at = getattr(e.cause, 'status', 0), str(getattr(getattr(e.cause, 'response', None), 'url', ''))
+                if page and status == 403 and '/aweme/v1/play/' not in play_url:
                     break                   # 直接的地址过期了（带不带来源都问过，见 douyin_source），再问也一样
+                if status == 404 and '/aweme/v1/play/' in at:
+                    break                   # 播放入口自己说没有这一档，再问也一样。它转去的服务器说没有的照旧再问：会换一台
                 continue
             if not h:
                 continue
@@ -944,8 +1001,13 @@ class DouyinShareIE(InfoExtractor):
         # 手里只有列表自带的那份低清的，播放入口一次都没答，网页也没给出更好的：作者传的就这么大、网页列着没有更高的了，才算解析好，不然几十集悄悄都下成 576p，后面排着的也停不住
         only = given and not told and not new
         if not formats or only and not (done or not why and douyin_detail.listed(aweme_id, seconds, have, part)):
+            if not formats and _known_paid(aweme_id):           # 作品的网页刚写明的：做人机验证、换网络都没有用
+                raise _paid_error()
             if why == 'verify' and not shut and (want or not self._lost or 0 < getattr(self._lost.cause, 'status', 0) < 500):     # 作品的网页在等验证，做完就有了：说这个，才有「去验证」。断了网、服务器出错的会自己再试，除非原来选的只有网页才给
                 _douyin_pace.captcha()
+            if not (formats or shut) and getattr(getattr(self._lost, 'cause', None), 'status', 0) == 404:         # 分享页好好的，不是链接不对
+                from .explain import NO_FILE
+                raise ExtractorError(NO_FILE, expected=True)
             raise shut or self._lost or ExtractorError('无法获取视频地址', expected=True)
         for f in formats:
             f['quality'] = (min(f['width'], f['height']) if f.get('width') and f.get('height') else 0)
@@ -990,7 +1052,7 @@ class DouyinUserIE(InfoExtractor):
         except RuntimeError as e:
             raise ExtractorError(str(e), expected=True) from None
         title = page.get('name') or '抖音作者'
-        entries = [self.url_result(row['url'], DouyinShareIE, row['id'], row['title'], **{
+        entries = [self.url_result(row['url'], DouyinShareIE, row['id'], row['title'], vd_paid=row.get('paid'), **{
             k: row[k] for k in ('duration', 'thumbnail', 'date', 'image')}) for row in rows]
         return self.playlist_result(entries, uid, title, uploader=title, vd_kind='抖音主页', vd_posts=page)
 
@@ -1071,9 +1133,10 @@ class DouyinMixIE(InfoExtractor):
     def _entry(self, a, no):
         aid = a['aweme_id']
         ms = int_or_none(a.get('duration')) or int_or_none(traverse_obj(a, ('video', 'duration'))) or 0
+        paid = _known_paid(aid)         # 付费的那几集，合集里写的不是它自己有多长，是一段 3 秒的「请前往抖音 App 观看」
         return self.url_result(f'https://www.douyin.com/video/{aid}', DouyinShareIE, aid,
                                ' '.join((a.get('desc') or '').split()) or f'抖音_{aid}',
-                               duration=ms / 1000 or None, episode_number=no)
+                               duration=not paid and ms / 1000 or None, episode_number=no, vd_paid=paid)
 
 
 class KuaishouShareIE(InfoExtractor):

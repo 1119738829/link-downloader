@@ -854,7 +854,7 @@ class VideoRestoreTest(unittest.TestCase):
 
     def test_needs_a_person(self):
         """重新解析时网站要人机验证：照实说，任务上才有「去验证」。原来说成画质没有了、「请检查网络」"""
-        from app import human_check
+        from app import explain, human_check
         from app.history import video_key
         from yt_dlp.utils import DownloadError
         self.i['webpage_url'] = 'https://www.douyin.com/video/812'
@@ -869,6 +869,8 @@ class VideoRestoreTest(unittest.TestCase):
         said.append(self.restore(token)['error'])
         core.extract.side_effect = DownloadError('ERROR: [douyin:share] 812: timed out')
         self.assertEqual([human_check.asked(x, self.i['webpage_url']) for x in (*said, self.restore(token)['error'])], ['douyin.com'] * 2 + [''])
+        core.extract.side_effect = DownloadError('ERROR: [douyin:share] 812: ' + explain.PAID)          # 限时免费过了：再检查网络、重试多少次也一样
+        self.assertIn('抖音的付费内容', self.restore(token)['error'])
 
     def test_pictures_expired(self):
         """图片地址过期了：和视频一样重新解析一次，用新地址接着下没下好的。原来只说失败，点「重试」还是拿旧地址去下"""

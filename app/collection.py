@@ -1,7 +1,7 @@
 """合集 / 分P / 播放列表：识别视频所属的列表，返回可以勾选下载的各集。
 
 返回格式：{'kind': '合集'|'分P'|'播放列表', 'title': 列表名, 'current': 当前视频在列表中的下标（-1 表示没有）,
-          'entries': [{'url', 'title', 'duration', 'id'}]}
+          'entries': [{'url', 'title', 'duration', 'id'}]}。抖音的付费内容带着 'paid': True，选不了
 抖音视频属于某个合集时先不读整个合集（'entries': None，点「选集」时才用 'lazy' 地址去读），卡片上用 'no' / 'episodes' 显示第几集。
 B站 合集里某一集自己有好几个分P时，这一集展开成每个分P一行：这些行带 'group'（这一集的标题）、'no'（第几集）、'p'（第几P），
 界面上按集分组显示（点组名整集勾选）；合集里每一行都带 'no'，列表带 'episodes'（一共几集）。
@@ -170,7 +170,22 @@ def summary(col):
         name = cur.get('label') or cur.get('title') or '当前列表'
         return f'{name} {n} 个 · 共 {len(srcs)} 个列表'
     n = (srcs[0].get('count') if srcs else 0) or len(entries)
-    return f'{n} 个视频' if n else ''
+    paid = sum(1 for e in entries if e.get('paid'))
+    return (f'{n} 个视频' + (f'，{paid} 个要付费' if paid else '')) if n else ''
+
+
+def paid_part(entries):
+    """列表里哪几集是付费内容：「第 6～73 集」，挨着的连起来写。不知道是第几集的、太零散的只说有几个。没有的是空的。手机上是 Models.kt 的 paidPart"""
+    paid = [e.get('no') or 0 for e in entries or () if e.get('paid')]
+    spans = []
+    for no in sorted(set(paid)):
+        if spans and no == spans[-1][1] + 1:
+            spans[-1][1] = no
+        else:
+            spans.append([no, no])
+    if not paid or 0 in paid or len(spans) > 4:
+        return f'有 {len(paid)} 个' if paid else ''
+    return '第 ' + '、'.join(f'{a}～{b}' if a < b else str(a) for a, b in spans) + ' 集'
 
 
 def post_page(source, cursor, seen, proxy=None):
@@ -220,6 +235,8 @@ def from_playlist(pl, kind=None):
             entries[-1].update({k: e.get(k) for k in ('date', 'image', 'thumbnail')})
         if e.get('episode_number'):
             entries[-1]['no'] = e['episode_number']
+        if e.get('vd_paid'):
+            entries[-1]['paid'] = True
         if len(entries) >= MAX_ENTRIES:
             break
     if len(entries) < 1:

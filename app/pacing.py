@@ -46,10 +46,11 @@ def turn(url, where, many, seconds, busy=0):
     ex = sys.modules.get(__package__ + '.extractors')
     shut = ex and ex.shut(url)          # 正要人机验证，去问也是失败：不用再等，马上让一个去问出原因来，后面的就都停住了（X-200）
     ex = ex if where == DOUYIN else None
-    light = ex and not shut and not seconds and not ex.needs_queue(url)         # 要用的都有了（合集里前一集带来的），不用打开抖音的网页
+    paid = ex and ex.paid(url)          # 知道是付费内容的：不用问就能说下不了，设了隔几秒的也不用等，也不占后面的
+    light = paid or ex and not shut and not seconds and not ex.needs_queue(url)         # 要用的都有了（合集里前一集带来的），不用打开抖音的网页
     if busy >= (3 if light else 1):     # 要打开网页的等前一个完了再开始：前一个带回来的，它就不用再去问了
         return 1
-    if shut:
+    if shut or paid:
         return 0
     if ex:                              # 几十个一起来的，一开始也不能问得太密：播放入口三分钟里最多六十次左右。十来个的一共也没多少次，不用等
         ex._entry_pace.burst = 12 if many > 20 else 24

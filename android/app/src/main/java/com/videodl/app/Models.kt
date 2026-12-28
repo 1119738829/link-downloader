@@ -99,11 +99,28 @@ internal fun gotLess(old: List<QualityOpt>, r: JSONObject, hdr: Boolean): Boolea
 data class HistoryHit(val quality: String, val uri: String, val ts: Double, val id: Long = 0)
 data class CollectionInfo(val kind: String, val title: String, val current: Int, val count: Int, val pos: String = "")
 /** invalid：B站 收藏夹里已经失效（被删 / 下架）的视频，灰着显示、不能勾 */
+/** paid：抖音的付费内容（短剧里要买、要看广告解锁的那几集），也是灰着显示、不能勾 */
 /** group：B站 合集里有分P的那一集的标题（这一行是其中一个分P），no：第几集，p：第几P（见 app/collection.py） */
 data class Episode(val index: Int, val url: String, val title: String, val duration: Double, val invalid: Boolean = false,
                    val group: String = "", val no: Int = 0, val p: Int = 0, val playlet: String = "",
                    val thumbnail: String = "", val date: String = "", val image: Boolean = false,
-                   val privatePixiv: Boolean = false)
+                   val privatePixiv: Boolean = false, val paid: Boolean = false) {
+    /** 灰着显示、不能勾的 */
+    val off get() = invalid || paid
+}
+
+/** 列表里哪几集是付费内容：「第 6～73 集」，挨着的连起来写。不知道是第几集的、太零散的只说有几个。没有的是空的。见 app/collection.py 的 paid_part */
+internal fun paidPart(rows: List<Episode>): String {
+    val paid = rows.filter { it.paid }.map { it.no }
+    val spans = mutableListOf<IntRange>()
+    for (no in paid.toSortedSet()) {
+        if (spans.isNotEmpty() && no == spans.last().last + 1) spans[spans.lastIndex] = spans.last().first..no else spans += no..no
+    }
+    if (paid.isEmpty()) return ""
+    if (0 in paid || spans.size > 4) return "有 ${paid.size} 个"
+    return "第 " + spans.joinToString("、") { if (it.first < it.last) "${it.first}～${it.last}" else "${it.first}" } + " 集"
+}
+
 /** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换 */
 data class EpisodeSource(val key: String, val label: String, val count: Int)
 data class HistoryRecord(val id: Long, val title: String, val platform: String, val quality: String, val uri: String,

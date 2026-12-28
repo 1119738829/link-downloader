@@ -149,6 +149,19 @@ class ExplainTest(unittest.TestCase):
         home = e.wrong_page('https://www.kuaishou.com/profile/3x')
         self.assertEqual(self.why('https://v.kuaishou.com/abc', f'[kuaishou:share] {home.head}：{home.body}'), home)
 
+    def test_douyin_paid(self):
+        """抖音的付费内容：直说，不给「重试」「从网页里找视频」，不叫人去登录、更新内核。说不准的（没看成作品的网页）还可以重试"""
+        from app import explain as e
+        with mock.patch.object(e.login_check, 'check', side_effect=AssertionError('不该去问登录')):
+            for phone in (False, True):
+                for url in ('https://www.douyin.com/video/1', 'https://v.douyin.com/abc/'):
+                    w = self.why(url, '[douyin:share] 1: ' + e.PAID, phone=phone)
+                    self.assertEqual((w.head, w.act, w.dead, w.help, e.stops(w), e.outdated(w, e.PAID)), ('这是抖音的付费内容，软件下不了', '', True, '', 0, False))
+                    self.assertTrue(w.body.endswith('短剧里免费的那几集照常能下。'))
+                    w = self.why(url, '[douyin:share] 1: ' + e.NO_FILE, phone=phone)
+                    self.assertEqual((w.head, w.act, w.dead, e.stops(w), e.outdated(w, e.NO_FILE)), ('抖音没有给出这个视频的文件', '', False, 0, False))
+                    self.assertIn('要付费', w.body)
+
     def test_bilibili_refuses(self):
         """B站 限制访问：多半是代理节点用的人太多，关掉代理就好。别的网站不这么说"""
         raw = '[BiliBili] 1xx: Unable to download webpage: HTTP Error 412: Precondition Failed'

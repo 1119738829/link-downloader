@@ -515,7 +515,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
             return {'aweme_id': aid, 'desc': '第一集', 'author': {'nickname': '作者', 'avatar': 'x' * 9999}, 'statistics': {'digg_count': 5},
                     'series_paid_info': {'series_paid_status': 0, 'item_price': 0}, 'status': {'is_delete': False, 'private_status': 0},
                     'video': {'play_addr': {'uri': 'v0200', 'url_list': []}, 'width': 1440, 'height': 1080, 'bit_rate': ['x'] * 99}, **kw}
-        with mock.patch.dict(ex._douyin_items, clear=True):
+        with mock.patch.dict(ex._douyin_items, clear=True), mock.patch.dict(ex._douyin_paid, clear=True):
             for a in (item('1'), item('2', series_paid_info={'series_paid_status': 1, 'item_price': 990}), item('3', status={'private_status': 1}),
                       item('4', is_charge_series=1), item('5', video={'vid': 'v2800'}), item('6', video={}, images=[{'uri': 'p/a', 'url_list': ['https://p/a.jpeg']}])):
                 ex._keep_douyin_item(a)
@@ -544,7 +544,7 @@ class DouyinEmptyPageTest(unittest.TestCase):
                 {'is_preview': 0, 'series_info': {'is_charge_series': 1}},
                 *({'series_info': {'is_charge_series': 0, **x}} for x in ({'is_iaa': 1}, {'paid_episodes': [5, 6]}, {'series_paid_type_list': [1]})),        # 看广告解锁的、只有几集收费的
                 {'mix_info': {'is_iaa': 1}}, {'mix_info': {'paid_episodes': [5]}}, {'entertainment_video_paid_way': {'paid_type': 0, 'paid_ways': [2]}}]
-        with mock.patch.dict(ex._douyin_items, clear=True):
+        with mock.patch.dict(ex._douyin_items, clear=True), mock.patch.dict(ex._douyin_paid, clear=True):
             self.assertEqual([ex._keep_douyin_item({**a, 'aweme_id': str(i), **kw}) for i, kw in enumerate(rows)], [True] + [False] * 21)
             self.assertTrue(ex._keep_douyin_item({'aweme_id': '99', 'is_preview': 0, 'video': a['video']}))         # 没标「试看」的，没写收不收费也照旧记
             self.assertEqual([*ex._douyin_items], ['0', '99'])
@@ -558,6 +558,8 @@ class DouyinEmptyPageTest(unittest.TestCase):
         ftyp = box(b'ftyp', 32)
         self.assertEqual(rng(ftyp + box(b'moov', 65536 - 32, 209951), 20644366), (65536, 209982))      # 声音的表很长
         self.assertEqual(rng(ftyp + box(b'free', 8) + box(b'mdat', 1000, 5000), 9040), (5040, 9039))      # moov 在最后
+        for most, end in [((), 65536 + (1 << 20)), ((1 << 23,), 32 + 3000000)]:         # 很长的视频：只看长宽的取 1 MB，AI 助手要整个
+            self.assertEqual(rng(ftyp + box(b'moov', 65536 - 32, 3000000), 90000000, *most), (65536, end - 1))
         self.assertIsNone(rng(ftyp + box(b'moov', 500) + box(b'mdat', 100, 5000), 9999))
         self.assertIsNone(rng(ftyp + box(b'mdat', 100, 5000), 5032))        # 后面没有了
         self.assertIsNone(rng(b'\0' * 64, 1000))
@@ -640,6 +642,25 @@ class DouyinEmptyPageTest(unittest.TestCase):
         self.assertEqual(asked, [('540p', 'aweme', False, True), ('540p', 'v5-a', False, False), ('720p', 'aweme', False, True), ('720p', 'v96-hcc', False, False),
                                  ('1080p', 'aweme', False, True), ('1080p', 'v26-web', True, True), ('1080p', 'v26-web', True, False), ('default', 'aweme', False, True), ('default', 'v96-hcc', False, False)])
 
+    def test_missing_one_is_asked_once(self):
+        """播放入口自己说没有这一档（404，没有转走），再问也一样：付费的短剧每一集原来要白问九次。它转去的下载服务器说没有的照旧再问，会换一台"""
+        from app import explain
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
+        ex = core.yt().extractors
+        for at, times in (('', [1, 1, 1, 1]), ('https://v5-a.douyinvod.com/1', [2, 2, 2, 3])):
+            asked = []
+
+            def send(req):
+                asked.append(re.search(r'ratio=(\w+)', req.url)[1])
+                raise HTTPError(Response(io.BytesIO(), at or req.url, {}, 404))
+            with self.subTest(at), core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, mock.patch.object(ex, 'page_fetch', None):
+                ydl._request_director.send = send
+                with self.assertRaises(ex.ExtractorError) as said:
+                    ex.DouyinShareIE(ydl)._extract_formats('1', dict(width=3840, height=2160, play_addr={'uri': 'v'}))
+                self.assertEqual([asked.count(x) for x in ('540p', '720p', '1080p', 'default')], times)
+                self.assertIn(explain.NO_FILE, str(said.exception))
+
     def test_original_reply_is_a_lower_rendition(self):
         import io
         ex = core.yt().extractors
@@ -714,6 +735,31 @@ def _gear(w, h, fps, codec, rate, kind='mp4', **kw):
             'play_addr': {'uri': 'v', 'width': w, 'height': h, 'data_size': rate * 10, 'url_list': [
                 f'https://v5.example.invalid/{name}/a?mime_type=video_mp4', f'https://v9.example.invalid/{name}/b?mime_type=video_mp4',
                 f'https://www.douyin.com/aweme/v1/play/?video_id=v&file_id={name}&sign=s']}, **kw}
+
+
+def _episode(n, where, free=5):
+    """一部短剧的第 n 集，前 free 集免费。付费的那几集，抖音每个地方写的都不一样（字段照真的写，2026-12-27；编号、名字是假的）。
+    where：短剧、合集是两种列表；要买、看广告是作品自己的网页，同一集先后两次打开给的"""
+    paid = n > free
+    a = {'aweme_id': str(700 + n), 'desc': '同一文案', 'author': {'nickname': '作者'}, 'status': {'is_delete': False, 'private_status': 0},
+         'video': {'width': 1080, 'height': 1922, 'duration': 51177}}
+    if where == '短剧':             # 免费的也没有播放编号；status 拼成了 tatus
+        a.update(is_charge_series=int(paid), series_paid_info={'item_price': 10 * paid, 'series_paid_tatus': int(paid)}, **({'pay_method': 4, 'charge_info': {'watch_period': 7}} if paid else {}),
+                 playlet_info={'statis': {'current_episode': n}, 'total_episode': 8, 'charge_info': {'charge_episodes': [*range(free + 1, 9)], 'limit_free_episode': None}})
+        return a
+    a['video']['play_addr'] = {'uri': 'v' + a['aweme_id'], 'url_list': []}
+    a.update(series_paid_info={'item_price': 0, 'series_paid_status': 0}, series_info={'is_charge_series': int(where == '要买')},         # 说的是整部剧，免费的那几集也写着 1
+             entertainment_video_paid_way={'paid_ways': [], 'paid_type': 0}, entertainment_product_info={'market_info': {'limit_free': {'in_free': False}}},
+             mix_info={'mix_id': '76', 'mix_name': '自制短剧', 'statis': {'current_episode': n}})
+    if paid:
+        a['entertainment_product_info']['is_charge_video_origin'] = True
+        if where == '合集':         # 别的地方都写着不收费，给的是一段 3 秒的「请前往抖音 App 观看」
+            a['video'].update(duration=3055, play_addr={'uri': 'v' + a['aweme_id'], 'width': 540, 'height': 960, 'data_size': 66458, 'url_list': ['https://v5.example.invalid/tip']})
+        elif where == '要买':
+            a.update(charge_info={'is_charge_content': True, 'has_paid': False, 'mask_text': '购买后可看'}, entertainment_video_paid_way={'paid_type': 1, 'paid_ways': [{'paid_way': 1, 'type': 1}]})
+        else:
+            a['entertainment_video_paid_way'] = {'paid_type': 6, 'paid_ways': [{'paid_way': 7, 'type': 1}]}
+    return a
 
 
 @needs('yt_dlp')
@@ -1167,6 +1213,14 @@ class DouyinDetailTest(unittest.TestCase):
         self.dd._seen.clear()
         self.captcha, self.got, n = 'yes', [], len(self.tabs)
         self.assertEqual((self.parse(more=True)[-1]['format_id'], len(self.tabs) - n), ('720p', 1))
+
+    def test_page_names_the_paid_ones(self):
+        """作品的网页带来了后面几集：写着付费的一起记下，不用再一集一集打开网页去看"""
+        rows = [_episode(n, '看广告') for n in range(4, 9)]
+        self.got = [self.detail(self.GEARS, aid='706', mix={'mix_id': '76'}), (self.list_of([], '1')[0], 200, json.dumps({'status_code': 0, 'aweme_list': rows}))]
+        with mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.dict(self.ex._douyin_paid, clear=True):
+            self.parse(aid='706', more=True)
+            self.assertEqual([self.ex.paid(f'https://www.douyin.com/video/{n}') for n in range(704, 709)], [False, False, True, True, True])
 
     def test_batch_leaves_the_entry_alone(self):
         """一口气解析很多个：核实各档用直接的地址，不去碰会要人机验证的播放入口；记下来的照样是入口（直接的地址过几个小时就失效）"""
@@ -2294,6 +2348,8 @@ class DouyinPostsTest(unittest.TestCase):
         some = dict(is_iaa=1), dict(paid_episodes=[4]), dict(series_paid_type_list=[1])        # 「试看」的，合集里有几集要收费：哪一处写着都认得出
         rows += [{**rows[-1], 'aweme_id': str(10 + i), where: {**rows[-1][where], **said}} for i, (where, said) in enumerate(
             (where, said) for where in ('mix_info', 'series_info') for said in some)]
+        rows += [self.full('7', entertainment_product_info=dict(is_charge_video_origin=True, extra='x' * 999)), self.full('8', video={}, charge_info=dict(is_charge_content=True, extra='x' * 999)),
+                 self.full('9', entertainment_product_info=dict(is_charge_video_origin=True, market_info=dict(limit_free=dict(in_free=True))))]       # 正在限时免费
         js = r"""const data = DATA;
           global.location = {hostname: 'www.douyin.com', pathname: '/user/fake_writer'};
           global.self = global.top = global.window = global;
@@ -2312,9 +2368,12 @@ class DouyinPostsTest(unittest.TestCase):
         out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)         # 写在命令行里会超长
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertNotIn('x' * 99, out.stdout)
-        with mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.dict(douyin_detail._seen, clear=True), \
+        with mock.patch.dict(self.ex._douyin_items, clear=True), mock.patch.dict(self.ex._douyin_paid, clear=True), mock.patch.dict(douyin_detail._seen, clear=True), \
                 mock.patch.object(posts, 'read', return_value=dict(json.loads(out.stdout), name='作者')):
-            self.assertEqual([e['id'] for e in self.home()['entries']][:5], ['1', '2', '3', '5', '6'])
+            entries = self.home()['entries']
+            self.assertEqual([e['id'] for e in entries][:5], ['1', '2', '3', '5', '6'])
+            self.assertEqual([e['id'] for e in entries if 'paid' in e], ['3', '7', '8'])
+            self.assertEqual([e['id'] for e in posts._rows('fake_writer', json.loads(out.stdout), set()) if 'paid' in e], ['3', '7', '8'])         # 往下翻的不经过 from_playlist
             self.assertEqual((sorted(self.ex._douyin_items), sorted(douyin_detail._seen)), (['1', '6'], ['1', '6']))         # 标着「试看」、写明了不收费的也记
             item = self.ex._known_douyin_item('1')
             self.assertEqual([item['video']['play_addr'][k] for k in ('width', 'height', 'data_size')], [1280, 720, 1000])         # 有大小的，才不用再问播放入口
@@ -2536,6 +2595,100 @@ class DouyinMixTest(unittest.TestCase):
         pl = ie._real_extract('https://www.iesdouyin.com/share/playlet/detail/99/')
         pl['playlist_count'] = 85
         return collection.from_playlist(pl)
+
+    LINKS = {'短剧': 'https://www.iesdouyin.com/share/playlet/detail/99/', '合集': 'https://www.iesdouyin.com/share/mix/detail/76/'}
+
+    def series(self, where, free=5):
+        from app import collection
+        rows = [_episode(n, where, free) for n in range(1, 9)]
+        ie, _ = self._ie({0: {'aweme_list': rows, 'item_id_to_episode': json.dumps({a['aweme_id']: n for n, a in enumerate(rows, 1)})}})
+        return collection.from_playlist(ie._real_extract(self.LINKS[where]))
+
+    def test_paid_episodes(self):
+        """短剧里付费的那几集：两种列表都认得出来，标着，说得出是第几集。真的去解析，一次也不问抖音，不用排队，抖音拦着时也不跟着停。原来说「没有找到这个页面（404）」"""
+        from app import collection, explain, pacing
+        ex, never = core.yt().extractors, mock.Mock(side_effect=AssertionError('不该去问'))
+        for where in self.LINKS:
+            with self.subTest(where), mock.patch.dict(ex._douyin_items, clear=True), mock.patch.dict(ex._douyin_paid, clear=True), \
+                    mock.patch.object(ex, '_douyin_pace', ex._Pace(20, 0)), mock.patch.dict(pacing._lines, clear=True):
+                col = self.series(where)
+                self.assertEqual([e.get('paid') for e in col['entries']], [None] * 5 + [True] * 3)
+                self.assertEqual([e['duration'] for e in col['entries']], [51.177] * 5 + [None] * 3)            # 合集里写的 3 秒，不是这一集有多长
+                self.assertEqual((collection.paid_part(col['entries']), collection.summary(col)), ('第 6～8 集', '8 个视频，3 个要付费'))
+                self.assertEqual(sorted(ex._douyin_items), [] if where == '短剧' else [str(n) for n in range(701, 706)])        # 那段 3 秒的不能当成这一集
+                url = col['entries'][-1]['url']
+                ex._douyin_pace.blocked = ex._douyin_pace.entry = time.monotonic() + 60
+                self.assertEqual((core.needs_queue(url), ex.shut(url), core.at_hand(url)), (False, False, True))
+                self.assertEqual(([pacing.turn(url, 'douyin.com', 73, 5, busy) for busy in (0, 2, 3)], pacing._lines), ([0, 0, 1], {}))        # 设了隔几秒的也不等，可是不能几十个一起开始
+                with mock.patch.multiple(ex.DouyinShareIE, _download_webpage=never, _download_webpage_handle=never, _request_webpage=never), \
+                        core.new_ydl({'quiet': True, 'no_warnings': True, 'logger': core._Logger()}) as ydl, self.assertRaises(ex.ExtractorError) as said:
+                    ydl.get_info_extractor('DouyinShare')._real_extract(url)
+                self.assertIn(explain.PAID, str(said.exception))
+                ex._douyin_pace.blocked = ex._douyin_pace.entry = 0
+                # 照最近一次写的算：改成免费了、正在限时免费的，照常去解析。短剧的列表里写的是哪几集免
+                soon, some = _episode(8, '合集'), _episode(8, '短剧')
+                soon['entertainment_product_info']['market_info']['limit_free']['in_free'] = True
+                some['playlet_info']['charge_info']['limit_free_episode'] = [7, 8]
+                for a, kept in ((_episode(8, '合集', 8), True), (soon, False), (some, False)):
+                    ex._note_paid(_episode(8, where))
+                    self.assertEqual((ex.paid(url), ex._keep_douyin_item(a), ex.paid(url)), (True, kept, False))
+                for other in ([7], [], {'8': 1}, '8'):          # 免的是别的几集；换了写法的不猜
+                    some['playlet_info']['charge_info']['limit_free_episode'] = other
+                    self.assertEqual((ex._note_paid(some), ex.paid(url)), (True, True), other)
+                self.assertFalse(collection.paid_part(self.series(where, 8)['entries']))
+
+    def test_which_are_charged(self):
+        """付费的四种写法都认得出来，免费的一个也不能认错（标错了没办法勾）。没见过的写法不猜，也不能报错"""
+        ex = core.yt().extractors
+        for where in ('短剧', '合集', '要买', '看广告'):
+            self.assertEqual([ex.charged(_episode(n, where)) for n in range(1, 9)], [False] * 5 + [True] * 3, where)
+        for odd in ({}, {'series_paid_info': '1'}, {'charge_info': None}, {'charge_info': {'is_charge_content': False}}, {'entertainment_product_info': [1]}, {'entertainment_product_info': {}}):
+            self.assertFalse(ex.charged({'aweme_id': '1', **odd}), odd)
+
+    def test_paid_part(self):
+        """哪几集要付费，怎么写。手机上是 PaidPartTest.kt，同一张表"""
+        from app import collection
+        for nos, want in (([], ''), ([6], '第 6 集'), ([*range(6, 74)], '第 6～73 集'), ([3, 8, 7, 9, 3], '第 3、7～9 集'), ([1, 3, 5, 7], '第 1、3、5、7 集'), ([1, 3, 5, 7, 9], '有 5 个'),
+                          ([None, 4], '有 2 个'), ([None], '有 1 个')):
+            self.assertEqual(collection.paid_part([{'no': 99}, *({'no': n, 'paid': True} for n in nos)]), want, nos)
+        self.assertEqual(collection.paid_part(None), '')
+
+    @needs('PySide6')
+    def test_paid_cannot_be_picked(self):
+        """选集窗口：全选、反选、双击、搜出来再全选，都选不到付费的；标题说得出是第几集，「付费」写在标题前面，标题再长也看得见"""
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        import shiboken6
+        from app.episode_dialog import NEED_PAY, EpisodeDialog
+        self.app = QApplication.instance() or QApplication([])
+        ex = core.yt().extractors
+        with mock.patch.dict(ex._douyin_items, clear=True), mock.patch.dict(ex._douyin_paid, clear=True):
+            cols = [self.series(where) for where in self.LINKS]
+        for col, first in zip(cols, ('付费　第06集 同一文案', '6　付费　同一文案')):
+            d = EpisodeDialog(col)
+            self.addCleanup(shiboken6.delete, d)
+            free = [e['id'] for e in col['entries'][:5]]
+            for act in (lambda: d._set_all(True), lambda: (d._set_all(False), d._invert()), lambda: d._toggle(d.list.item(6)), lambda: (d.search.setText('同一'), d._set_all(True), d.search.clear())):
+                act()
+                self.assertEqual([e['id'] for e in d._checked()], free)
+            self.assertEqual((d.list.item(5).text(), d.head.text().splitlines()[1]), (first, '第 6～8 集' + NEED_PAY))
+            self.assertNotIn('付费', d.list.item(4).text())
+
+    @needs('PySide6')
+    def test_says_what_was_left_out(self):
+        """加入解析以后也说一声哪几集没有加；没有付费的不多说"""
+        from app import results_page as page
+        ex = core.yt().extractors
+        with mock.patch.dict(ex._douyin_items, clear=True), mock.patch.dict(ex._douyin_paid, clear=True):
+            cols = [self.series('短剧'), self.series('短剧', 8)]
+        for col, want in zip(cols, ('已加入 5 个视频，解析完自动下载。第 6～8 集是付费内容，跳过了', '已加入 5 个视频，解析完自动下载')):
+            host = mock.Mock(rows={})
+            host._submit_urls.return_value = 5
+            with mock.patch.object(page, 'EpisodeDialog') as dlg:
+                dlg.return_value.selected, dlg.return_value.auto_download = col['entries'][:5], True
+                page.ResultsPage._choose_episodes(host, col)
+            host.notify.assert_called_once_with(want, 'ok')
 
     def test_playlet_titles(self):
         from app import collection

@@ -2,6 +2,8 @@
 import asyncio
 import contextlib
 import json
+import re
+import struct
 import subprocess
 from types import SimpleNamespace
 from unittest import mock
@@ -19,6 +21,23 @@ def audio_packets(path):
     return [pkt['data_hash'] for pkt in json.loads(out)['packets']]
 
 
+def fat_moov(data, extra, first):
+    """把 MP4 的目录（moov）撑大，像很长的视频那样：里面塞一块没用的。first：目录挪到最前面，每一块画面、声音写着的位置跟着改"""
+    parts, pos = {}, 0
+    while pos < len(data):
+        size = int.from_bytes(data[pos:pos+4])
+        parts[data[pos+4:pos+8]] = data[pos:pos+size]
+        pos += size
+    moov = bytearray(struct.pack('>I4sI4s', len(parts[b'moov']) + extra, b'moov', extra, b'free') + bytes(extra-8) + parts.pop(b'moov')[8:])
+    if first:
+        for m in re.finditer(b'stco', bytes(moov)):
+            count, = struct.unpack_from('>I', moov, m.end()+4)
+            for at in range(m.end()+8, m.end()+8+4*count, 4):
+                struct.pack_into('>I', moov, at, struct.unpack_from('>I', moov, at)[0] + len(moov))
+    head = parts.pop(b'ftyp')
+    return head + (bytes(moov) if first else b'') + b''.join(parts.values()) + (b'' if first else bytes(moov))
+
+
 class Formats(Harness):
     @classmethod
     def setUpClass(cls):
@@ -34,6 +53,15 @@ class Formats(Harness):
         for name, how in [('brief.mp4', ('libx264', 'aac')), ('brief.webm', ('libvpx', 'libvorbis'))]:
             ffmpeg(folder, '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4',
                    '-c:v', how[0], '-pix_fmt', 'yuv420p', '-deadline', 'realtime', '-c:a', how[1], '-threads', '2', name)
+        # 加了密的 MP4：编码、长宽、有几秒照样写在开头，画面和声音没有密钥解不开
+        for name, flags in [('locked.mp4', '+faststart'), ('locked-end.mp4', '0')]:
+            ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-encryption_scheme', 'cenc-aes-ctr', '-encryption_key', '1' * 32, '-encryption_kid', '2' * 32, '-movflags', flags, name)
+        # 没有加密，只是标题里碰巧有这几个字
+        ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-metadata', 'title=stsd' + '.' * 12 + 'encv', '-movflags', '+faststart', 'named.mp4')
+        # 半个钟头的视频，目录（moov）有两兆，写在最前面、最后面的都有。这里只把目录撑大，不真的做那么长
+        ffmpeg(folder, '-i', 'low.mp4', '-c', 'copy', '-movflags', '0', 'plain.mp4')
+        for name, first in [('long.mp4', True), ('long-end.mp4', False)]:
+            cls.site.media['/' + name] = fat_moov((folder/'plain.mp4').read_bytes(), 2 << 20, first)
         for ext in ('jpg', 'webp', 'gif', 'avif'):
             ffmpeg(folder, '-i', '1.png', '-frames:v', '1', '-threads', '2', 'still.' + ext)
             cls.site.media['/file-' + ext + '.png'] = (folder/('still.' + ext)).read_bytes()
@@ -41,7 +69,7 @@ class Formats(Harness):
         payload = (folder/'photo.jpg').read_bytes()
         cls.site.media['/cut.jpg'] = payload[:len(payload)//2]
         for path in folder.iterdir():
-            if path.name.startswith(('tone.', 'motion.', 'vertical.', 'brief.')):
+            if path.name.startswith(('tone.', 'motion.', 'vertical.', 'brief.', 'locked', 'named.')):
                 cls.site.media['/' + path.name] = path.read_bytes()
 
     async def test_copy_original_audio_packets(self):
@@ -130,6 +158,27 @@ class Formats(Harness):
                     image, = await self.finished(client, job)
                     self.assertEqual(image.suffix, '.' + ext)
                     self.assertEqual(image.read_bytes(), self.site.media[route])
+
+    async def test_long_video_with_a_long_directory(self):
+        async with self.client() as client:
+            for name in ('/long.mp4', '/long-end.mp4'):
+                with self.subTest(name=name):
+                    doc = await self.inspect(client, name)
+                    self.assertEqual({o['kind'] for o in doc['items'][0]['options']}, {'video', 'audio', 'mp3'})
+                    path, = await self.finished(client, await self.call(client, 'start_download', **self.choice(doc)))
+                    self.assertEqual([t['codec_name'] for t in streams(path)['streams']], ['h264', 'aac'])
+
+    async def test_encrypted_video(self):
+        """画面、声音加了密的 MP4，ffprobe 照样认得出编码和长宽：不能列出来，下下来放不了"""
+        codecs = subprocess.check_output([BIN / 'ffprobe.exe', '-v', 'quiet', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0',
+                                          self.base/'samples/locked.mp4'], creationflags=NO_WINDOW, timeout=12, text=True)
+        self.assertEqual(codecs.split(), ['h264', 'aac'])
+        async with self.client() as client:
+            for name in ('locked.mp4', 'locked-end.mp4'):
+                doc = await self.call(client, 'inspect_media', text=self.site.origin + '/' + name)
+                self.assertEqual((doc['status'], doc.get('code')), ('error', 'protected'), doc)
+            self.assertIn(b'stsd............encv', self.site.media['/named.mp4'])
+            self.assertEqual(len((await self.inspect(client, '/named.mp4'))['items'][0]['options']), 3)
 
     async def test_corrupt_image_with_plausible_header(self):
         async with self.client() as client:

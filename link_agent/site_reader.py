@@ -9,6 +9,7 @@ from yt_dlp.networking.exceptions import HTTPError, TransportError
 from yt_dlp.utils import DownloadError, ExtractorError
 
 from app import bilibili, douyin_source
+from app.explain import NO_FILE, PAID
 
 from .desktop import NO_DENO, js_runtimes
 from .network import ACCESS_DENIED, LOGIN
@@ -170,6 +171,10 @@ class Reader(YoutubeDL):
                 raise Problem('mismatch', '网站返回的作品编号与链接不符，已停止。') from None
             if re.search(r'log.?in|sign.?in|cookies?|private|登录|验证|私密', str(exc), re.I):
                 raise Problem('access', LOGIN) from None
+            if PAID in str(exc):
+                raise Problem('access', PAID) from None
+            if NO_FILE in str(exc):
+                raise Problem('unavailable', '抖音没有给出这个视频的文件：多半是要付费、看广告解锁的内容，也可能刚下架。') from None
             if '抖音' in str(exc):
                 raise Problem('site', '抖音分享页没有返回对应作品。请核对作品能否打开，或重新复制分享链接。') from None
             if 'youtu' in (urlsplit(url).hostname or ''):

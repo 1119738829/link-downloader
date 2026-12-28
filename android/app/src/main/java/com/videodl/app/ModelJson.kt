@@ -31,7 +31,7 @@ internal fun sheetOf(o: JSONObject): EpisodeSheet {
 internal fun episodesOf(arr: org.json.JSONArray, offset: Int = 0) = List(arr.length()) { i -> arr.getJSONObject(i).let {
     Episode(i + offset, it.getString("url"), it.optString("title"), it.optDouble("duration", 0.0), it.optBoolean("invalid"),
         it.optString("group"), it.optInt("no"), it.optInt("p"), it.optJSONObject("playlet")?.toString().orEmpty(),
-        it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"), it.optBoolean("private"))
+        it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"), it.optBoolean("private"), it.optBoolean("paid"))
 } }
 
 /** 存起来的样子，和 [episodesOf] 对得上。私密收藏的不会存 */
@@ -42,7 +42,7 @@ internal fun entriesJson(rows: List<Episode>) = org.json.JSONArray().apply {
         if (e.duration > 0) put("duration", e.duration)
         for ((k, v) in listOf("group" to e.group, "thumbnail" to e.thumbnail, "date" to e.date)) if (v.isNotEmpty()) put(k, v)
         for ((k, v) in listOf("no" to e.no, "p" to e.p)) if (v != 0) put(k, v)
-        for ((k, v) in listOf("invalid" to e.invalid, "image" to e.image)) if (v) put(k, true)
+        for ((k, v) in listOf("invalid" to e.invalid, "image" to e.image, "paid" to e.paid)) if (v) put(k, true)
         if (e.playlet.isNotEmpty()) put("playlet", JSONObject(e.playlet))
     })
 }
