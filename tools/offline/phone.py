@@ -1724,6 +1724,31 @@ class PhoneOfflineTest(unittest.TestCase):
             r = self.again()
             self.assertEqual((r.get('tag'), r.get('fallback'), {q for q, *_ in self.net.asked}), ('720p', '1080p', {'lo'}), r)
 
+    def test_retry_original_if_fallback_also_lost_pieces(self):
+        """两档都缺第一片或成批缺片。低一档也刚开头就断，网站恢复后点「重试」应当拿到原来选的那档。"""
+        def extract(_opts, url, **_k):
+            base = {'id': 'v', 'title': 'v', 'extractor_key': 'T', 'webpage_url': url, 'duration': 240}
+            formats = self.net.formats('hls')
+            if reply == '一个地址':
+                return {**base, **formats[1], 'format_id': '0'}
+            if reply == '好了':
+                self.net.gone.clear()
+            return dict(base, formats=formats[1:] if reply == '只剩低的' else formats)
+
+        self.enterContext(mock.patch.object(core, 'extract', extract))
+        self.enterContext(mock.patch.object(self.b, '_phone_options', lambda info: (self.b._phone_formats(info), [])))
+        for missing in ({'s0'}, {f's{n}' for n in range(5, 45)}):
+            with self.subTest(count=len(missing)):
+                self.net.gone.update(missing)
+                reply = '只剩低的'
+                self.assertIn('error', self.run_phone('hls'))
+                reply = '一个地址'
+                self.assertIn('error', self.again())
+                reply = '好了'
+                self.stages.clear()
+                self.complete(self.again(), 'hls')
+                self.b._clear_dir(self.dir)
+
     def test_every_quality_is_gone_after_parsing_again(self):
         """重新解析以后原来的清晰度一个都没有了：换哪一档都下不了，已经下好的要留着"""
         calls = self.reparse(have=('a',))

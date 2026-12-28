@@ -131,7 +131,12 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                 # 没给原来那一份、又才下了一点点的，没有什么好留的：还有低一档的就换（只差几片的不换）
                 if short:
                     frag.waited = str(e)
-                _halfway[out_dir] = i, frag
+                # 低一档也刚开头就缺第一片或成批缺片，重试时再争取原来的画质。只差几片、已经下了不少、
+                # 有分开的音轨（可能已下完一路）的，照旧接着下。
+                try_original = (i > 0 and gone and len(cand.streams) == 1 and frag.dead
+                                and not frag.few() and not _half_done(out_dir, 1 << 20))
+                if not try_original:
+                    _halfway[out_dir] = i, frag
                 first_error = why
                 break
             if half and i + 1 < len(cands) and not _answers(info, cands[i + 1], callback, False):
