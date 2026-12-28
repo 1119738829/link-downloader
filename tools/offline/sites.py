@@ -485,9 +485,18 @@ class DouyinEmptyPageTest(unittest.TestCase):
                 if done():
                     return True
                 time.sleep(.004)
-        with mock.patch.object(core.Parser, '_run', run), mock.patch.object(pacing, 'turn', lambda url, site, many, seconds, busy: int(busy > 2)):
+
+        # 先把五条都排好，再测三个名额。否则第一条可能先跑，队列暂时空了会等一秒才再看
+        ready = threading.Event()
+
+        def turn(url, site, many, seconds, busy):
+            ready.wait(timeout=5)
+            return int(busy > 2)
+
+        with mock.patch.object(core.Parser, '_run', run), mock.patch.object(pacing, 'turn', turn):
             for i in range(5):
                 parser.submit(str(i), lambda *a: got.release(), None, on_status=texts.__setitem__, line=('a.com', 5))
+            ready.set()
             self.assertTrue(until(lambda: len(began) == 3 and texts.get('4') == '排队中，前面还有 4 个'), (began, texts))
             self.assertEqual((sorted(began), texts['3']), (['0', '1', '2'], '排队中，前面还有 3 个'))
             for n in (4, 5):

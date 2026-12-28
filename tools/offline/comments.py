@@ -614,6 +614,8 @@ class DouyinCommentTest(unittest.TestCase):
         self.pace = extractors._Pace(20, 4)
         self.enterContext(mock.patch.object(extractors, '_douyin_pace', self.pace))
         self.enterContext(mock.patch.object(webpage, 'available', lambda: True))
+        # open_tab 打开假网页之前也会找浏览器，不能依赖跑测试的电脑装了什么
+        self.enterContext(mock.patch.object(webpage.browser, 'find_browser', return_value=('test', 'Edge')))
 
     def run_tab(self, tab, login=True, total=100, took=0.0, **opts):
         """不开浏览器、不联网地走一遍完整流程"""
@@ -1036,6 +1038,10 @@ class DouyinCommentTest(unittest.TestCase):
             self.run_tab(tab, total=0)
         self.assertEqual(tab.now, 0)                        # 本来就没有评论的，不用打开网页去等
         with mock.patch.object(self.web, 'available', lambda: False), self.assertRaisesRegex(comments.CommentError, '浏览器'):
+            self.run_tab(_Tab())
+        # 开始时还有浏览器，到真正打开网页时找不到了
+        with mock.patch.object(self.web.browser, 'find_browser', return_value=(None, '')), \
+                self.assertRaisesRegex(comments.CommentError, re.escape(self.web.browser.NOT_FOUND)):
             self.run_tab(_Tab())
 
     def test_one_at_a_time(self):
