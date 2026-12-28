@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from .ui_kit import label as _label
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
-    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, PENDING, ROOT, SUB_LANG_MODES,
+    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, KEEP_PARSED, MAX_PARSE_GAP, PENDING, ROOT, SUB_LANG_MODES,
     SUBFOLDER_MODES, has_legacy_data, import_legacy,
 )
 from .ai_assistant import Problem
@@ -329,12 +329,9 @@ class SettingsPanel(ui.Overlay):
         cb.currentIndexChanged.connect(changed)
         return cb
 
-    def _spin(self, key, lo, hi, suffix='', zero=''):
-        """zero：最小的那个数显示成什么字"""
+    def _spin(self, key, lo, hi):
         sp = QSpinBox()
         sp.setRange(lo, hi)
-        sp.setSuffix(suffix)
-        sp.setSpecialValueText(zero)
         sp.setValue(getattr(self.s, key))
         sp.setFixedWidth(90)
         sp.setAlignment(Qt.AlignCenter)
@@ -344,6 +341,33 @@ class SettingsPanel(ui.Overlay):
             self.win.setting_changed(key)
         sp.valueChanged.connect(changed)
         return sp
+
+    def _clear_parsed(self):
+        self.win._forget_parsed()
+        self.win.notify('留着的解析结果清空了，再解析会重新去读。首页的卡片还在', 'ok')
+
+    def _gap_slider(self):
+        """「批量解析间隔」：最左边是自动，往右 1～20 秒，每一秒都能选"""
+        slider = self.gap_slider = ui.StepSlider(0, MAX_PARSE_GAP, self.s.parse_gap)
+        slider.setAccessibleName('批量解析间隔')
+        said = self.gap_said = _label('', 'metaStrong')
+        said.setFixedWidth(46)
+        said.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        def show(v):
+            said.setText(f'{v} 秒' if v else '自动')
+
+        def changed(v):
+            show(v)
+            self.s.parse_gap = v
+            self.win.setting_changed('parse_gap')
+        show(slider.value)
+        slider.changed.connect(changed)
+        box = QHBoxLayout()
+        box.setSpacing(8)
+        box.addWidget(slider)
+        box.addWidget(said)
+        return box
 
     # ------------------------------------------------------------ 常规
     def _page_general(self, lay):
@@ -511,7 +535,13 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '分片下载线程', '分片格式（HLS / DASH：很多小网站、网页里嗅探到的视频）每个任务同时下几片',
                   self._spin('fragment_threads', 1, 16))
         self._row(lay, '批量解析间隔', '一次解析很多个链接时，同一个网站平均隔几秒解析一个。实际有长有短，隔十几个再多停一会儿，免得被网站当成机器挡住。'
-                  '自动 = 抖音超过 5 个时慢一点，越多越慢，80 个以上平均隔 10 秒；别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，写了几秒就平均隔几秒读一章', self._spin('parse_gap', 0, 60, ' 秒', '自动'))
+                  '拖到最左边是自动：抖音超过 5 个时慢一点，越多越慢，80 个以上平均隔 10 秒；别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章', self._gap_slider())
+        box = QHBoxLayout()
+        box.setSpacing(6)
+        box.addWidget(self._combo('keep_parsed', KEEP_PARSED.items(), 150))
+        box.addWidget(_btn('清空', self._clear_parsed))
+        self._row(lay, '解析结果留多久', '这段时间里再解析同一个链接，直接用上次的结果，不用再等，到时间自动清掉。'
+                  '想看有没有变化（更高的清晰度、新的评论数），点卡片上的「重新解析」。\n关掉软件时列表里还有的，下次在首页能找回来；隔得太久（至少一天）的只留下标题和链接', box)
         self._section(lay, '格式与封面')
         self._row(lay, '编码偏好', '同一清晰度有多种编码时优先选哪种（YouTube、B站常见）。编码、码率、大小都写在清晰度选项里。\n'
                   '· 画质优先：只比码率，选最高的，不管是什么编码\n'

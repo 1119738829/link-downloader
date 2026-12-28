@@ -44,7 +44,7 @@ if kit.HAVE_QT:
     from app import (
         ai_assistant, app_update, avatar, bili_dialog, bili_lists, bilibili, browser, cloud_help, collection, comment_ui, config, core,
         episode_dialog, explain, folder_dialog, gallery_ui, gdrive, gui, help_guide, help_ui, history, human_check, library_ui, login_check, login_ui,
-        pacing, pan, pan_ui, result_store, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
+        pacing, pan, pan_ui, parse_cache, result_store, runtime_update, search_panel, section_dialog, settings_dialog, site_login, task_files, taskbar, tg_ui, theme, ui, update_ui,
         widgets,
     )
     from link_agent import workspace
@@ -1117,6 +1117,33 @@ class PageTest(kit.Smoke):
         for name, value in keep.items():
             setattr(WIN.settings, name, value)
         WIN._save_settings()
+
+    def test_parse_gap_slider(self):
+        """「批量解析间隔」：最左边是自动，往右 1～20 秒，每一秒都停得住。点、拖、方向键都行；翻页时滚轮碰到它不会改"""
+        self.addCleanup(WIN.settings.save)
+        self.addCleanup(setattr, WIN.settings, 'parse_gap', WIN.settings.parse_gap)
+        WIN.settings.parse_gap = 0
+        WIN._open_settings('download')
+        panel = WIN.settings_panel
+        self.addCleanup(panel.close_panel)
+        slider = panel.gap_slider
+
+        def now(n):
+            self.assertEqual((n, n, f'{n} 秒' if n else '自动'), (slider.value, WIN.settings.parse_gap, panel.gap_said.text()))
+        now(0)
+        for n in (*range(21), 3):
+            QTest.mouseClick(slider, Qt.LeftButton, pos=QPoint(round(slider._x(n)), 14))
+            now(n)
+        for how, n in ((lambda: kit.drag(slider, 500), 20), (lambda: kit.drag(slider, -500), 0), (lambda: kit.drag(slider, 0), 10),
+                       (lambda: kit.wheel(slider), 10), (lambda: QTest.keyClick(slider, Qt.Key_Right), 11), (lambda: QTest.keyClick(slider, Qt.Key_Left), 10),
+                       (lambda: QTest.keyClick(slider, Qt.Key_End), 20), (lambda: QTest.keyClick(slider, Qt.Key_Up), 20),
+                       (lambda: QTest.keyClick(slider, Qt.Key_Home), 0), (lambda: QTest.keyClick(slider, Qt.Key_Down), 0)):
+            how()
+            now(n)
+        QTest.keyClick(slider, Qt.Key_7)            # 别的键不管
+        now(0)
+        slider.setFocus()
+        kit.look(panel)
 
     def test_settings_accounts(self):
         """设置里的账号：网站、网盘、Telegram、B站、谷歌云盘各种登录状态都显示一遍，重新登录、退出登录都点一遍"""
@@ -5171,6 +5198,7 @@ class QuitTest(kit.Smoke):
         kit.parse('page', 'gallery')
         self.assertFalse(more())
         self.restart()
+        WIN._forget_parsed()
         with kit.expect('解析失败'):
             kit.parse('gone1', 'video')
         self.assertEqual((shown(), more(), chip()), (['gone1', 'video'], '还有上次的 2 个解析结果', False))
@@ -5191,6 +5219,7 @@ class QuitTest(kit.Smoke):
         self.assertEqual(chip(), '回到刚才的 3 个解析结果')
         WIN._back_to_results()
         self.restart()
+        WIN._forget_parsed()
         with mock.patch.dict(kit.INFOS):        # 这次又解析过的不重复摆，除非这次没成、上次成了
             kit.INFOS['gone1'] = kit.INFOS.pop('video')
             with kit.expect('解析失败'):
@@ -5446,6 +5475,7 @@ class QuitTest(kit.Smoke):
         row, = kit.parse('video')
         video = row.video
         self.restart()
+        WIN._forget_parsed()                    # 这次真的去问
         with CardTest.held_back(self) as calls:
             WIN._submit_urls(['https://example.com/video'])
             for _ in range(2):
@@ -5456,12 +5486,36 @@ class QuitTest(kit.Smoke):
         self.open_all()
         self.assertEqual((self.names(), WIN._kept_n), (['video', 'video'], 0))
 
+    def test_days_later(self):
+        """隔了两天再打开：只剩标题和链接，点继续才重新解析。一条推文里有三个视频的只留一张，首页写的个数跟着变，解析好还是那三张"""
+        each = [{**kit.VIDEO, 'id': str(n), 'title': f'第 {n} 个', 'extractor_key': 'Twitter', 'webpage_url': 'https://x.com/a/status/9'} for n in range(3)]
+        with mock.patch.dict(kit.INFOS, tweet={'_type': 'playlist', 'id': 'p', 'title': '推文', 'entries': each}):
+            kit.parse('tweet', 'page')
+            self.assertEqual(len(WIN.rows), 4)
+            WIN._force_quit = True
+            kit.run_loop(WIN._quit)
+            os.utime(os.path.join(kit.DATA, 'results.db'), (time.time() - 2 * 86400,) * 2)
+            with mock.patch.object(gui, 'History', lambda *a, _real=gui.History: (time.sleep(.3), _real(*a))[1]):        # 窗口还没搭好，后台就清完了：个数也要跟着减
+                self.reopen()
+            kit.spin(lambda: WIN._kept_n == 2, why='同一条推文只留一张')
+            kit.spin()
+            self.assertEqual(WIN.back_chip.text(), '回到上次的 2 个解析结果')
+            self.open_all()
+            rows = sorted(WIN.rows.values(), key=lambda r: WIN.res_list.indexOf(r.card))
+            self.assertEqual([(r.url.rsplit('/', 1)[-1], r.held, r.video) for r in rows], [('tweet', True, None), ('page', True, None)])
+            self.assertIn(('文字', '第 N 个'), kit.words(rows[0].card))
+            WIN._forget_parsed()
+            WIN.hold_btn.click()
+            kit.parsed()
+            self.assertEqual(sorted(r.video.title for r in WIN.rows.values()), sorted(['第 0 个', '第 1 个', '第 2 个', kit.INFOS['page']['title']]))
+
     def test_parsing_the_same_link_meanwhile(self):
         """重开以后又粘贴了同一个链接，还在解析就接回上次的：这次没解析成，用的还是上次的；成了就用新的。排着队时停下来也一样"""
         old, = kit.parse('video')
         video = old.video
         for how in ('bad', 'pause', 'ok'):
             self.restart()
+            WIN._forget_parsed()
             with self.subTest(how), CardTest.held_back(self) as calls:
                 WIN._submit_urls(['https://example.com/video'])
                 self.open_all()
@@ -5542,6 +5596,7 @@ class QuitTest(kit.Smoke):
             WIN._set_preset(preset)
             self.assertEqual({k: tag for k, (tag, _) in now().items()}, {'gif': 'GIF', 'photos': '图文'})
         last_time('video', n=3)
+        WIN._forget_parsed()
         with CardTest.held_back(self) as calls:
             WIN._submit_urls(['https://example.com/video'], auto_download=True)
             self.open_all()
@@ -5705,6 +5760,249 @@ runpy.run_path('main.py', run_name='__main__')
 
 
 @needs('PySide6')
+class ParsedAgainTest(kit.Smoke):
+    """同一个链接再解析，直接用上次的结果，不去问网站（X-204）"""
+    def setUp(self):
+        super().setUp()
+        self.asked, real = [], core.extract
+
+        def extract(opts, url, *a, **k):
+            self.asked.append(url.rsplit('/', 1)[-1])
+            return real(opts, url, *a, **k)
+        self.enterContext(mock.patch.object(core, 'extract', extract))
+
+    def again(self, *keys, how=None):
+        """列表清空，再解析一次（how：换个办法加进来）。返回这次真的去问了网站的"""
+        for pool in (*[WIN.parser.pool] * 4, WIN._kept_io):         # 解析好了交给界面，随后才留一份：等它留好
+            pool.submit(time.sleep, .01).result()
+        WIN._clear_results()
+        self.asked.clear()
+        if how:
+            how()
+            kit.parsed()
+        else:
+            kit.parse(*keys)
+        return sorted(self.asked)
+
+    @staticmethod
+    def rows():
+        return sorted(WIN.rows.values(), key=lambda r: WIN.res_list.indexOf(r.card))
+
+    @staticmethod
+    def chip(row):
+        return next((b for b in row.card.body.findChildren(ui.Chip) if b.text() == '缓存 · 重新解析'), None)
+
+    def test_same_link_again(self):
+        """清空以后又贴同一个链接：和刚才一模一样，只多一个「缓存 · 重新解析」，不联网。点它真的重新读；没读成的，原来的还在"""
+        row, = kit.parse('video')
+        said = kit.words(row.card)
+        self.assertEqual((self.asked, row.cached, self.chip(row)), (['video'], 0, None))
+        self.assertEqual(self.again('video'), [])
+        row, = self.rows()
+        self.assertAlmostEqual(row.cached, time.time(), delta=60)
+        self.assertEqual([(k, t.replace('缓存 · 重新解析 ¦ ', '')) for k, t in kit.words(row.card)], said)
+        self.assertRegex(self.chip(row).toolTip(), '刚刚解析过这个链接.*没有再去问网站')
+        kit.look(WIN, 'parsed-again')
+        with mock.patch.dict(kit.INFOS), kit.expect('解析失败'):
+            del kit.INFOS['video']
+            self.chip(row).click()
+            kit.parsed()
+        self.assertEqual((row.state, self.asked, bool(self.chip(row))), ('ok', ['video'], True))
+        self.assertEqual(self.again('video'), ['video'])            # 网站说没有了：留着的也不能再用
+        self.assertEqual(self.again('video'), [])
+        row, = self.rows()
+        self.chip(row).click()
+        kit.parsed()
+        self.assertEqual((row.state, row.cached, self.chip(row), self.asked), ('ok', 0, None, ['video']))
+        self.assertEqual(self.again('video'), [])
+
+    def test_whose_login(self):
+        """登录、会员、设置变了，看得到的就不一样了：重新去问。别的网站的不用"""
+        urls = {'video': 'bilibili.com', 'douyin': 'douyin.com', 'page': 'abc.com'}
+        logins = {}
+        self.enterContext(mock.patch.object(core, 'login_marks', lambda _s: dict(logins)))
+        self.addCleanup(setattr, core, 'page_fetch', core.page_fetch)
+        for name in ('douyin_live', 'bili_vip'):
+            self.addCleanup(setattr, WIN.settings, name, getattr(WIN.settings, name))
+        WIN.settings.bili_vip = True
+        kit.parse(*urls)
+        vip = {'name': '小明', 'vip': True, 'vip_label': '大会员'}
+
+        def live(on):
+            WIN.settings.douyin_live = on
+            WIN.setting_changed('douyin_live')
+        for how, want in ((lambda: None, []), (lambda: logins.update({'bilibili.com': 5}), ['video']), (lambda: logins.update({'x.com': 1}), []), (logins.clear, ['video']),
+                          (lambda: WIN._on_bili_status({**vip, 'vip': False}), ['video']), (lambda: WIN._on_bili_status({**vip, 'vip': False}), []),
+                          (lambda: WIN._on_bili_status({'name': '', 'vip': False, 'offline': True}), []), (lambda: WIN._on_bili_status(vip), ['video']),
+                          (lambda: live(False), []), (lambda: live(True), ['douyin']), (lambda: WIN.manager.reparsed(kit.INFOS['page']['webpage_url']), ['page']),
+                          (WIN._forget_parsed, sorted(urls))):
+            how()
+            with self.subTest(want=want):
+                self.assertEqual(self.again(*urls), want)
+
+    def test_unreadable(self):
+        """存着的坏了、正好到时间清掉了：照常去解析，看不出来有过这回事"""
+        kit.parse('video')
+        for how in (lambda: WIN._parsed._run(lambda db: db.execute("UPDATE works SET body=X'00'")), lambda: WIN._parsed._run(lambda db: db.execute('DELETE FROM works'))):
+            WIN._kept_io.submit(how).result()
+            self.assertEqual(self.again('video'), ['video'])
+            row, = self.rows()
+            self.assertEqual((row.state, self.chip(row)), ('ok', None))
+
+    def test_not_in_line(self):
+        """一次加进来很多个：留着结果的马上就有，不算在排队的里面，也不让别的跟着排"""
+        self.addCleanup(setattr, WIN.settings, 'parse_gap', WIN.settings.parse_gap)
+        WIN.settings.parse_gap = 20
+        for key in ('video', 'gallery'):
+            self.again(key)
+        with CardTest.held_back(self), mock.patch.object(WIN.parser, 'submit', wraps=WIN.parser.submit) as submit:
+            url = 'https://example.com/{}'.format
+            WIN._clear_results()
+            WIN._submit_urls(map(url, ('video', 'page', 'gallery')))
+            kit.spin(lambda: [r.state for r in self.rows()] == ['ok', 'parsing', 'ok'], why='留着的先出来')
+            self.assertEqual([(c.args[0], c.kwargs['line']) for c in submit.call_args_list], [(url('page'), ('', 0))])
+            submit.reset_mock()
+            WIN._clear_results()
+            WIN._submit_urls(map(url, ('video', 'page', 'douyin')))
+            self.assertEqual([c.kwargs['line'] for c in submit.call_args_list], [('example.com', 2)] * 2)
+            WIN._hold_queued()
+            kit.spin(lambda: self.rows()[0].state == 'ok', why='点了「暂停解析」，留着的照样出来')
+
+    def test_download_right_away(self):
+        """解析完自动下载的，视频地址得还没过期：过期了就重新去问。只是看看的照样能用"""
+        kit.parse('video')
+        now = time.time()
+        with mock.patch.object(parse_cache, 'time', mock.Mock(time=lambda: now)):
+            add = lambda: WIN._submit_urls(['https://example.com/video'], auto_download=True)         # noqa: E731
+            self.assertEqual(self.again(how=add), [])
+            self.assertEqual(len(WIN.manager.tasks), 1)
+            WIN._remove_task(WIN.manager.tasks[0])
+            now += 3 * 3600
+            self.assertEqual(self.again('video'), [])
+            self.assertEqual(self.again(how=add), ['video'])
+
+    def test_several_videos(self):
+        """一条推文里好几个视频：留着的摆出来还是那几张；点其中一张的「重新解析」，只有它是新的，不多出卡片"""
+        each = [{**kit.VIDEO, 'id': str(n), 'title': f'第 {n} 个', 'extractor_key': 'Twitter', 'webpage_url': 'https://x.com/a/status/9'} for n in range(3)]
+        with mock.patch.dict(kit.INFOS, tweet={'_type': 'playlist', 'id': 'p', 'title': '推文', 'entries': each}):
+            self.assertEqual(self.again('tweet'), ['tweet'])
+            names = [r.video.title for r in self.rows()]
+            self.assertEqual(sorted(names), ['第 0 个', '第 1 个', '第 2 个'])
+            self.assertEqual(self.again('tweet'), [])
+            self.assertEqual([(r.video.title, bool(self.chip(r))) for r in self.rows()], [(name, True) for name in names])
+            self.chip(self.rows()[1]).click()
+            kit.parsed()
+            self.assertEqual(([r.video.title for r in self.rows()], [bool(self.chip(r)) for r in self.rows()], self.asked), (names, [True, False, True], ['tweet']))
+            self.assertEqual(self.again('tweet'), [])
+            self.assertEqual(len(WIN.rows), 3)
+
+    def test_wrong_episode(self):
+        """留着的和选集里勾的不是同一集：不拿来用，也不报错，去网站读"""
+        kit.parse('douyin')
+        playlet = {'https://example.com/douyin': {'id': 'd', 'title': '第01集 新的标题'}}
+        add = lambda: WIN._submit_urls(list(playlet), from_collection=True, playlets=playlet)          # noqa: E731
+        self.assertEqual(self.again(how=add), [])
+        self.assertEqual(self.rows()[0].video.title, '第01集 新的标题')
+        row, = WIN._parsed._rows.values()
+        body = WIN._kept_io.submit(WIN._parsed.get, 'https://example.com/douyin').result()
+        WIN._kept_io.submit(WIN._parsed.put, 'https://example.com/douyin', [({**body.videos[0][0], 'id': 'x'}, '')]).result()
+        self.assertEqual(self.again(how=add), ['douyin'])
+        self.assertEqual((self.rows()[0].state, self.rows()[0].video.title), ('ok', '第01集 新的标题'))
+
+    def test_from_history(self):
+        """历史记录里点一下用留着的；写着「重新解析」的（菜单、按钮）真的去读，已经在列表里的也再读一次。删掉记录，留着的跟着没有"""
+        kit.seed()
+        WIN.history.clear_parses()
+        url = kit.VIDEO['webpage_url']
+        WIN._submit_urls([url])
+        kit.parsed()
+        rec, = WIN.history.parses()
+        self.assertEqual(rec['url'], url)
+        for how, want in ((lambda: WIN._reparse_record(rec), 0), (lambda: WIN._reparse_record(rec, renew=True), 1), (lambda: WIN._reparse_url(url), 0),
+                          (lambda: WIN._reparse_url(url, renew=True), 1)):
+            self.assertEqual(len(self.again(how=how)), want)
+        for how, want in ((lambda: WIN._reparse_url(url), 0), (lambda: WIN._reparse_url(url, renew=True), 1)):         # 卡片就在列表里
+            self.asked.clear()
+            row, = self.rows()
+            how()
+            kit.parsed()
+            self.assertEqual((len(self.asked), self.rows()), (want, [row]))
+
+        def line():
+            WIN._go('history')
+            kit.settle()
+            return next(r for r in WIN.hist_rows if isinstance(r, gui.ParseRow))
+
+        def menu():
+            kit.MENU.pick = 0
+            WIN._parse_menu(rec, QPoint())
+            self.assertEqual(kit.MENU.done, '重新解析')
+        for how, want in ((lambda: QTest.mouseClick(line(), Qt.LeftButton), 0), (lambda: line().ops.findChildren(gui.IconButton)[0].click(), 1), (menu, 1)):
+            self.assertEqual(len(self.again(how=how)), want)
+        WIN.history.delete_parse(rec['id'])
+        self.assertEqual(len(self.again(how=lambda: WIN._submit_urls([url]))), 1)
+
+    def test_shares_are_only_shown(self):
+        """网盘、Telegram 的分享已经在列表里，点「重新解析」是跳过去看，没有重新读：不能说正在重新解析"""
+        for card, url in ((kit.pan_card, 'https://pan.quark.cn/s/abc'), (kit.tg_card, 'https://t.me/some_channel')):
+            one = card()
+            with self.subTest(url):
+                for state, said in ((one.state, '已经在解析列表里了'), ('error', '正在重新解析')):          # 没打开成的，真的又打开一次
+                    one.state = state
+                    with mock.patch.object(WIN, 'notify') as say:
+                        WIN._reparse_url(url, renew=True)
+                        kit.spin(lambda: say.called, why='提示')
+                        self.assertEqual(say.call_args[0][0], said)
+                    kit.spin(lambda: one.state != 'opening', why='打开好')
+        b = kit.pan_batch('completed', filePath=kit.saved_file())           # 下载页右键「重新解析这个分享」也是这样，原来点了没反应
+        WIN._go('tasks')
+        with mock.patch.object(WIN, 'notify') as say:
+            WIN.pan_batch_menu(b, QPoint())
+            kit.MENU.pick = kit.MENU.items.index('重新解析这个分享')
+            WIN.pan_batch_menu(b, QPoint())
+            kit.spin(lambda: say.called, why='提示')
+        self.assertEqual((say.call_args[0][0], WIN.page), ('已经在解析列表里了', 'parse'))
+
+    def test_settings(self):
+        """设置里的「解析结果留多久」：清空以后重新去读，摆着的卡片不动；选「不留」以后就不留。滚轮停在上面翻页，不会把它改了"""
+        self.addCleanup(WIN.settings.save)
+        self.addCleanup(setattr, WIN.settings, 'keep_parsed', WIN.settings.keep_parsed)
+        kit.parse('video')
+        WIN._open_settings('download')
+        panel = WIN.settings_panel
+        combo = next(c for c in panel.findChildren(ui.Combo) if c.findText('5 分钟') >= 0)
+        self.assertEqual(combo.currentText(), '1 天（默认）')
+        kit.wheel(combo)
+        self.assertEqual((combo.currentText(), WIN.settings.keep_parsed), ('1 天（默认）', 1440))
+        kit.look(panel, 'keep-parsed')
+        next(b for b in panel.findChildren(QPushButton) if b.text() == '清空').click()
+        self.assertEqual((len(WIN.rows), WIN._parsed.count()), (1, 0))
+        panel.close_panel()
+        self.assertEqual((self.again('video'), self.again('video')), (['video'], []))
+        WIN._open_settings('download')
+        combo = next(c for c in WIN.settings_panel.findChildren(ui.Combo) if c.findText('5 分钟') >= 0)
+        combo.setCurrentIndex(combo.findData(0))
+        WIN.settings_panel.close_panel()
+        self.assertEqual((self.again('video'), self.again('video')), (['video'], ['video']))
+
+    def test_more_episodes_since(self):
+        """用的是一个多小时以前的结果：打开选集以前重新查一次合集，也许又多了几集。没查成的照旧打开原来那些"""
+        col = kit.collection_info()
+        more = {**col, 'entries': [*col['entries'], {'title': '新的一集', 'url': 'https://example.com/ep9', 'duration': 9}]}
+        with mock.patch.dict(kit.INFOS, series={**kit.VIDEO, 'id': 's', 'collection': col}):
+            self.again('series')
+            self.assertEqual(self.again('series'), [])
+            row, = self.rows()
+            token, seen = row.token, []
+            for found, want in ((None, 8), (False, 8), (more, 9), (more, 9)):
+                row.video.collection['read'] -= 7200
+                with mock.patch.object(collection, 'probe', return_value=found) as probe:
+                    kit.step(lambda: WIN._open_collection(token), (gui.EpisodeDialog, lambda d: seen.append(len(d.col['entries']))))
+                    self.assertEqual((seen[-1], probe.call_count), (want, 1))
+            kit.step(lambda: WIN._open_collection(token), (gui.EpisodeDialog, lambda d: seen.append(len(d.col['entries']))))         # 刚查过的不用再查
+            self.assertEqual(seen[-1], 9)
+
+
 class StartTest(unittest.TestCase):
     def _probe(self, body, before_main=''):
         # 在独立进程走真正的 run 和退出流程，超时也只影响测试进程。

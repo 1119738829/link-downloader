@@ -85,7 +85,7 @@ class RecentTest(unittest.TestCase):
 
         with mock.patch.object(self.win, '_reparse_url') as retry, mock.patch.object(self.win.thumbs, '_download') as download:
             kit.step(self.item('文件不在了').click, (ui.Dialog, check_missing))
-            retry.assert_called_once_with(self.old.gone['url'])
+            retry.assert_called_once_with(self.old.gone['url'], renew=True)
             download.assert_not_called()
         with mock.patch.object(self.win, '_open_recent') as launch:
             kit.step(self.item('旧视频').click, (ui.Dialog, lambda d: self.action(d, '打开').click()))

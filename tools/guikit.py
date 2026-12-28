@@ -1457,6 +1457,7 @@ def blank():
     所以单独跑一条、换个先后、中间加一条，看见的都一样"""
     settle()
     with WIN.history._lock:
+        WIN.history.conn.commit()           # 一下子来很多条的解析记录，过一会儿才一起写（History.add_parse 的 soon）
         _first['db'].backup(WIN.history.conn)
     for path in _files() - _first['files']:
         with contextlib.suppress(OSError):          # 还开着的（日志）删不掉，没关系
@@ -1503,6 +1504,7 @@ def reset():
     WIN._set_collapsed(False)
     WIN.notice.hide()
     WIN._kept_last, WIN._kept_older, WIN._kept_order = [], [], ()       # 上次留下来的解析结果也不要
+    WIN._forget_parsed()                        # 前面的用例解析过同一个链接，不能直接拿来用
     WIN._busy_run.clear()                       # 前面的用例里网站说太频繁、要人机验证，不算到后面的头上
     WIN._passed.clear()
     WIN._stopped.clear()

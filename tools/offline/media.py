@@ -1627,6 +1627,29 @@ class SameNameTest(unittest.TestCase):
                 self.manager._reparse(task, info, core._Logger())
         self.assertEqual(task.video.info['formats'][0]['height'], 2160)
 
+    def test_refresh_forgets_the_kept_one(self):
+        """下载时又去问了一次网站：拿到了新地址，或者作品没有了，早先留着的解析结果（parse_cache）都不能再用。断网、要人机验证、用户自己停下的不算，还留着。
+        手机上是 offline/parse_cache.py 的 test_work_is_gone"""
+        from unittest.mock import patch
+        task = self.task(1, 'kept')
+        info, told = task.video.info, []
+        self.manager.reparsed = told.append
+
+        def stop(*_a, **_k):
+            task._stop = 'pause'
+            raise ValueError('HTTP Error 404: Not Found')
+        for name, answer, gone in (('拿到了新地址', dict(return_value=info), True), ('没有了', dict(side_effect=ValueError('HTTP Error 404: Not Found')), True),
+                                   ('人机验证', dict(side_effect=ValueError('抖音要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试')), False),
+                                   ('断网', dict(side_effect=ValueError('Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed>')), False),
+                                   ('点了暂停', dict(side_effect=stop), False)):
+            told.clear()
+            with self.subTest(name), patch.object(core, 'extract', **answer):
+                try:
+                    self.manager._reparse(task, info, core._Logger())
+                except Exception as e:  # noqa: BLE001
+                    self.assertNotEqual(name, '拿到了新地址', e)
+                self.assertEqual(told, [info['webpage_url']] if gone else [])
+
     def test_refresh_same_file_other_name(self):
         """原来选的那一份，这次是从另一个播放入口拿到的，名字就不一样（1080p 和原画常常是同一份文件）：照文件认，接得上。名字被别的文件占着也一样；大小差一点的不是同一份。
         手机上是 VideoRestoreTest 里同名的那条"""

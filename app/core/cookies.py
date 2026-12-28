@@ -2,7 +2,7 @@
 import os
 import threading
 import time
-from .. import bilibili, secure_store, core
+from .. import bilibili, login_check, secure_store, core
 from ..config import DATA
 
 
@@ -74,6 +74,20 @@ def folder_cookies():
     for name in cookie_file_names():
         cookies.extend(secure_store.load_cookies(os.path.join(core.COOKIE_DIR, name + '.bin')))
     return cookies
+
+
+def login_marks(settings):
+    """现在登录着哪些网站、各是哪一份（login_check.marks）。解析时会带上的都算：软件里登录的、放进 cookies 文件夹的、从浏览器读的、自己选的 cookies.txt"""
+    cookies = core.folder_cookies()
+    if settings.cookie_mode == 'browser' and settings.cookie_browser:
+        cookies += core.browser_mode_cookies(settings.cookie_browser)
+    elif settings.cookie_mode == 'file' and settings.cookie_file:
+        try:
+            with open(settings.cookie_file, encoding='utf-8-sig', errors='replace') as f:
+                cookies += secure_store.parse_cookies(f.read())
+        except OSError:
+            pass
+    return login_check.marks(cookies)
 
 
 def cookie_file_names():

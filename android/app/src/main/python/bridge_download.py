@@ -341,18 +341,29 @@ def _on_disk(fid, out_dir):
     return size
 
 
-# 下载地址过期（403 / 404 / 410 / expired，有的网站改成给一个网页）：暂停后隔很久（比如等连上 Wi-Fi）再继续时最常见
-_EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|收到的是一个网页|分片和上次的对不上|缺了太多段视频', re.I)
+# 下载地址过期（多半是 403 / 404 / 410，也有回 400、401 的，有的网站改成给一个网页）：暂停后隔很久（比如等连上 Wi-Fi）再继续时最常见。超时、续传的位置不对、太频繁的不是
+_EXPIRED_RE = re.compile(r'HTTP Error 4(?!08|16|29)\d\d|(?<!certificate has )expired|收到的是一个网页|分片和上次的对不上|缺了太多段视频', re.I)
 
 
 def _parse_again(old, callback, opt=None):
-    from app import fastdl
+    """又问了一次网站：早先留着的解析结果（parse_cache）对不上了，不要了"""
+    from app import explain, fastdl
     from app.history import video_key
     core = bridge._core
     o = dict(core.base_options(bridge._settings(), core._Logger()), vd_want=core.wanted(old, opt) if opt else {}, vd_reparse_stop=callback.is_cancelled,
              writesubtitles=True)           # 和解析时一样把字幕列表也取回来（不会下载）
-    raw = fastdl.cancellable(lambda: core.extract(o, old.get('webpage_url') or old.get('original_url'), again=lambda _text: not callback.is_cancelled()), callback.is_cancelled)
-    return core.yt().YoutubeDL.sanitize_info(core.same_one(raw, video_key(old), old, opt), True)
+    url = old.get('webpage_url') or old.get('original_url')
+    try:
+        got = fastdl.cancellable(lambda: core.extract(o, url, again=lambda _text: not callback.is_cancelled()), callback.is_cancelled)
+    except fastdl.Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001
+        msg, raw = core.friendly_error(e, url)
+        if not explain.passing(explain.Why(msg), raw):
+            bridge.drop_parsed([url])
+        raise
+    bridge.drop_parsed([url])
+    return core.yt().YoutubeDL.sanitize_info(core.same_one(got, video_key(old), old, opt), True)
 
 
 def _refresh_gallery(key, callback):

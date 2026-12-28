@@ -26,7 +26,8 @@ from .result_card import will_burn, danmaku_tag, danmaku_chip_tip, ResultRow, Re
 
 # 输入框下方的清晰度预设：(键, 名称, 取值, 说明)
 PRESETS = [('pick', '逐个选择', None, '每个视频默认最高画质，可在卡片里单独改'),
-           ('best', '全部最高画质', 'best', ''), ('1080', '全部 1080p', 1080, '没有时取更低一档'),
+           ('best', '全部最高画质', 'best', ''), ('2160', '全部 2160p', 2160, '4K，没有时取更低一档'),
+           ('1440', '全部 1440p', 1440, '2K，没有时取更低一档'), ('1080', '全部 1080p', 1080, '没有时取更低一档'),
            ('720', '全部 720p', 720, ''), ('480', '全部 480p', 480, ''), ('360', '全部 360p', 360, ''),
            ('audio', '全部仅音频', 'audio', '只列出音频：无损、杜比全景声、Opus、AAC…，默认选音质最好的'),
            ('mp3', '全部转为 MP3', 'mp3', '只列出音频，默认选转为 MP3')]
@@ -368,8 +369,8 @@ class ResultsPage:
         m.exec(self.composer.plus.mapToGlobal(QPoint(0, self.composer.plus.height() + 4)))
 
     # ------------------------------------------------------------ 解析
-    def _submit_text(self, text, done=None, *, preserve=False):
-        """网盘和 Telegram 分别识别，收齐后一次提交。没这两种链接时直接处理。"""
+    def _submit_text(self, text, done=None, *, preserve=False, renew=False):
+        """网盘和 Telegram 分别识别，收齐后一次提交。没这两种链接时直接处理。renew 见 _submit_urls。"""
         text = core.unwrap_links(text)
         parts = {}
 
@@ -378,7 +379,7 @@ class ResultsPage:
             if len(parts) < 2:
                 return
             shares, err = parts['pan']
-            result = self._submit_detected(text, shares, parts['tg'][0], err, preserve=preserve)
+            result = self._submit_detected(text, shares, parts['tg'][0], err, preserve=preserve, renew=renew)
             if done:
                 done(result)
 
@@ -388,7 +389,7 @@ class ResultsPage:
             got('pan', [])
         self.tg_detect(text, lambda links: got('tg', links))
 
-    def _submit_detected(self, text, shares, tg_links, error, *, preserve=False):
+    def _submit_detected(self, text, shares, tg_links, error, *, preserve=False, renew=False):
         """返回 (新增数, 识别数)，没有链接返回 None。"""
         self._pan_last_hit = None
         urls = [u for u in core.extract_urls(pan.without_magnets(text)) if not pan.is_pan_url(u) and not is_tg_url(u)]
@@ -403,7 +404,7 @@ class ResultsPage:
                 self._clear_results()
             self.fresh = False
             self._update_parse_mode()
-        added = self._submit_urls(urls) if urls else 0
+        added = self._submit_urls(urls, renew=renew) if urls else 0
         n_pan = self._pan_submit_links(shares) if shares else 0
         n_pan += self._tg_submit_links(tg_links) if tg_links else 0
         if n_pan and not added:
@@ -525,7 +526,8 @@ class ResultsPage:
 
         self._submit_text(text, submitted)
 
-    def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False, playlets=None, private_urls=None):
+    def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False, playlets=None, private_urls=None, renew=False):
+        """renew：用户点的是「重新解析」，不用以前留着的结果，已经在列表里的也再读一次"""
         private_urls = private_urls or {}
         if self.fresh and urls:
             # 点过「解析新链接」：这是新的一批，清掉之前的解析结果（正在进行的下载不受影响）
@@ -540,6 +542,8 @@ class ResultsPage:
                 # 没解析成的、先停着的、主页和列表（从头再读，看看有没有新的）、连载小说：又粘贴一次就是要重新解析，还用原来那张卡片
                 if not (row.held or row.state in ('error', 'list') or row.state == 'ok' and row.video and row.video.platform == 'Pixiv' and
                         (from_collection or core.is_novel(row.video.info))):
+                    if renew:
+                        self._look_again(*[t for t, r in self.rows.items() if r.url == url and r.state == 'ok' and r.private_pick == private])
                     continue
                 # 从主页再次勾选按整部重读，不能沿用单独选过的几页或上次的连载目录。
                 token = row.token
@@ -558,7 +562,7 @@ class ResultsPage:
             tokens.append(token)
         self._fresh(*{pacing.site(self.rows[t].url) for t in again})        # 和点「重试」一样
         core.try_now([self.rows[t].url for t in again])
-        self._start_many(tokens)
+        self._start_many(tokens, [t for t in tokens if t not in again and not renew and not self.rows[t].private_pick])
         if tokens:
             self._go('parse')
             card = self.rows[tokens[0]].card if len(again) == len(tokens) else None
@@ -616,13 +620,24 @@ class ResultsPage:
         if self._render_queue:
             self._render_timer.start(0)
 
-    def _start_many(self, tokens):
-        """一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 pacing.py）"""
+    def _start_many(self, tokens, reuse=()):
+        """一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 pacing.py）。
+        reuse：这几个以前解析过、结果还留着的话，直接拿来用，不去问网站，也不排队（X-204）"""
         going = {pacing.site(r.url) for t, r in self.rows.items() if t not in tokens and r.state == 'parsing' and not r.held}
         for site in {pacing.site(self.rows[t].url) for t in tokens} - going:
             self._busy_run.pop(site, None)      # 前一批都完了：那时候说过一次太频繁，不算到这一批头上
-        for token, line in zip(tokens, pacing.plan([self.rows[t].url for t in tokens], self.settings.parse_gap)):
-            self._start_parse(token, line)
+
+        def plan(some):
+            return dict(zip(some, pacing.plan([self.rows[t].url for t in some], self.settings.parse_gap)))
+        lines, kept = plan(tokens), {}
+        for token in reuse:                     # 马上就要下载的、要排队慢慢问的，视频地址得没过期：不然下载时各自去重新解析，中间没有间隔
+            row = self.rows[token]
+            fresh = bool(row.auto_download or lines[token][0])
+            if self._parsed.has(row.url, not row.from_collection, fresh):
+                kept[token] = fresh
+        lines.update(plan([t for t in tokens if t not in kept]))        # 正好读不出来的，照一起加进来这么多个去排
+        for token in tokens:
+            self._start_parse(token, lines[token], kept.get(token))
 
     def _look_again(self, *tokens):
         """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇；重试的是要验证的那一张，因为它停住的也一起接着来。
@@ -639,8 +654,10 @@ class ResultsPage:
                 row.before = row.video if row.state == 'ok' else None
         self._start_many(tokens)
 
-    def _start_parse(self, token, line=None):
+    def _start_parse(self, token, line=None, fresh=None):
+        """fresh：不是 None 的，用以前留着的结果，True 是视频地址也得没过期"""
         row = self.rows[token]
+        row.recall = fresh is not None
         row.state, row.error, row.status_text, row.outdated, row.why, row.held, row.again, row.gate, row.busy = 'parsing', '', '', False, None, False, False, '', ''
         self._asked += 1
         row.asked = self._asked
@@ -654,6 +671,11 @@ class ResultsPage:
 
         def back(how):              # 回到界面线程时再看一次还算不算数
             return lambda _url, *args: self.bridge.ui_call.emit(lambda: wanted() and how(token, *args))
+
+        if row.recall:
+            self.parser.recall(row.url, back(self._on_parsed), lambda: self.bridge.ui_call.emit(lambda: wanted() and self._start_parse(token, line)),
+                               probe=not row.from_collection, wanted=wanted, fresh=fresh)
+            return
 
         def settle():               # 网站拦着：等界面把后面排着的停住了，再让出位置。不然界面忙着的那一下，后面的全都去问了一遍
             done = threading.Event()
@@ -679,7 +701,8 @@ class ResultsPage:
                 row.begun, row.sent = run, time.monotonic()
             self.bridge.ui_call.emit(self._update_res_label)
         self.parser.submit(row.url, back(self._on_parsed), failed, expanded, probe=not row.from_collection,
-                           on_status=back(self._on_parse_status), extra=row.extra, wanted=wanted, line=line, on_begin=begin)
+                           on_status=back(self._on_parse_status), extra=row.extra, wanted=wanted, line=line, on_begin=begin, private=row.private_pick,
+                           only=video_key(row.before.info) if row.before else '')
 
     def _on_parse_status(self, token, text):
         row = self.rows.get(token)
@@ -706,25 +729,33 @@ class ResultsPage:
         row.auto_first = auto
         if row.playlet:
             if not collection.apply_playlet(video.info, row.playlet):
+                if video.cached:            # 以前留着的不是这一集：不要了，去网站读
+                    self._drop_parsed([row.url])
+                    self._start_many([token])
+                    return
                 msg = '作品编号和所选短剧不符，请重新打开短剧选集'
                 self._on_parse_failed(token, explain.Why(msg), msg)
                 return
             video.title = video.info['title']
+        asked = not video.cached
         if row.before and core.unseen(video.info) and core.got_less(row.before.options, video.options, self.settings.show_hdr):
             core.mark_unseen(row.before.info, core.unseen(video.info), core.gate(video.info), video.info.get('vd_source_side'))
             row.kept = None             # 存着的那一份也要改
             video = row.before              # 「再查一次」还是没查到，给的又比原来少
             core.relist(video, self.settings)
             self.notify('这次还是没查到更高的清晰度，原来的结果留着')
+        else:
+            row.cached = video.cached
         row.state, row.video, row.before, row.collection = 'ok', video, None, None
-        self._busy_run.pop(pacing.site(row.url), None)
+        if asked:
+            self._busy_run.pop(pacing.site(row.url), None)
+            self._bili_recheck_soon()       # 能解析说明网络通了：左下角还显示「连不上 B站」的话马上重查
         self._render_result(row)
         self._update_res_label()
-        self._bili_recheck_soon()           # 能解析说明网络通了：左下角还显示「连不上 B站」的话马上重查
         if not row.private_pick:
             self._record_parse(VIDEO, video_key(video.info), video.title, video.platform, video.uploader,
                                video.info.get('webpage_url') or row.url,
-                               core.short_summary(video.info, video.options, fmt_duration(video.duration)))
+                               core.short_summary(video.info, video.options, fmt_duration(video.duration)), soon=bool(video.cached))
         if row.cover_url and not row.private_pick:
             self.thumbs.request(row.cover_url, video.info.get('webpage_url') or row.url)
         if row.auto_download and not row.pending_render and (video.platform != 'Pixiv' or not self.history) and not self._held(row):
@@ -874,8 +905,9 @@ class ResultsPage:
         row = self.rows.get(token)
         if not (row and row.video and row.video.collection):
             return
-        col = row.video.collection
-        if col.get('entries') is not None:
+        col, info = row.video.collection, row.video.info
+        old = collection.outdated(col)
+        if col.get('entries') is not None and not old:
             self._choose_episodes(col)
             return
         if col.get('loading'):
@@ -884,9 +916,8 @@ class ResultsPage:
         self.notify(f'正在获取「{col.get("title") or "频道"}」的视频列表…')
 
         def work():
-            from . import collection
             try:
-                collection.load_lazy(col, lambda u: core.Parser._flat(u, self.settings))
+                (collection.renew if old else collection.load_lazy)(col, *([info] if old else []), lambda u: core.Parser._flat(u, self.settings, quick=old))
                 self.bridge.collection_loaded.emit(token, col, '')
             except Exception as e:  # noqa: BLE001
                 self.bridge.collection_loaded.emit(token, col, core.friendly_error(e)[0])
@@ -984,6 +1015,11 @@ class ResultsPage:
         col.addWidget(title, 0, Qt.AlignLeft)
         line = ui.TagFlow()         # 窗口窄、标签多时换行
         line.addWidget(PlatformTag(v.platform))
+        if row.cached:
+            again = Chip('缓存 · 重新解析', 'refresh', height=24, font_px=12, tip=f'{fmt_ago(row.cached)}解析过这个链接，直接用了那时候的结果，没有再去问网站。\n'
+                                                                             '想看有没有变化（更高的清晰度、新的评论数），点这里重新解析')
+            again.clicked.connect(lambda: self._look_again(token))
+            line.addWidget(again)
         badge = ui.IconTag('check', '', 'ok', 'tint_ok')       # 对勾是画出来的图标，不是文字符号
         badge.hide()           # 放进卡片后再由 _update_badge 决定是否显示
         row.badge = badge
@@ -1173,8 +1209,8 @@ class ResultsPage:
         col.addLayout(act)
 
     def _render_status(self, row, token, cover, col):
-        title = ElidedLabel(row.url, 'cardTitleDim')
-        title.set_full_text(row.url)
+        title = ElidedLabel(row.title or row.url, 'cardTitleDim')
+        title.set_full_text(row.title or row.url, f'{row.title}\n{row.url}'.strip())
         col.addWidget(title)
         status = QHBoxLayout()
         status.setSpacing(8)
@@ -1308,6 +1344,7 @@ class ResultsPage:
     def _after_site_login(self, site):
         """登录了一个网站：之前失败的、因为它停住的，这个网站的卡片自动重新解析。"""
         from . import login_check
+        self._forget_parsed(site.key)
         again = [token for token, row in self.rows.items()
                  if row.gate == site.key or row.state == 'error' and not row.why.dead and site.key in (row.why.site, login_check.key_of(row.url))]
         self._look_again(*again)
@@ -1317,6 +1354,7 @@ class ResultsPage:
     def drop_pixiv_results(self, keep_login=False):
         """登录变化时关闭旧选集、丢弃在途结果。刚登录时保留等着重新解析的登录提示卡片。"""
         from . import login_check
+        self._forget_parsed('pixiv.net')
         self.manager.pause_pixiv()
         for dlg in self.findChildren(EpisodeDialog):
             if dlg.col.get('platform') == 'Pixiv' and dlg.isVisible():

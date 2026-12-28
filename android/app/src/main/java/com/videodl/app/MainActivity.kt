@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        vm.kept.leave()
         AppUpdate.onPause()
     }
 
@@ -226,7 +227,7 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         vm.episodeSheet?.let { EpisodeDialog(it, vm) }
         vm.commentJob?.takeIf { it.shown }?.let { CommentScreen(it, vm) }
         vm.duplicate?.let { (item, hit) -> DuplicateDialog(item, hit, vm) }
-        vm.stuckList?.let { StuckListDialog(it, vm) }
+        vm.stuckCard?.let { StuckCardDialog(it, vm) }
         vm.coverItem?.let { CoverDialog(it, vm) }
         vm.clipItem?.let { ClipDialog(it, vm) }
         if (vm.askBattery) BatteryDialog(vm)

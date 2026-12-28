@@ -289,7 +289,7 @@ def verify(win, url, page='', host=None):
         return False
     if not browser.available():
         ui.alert(host or win, '没有找到能用的浏览器', '人机验证要在浏览器窗口里做，这台电脑上没有找到 Edge、Chrome 或 Brave。\n'
-                                     '可以过一个小时左右，或者换一个网络再试。')
+                                     f'可以过一个小时左右，或者{explain.elsewhere()}再试。')
         return False
     res = VerifyDialog(host or win.central, site, win.settings, page or human_check.page(key, url)).exec()
     if res in ('none', 'empty'):
@@ -340,6 +340,7 @@ def logout(win, site, done=None):
         try:
             site_login.logout(site)
         finally:
+            win.bridge.ui_call.emit(lambda: win._forget_parsed(site.key))
             if site.key == 'pixiv.net':
                 win.bridge.ui_call.emit(win.drop_pixiv_results)
             if done:

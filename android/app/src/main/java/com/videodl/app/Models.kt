@@ -31,7 +31,7 @@ internal fun pickAudio(opts: List<QualityOpt>): Int {
 }
 
 /** 普通解析和选集共用的画质档位，和电脑版输入框下的预设一致。 */
-internal val VIDEO_RESOLUTIONS = mapOf(0 to "最高", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
+internal val VIDEO_RESOLUTIONS = mapOf(0 to "最高", 2160 to "2160p", 1440 to "1440p", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
 internal fun savedResolution(value: Int) = value.takeIf { it in VIDEO_RESOLUTIONS } ?: 0
 
 /** 0 = 最高。优先选不超过该档位的最高画质，都超过时取最后一行：最低那一档里最普通、最小的。 */
@@ -121,8 +121,14 @@ internal fun paidPart(rows: List<Episode>): String {
     return "第 " + spans.joinToString("、") { if (it.first < it.last) "${it.first}～${it.last}" else "${it.first}" } + " 集"
 }
 
-/** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换 */
-data class EpisodeSource(val key: String, val label: String, val count: Int)
+/** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换。[secret]：只有自己看得到（稍后再看、私密收藏夹） */
+data class EpisodeSource(val key: String, val label: String, val count: Int, val secret: Boolean = false)
+
+/** 一个链接里的好几个视频（一条推文）[all]，要显示哪几个：已经在列表里的（[others]）不重复加。
+ *  [mine]：重新解析的是其中一张卡片，只给它自己的那一个，不把别的又加出来；没有了的，照新的来。和电脑版一样 */
+internal fun pickVideos(all: List<JSONObject>, others: Set<String>, mine: String): List<JSONObject> =
+    all.filter { mine.isNotEmpty() && it.optString("video_key") == mine }.ifEmpty { all.filter { it.optString("video_key") !in others } }
+
 data class HistoryRecord(val id: Long, val title: String, val platform: String, val quality: String, val uri: String,
                          val size: Long, val ts: Double, val url: String, val exists: Boolean,
                          val sectionId: Long = -1, val origTitle: String = "") {
@@ -194,6 +200,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     }
     var subs by mutableStateOf(listOf<String>())
     var history by mutableStateOf(listOf<HistoryHit>())
+    var cached by mutableStateOf(0.0)              // 用的是以前留着的结果：是什么时候解析的。0 = 刚去网站读的
     /** 后台开始解析以后删除的下载记录。结果可能早已读出，回到界面时不能又显示「已下载」。 */
     internal var removedDuringParse: Set<Long> = emptySet()
     var collection by mutableStateOf<CollectionInfo?>(null)

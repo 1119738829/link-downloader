@@ -162,6 +162,11 @@ internal class LoginModel(private val vm: MainViewModel) {
             val r = runCatching { PyBridge.biliStatus() }.getOrNull() ?: JSONObject()
             val acc = biliAccount(r)
             withContext(Dispatchers.Main) { bili = acc }
+            val vip = r.optBoolean("vip")
+            if (acc.loggedIn && !r.optBoolean("offline") && vip != vm.prefs.getBoolean("bili_vip", false)) {
+                vm.prefs.edit().putBoolean("bili_vip", vip).apply()     // 开通了大会员、到期了：能看的清晰度不一样了，以前解析的不再拿来用
+                runCatching { PyBridge.forgetParsed("bilibili.com") }
+            }
         }
     }
 

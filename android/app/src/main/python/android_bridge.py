@@ -31,6 +31,7 @@ _core_override_error = ['']
 _core = None
 _history = None
 _kept = None
+_parsed = None
 
 
 def direct_media_url(key, choice):
@@ -53,7 +54,7 @@ def release_result(key):
 def init(files_dir, cache_dir, crypto=None):
     """App 启动时调用：把登录信息、下载历史等放到 App 私有目录。
     crypto：Kotlin 端的 SecureStore（encrypt / decrypt，收发都是 base64 字符串），密钥在 Android Keystore 里。"""
-    global _ready, _core, _history, _kept
+    global _ready, _core, _history, _kept, _parsed
     if _ready:
         return
     os.environ['APPDATA'] = files_dir          # bilibili.py 把登录信息存在 %APPDATA%\\VideoDownloader
@@ -76,6 +77,7 @@ def init(files_dir, cache_dir, crypto=None):
             lambda blob: base64.b64decode(str(crypto.decrypt(base64.b64encode(blob).decode('ascii')))))
     from app import core
     from app.history import History
+    from app.parse_cache import ParseCache
     from app.result_store import ResultStore
     _core = core
     core.fragfix.aes_cbc = _part_download._aes_cbc          # 要在第一次用 yt-dlp 之前
@@ -86,6 +88,9 @@ def init(files_dir, cache_dir, crypto=None):
     _use_android_error_hints()
     _history = History(os.path.join(files_dir, 'history.db'))
     _kept = ResultStore(os.path.join(files_dir, 'results.db'))
+    # 解析过的链接留着的那一份。这里不读：留多久还不知道，等 set_keep_parsed 说了再读，免得按别的时间先清掉一批
+    _parsed = ParseCache(os.path.join(files_dir, 'parsed.db'), lambda: _keep_parsed or 0, lambda: _core.login_marks(_settings()))
+    _history.dropped = drop_parsed
     _ready = True
 
 
@@ -165,6 +170,7 @@ _codec_pref = 'compat'               # 编码偏好：compat 兼容优先 / qual
 _CONTAINER = '_vd_container'         # 写在格式信息里：这条视频流合并成 mp4 还是 webm
 _connections = 8                     # 直链多连接下载：每个文件同时用几条连接（设置里改，和电脑版同一个意思）
 _parse_gap = 0                       # 一次解析很多个时，同一个网站平均隔几秒解析一个（app/pacing.py），0 = 自动
+_keep_parsed = None                  # 解析结果留几分钟（app/parse_cache.py），0 = 不留。None：刚打开，界面还没说
 
 
 def set_media_caps(caps):
@@ -200,9 +206,18 @@ def set_connections(n):
 
 
 def set_parse_gap(n):
-    """设置里改了「批量解析间隔」（0–60 秒）"""
+    """设置里改了「批量解析间隔」（0–20 秒，0 = 自动）"""
     global _parse_gap
-    _parse_gap = min(max(int(n), 0), 60)
+    from app.config import MAX_PARSE_GAP
+    _parse_gap = min(max(int(n), 0), MAX_PARSE_GAP)
+
+
+def set_keep_parsed(n):
+    """设置里的「解析结果留多久」（几分钟，0 = 不留）。软件打开时也叫一次，这时候才去读上次留下了哪些"""
+    global _keep_parsed
+    from app.config import KEEP_PARSED, Settings
+    first, _keep_parsed = _keep_parsed is None, int(n) if int(n) in KEEP_PARSED else Settings.keep_parsed
+    (_parsed.load if first else _parsed.sweep)()
 
 
 def set_codec_pref(pref):
@@ -245,6 +260,7 @@ bili_favorites = _part_parse.bili_favorites
 _is_full_video = _part_parse._is_full_video
 _playlist_result = _part_parse._playlist_result
 _video_result = _part_parse._video_result
+_shown = _part_parse._shown
 _video_card = _part_parse._video_card
 _sniff_page = _part_parse._sniff_page
 _first_video = _part_parse._first_video
@@ -374,3 +390,7 @@ keep_order = _part_results.keep_order
 keep_result = _part_results.keep_result
 kept_open = _part_results.kept_open
 kept_drop_pixiv = _part_results.kept_drop_pixiv
+kept_leave = _part_results.kept_leave
+recall = _part_results.recall
+drop_parsed = _part_results.drop_parsed
+forget_parsed = _part_results.forget_parsed

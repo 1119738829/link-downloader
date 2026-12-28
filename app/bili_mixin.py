@@ -86,6 +86,10 @@ class BiliMixin:
         self.bili_account = info
         self._update_account()
         if info and not info.get('expired') and not info.get('offline'):
+            if self.settings.bili_vip != bool(info.get('vip')):         # 开通了大会员、到期了：能看的清晰度不一样了，以前解析的不再拿来用
+                self.settings.bili_vip = bool(info.get('vip'))
+                self._save_settings()
+                self._forget_parsed('bilibili.com')
             exp = bilibili.sessdata_expires()
             left = (exp - time.time()) / 86400 if exp else None
             if left is not None and left < 1.5:
@@ -116,6 +120,7 @@ class BiliMixin:
         if dlg.exec() and dlg.account is not None:
             self._bili_reset()
             self._on_bili_status(dlg.account)
+            self._forget_parsed('bilibili.com')
             vip = dlg.account.get('vip')
             n = self._reparse_bilibili()
             msg = 'B站登录成功' + ('（大会员）' if vip else '（非大会员，1080P+ / 4K 仍需开通大会员）')
@@ -127,6 +132,7 @@ class BiliMixin:
         if not ui.confirm(self, '退出 B站登录？', '本机保存的 B站登录信息会被删除。', ok='退出登录', danger=True):
             return
         threading.Thread(target=bilibili.logout, daemon=True).start()
+        self._forget_parsed('bilibili.com')
         self._bili_reset()
         self._on_bili_status(None)
         self.notify('已退出 B站登录')

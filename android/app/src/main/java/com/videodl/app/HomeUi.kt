@@ -95,7 +95,7 @@ internal fun Drawer(vm: MainViewModel, page: String, onNavigate: (String) -> Uni
                     DrawerItem(LineIcons.Help, "新手帮助", page == "help") { onNavigate("help") }
                     Box(Modifier.padding(vertical = 12.dp).fillMaxWidth().height(1.dp).background(P.border))
                 }
-                // 视频分区：下载好的视频；网盘分区：网盘分享的解析记录（点开后点一下就重新解析）
+                // 视频分区：下载好的视频；网盘分区：网盘分享的解析记录（点开后点一下就再解析）
                 for ((kind, title) in listOf("video" to "视频分区", "pan" to "网盘分区")) {
                     val expanded = groups.expanded(kind)
                     item(key = "head-$kind") {
@@ -200,7 +200,7 @@ internal fun RecordMenu(h: HistoryRecord, vm: MainViewModel, expanded: Boolean, 
         MenuItem(LineIcons.Info, "详细信息") { onDismiss(); vm.detailsOf = h }
         MenuItem(LineIcons.Edit, "重命名") { onDismiss(); vm.renaming = h }
         MenuItem(LineIcons.FolderMove, "移至分区") { onDismiss(); vm.moving = h }
-        if (h.url.isNotEmpty()) MenuItem(LineIcons.Refresh, "重新解析") { onDismiss(); vm.submitUrls(listOf(h.url)); goHome() }
+        if (h.url.isNotEmpty()) MenuItem(LineIcons.Refresh, "重新解析") { onDismiss(); vm.submitUrls(listOf(h.url), renew = true); goHome() }
         if (commentSupported(h.url)) MenuItem(LineIcons.Chat, "抓取评论") { onDismiss(); vm.openComments(h.url, h.title) }
         if (expanded && vm.cloud.loggedIn) {
             val fileId = remember(h.id) { vm.cloud.uploadedId(h.uri) }

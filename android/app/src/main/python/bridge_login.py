@@ -152,6 +152,8 @@ def _changing_login(site):
     if not site or site == 'pixiv.net':
         _pixiv_revision += 1
         _private_access = None
+    if bridge._parsed is not None:
+        bridge.forget_parsed(site)
 
 
 def private_ticket(uid, *, verified=False):

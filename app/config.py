@@ -208,6 +208,15 @@ SUB_LANG_MODES = {
     'all': '全部人工字幕',
 }
 
+MAX_PARSE_GAP = 20              # 「批量解析间隔」最多几秒，两端一样
+KEEP_PARSED = {            # 「解析结果留多久」，几分钟（parse_cache.py、result_store.expire）。两端一样
+    0: '不留',
+    5: '5 分钟',
+    60: '1 小时',
+    1440: '1 天（默认）',
+    4320: '3 天',
+    10080: '7 天',
+}
 DANMAKU_AREAS = {          # 弹幕显示范围：画面高度的百分之几（和 B站 播放器的那几档一样）
     10: '最上面一小条（10%）',
     25: '1/4 屏',
@@ -239,6 +248,8 @@ class Settings:
     fragment_threads: int = 8     # 分片格式（HLS / DASH）同时下几片
     connections: int = 8          # 直链格式每个文件同时用几条连接（多连接下载，1 = 不用）
     parse_gap: int = 0            # 一次解析很多个时，同一个网站平均隔几秒解析一个（pacing.py）。0 = 自动
+    keep_parsed: int = 1440       # 解析结果留多久，几分钟（KEEP_PARSED）。0 = 不留
+    bili_vip: bool = False        # 上次查到的，登录的 B站 账号是不是大会员
     novel_epub: bool = False      # Pixiv 小说默认选 EPUB（带插图），不然选 TXT
     filename_template: str = 'title_quality'
     codec_preference: str = 'compat'
@@ -352,7 +363,9 @@ class Settings:
                 logging.getLogger(__name__).warning('网络设置未能加密，保留原文件：%s', e)         # 以后用户自己改成 4 的不再动
         s.fragment_threads = min(max(int(s.fragment_threads or 8), 1), 16)
         s.connections = min(max(int(s.connections or 8), 1), 32)
-        s.parse_gap = min(max(int(s.parse_gap or 0), 0), 60)
+        s.parse_gap = min(max(int(s.parse_gap or 0), 0), MAX_PARSE_GAP)
+        if s.keep_parsed not in KEEP_PARSED:
+            s.keep_parsed = 1440
         return s
 
     def save(self):

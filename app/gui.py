@@ -63,7 +63,7 @@ from .bili_mixin import BiliMixin
 from .history_page import HistoryPage
 from .sidebar import SidebarMixin
 from .results_page import ResultsPage, PRESETS, AUDIO_PRESETS, PRESET_BY_KEY
-from .kept_results import KeptResults, ResultStore
+from .kept_results import KeptResults, ParseCache, ResultStore
 
 
 _themed_buttons = ui_kit._themed_buttons
@@ -153,6 +153,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.kept_btn: Chip
         self.kept_bar: QWidget
         self._kept: ResultStore
+        self._parsed: ParseCache
         self._kept_io: ThreadPoolExecutor
         self._kept_order: tuple | None
         self._kept_bad: set
@@ -286,6 +287,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._failed_seen = set()       # 失败了、用户也看过了的任务：任务栏图标不再为它们变红
         self.page = 'parse'
         self.fresh = False               # 点了「解析新链接」：显示首页，之前的结果暂时收起
+        self.bridge.ui_call.connect(lambda fn: fn())        # 要在下一行之前：它在后台清完上次留下来的，会叫回界面
         self._kept_init()
         self.settings_panel = None
         self.library_covers = None
@@ -298,6 +300,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         try:
             self.history = History()
             self.manager.places, self.manager.placed = self.history.places, self.history.placed
+            self.history.dropped = self._drop_parsed
         except Exception as e:  # noqa: BLE001 - 历史库打不开时不影响下载
             self.history = None
             log.warning('打开下载历史失败: %s', e)
@@ -309,7 +312,6 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.bridge.core_ready.connect(self._on_core_ready)
         self.bridge.core_latest.connect(self._on_core_latest)
         self.bridge.core_retry.connect(self._on_core_retry)
-        self.bridge.ui_call.connect(lambda fn: fn())
         runtime_update.log = self.bridge.log.emit
         self.bridge.app_update.connect(self._on_app_update)
 
@@ -320,7 +322,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._cloud_init()
         self._sniff_init()
         self._parse_timer = QTimer(self, singleShot=True, interval=400)     # 一次解析很多链接时合并刷新
-        self._parse_timer.timeout.connect(self._after_history_change)
+        self._parse_timer.timeout.connect(self._parses_recorded)
         self._side_timer = QTimer(self, singleShot=True)                    # 侧边栏刷新：短时间内的多次合并成一次
         self._side_timer.timeout.connect(self._load_sidebar)
         self._render_timer = QTimer(self, singleShot=True)
@@ -1205,6 +1207,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 self._sync_danmaku()
         elif key in ('burn_danmaku', 'keep_original'):
             self._sync_danmaku()
+        elif key == 'keep_parsed':
+            self._clean_parsed()
+        elif key in ('cookie_browser', 'cookie_file'):      # 换了登录信息的来源，哪些网站变了说不准
+            self._forget_parsed()
         elif key == 'max_concurrent':
             self.manager._schedule()
         elif key == 'hotkey':
@@ -1228,6 +1234,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 self.settings_panel.refresh_sites()
         elif key == 'douyin_live':
             core.page_fetch = _page_fetch if s.douyin_live else None
+            if s.douyin_live:                   # 关着的时候解析的，没去找 1440p、4K 和实况图
+                self._forget_parsed('douyin.com')
         elif key == 'novel_epub':
             self._repicked.add('text')
             for row in self.rows.values():
@@ -1255,6 +1263,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         gap, self._last_tick = now - self._last_tick, now
         if gap > 180:
             self._on_system_resume()
+        self._clean_parsed()
         self._periodic_checks()
 
     def _on_system_resume(self):
@@ -1504,7 +1513,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.tray.hide()
         self.hotkey.unregister()
         self.manager.pause_for_exit()
-        for pool in (self.parser.pool, self.parser.slow, self._io, self.thumbs.pool,
+        for pool in (self.parser.pool, self.parser.slow, self.parser.quick, self._io, self.thumbs.pool,
                      self.gallery_images.pool, self.library_covers.pool if self.library_covers else None):
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
@@ -1534,6 +1543,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         threads.append(thread)
         finish(self._save_tasks)
         finish(self._save_settings)
+        if self.history:
+            finish(self.history.commit)
         for thread in threads:
             thread.join(max(0, deadline - time.monotonic()))
         if self._restart_pending:

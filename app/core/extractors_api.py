@@ -119,6 +119,13 @@ def same_one(info, key, old=None, opt=None):
     网站没给编号，内核照第几个、照文件名起的（〈网页〉-1、main）：网页改过以后，同一个叫法就是另一个视频、另一种清晰度了，和原来那份（old）的地址、长宽都一样才算。
     选的那一档（opt）变了就不是它；别的几档变了的，留着原来的地址。网站自己的编号也有这样结尾的（VK 的 12345678_121）：前面不是这个网页的编号、数字又比这一串还多的，是它自己的"""
     from ..history import video_key
+    if old and info.get('extractor_key') == 'KuaishouShare':        # 同一档，电脑网页里叫 h264-…，手机分享页里叫 avc-…，这次读到的是哪一个网页说不准
+        had = {f.get('format_id') for f in core._listed(old)} | {fid for fid, _ in (opt.streams if opt else ())}       # 重开以后的任务只记着选的是哪一档
+        for f in info.get('formats') or ():
+            codec, _, name = f['format_id'].partition('-')
+            other = {'h264': 'avc', 'avc': 'h264'}.get(codec, codec) + '-' + name
+            if f['format_id'] not in had and other in had:
+                f['format_id'] = other
     same = [e for e in info.get('entries') or () if e and video_key(e) == key] if info.get('_type') == 'playlist' else ()
     if len(same) != 1:
         return info
@@ -191,7 +198,11 @@ def _extract(opts, url, cookies, log):
                 raise core.yt().DownloadError(f'Unsupported URL: {url}')
             try:
                 info = name_hls_audio(ydl, ydl.sanitize_info(ydl.extract_info(url, download=False)))
-                return human_check.strip(one_list(tidy_live(secure_covers(info), ydl)))
+                info = human_check.strip(one_list(tidy_live(secure_covers(info), ydl)))
+                if getattr(opts.get('logger'), 'partial', False):
+                    for one in filter(None, info.get('entries') or [info]):
+                        one['vd_partial'] = True
+                return info
             except Exception as e:
                 if had and '抖音主页' not in str(e) and not core.friendly_error(e, url)[0].startswith('网络连接失败'):
                     state['dead'] = login_check.dead_login(url, ydl, had, str(e), log)

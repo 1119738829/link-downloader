@@ -118,7 +118,7 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
                         Text(if (picker.allSelected) "取消全选" else "全选")
                     }
                     TextButton(enabled = canAct, onClick = model::submitSelection) {
-                        Text(if (n == 0) "全部解析" else "重新解析（$n）")
+                        Text(if (n == 0) "全部解析" else "解析（$n）")
                     }
                     TextButton(enabled = canAct, onClick = { model.requestDeletion() },
                         colors = ButtonDefaults.textButtonColors(contentColor = P.err)) {
@@ -138,9 +138,9 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
                     visibleCount >= HISTORY_PAGE_SIZE -> "当前最多显示 $HISTORY_PAGE_SIZE 条，多选时可以全选所有符合条件的记录。"
                     vm.historySearch.isNotEmpty() -> "找到 $visibleCount 条记录"
                     section?.kind == "video" -> "这个分区有 ${section.count} 个下载好的视频" + if (section.builtin) "（${section.name} 的视频下载后自动放进来）" else ""
-                    section != null -> "这个分区有 ${section.count} 个网盘分享，点一下重新解析" + if (section.builtin) "（解析过的${section.name}分享自动放进来）" else ""
+                    section != null -> "这个分区有 ${section.count} 个网盘分享，点一下就解析" + if (section.builtin) "（解析过的${section.name}分享自动放进来）" else ""
                     downloads -> "共 ${vm.history.size} 个下载好的视频"
-                    else -> "共 ${vm.parses.size} 条${mapOf("video" to "视频", "pan" to "网盘分享")[kind] ?: ""}解析记录，点一下重新解析"
+                    else -> "共 ${vm.parses.size} 条${mapOf("video" to "视频", "pan" to "网盘分享")[kind] ?: ""}解析记录，点一下就解析"
                 }, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp))
             }
             if (downloads) {
@@ -153,7 +153,7 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
             } else {
                 if (vm.parses.isEmpty()) item {
                     EmptyState(if (vm.historySearch.isNotEmpty()) "没有找到记录" else "还没有解析记录",
-                        if (vm.historySearch.isNotEmpty()) "换个关键词试试" else "解析过的视频和网盘分享会记录在这里，点一下就能重新解析")
+                        if (vm.historySearch.isNotEmpty()) "换个关键词试试" else "解析过的视频和网盘分享会记录在这里，点一下就能再解析")
                 }
                 items(vm.parses, key = { "q${it.id}" }) { r -> ParseRow(r, vm, goHome) }
             }
@@ -174,7 +174,7 @@ private fun Modifier.historyClick(picker: HistoryPicker, id: Long, click: () -> 
             onClick = { picker.toggle(id) }, onLongClick = { picker.toggle(id) })
 }
 
-/** 一条解析记录：点一下重新解析，长按出菜单（重命名、移至分区……） */
+/** 一条解析记录：点一下再解析，长按出菜单（重命名、移至分区……） */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ParseRow(r: ParseRecord, vm: MainViewModel, goHome: () -> Unit) {
@@ -204,7 +204,7 @@ private fun ParseRow(r: ParseRecord, vm: MainViewModel, goHome: () -> Unit) {
 private fun ParseMenu(r: ParseRecord, vm: MainViewModel, expanded: Boolean, onDismiss: () -> Unit, goHome: () -> Unit) {
     val ctx = LocalContext.current
     DropdownMenu(expanded, onDismiss, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
-        MenuItem(LineIcons.Refresh, "重新解析") { onDismiss(); vm.reparse(r.url); goHome() }
+        MenuItem(LineIcons.Refresh, "重新解析") { onDismiss(); vm.reparse(r.url, renew = true); goHome() }
         if (r.kind != "pan" && commentSupported(r.url)) MenuItem(LineIcons.Chat, "抓取评论") { onDismiss(); vm.openComments(r.url, r.title) }
         MenuItem(LineIcons.Edit, "重命名") { onDismiss(); vm.renamingParse = r }
         if (r.kind == "pan") MenuItem(LineIcons.FolderMove, "移至分区") { onDismiss(); vm.movingParse = r }
@@ -293,7 +293,7 @@ internal fun SearchScreen(vm: MainViewModel, back: () -> Unit, onSection: (Long)
                 val sec = vm.sections.firstOrNull { it.id == r.sectionId }
                 Box {
                     SearchItem(if (sec != null) LineIcons.named(sec.icon) else if (r.kind == "pan") LineIcons.Folder else LineIcons.Film, r.title,
-                        listOf(if (r.kind == "pan") "网盘分享" else r.platform, r.info, fmtAgo(r.ts), "点击重新解析")
+                        listOf(if (r.kind == "pan") "网盘分享" else r.platform, r.info, fmtAgo(r.ts), "点击解析")
                             .filter { it.isNotEmpty() }.joinToString(" · "),
                         onClick = { vm.reparse(r.url); goHome() }, onLongClick = { menu = true })
                     ParseMenu(r, vm, menu, { menu = false }, goHome)

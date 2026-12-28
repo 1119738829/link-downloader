@@ -124,6 +124,17 @@ def login_cookies(key, cookies):
     return [c for c in cookies if c.name in names and c.value and match(c.domain, key) and not c.is_expired()]
 
 
+def _mark(cookies):
+    return zlib.crc32('\n'.join(sorted(f'{c.name}={c.value}' for c in cookies)).encode())
+
+
+def marks(cookies):
+    """这些 Cookie 里登录着哪些网站、各是哪一份：{主域名: 数字}，没登录的不写。登录、退出、换了账号，数字就变了。
+    认不出登录是哪一条的网站，只看有没有它的 Cookie"""
+    out = dict.fromkeys({host_key(c.domain.lstrip('.')) for c in cookies if c.value and not c.is_expired()} - set(SITES), 1)
+    return out | {key: _mark(have) for key in SITES if (have := login_cookies(key, cookies))}
+
+
 def sites_in(cookies):
     """这份 Cookie 里有哪些网站的登录信息（导入 cookies.txt 以后告诉用户）：[(主域名, 名字)]"""
     return [(key, SITES[key][0]) for key in SITES if login_cookies(key, cookies)]
@@ -283,7 +294,7 @@ def check(key, settings, saved=False, force=False, log=None, net=None):
         ask = _ASK.get(key)
         if ask is None:
             return Login(key, name, SAVED, when=time.time())
-        mark = zlib.crc32('\n'.join(sorted(f'{c.name}={c.value}' for c in have)).encode())
+        mark = _mark(have)
         old = _cache.get(key)
         if old and not force and old[0] == mark and time.time() - old[1].when < TTL:
             return old[1]

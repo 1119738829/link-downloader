@@ -29,6 +29,8 @@ internal interface ResultShelf {
     fun open(sid: String): JSONObject?
     /** 换了 Pixiv 账号：去掉读到的作品，返回去掉了哪几张 */
     fun dropPixiv(): Set<String>
+    /** 切到后台了 */
+    fun leave()
 }
 
 private object PyShelf : ResultShelf {
@@ -38,6 +40,7 @@ private object PyShelf : ResultShelf {
     override fun keep(sid: String, head: String, whole: Boolean, key: String, sheet: String) = PyBridge.keepResult(sid, head, whole, key, sheet)
     override fun open(sid: String) = PyBridge.keptOpen(sid)
     override fun dropPixiv() = names(PyBridge.keptDropPixiv()).toSet()
+    override fun leave() = PyBridge.keptLeave()
 }
 
 /**
@@ -172,6 +175,11 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
         sync()
     }
 
+    /** 切到后台、锁屏了：记下刚刚还在用。隔得太久才又打开的，上次的只留标题和链接（bridge_results.kept_ids） */
+    fun leave() {
+        if (current === this) writer.launch(io) { if (counted.isCompleted && counted.await()) bridgeResult { shelf.leave() } }
+    }
+
     /** 界面没了。新开的界面可能已经接管，那就不动它的 */
     fun close() {
         stop()
@@ -257,6 +265,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     private fun VideoItem.put(head: JSONObject, state: String, result: JSONObject) {
         if (state == "ok") {
             fill(this, result)
+            cached = head.optDouble("cached", 0.0)
             pick = head.optJSONArray("pick")?.let { a -> List(a.length()) { a.getInt(it) }.toSet() }
         } else {
             fillList(result.getJSONObject("playlist"))
@@ -289,6 +298,8 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
 internal fun VideoItem.keptHead() = JSONObject().apply {
     put("url", url)
     put("state", if (state == "parsing" || state == "paused") "wait" else state)
+    // 隔得太久，只剩标题和链接时要用。正看着只有自己看得到的收藏夹：整份都不存（app/result_store.py 的 public），标题也不留
+    if (title != url && sheet?.run { sources.any { it.secret && it.key == source } } != true) put("title", title)
     put("listed", fromCollection)
     put("playlet", playlet)
     autoRes?.let { put("auto", it) }
@@ -299,6 +310,7 @@ internal fun VideoItem.keptHead() = JSONObject().apply {
     when (state) {
         "ok" -> {
             put("locked", locked)
+            if (cached > 0) put("cached", cached)
             pick?.let { put("pick", JSONArray(it.sorted())) }
         }
         "list" -> put("info", listInfo)
@@ -312,6 +324,7 @@ internal fun VideoItem.keptHead() = JSONObject().apply {
 }
 
 private fun VideoItem.reopen(head: JSONObject, state: String) {
+    title = head.optString("title").ifEmpty { url }
     fromCollection = head.optBoolean("listed")
     playlet = head.optString("playlet")
     autoRes = if (head.has("auto")) head.getInt("auto") else null

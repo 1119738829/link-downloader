@@ -187,9 +187,18 @@ def gate_script(fine='false'):
     return f"/{_GATE_RE.pattern}/i.test(document.title) && !/{_WORK_RE.pattern}/.test(document.title) && !({fine}) ? 'yes' : {CAPTCHA}"
 
 
+def new_ip():
+    """具体怎么换网络：网站认的是上网的 IP，断开重新连，多半会分到另一个。手机连着 Wi-Fi 时重启手机没有用，两种分开说"""
+    return '用流量的重启手机，用 Wi-Fi 的重启路由器，多半会换 IP' if PHONE else '重启路由器多半会换 IP，也可以连手机热点'
+
+
+def elsewhere():
+    return f'换一个网络（{new_ip()}）'
+
+
 def offer(text):
     """旁边放着「去验证」按钮的，话里也说一声。core 的原话没有提：AI 助手那边没有这个按钮"""
-    return text.replace('过一个小时左右，或者换一个网络再', '点「去验证」自己做一下，或者过一个小时左右、换一个网络再')
+    return text.replace('过一个小时左右，或者换一个网络再', f'点「去验证」自己做一下，或者过一个小时左右、{elsewhere()}再')
 
 
 def _gate(title, key, url):
@@ -203,10 +212,10 @@ def _verify(key, head, url):
     """抖音、快手觉得这个网络要得太多，要真人点一下：把拦人的那个网页打开给用户自己点（human_check.py）"""
     name, page = login_check.name_of(key), human_check.page(key, url)
     if human_check.recently(key, page if PHONE else ''):
-        body = f'刚才已经验证过了，{name}还是要求验证，多半是限制了这个网络：过一个小时左右，或者换一个网络再试。'
+        body = f'刚才已经验证过了，{name}还是要求验证，多半是限制了这个网络：过一个小时左右，或者{elsewhere()}再试。'
     else:
         body = (f'这个网络短时间里解析得太多，{name}要看看是不是真人，软件不能代替。点「去验证」，在打开的{"网页" if PHONE else "浏览器窗口"}里'
-                '自己点一下、拖一下，做完会接着解析。不想做的话，过一个小时左右，或者换一个网络再试。')
+                f'自己点一下、拖一下，做完会接着解析。不想做的话，过一个小时左右，或者{elsewhere()}再试。')
     return Why(head, body, VERIFY, key, page)
 
 
@@ -261,6 +270,18 @@ def outdated(why, raw):
     return core.looks_outdated(raw) and not why.dead and not (why.head == NOT_GIVEN and 'KeyError' in raw)
 
 
+# 和作品没有关系，过一会儿、换个网络就好了的（core.errors 里的编号）
+_PASSING = {'bot', 'limited', 'geo', 'ip', '403', '429', '412', '5xx', 'network', 'partial', 'full', 'size', 'io', 'lock', 'access'}
+
+
+def passing(why, raw):
+    """没解析成，是不是一时的：断网、要人机验证、问得太频繁、内核过期。不是的话，早先留着的解析结果也不能再用了（parse_cache）"""
+    from .core.errors import matching
+    rule = next((r for r in matching(raw) if r.hint), None)
+    return not why.dead and bool(why.act in (VERIFY, PROXY) or stops(why) or _bad_ip(why) or outdated(why, raw) or re.search('^网络|人机验证', why.head) or '人机验证' in (raw or '')
+                                 or rule and rule.key in _PASSING)
+
+
 def stops(why):
     """一次解析很多个时，这一个没成，后面的是不是也一样：2 = 要人机验证，一个就停住；1 = 网站嫌太频繁、抖音不给数据和地址，连着两个就停住；
     0 = 只是这一个的事，或者断了一下网，接着来（X-200）"""
@@ -270,6 +291,24 @@ def stops(why):
 def explain(url, msg, raw, settings, saved=False, log=None, check=login_check.check, looked=False):
     """解析失败：core.friendly_error 给的 (提示, 原始报错) → Why。会联网问一下登录还有没有效，别在界面线程里叫。
     saved(主域名)：保存过这个网站的登录信息没有；looked：已经从网页里找过视频了，没有找到"""
+    from . import core
+    why = _explain(url, msg, raw, settings, saved, log, check, looked)
+    if core._PROXY_HOST_RE.search(_split(url)[0]):          # 要开代理才能上的，说的是换节点
+        return why
+    if stops(why) == 1:                                     # 嫌这个网络要得太多
+        soon = '' if re.search('过一会儿|等几分钟', why.head + why.body) else '过一会儿再试，'
+        return replace(why, body=f'{why.body}{soon}还不行就{elsewhere()}再试。')
+    if _bad_ip(why):
+        return replace(why, body=f'{why.body.rstrip("。")}（{new_ip()}）。')
+    return why
+
+
+def _bad_ip(why):
+    """小红书说的是这个网络有风险，不是这篇笔记看不了"""
+    return why.head == '小红书不让访问' and bool(re.search('网络|IP', why.body))
+
+
+def _explain(url, msg, raw, settings, saved, log, check, looked):
     from . import core
     from .core.errors import matching
     raw = raw or ''

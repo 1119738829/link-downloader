@@ -6,6 +6,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.ceil
 
+/** 一起加进来的一个链接怎么解析。[line]：排在哪个网站的队里，不用排的是空的；[many]：那一队有几个；[site]：是哪个网站的；
+ *  [kept]：以前的结果还留着（PyBridge.recall）：0 没有，1 有，2 有、视频地址也没过期 */
+internal class Place(val line: String, val many: Int, val site: String, val kept: Int)
+
 /** 一次解析很多个时，一个网站一队，隔一会儿轮到一个，免得被网站当成机器。隔多久、要不要等前一个完，都在 app/pacing.py 里定
  *  （[turn] 去问还要等几秒；busy：这一队里正在解析的有几个），和电脑版一样。只在 [scope] 的线程（主线程）上用。 */
 internal class ParseLines(private val scope: CoroutineScope,

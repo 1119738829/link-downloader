@@ -137,7 +137,7 @@ class SearchPanel(ui.Overlay):
                 for s in hits:
                     unit = '个视频' if s['kind'] == 'video' else '个网盘分享'
                     self._add(s['icon'], s['name'], f'{s["count"]} {unit}', lambda sid=s['id']: self._open_section(sid))
-        # 解析记录：点一下重新解析
+        # 解析记录：点一下再解析
         parses = hist.parses(q, limit=40 if q else 20)
         if parses:
             self._header('解析记录' if q else '最近解析')
@@ -146,7 +146,7 @@ class SearchPanel(ui.Overlay):
                 meta = '  ·  '.join(x for x in ('网盘分享' if rec['kind'] == 'pan' else rec['platform'], rec['info'] or '',
                                                  sec['name'] if sec and rec['kind'] == 'pan' else '', self.win.ago(rec['ts'])) if x)
                 icon = sec['icon'] if sec else ('folder' if rec['kind'] == 'pan' else 'film')
-                row = self._add(icon, rec['title'] or rec['url'], meta + '  ·  点击重新解析', lambda r=rec: self._reparse(r))
+                row = self._add(icon, rec['title'] or rec['url'], meta + '  ·  点击解析', lambda r=rec: self._reparse(r))
                 row.menu.connect(lambda pos, r=rec: self.win._parse_menu(r, pos, after=self.refresh))
         # 下载好的视频：点一下打开
         recs = hist.recent(q, limit=30, kind='video') if q else []

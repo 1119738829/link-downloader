@@ -166,7 +166,7 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
                     size = pixiv.check_image_response(url, resp)
                 ctype = (resp.headers.get('Content-Type') or '').lower()
                 if 'text/html' in ctype or 'application/json' in ctype:
-                    raise OSError(f'网站返回的不是文件（{ctype}）')
+                    raise fastdl.DownloadFailed(fastdl.PAGE_TEXT)       # 地址过期了的常常这样：两端都会重新解析一次
                 with open(tmp, 'wb') as f:
                     while True:
                         if should_stop and should_stop():

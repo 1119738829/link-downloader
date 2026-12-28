@@ -109,6 +109,7 @@ class History:
         self.conn.execute('CREATE INDEX IF NOT EXISTS idx_vkey ON downloads(vkey)')
         # 电脑版的图文存在哪：有几张没下成、从列表里移除的不在下载记录里，再下时也要认得是哪个文件夹。手机版只记名字（own_name）
         self.conn.execute('CREATE TABLE IF NOT EXISTS places (path TEXT PRIMARY KEY, vkey TEXT, ts REAL)')
+        self.dropped = lambda urls: None    # 解析记录删掉了哪些链接：留着的解析结果也不要了（parse_cache.py）
         self._migrate()
         self.conn.commit()
 
@@ -421,19 +422,21 @@ class History:
         """只删除确认时选中且仍在当前范围的记录，保留文件和其他清晰度的归属信息。"""
         clause, args = self._scope(mode, VIDEO if mode == 'downloads' else kind, section, search)
         ids = list(dict.fromkeys(int(i) for i in row_ids))
-        removed = []
+        removed, urls = [], []
         with self._lock, self.conn:
             for offset in range(0, len(ids), 500):
                 block = ids[offset:offset + 500]
                 match = clause + (' AND ' if clause else ' WHERE ') + 'id IN (' + ','.join('?' * len(block)) + ')'
-                cols = 'id, vkey' if mode == 'downloads' else 'id'
+                cols = 'id, vkey' if mode == 'downloads' else 'id, url'
                 rows = self.conn.execute(f'SELECT {cols} FROM {mode}' + match, [*args, *block]).fetchall()
                 self.conn.execute(f'DELETE FROM {mode}' + match, [*args, *block])
                 removed.extend(r[0] for r in rows)
+                urls += [r[1] for r in rows] if mode == 'parses' else []
                 if mode == 'downloads' and rows:
                     marks = ','.join('?' * len(rows))
                     self.conn.execute(f'DELETE FROM places WHERE vkey IN ({marks}) AND NOT EXISTS '
                                       '(SELECT 1 FROM downloads WHERE vkey=places.vkey)', [r[1] for r in rows])
+        self.dropped(urls)
         return removed
 
     def recent(self, search='', limit=500, section=None, kind=None):
@@ -547,9 +550,9 @@ class History:
             return True
 
     # ------------------------------------------------------------ 解析记录
-    def add_parse(self, kind, pkey, title, platform, uploader, url, info='', count=0, size=0):
+    def add_parse(self, kind, pkey, title, platform, uploader, url, info='', count=0, size=0, soon=False):
         """记一条解析记录，返回 ID。同一个视频 / 分享只留一条：再解析时更新时间和信息，改过的名字和所在分区保留。
-        网盘分享第一次解析时按平台放进内置的网盘分区。"""
+        网盘分享第一次解析时按平台放进内置的网盘分区。soon：一下子来很多条，先不等磁盘，都记好了叫一次 commit。"""
         with self._lock:
             row = self.conn.execute('SELECT id FROM parses WHERE pkey=?', (pkey,)).fetchone()
             if row:
@@ -563,8 +566,13 @@ class History:
                     'INSERT INTO parses (kind, pkey, title, platform, uploader, url, info, count, size, ts, section_id) '
                     'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                     (kind, pkey, title, platform, uploader, url, info, count, size, time.time(), section)).lastrowid
-            self.conn.commit()
+            if not soon:
+                self.conn.commit()
             return rid
+
+    def commit(self):
+        with self._lock:
+            self.conn.commit()
 
     def video_source(self, *, key=None, row_id=None):
         """任务恢复只引用已有的视频解析记录。记录被清掉时不再找回原链接。"""
@@ -609,18 +617,18 @@ class History:
                                   [section_id, *ids])
                 self.conn.commit()
 
-    def delete_parse(self, row_id):
+    def _drop_parses(self, where='', args=()):
         with self._lock:
-            self.conn.execute('DELETE FROM parses WHERE id=?', (int(row_id),))
+            urls = [r[0] for r in self.conn.execute('SELECT url FROM parses' + where, args)]
+            self.conn.execute('DELETE FROM parses' + where, args)
             self.conn.commit()
+        self.dropped(urls)
+
+    def delete_parse(self, row_id):
+        self._drop_parses(' WHERE id=?', (int(row_id),))
 
     def clear_parses(self, kind=None):
-        with self._lock:
-            if kind:
-                self.conn.execute('DELETE FROM parses WHERE kind=?', (kind,))
-            else:
-                self.conn.execute('DELETE FROM parses')
-            self.conn.commit()
+        self._drop_parses(*(' WHERE kind=?', (kind,)) if kind else ())
 
     # ------------------------------------------------------------ 网盘批次
     def add_batch(self, provider, share_id, title, url, save_dir, task_ids):

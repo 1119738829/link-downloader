@@ -124,6 +124,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             val canComments = (item.platform.startsWith("B站") || item.platform in setOf("YouTube", "抖音")) && commentSupported(item.pageUrl)
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (item.cached > 0) LinkTag(LineIcons.Refresh, "${fmtAgo(item.cached)}的缓存 · 重新解析") { vm.lookAgain(listOf(item), keep = true) }
                 // 下过很多种清晰度、好几段的：只写两个，和电脑版一样
                 val had = item.history.map { it.quality }.distinct()
                 if (had.isNotEmpty()) Tag("✓ 已下载 " + had.take(2).joinToString("、") + if (had.size > 2) " 等 ${had.size} 个" else "", P.tintOk, P.ok)

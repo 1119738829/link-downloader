@@ -929,6 +929,27 @@ class SharedRulesTest(unittest.TestCase):
             self.assertIn(v, DANMAKU_AREAS[int(k)])
         self.assertIn(f'getInt("danmaku_area", {Settings().danmaku_area})', src)
 
+    def test_video_resolutions(self):
+        """「默认清晰度」：手机设置里的几档，和电脑输入框右下方的「清晰度」一样"""
+        phone = re.findall(r'(\d+) to "([^"]+)"', one(r'^internal val VIDEO_RESOLUTIONS = mapOf\((.*)\)$', read(KOTLIN, 'Models.kt'), 'VIDEO_RESOLUTIONS'))
+        code = read(APP, 'results_page.py').split('PRESETS = [', 1)[1].split('AUDIO_PRESETS', 1)[0]
+        rows = re.findall(r"\('(\d+)', '全部 (\w+)', (\d+), ", code)
+        self.assertEqual([('0', '最高'), *((value, name) for _, name, value in rows)], phone)
+        self.assertEqual([key for key, *_ in rows], [value for *_, value in rows])
+
+    def test_parse_gap(self):
+        """「批量解析间隔」的滑块：两端最多都是这么多秒"""
+        from app.config import MAX_PARSE_GAP
+        self.assertEqual(MAX_PARSE_GAP, int(one(r'^internal const val MAX_PARSE_GAP = (\d+)$', read(KOTLIN, 'SettingsModel.kt'), 'MAX_PARSE_GAP')))
+
+    def test_keep_parsed(self):
+        """「解析结果留多久」：两端的几档、怎么说、平时选哪个都一样"""
+        from app.config import KEEP_PARSED, Settings
+        src = read(KOTLIN, 'SettingsModel.kt')
+        phone = re.findall(r'(\d+) to "(.+?)"', one(r'^internal val KEEP_PARSED = mapOf\((.+)\)$', src, 'KEEP_PARSED'))
+        self.assertEqual(list(KEEP_PARSED.items()), [(int(n), said) for n, said in phone])
+        self.assertEqual(Settings.keep_parsed, int(one(r'^internal const val USUAL_KEEP = (\d+)$', src, 'USUAL_KEEP')))
+
 
 # ---------------------------------------------------------------- 版本号
 

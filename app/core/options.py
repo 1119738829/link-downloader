@@ -19,6 +19,7 @@ class _Logger:
         self.waiting = None             # 重试之前等着的那几秒里一直叫
         self.already_downloaded = False
         self.locked_formats = ''
+        self.partial = False            # 内核说这次给得不全（验证没算出来、只给了一段试看）：照样能用，不留给下次（parse_cache）
         self.warnings = []              # 内核的警告（最多留几条）：解析失败时和原始报错一起写进日志
         # 分开下载再合并的视频，每一路先存成「标题.f编号.mp4」。暂停后继续时，已经下完的那一路 yt-dlp 也会说
         # 「has already been downloaded」：那不是整个视频本来就有，不能因此显示「已存在」
@@ -39,6 +40,8 @@ class _Logger:
         m = re.search(r'Format\(s\) (.+?) are missing; you have to become a premium member', msg)
         if m:
             self.locked_formats = m.group(1)
+        if level == 'warning' and re.search(r'formats may be missing|only (?:the )?preview', msg, re.I):
+            self.partial = True
         if self.sink:
             self.sink(level, f'{self.prefix}{msg}')
 

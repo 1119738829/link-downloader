@@ -76,15 +76,16 @@ internal fun rememberVerify(vm: MainViewModel, then: () -> Unit = {}): (site: Lo
     return { site, url, gate -> page.launch(SiteLoginActivity.verify(ctx, site, url, gate)) }
 }
 
-/** 点「选集」才去读有哪些视频，这时候网站要人机验证：[said] 怎么说的，[page] 拦人的网页 */
-internal class StuckList(val item: VideoItem, val site: LoginSite, val said: String, val page: String)
+/** 视频是解析好的，点「选集」去读有哪些、点「重新解析」再读一次的时候，网站要人机验证：
+ *  [title]、[said] 怎么说的，[page] 拦人的网页，[then] 做完接着做什么 */
+internal class StuckCard(val item: VideoItem, val site: LoginSite, val title: String, val said: String, val page: String, val then: () -> Unit)
 
-/** 视频是解析好的，卡片上没有「去验证」：在这里问。做完接着读 */
+/** 解析好的卡片上没有「去验证」：在这里问 */
 @Composable
-internal fun StuckListDialog(list: StuckList, vm: MainViewModel) {
+internal fun StuckCardDialog(stuck: StuckCard, vm: MainViewModel) {
     val verify = rememberVerify(vm) {
-        vm.stuckList = null
-        vm.openCollection(list.item)
+        vm.stuckCard = null
+        stuck.then()
     }
-    VdAlert("选集没有读出来", list.said, "去验证", onConfirm = { verify(list.site, list.item.pageUrl, list.page) }, onDismiss = { vm.stuckList = null })
+    VdAlert(stuck.title, stuck.said, "去验证", onConfirm = { verify(stuck.site, stuck.item.pageUrl, stuck.page) }, onDismiss = { vm.stuckCard = null })
 }

@@ -169,6 +169,24 @@ class ExplainTest(unittest.TestCase):
             self.assertIn(word, self.why(url, raw, phone=phone).body)
         self.assertNotIn('关掉', self.why('https://abc.com/v/1', raw).body)
 
+    def test_change_the_network(self):
+        """按上网的 IP 拦人的（国内网站嫌太频繁、小红书说 IP 有风险）：说到怎么换一个 IP。要开代理才能上的网站说的是换节点；和网络没有关系的不说"""
+        from app import explain as e
+        busy = 'Unable to download webpage: HTTP Error 412: Precondition Failed'
+        for url, raw in (('https://www.xiaohongshu.com/explore/65f0', '[XiaoHongShuNote] 65f0: 小红书不让访问：IP存在风险，请切换可靠网络环境后重试'), ('https://www.bilibili.com/video/BV1', busy),
+                         ('https://abc.com/v/1', 'HTTP Error 429: Too Many Requests'), ('https://www.douyin.com/video/1', '[DouyinShare] 1: 抖音这次没有给出作品数据，过一会儿再试'),
+                         ('https://www.douyin.com/video/1', '[DouyinShare] 1: 无法获取视频地址'), ('https://space.bilibili.com/1', '读取 B站 列表失败：B站暂时限制了访问（请求太频繁），过一会儿再试')):
+            for phone, words in ((False, '重启路由器多半会换 IP，也可以连手机热点'), (True, '用流量的重启手机，用 Wi-Fi 的重启路由器，多半会换 IP')):
+                with self.subTest(raw, phone=phone):
+                    body = self.why(url, raw, phone=phone).body
+                    self.assertIn(words, body)
+                    self.assertRegex(body, r'[^。）]。$|）。$')
+                    self.assertNotIn('。。', body)
+        for url, raw in (('https://x.com/a/status/1', 'HTTP Error 429: Too Many Requests'), ('https://www.xiaohongshu.com/explore/65f0', '[XiaoHongShuNote] 65f0: 小红书不让访问：当前笔记暂时无法浏览'),
+                         ('https://www.douyin.com/video/1', '[DouyinShare] 1: 抖音未返回作品数据（可能已删除或设为私密）'), ('https://abc.com/v/1', 'HTTP Error 404: Not Found')):
+            with self.subTest(raw):
+                self.assertNotIn('换 IP', self.why(url, raw).body)
+
     def test_bilibili_gives_nothing(self):
         """番剧、课程下架了，B站 明说「没有」，内核没有认出来，报的错像是网站改版了：说清楚，也不叫人去更新内核。
         整季的只看得出网页里没有数据，真改版了也是这句话：有新内核还是让人试试"""
@@ -476,7 +494,7 @@ class BotCheckTest(unittest.TestCase):
             said = []
             note = types.SimpleNamespace(show=lambda text, keep=keep: said.append(text) or keep)
             with mock.patch.object(b, '_core', core), mock.patch.object(b, '_plain_error', core.friendly_error), mock.patch.object(b, '_print'), \
-                    mock.patch.object(core, '_extract', run), mock.patch.object(b, '_video_result', lambda *_a: {'ok': 1}), \
+                    mock.patch.object(core, '_extract', run), mock.patch.object(b, '_video_result', lambda *_a, **_k: {'ok': 1}), \
                     mock.patch.object(core.explain, 'explain', lambda *_a, **_k: core.explain.Why('拦住了')):
                 r = json.loads(b.parse(self.URL, True, note))
             self.assertEqual((r.get('error', r), len(left), self.once(said)), (*want, ['YouTube 拦了一下，自动再试（2/3）…']))

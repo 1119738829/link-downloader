@@ -1724,7 +1724,7 @@ class PanClientTest(Case):
         client.alive = True
         client.call_sync = mock.Mock(return_value=None)
         client.call = mock.Mock()
-        win = SimpleNamespace(pan=client, fresh=False, notify=mock.Mock(), _submit_urls=lambda urls: 0)
+        win = SimpleNamespace(pan=client, fresh=False, notify=mock.Mock(), _submit_urls=lambda urls, **_k: 0)
         win.tg_detect = gui.MainWindow.tg_detect.__get__(win)
         win._pan_submit_links = win._tg_submit_links = lambda links: 0
         gui.MainWindow._submit_text(win, 'https://pan.quark.cn/s/test https://t.me/demo/4')
@@ -1740,7 +1740,7 @@ class PanClientTest(Case):
         edit = mock.Mock()
         edit.text.return_value = 'https://pan.quark.cn/s/test https://t.me/demo/4'
         win = SimpleNamespace(pan=client, fresh=False, composer=edit, notify=mock.Mock(),
-                              _notify_submitted=mock.Mock(), _submit_urls=lambda urls: 0,
+                              _notify_submitted=mock.Mock(), _submit_urls=lambda urls, **_k: 0,
                               _pan_submit_links=mock.Mock(return_value=0), _tg_submit_links=mock.Mock(return_value=0))
         for name in ('tg_detect', '_submit_text', '_submit_detected'):
             if hasattr(gui.MainWindow, name):

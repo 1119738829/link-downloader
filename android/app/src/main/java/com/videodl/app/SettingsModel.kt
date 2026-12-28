@@ -15,8 +15,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 「批量解析间隔」能选的几档（秒），0 = 自动 */
-internal val PARSE_GAPS = listOf(0, 3, 5, 10, 20)
+/** 「批量解析间隔」最多几秒，0 = 自动。和电脑版 config.MAX_PARSE_GAP 一样 */
+internal const val MAX_PARSE_GAP = 20
+internal fun savedGap(value: Int) = value.coerceIn(0, MAX_PARSE_GAP)
+
+/** 「解析结果留多久」，几分钟，0 = 不留。和电脑版 config.KEEP_PARSED 一样 */
+internal val KEEP_PARSED = mapOf(0 to "不留", 5 to "5 分钟", 60 to "1 小时", 1440 to "1 天（默认）", 4320 to "3 天", 10080 to "7 天")
+internal const val USUAL_KEEP = 1440
+internal fun savedKeep(value: Int) = value.takeIf { it in KEEP_PARSED } ?: USUAL_KEEP
 
 internal class SettingsModel(private val vm: MainViewModel) {
     var wantSubs by mutableStateOf(true)
@@ -56,7 +62,9 @@ internal class SettingsModel(private val vm: MainViewModel) {
     var codecPref by mutableStateOf("compat")
     var showHdr by mutableStateOf(true)                        // 列出 HDR / 杜比视界版本
     var connections by mutableStateOf(8)                       // 直链多连接下载：每个文件的连接数
-    var parseGap by mutableIntStateOf(vm.prefs.getInt("parse_gap", 0).takeIf { it in PARSE_GAPS } ?: 0)     // 一次解析很多个时平均隔几秒一个，0 = 自动
+    var parseGap by mutableIntStateOf(savedGap(vm.prefs.getInt("parse_gap", 0)))     // 一次解析很多个时平均隔几秒一个，0 = 自动
+        private set
+    var keepParsed by mutableIntStateOf(savedKeep(vm.prefs.getInt("keep_parsed", USUAL_KEEP)))
         private set
 
     fun changeShowTips(on: Boolean) {
@@ -266,9 +274,22 @@ internal class SettingsModel(private val vm: MainViewModel) {
     }
 
     fun chooseParseGap(seconds: Int) {
-        parseGap = seconds
-        vm.prefs.edit { putInt("parse_gap", seconds) }
-        vm.viewModelScope.launch(Dispatchers.IO) { if (vm.awaitReady()) runCatching { PyBridge.setParseGap(seconds) } }
+        val gap = savedGap(seconds)
+        if (gap == parseGap) return
+        parseGap = gap
+        vm.prefs.edit { putInt("parse_gap", gap) }
+        vm.viewModelScope.launch(Dispatchers.IO) { if (vm.awaitReady()) runCatching { PyBridge.setParseGap(gap) } }
+    }
+
+    fun chooseKeepParsed(minutes: Int) {
+        keepParsed = savedKeep(minutes)
+        vm.prefs.edit { putInt("keep_parsed", keepParsed) }
+        vm.viewModelScope.launch(Dispatchers.IO) { if (vm.awaitReady()) runCatching { PyBridge.setKeepParsed(keepParsed) } }
+    }
+
+    fun clearParsed() = vm.bridgeJob("没有清空成，请检查手机剩余空间后重试") {
+        PyBridge.forgetParsed("")
+        withContext(Dispatchers.Main) { vm.toast("✓ 留着的解析结果清空了，再解析会重新去读。首页的卡片还在") }
     }
 
     fun chooseConnections(n: Int) {

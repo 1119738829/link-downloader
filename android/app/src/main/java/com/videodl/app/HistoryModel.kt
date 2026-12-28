@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -95,7 +96,7 @@ internal class HistoryModel(private val vm: MainViewModel) {
         if (picker.selected == null) return
         withTargets { _, rows ->
             val urls = rows.values.filter { it.isNotEmpty() }
-            if (urls.isEmpty()) vm.toast("这些记录没有可以重新解析的链接")
+            if (urls.isEmpty()) vm.toast("这些记录里没有可以解析的链接")
             else {
                 picker.cancel()
                 vm.submitHistory(urls)
@@ -196,8 +197,17 @@ internal class HistoryModel(private val vm: MainViewModel) {
         search(searchQuery)
     }
 
-    /** 解析成功后刷新（记录是在解析的同时写进去的） */
-    fun afterParseRecorded() = loadHistory(afterParse = true)
+    /** 解析成功后刷新（记录是在解析的同时写进去的）。好几十个用的都是留着的结果，一下子就全好了：攒一会儿读一次 */
+    fun afterParseRecorded() {
+        vm.viewModelScope.launch {
+            if (recorded) return@launch
+            recorded = true
+            delay(400)
+            recorded = false
+            readHistory(afterParse = true)
+        }
+    }
+    private var recorded = false            // 有新的记录，等着读
 
     /** 打开某个分区（-1 = 全部解析记录）：视频分区看下载好的视频，网盘分区看网盘分享的解析记录 */
     fun showSection(id: Long) {
@@ -252,8 +262,8 @@ internal class HistoryModel(private val vm: MainViewModel) {
     }
 
     // ---- 解析记录
-    /** 重新解析一条记录（回到首页） */
-    fun reparse(url: String) = vm.submit(url)
+    /** 再解析一条记录（回到首页）。[renew]：点的是「重新解析」，不用以前留着的结果 */
+    fun reparse(url: String, renew: Boolean) = vm.submit(url, renew)
 
     fun renameParse(rec: ParseRecord, title: String) {
         vm.bridgeJob {

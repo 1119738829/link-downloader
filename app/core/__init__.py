@@ -128,6 +128,7 @@ imported_plain = _cookies.imported_plain
 _not_cookies = _cookies._not_cookies
 _encrypt_plain_cookies = _cookies._encrypt_plain_cookies
 folder_cookies = _cookies.folder_cookies
+login_marks = _cookies.login_marks
 cookie_file_names = _cookies.cookie_file_names
 SITE_PREFIX = _cookies.SITE_PREFIX
 adopt_stray_cookie_files = _cookies.adopt_stray_cookie_files
@@ -283,7 +284,7 @@ __all__ = (
     'YUANBAO_PAGE', 'needs_login', 'site_cookies_fresh', 'site_logged_in', 'login_saved', 'friendly_error',
     'worth_retry', 'retry_reason', 'OUTDATED_TEXT', 'OUTDATED_LATEST_TEXT', 'parse_message', 'JS_RUNTIME_TEXT',
     'ensure_js_runtime', 'looks_outdated', 'base_options', 'BROWSER_COOKIE_TTL', 'browser_mode_cookies',
-    'COOKIE_DIR', 'imported_plain', 'folder_cookies', 'cookie_file_names', 'SITE_PREFIX',
+    'COOKIE_DIR', 'imported_plain', 'folder_cookies', 'login_marks', 'cookie_file_names', 'SITE_PREFIX',
     'adopt_stray_cookie_files', 'ydl_opener', 'pick_fast_urls', 'page_fetch', 'new_ydl', 'tidy_live', 'secure_covers',
     'name_hls_audio', 'one_list', 'same_one', 'past_bot_check', 'extract', 'QualityOption', 'CODEC_PREFS', 'codec_family',
     'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'needs_hdr', 'relist', 'GALLERY_TAG', 'is_gallery',

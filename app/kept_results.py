@@ -1,4 +1,5 @@
-"""解析页：排着队的可以先停着，换好网络再继续；网站要人机验证了，自己停住（X-200）；关掉软件以后，解析结果还在（X-199）。存什么、存在哪见 result_store.py。"""
+"""解析页：排着队的可以先停着，换好网络再继续；网站要人机验证了，自己停住（X-200）；关掉软件以后，解析结果还在（X-199）；
+同一个链接再解析，直接用上次的结果（X-204）。存什么、存在哪见 result_store.py、parse_cache.py。"""
 import logging
 import math
 import os
@@ -11,10 +12,12 @@ from dataclasses import asdict, dataclass
 
 from . import core, explain, login_check, pacing
 from .config import DATA
+from .parse_cache import ParseCache
 from .result_store import ResultStore, clean, has_password, open_list, public, slim
 
 log = logging.getLogger('app')
-HEAD = dict(state='wait', gate='', busy='', again=False, auto=False, listed=False, playlet=None, extra=None, pick=None, picked=None, why=None, raw='', outdated=False)
+HEAD = dict(state='wait', gate='', busy='', again=False, auto=False, listed=False, playlet=None, extra=None, pick=None, picked=None, why=None, raw='', outdated=False,
+            title='', cached=0)
 
 
 @dataclass
@@ -55,17 +58,49 @@ class KeptResults:
         self._stopped, self._stop_note = {}, ''         # {(网站, 是不是要人机验证): 停住的那一次}，后停住的在后面；提示条上怎么说的
         self._one = None                # 提示条上要说的那一张解析好的（_One）
         self._kept_last, self._kept_older = self._kept.ids()        # 还没摆出来的：上次摆着的、上次就没摆出来的
+        self._parsed = self.parser.cache = ParseCache(os.path.join(DATA, 'parsed.db'), lambda: self.settings.keep_parsed, lambda: core.login_marks(self.settings))
+        self.manager.reparsed = lambda url: self._drop_parsed([url])        # 下载时才发现地址过期，已经重新解析过了：留着的那一份也过期了
+        self._kept_io.submit(self._parsed.load)
+        self._clean_parsed()
 
     @property
     def _kept_n(self):
         """上次留下来、还没摆出来的有几个"""
         return len(self._kept_last) + len(self._kept_older)
 
+    def _kept_less(self, gone):
+        """上次留下来、还没摆出来的，存着的里面去掉了这几张"""
+        self._kept_last, self._kept_older = ([x for x in ids if x not in gone] for ids in (self._kept_last, self._kept_older))
+        self._update_res_label()
+
+    # ------------------------------------------------------------ 同一个链接再解析
+    def _clean_parsed(self):
+        """到时间的清掉（设置里的「解析结果留多久」）：每分钟看一次，改了设置马上看一次。上次留下来、还没摆出来的只留标题和链接，正摆着的不动"""
+        def work():
+            self._parsed.sweep()
+            if gone := self._kept.expire(self._kept_last + self._kept_older, self.settings.keep_parsed):
+                self.bridge.ui_call.emit(lambda: self._kept_less(gone))
+            self._kept.touch()
+        try:
+            self._kept_io.submit(work)
+        except RuntimeError:                # 正在退出，下载那边才叫到这里
+            pass
+
+    def _forget_parsed(self, site=''):
+        """这个网站的登录变了，看得到的可能不一样了：以前解析的不再拿来用。空的是全部"""
+        self._parsed.forget(site)
+        self._clean_parsed()
+
+    def _drop_parsed(self, urls):
+        """解析记录里删掉的，留着的结果也不要了"""
+        self._parsed.drop(*urls)
+        self._clean_parsed()
+
     # ------------------------------------------------------------ 暂停解析
     @staticmethod
     def _queued(row):
         """排着队、还没轮到的"""
-        return row.state == 'parsing' and not row.held and row.begun != row.run
+        return row.state == 'parsing' and not row.held and row.begun != row.run and not row.recall
 
     def _toggle_parse(self):
         """照按钮上写着的做：正要点「暂停解析」，最后一个刚好轮到了，不能变成全部继续"""
@@ -226,9 +261,10 @@ class KeptResults:
         head = {'url': row.url, 'state': 'wait' if row.state == 'parsing' else row.state, 'gate': row.gate, 'busy': row.busy if row.held else '', 'again': row.again,
                 'auto': row.auto_download, 'listed': row.from_collection,
                 'playlet': row.playlet, 'extra': clean(row.extra), 'pick': row.pick, 'picked': row.picked,
-                'why': asdict(row.why) if row.why else None, 'raw': row.error_raw, 'outdated': row.outdated}
+                'why': asdict(row.why) if row.why else None, 'raw': row.error_raw, 'outdated': row.outdated,
+                'title': row.video.title if row.video else (row.collection or {}).get('title') or row.title, 'cached': row.cached}
         if head['state'] == 'list' and public(row.collection) is None:
-            head['state'] = 'wait'          # B站 的稍后再看、私密收藏夹：只留链接，照重开以后的登录重新读
+            head.update(state='wait', title='')         # B站 的稍后再看、私密收藏夹：只留链接，照重开以后的登录重新读
         return head
 
     def _keep_again(self, row):
@@ -295,6 +331,7 @@ class KeptResults:
         self._kept_done = True
         self._kept_io.shutdown()
         self._kept.close()
+        self._parsed.close()
 
     # ------------------------------------------------------------ 摆出来
     def _open_kept(self, then=None, older=True):
@@ -350,7 +387,7 @@ class KeptResults:
             if head['state'] not in ('ok', 'list') or row.before or row.collection or not (wait or row.held or row.state == 'error'):
                 return False
             if wait:
-                row.sid, row.kept, row.before, row.collection = sid, (head, video, col), video, col
+                row.sid, row.kept, row.before, row.collection, row.cached = sid, (head, video, col), video, col, head['cached']
                 row.pick, row.picked = head['pick'], None if row.auto_download else self._mine(head, video)        # 这次又从选集里勾了自动下载的，照这次的来
                 return True
             self._remove_result(before.pop(head['url']).token)
@@ -382,7 +419,7 @@ class KeptResults:
         row.sid, row.state, row.video, row.collection = sid, head['state'], video, col
         if row.state == 'wait':
             row.state, row.held = 'parsing', True
-        row.from_collection, row.playlet, row.extra = head['listed'], head['playlet'], head['extra']
+        row.from_collection, row.playlet, row.extra, row.title, row.cached = (head[k] for k in ('listed', 'playlet', 'extra', 'title', 'cached'))
         row.gate, row.busy, row.again, row.pick, row.auto_download = (head[k] for k in ('gate', 'busy', 'again', 'pick', 'auto'))
         row.picked = self._mine(head, video)
         if video and not self._held(row):       # 已经解析好的不接着自动下载，只有「等查到更高的再下」的还等着
@@ -402,9 +439,5 @@ class KeptResults:
 
             def work():
                 gone = self._kept.drop(old)
-                self.bridge.ui_call.emit(lambda: show(gone))
-
-            def show(gone):
-                self._kept_last, self._kept_older = ([x for x in ids if x not in gone] for ids in (self._kept_last, self._kept_older))
-                self._update_res_label()
+                self.bridge.ui_call.emit(lambda: self._kept_less(gone))
             self._kept_io.submit(work)

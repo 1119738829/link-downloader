@@ -763,6 +763,68 @@ class Toggle(_HoverButton):
         p.drawEllipse(QRectF(x, r.top() + 2, d, d))
 
 
+class StepSlider(QWidget):
+    """一格一格的滑块：按住拖、点一下、方向键都行，只停在整数上。滚轮不管，免得翻页时碰到它就改了。"""
+    changed = Signal(int)
+    EDGE = 11           # 两头留给圆钮的地方
+
+    def __init__(self, lo, hi, value, parent=None):
+        super().__init__(parent)
+        self.lo, self.hi, self.value = lo, hi, min(max(value, lo), hi)
+        self.setFixedSize(240, 28)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def set_value(self, value):
+        value = min(max(value, self.lo), self.hi)
+        if value != self.value:
+            self.value = value
+            self.update()
+            self.changed.emit(value)
+
+    def _x(self, value):
+        return self.EDGE + (self.width() - 2 * self.EDGE) * (value - self.lo) / (self.hi - self.lo)
+
+    def _pick(self, x):
+        self.set_value(self.lo + round((x - self.EDGE) / (self.width() - 2 * self.EDGE) * (self.hi - self.lo)))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._pick(e.position().x())
+
+    def mouseMoveEvent(self, e):
+        if e.buttons() & Qt.LeftButton:
+            self._pick(e.position().x())
+
+    def keyPressEvent(self, e):
+        to = {Qt.Key_Left: self.value - 1, Qt.Key_Down: self.value - 1, Qt.Key_Right: self.value + 1, Qt.Key_Up: self.value + 1,
+              Qt.Key_Home: self.lo, Qt.Key_End: self.hi}.get(e.key())
+        if to is None:
+            super().keyPressEvent(e)
+        else:
+            self.set_value(to)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        y, at = self.height() / 2, self._x(self.value)
+        p.setBrush(c('track'))
+        p.drawRoundedRect(QRectF(self.EDGE - 3, y - 3, self.width() - 2 * self.EDGE + 6, 6), 3, 3)
+        p.setBrush(c('accent'))
+        p.drawRoundedRect(QRectF(self.EDGE - 3, y - 3, at - self.EDGE + 3, 6), 3, 3)
+        for n in range(self.lo, self.hi + 1):       # 每一格一个小点，看得出能停在哪
+            p.setBrush(c('surface' if n < self.value else 'text4'))
+            p.drawEllipse(QRectF(self._x(n) - 1, y - 1, 2, 2))
+        if self.hasFocus():
+            p.setBrush(c('accent', .25))
+            p.drawEllipse(QRectF(at - 11, y - 11, 22, 22))
+        p.setBrush(c('accent'))
+        p.drawEllipse(QRectF(at - 8, y - 8, 16, 16))
+        p.setBrush(c('surface'))
+        p.drawEllipse(QRectF(at - 3, y - 3, 6, 6))
+
+
 class Segmented(QWidget):
     """一组互斥的小图标按钮（主题：系统 / 浅色 / 深色）。"""
     changed = Signal(str)
@@ -1498,6 +1560,9 @@ class Combo(QComboBox):
         self.setItemDelegate(QStyledItemDelegate(self))
         self.setCursor(Qt.PointingHandCursor)
         self.setMaxVisibleItems(12)      # 选项多（如很多音轨）时最多显示 12 行，其余滚动
+
+    def wheelEvent(self, e):
+        e.ignore()          # 翻页时鼠标正好停在上面：接着翻页，不能把选好的换掉
 
     def paintEvent(self, _e):
         # 和 Qt 自己画的一样，只是文字放不下时用省略号（Qt 是直接切掉，「1.3 Mbps」会变成「1.3 Mb」）

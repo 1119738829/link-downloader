@@ -590,7 +590,8 @@ class DouyinShareIE(InfoExtractor):
 
         images = item.get('images')
         if images:
-            return gallery_info(info, self._images(aweme_id, images), self._music(item))
+            info = gallery_info(info, self._images(aweme_id, images), self._music(item))
+            return {**info, 'vd_partial': True} if self._unsure else info
 
         video = item.get('video') or {}
         formats = self._extract_formats(aweme_id, video)
@@ -635,6 +636,7 @@ class DouyinShareIE(InfoExtractor):
 
     def _lives(self, aweme_id):
         global _page_fails, _page_again
+        self._unsure = bool(page_fetch)         # 这次没看成：也许有实况图，不留给下次（parse_cache）
         if not page_fetch or time.monotonic() < _page_again:
             return {}
         self.to_screen(f'{aweme_id}: 看看有没有实况图')
@@ -644,6 +646,7 @@ class DouyinShareIE(InfoExtractor):
         except Exception as e:  # noqa: BLE001 - 找不到实况不影响下图片
             self.report_warning(f'查实况图失败：{e}', aweme_id)
             html = None
+        self._unsure = not html
         _page_fails = 0 if html else _page_fails + 1
         if _page_fails >= 2:
             _page_fails, _page_again = 0, time.monotonic() + 1800

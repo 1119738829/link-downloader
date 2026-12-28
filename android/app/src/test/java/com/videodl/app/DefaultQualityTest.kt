@@ -19,15 +19,22 @@ class DefaultQualityTest {
     }
 
     @Test fun savedChoicesAndFallbacks() {
-        assertEquals(listOf(0, 1080, 720, 480, 360), VIDEO_RESOLUTIONS.keys.toList())
+        assertEquals(listOf(0, 2160, 1440, 1080, 720, 480, 360), VIDEO_RESOLUTIONS.keys.toList())
         for (res in VIDEO_RESOLUTIONS.keys) assertEquals(res, savedResolution(res))
         for (res in listOf(-1, 123, 9999)) assertEquals(0, savedResolution(res))
         assertEquals(0, pickDefaultQuality(videos, 0, false))
+        assertEquals(1, pickDefaultQuality(listOf(video(4320)) + videos, 2160, false))      // 有 8K 的，选 2160p 就是 4K 那一行
+        assertEquals(1, pickDefaultQuality(videos, 1440, false))        // 没有 1440p：低一档
         assertEquals(1, pickDefaultQuality(videos, 1080, false))
         assertEquals(3, pickDefaultQuality(videos, 480, false))
         assertEquals(1, pickDefaultQuality(videos.take(2) + audio, 360, false))
         assertEquals(2, pickDefaultQuality(videos + video(480).copy(preview = true), 720, false))
         assertEquals(0, pickDefaultQuality(listOf(audio), 720, false))
+    }
+
+    @Test fun parseGapKeepsEverySecond() {
+        assertEquals((0..20).toList(), (0..20).map(::savedGap))
+        assertEquals(listOf(0, 20), listOf(-3, 60).map(::savedGap))
     }
 
     @Test fun explicitEpisodeChoiceThenAudioThenPreferredResolution() {

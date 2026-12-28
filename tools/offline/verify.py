@@ -1267,6 +1267,10 @@ class GatePageTest(_Clean):
             self.assertEqual((sn.autoplay(), asked), want)
 
 
+# 被拦以后怎么换一个网络：要说到具体重启什么（机主 2026-12-28 提的）。手机连着 Wi-Fi 时重启手机没有用，两种分开说
+CHANGE = {False: '换一个网络（重启路由器多半会换 IP，也可以连手机热点）', True: '换一个网络（用流量的重启手机，用 Wi-Fi 的重启路由器，多半会换 IP）'}
+
+
 class StopTheRestTest(unittest.TestCase):
     def test_which_failures(self):
         """一次解析很多个时，哪些没成说明后面的也一样：要人机验证的一个就停，说太频繁、抖音不给数据的连着两个才停，别的只是这一个的事"""
@@ -1306,7 +1310,7 @@ class StopTheRestTest(unittest.TestCase):
         self.assertEqual(bridge_parse._phone_posts({'posts': {'note': '', 'next': 2}}), {'note': '', 'next': 2})
         urls = ['https://v.douyin.com/a/', 'https://www.iesdouyin.com/share/video/1/', 'https://qishui.douyin.com/s/a/', 'https://v.kuaishouapp.com/a']
         self.assertEqual([row[2] for row in json.loads(b.plan_batch(json.dumps(urls)))], ['douyin.com', 'douyin.com', 'qishui.douyin.com', 'kuaishou.com'])
-        self.assertEqual(json.loads(b.plan_batch(json.dumps(urls[:1]))), [['', 0, 'douyin.com']])
+        self.assertEqual(json.loads(b.plan_batch(json.dumps(urls[:1]))), [['', 0, 'douyin.com', 0]])
         works = ['https://www.douyin.com/video/1', 'https://www.douyin.com/video/2', 'https://www.douyin.com/note/3', *urls]
         known = {'2': dict(video={}), '3': dict(images=[1])}
         ex = core.yt().extractors
@@ -1345,9 +1349,11 @@ class VerifyWordsTest(_Clean):
                     self.assertEqual((w.head, w.act, w.site, w.page, w.dead, w.help), (head, e.VERIFY, human_check.key_of(url), page, False, help_guide.VERIFY))
                     self.assertIn('点「去验证」，在打开的' + ('网页' if phone else '浏览器窗口'), w.body)
                     self.assertNotIn('浏览器窗口' if phone else '右上角', w.body)
+                    self.assertIn(CHANGE[phone], w.body)
             human_check.passed(human_check.key_of(url), [_cookie('ttwid', 'x', '.' + human_check.key_of(url))])
             w = self.why(url, msg)
             self.assertIn('刚才已经验证过了', w.body)
+            self.assertIn(CHANGE[False], w.body)
             self.assertEqual((w.act, w.page), (e.VERIFY, page))
         self.assertEqual(self.why('https://www.douyin.com/user/abc', '抖音主页需要登录才能查看更多，请在「网站登录」里登录抖音后重新解析').act, e.LOGIN)
 
@@ -1357,10 +1363,10 @@ class VerifyWordsTest(_Clean):
         row = {'formats': [{'vd_unconfirmed': 'verify'}], 'vd_source_side': 2160}
         with self.assertRaises(Exception) as douyin:
             core.yt().extractors._Pace(1, 0).captcha()
-        do = '点「去验证」自己做一下，或者'
-        for plain, said in ((core.preview_note(row), f'作者传的是 4K，抖音的网页要人机验证，这次没查到。{do}过一个小时左右、换一个网络再查'),
-                            (str(douyin.exception), f'抖音要求人机验证（这个网络解析得太频繁了）：{do}过一个小时左右、换一个网络再试'),
-                            (str(douyin.exception).replace('抖音', '快手'), f'快手要求人机验证（这个网络解析得太频繁了）：{do}过一个小时左右、换一个网络再试'),
+        do = '点「去验证」自己做一下，或者过一个小时左右、' + CHANGE[False]
+        for plain, said in ((core.preview_note(row), f'作者传的是 4K，抖音的网页要人机验证，这次没查到。{do}再查'),
+                            (str(douyin.exception), f'抖音要求人机验证（这个网络解析得太频繁了）：{do}再试'),
+                            (str(douyin.exception).replace('抖音', '快手'), f'快手要求人机验证（这个网络解析得太频繁了）：{do}再试'),
                             ('抖音主页暂时无法读取，请稍后重试',) * 2):
             self.assertNotIn('去验证', plain)
             self.assertEqual(e.offer(plain), said)
@@ -1370,7 +1376,7 @@ class VerifyWordsTest(_Clean):
         self.enterContext(mock.patch.object(core, 'friendly_error', core.friendly_error))
         self.enterContext(mock.patch.object(e, 'PHONE', True))
         b._use_android_error_hints()
-        self.assertIn(do, core.friendly_error(douyin.exception)[0])             # 手机上失败的下载写的是这一句
+        self.assertIn(do.replace(CHANGE[False], CHANGE[True]), core.friendly_error(douyin.exception)[0])             # 手机上失败的下载写的是这一句
 
     def test_phone_gets_the_page(self):
         """手机点「去验证」：打开拦人的那个网页，没有记下来的打开链接本身；怎么看出还停在验证上，和电脑版认的一样"""

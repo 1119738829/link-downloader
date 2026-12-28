@@ -2346,7 +2346,7 @@ class PanMixin:
             m.addAction(ic('refresh'), f'重试失败的 {st["failed"]} 个文件', lambda: self.pan_retry_failed(b))
         if b.url:
             m.addAction(ic('copy'), '复制分享链接', lambda: QGuiApplication.clipboard().setText(b.url))
-            m.addAction(ic('refresh'), '重新解析这个分享', lambda: self._submit_text(b.url))
+            m.addAction(ic('refresh'), '重新解析这个分享', lambda: self._reparse_url(b.url, renew=True))
         if st['done']:
             self.cloud_batch_menu(m, b)
             if self.cloud and (self.cloud.group_state(f'batch:{b.id}') or ('',))[0] == 'failed':

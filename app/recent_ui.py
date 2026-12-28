@@ -203,6 +203,6 @@ def _show_recent(art):
     if action == 'open':
         win._open_recent(rec)
     elif action == 'retry':
-        win._reparse_url(rec['url'])
+        win._reparse_url(rec['url'], renew=True)
     elif action == 'save':
         art.save()

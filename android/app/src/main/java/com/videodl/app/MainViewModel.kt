@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -66,7 +67,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteHistory(rec: HistoryRecord) = historyModel.deleteHistory(rec)
     fun renameRecord(rec: HistoryRecord, title: String) = historyModel.renameRecord(rec, title)
     fun moveRecord(rec: HistoryRecord, sectionId: Long) = historyModel.moveRecord(rec, sectionId)
-    fun reparse(url: String) = historyModel.reparse(url)
+    fun reparse(url: String, renew: Boolean = false) = historyModel.reparse(url, renew)
     fun renameParse(rec: ParseRecord, title: String) = historyModel.renameParse(rec, title)
     fun moveParse(rec: ParseRecord, sectionId: Long) = historyModel.moveParse(rec, sectionId)
     fun deleteParse(rec: ParseRecord) = historyModel.deleteParse(rec)
@@ -128,8 +129,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             shownSheet = value
         }
     var loadingEpisodes by mutableStateOf(false)
-    /** 点「选集」才去读，碰到了人机验证 */
-    internal var stuckList by mutableStateOf<StuckList?>(null)
+    /** 解析好的卡片，再去读时碰到了人机验证 */
+    internal var stuckCard by mutableStateOf<StuckCard?>(null)
     var duplicate by mutableStateOf<Pair<VideoItem, HistoryHit>?>(null)
     /** 正在选「只下一段」的视频 */
     var clipItem by mutableStateOf<VideoItem?>(null)
@@ -181,6 +182,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var connections by settingsModel::connections
         private set
     val parseGap get() = settingsModel.parseGap
+    val keepParsed get() = settingsModel.keepParsed
     val novelEpub get() = settingsModel.novelEpub
     fun changeShowTips(on: Boolean) = settingsModel.changeShowTips(on)
     fun chooseMeteredMode(m: String) = settingsModel.chooseMeteredMode(m)
@@ -210,6 +212,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleShowHdr(on: Boolean) = settingsModel.toggleShowHdr(on)
     fun chooseConnections(n: Int) = settingsModel.chooseConnections(n)
     fun chooseParseGap(seconds: Int) = settingsModel.chooseParseGap(seconds)
+    fun chooseKeepParsed(minutes: Int) = settingsModel.chooseKeepParsed(minutes)
+    fun clearParsed() = settingsModel.clearParsed()
     fun toggleNovelEpub(on: Boolean) = settingsModel.toggleNovelEpub(on)
     fun chooseCodecPref(pref: String) = settingsModel.chooseCodecPref(pref)
     fun chooseDanmakuFps(fps: Int) = settingsModel.chooseDanmakuFps(fps)
@@ -372,6 +376,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { PyBridge.setShowHdr(showHdr) }
             runCatching { PyBridge.setConnections(connections) }
             runCatching { PyBridge.setParseGap(parseGap) }
+            runCatching { PyBridge.setKeepParsed(keepParsed) }
             DownloadRepo.restore()
             cloud.start()
             withContext(Dispatchers.Main) {
@@ -583,8 +588,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ 解析
 
     /** 从输入框 / 分享过来的文字里提取链接并解析：网盘分享交给网盘引擎，Telegram 频道交给 Telegram 部分（同一个引擎），
-     *  其余的交给视频解析。 */
-    fun submit(raw: String) = submitInput(raw)
+     *  其余的交给视频解析。[renew] 见 [submitUrls] */
+    fun submit(raw: String, renew: Boolean = false) = submitInput(raw, renew = renew)
 
     /** 软件在后台被系统关掉过、重新打开，还是上次分享来的那段文字、那个文件：视频上次就解析过了，结果留着（没有了是用户自己移除的）；
      *  网盘、Telegram 的卡片不留，要再打开一次 */
@@ -595,7 +600,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         submitInput(unique.joinToString("\n"), urls.size, unique.size)
     }
 
-    private fun submitInput(raw: String, selected: Int = 0, unique: Int = 0, seen: Boolean = false) {
+    private fun submitInput(raw: String, selected: Int = 0, unique: Int = 0, seen: Boolean = false, renew: Boolean = false) {
         bridgeJob("识别链接失败，请重新打开软件后再试") {
             val text = PyBridge.unwrapLinks(raw)
             val urls0 = PyBridge.extractUrls(text)
@@ -627,7 +632,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     fresh = false
                 }
                 val batch = ++batchNo          // 一次粘贴的算同一批
-                val nv = if (urls.isNotEmpty()) submitUrls(urls, quiet = true, batch = batch) else 0
+                val nv = if (urls.isNotEmpty()) submitUrls(urls, quiet = true, batch = batch, renew = renew) else 0
                 val np = pan.addShares(shares, batch) + tg.addLinks(tgLinks, batch)
                 val total = urls.size + shares.size + tgLinks.size
                 showBatch(batch) { c ->
@@ -659,9 +664,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         reveal = all.firstOrNull { it.batch == batch } ?: all.firstOrNull(already)
     }
 
-    /** 返回开始解析的个数：新加的，加上以前没解析成功、这次又粘贴的 */
+    /** 返回开始解析的个数：新加的，加上以前没解析成功、这次又粘贴的。
+     *  [renew]：用户点的是「重新解析」，不用以前留着的结果，已经在列表里的也再读一次 */
     fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
-                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = "", note: String = ""): Int {
+                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = "", note: String = "",
+                   renew: Boolean = false): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
             clearVideos()
             pan.clear()
@@ -674,6 +681,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 主页和列表也是：从头再读，看看有没有新的
         val asked = urls.toSet()
         val again = items.filter { it.url in asked && (it.state in setOf("error", "paused", "list") || it.canReloadPixiv(fromCollection)) }
+        val anew = if (renew) items.filter { it.url in asked && it.state == "ok" && it.privatePick == privatePick } - again.toSet() else emptyList()
         again.forEach {
             if (it.state != "ok") it.keepForNow()
             if (it.platform == "Pixiv") it.fromCollection = fromCollection
@@ -691,9 +699,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 items.add(i, it)
             }
         }
-        parseAll(again + added, again)
+        parseAll(again + added, again, if (renew || privatePick.isNotEmpty()) emptyList() else added)
+        if (anew.isNotEmpty()) lookAgain(anew, keep = true)
         showBatch(batch) { it is VideoItem && it.url in asked }
-        val n = submittedUrls(fresh, again.map { it.url })
+        val n = submittedUrls(fresh, (again + anew).map { it.url })
         if (!quiet) toast(when {
             n == 0 -> "这些链接已经在列表里了"
             autoRes != null -> "已加入 $n 个作品，解析完自动下载$note"
@@ -706,31 +715,59 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { runCatching { PyBridge.turn(url, site, many, busy) }.getOrDefault(0.0) }
     }
 
-    /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines）。[again]：里面用户自己要再试一次的，不是新加的 */
-    fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList()) {
+    /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines）。[again]：里面用户自己要再试一次的，不是新加的。
+     *  [reuse]：这几个以前解析过、结果还留着的话，直接拿来用，不去问网站，也不排队（X-204） */
+    fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList(), reuse: List<VideoItem> = emptyList()) {
         val at = stops.again(again)
         val going = stops.going(list)
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
+        val may = JSONArray(reuse.map { JSONArray(listOf(list.indexOf(it), !it.fromCollection, it.autoRes != null)) })
         viewModelScope.launch(Dispatchers.IO) {
             if (again.isNotEmpty()) runCatching { PyBridge.tryNow(again.map { it.url }) }
-            val plan = runCatching { PyBridge.planBatch(list.map { it.url }) }.getOrDefault(emptyList())
+            val plan = runCatching { PyBridge.planBatch(list.map { it.url }, may) }.getOrDefault(emptyList())
+            val (kept, rest) = runs.indices.partition { (plan.getOrNull(it)?.kept ?: 0) > 0 }
             withContext(Dispatchers.Main) {
-                list.zip(plan) { item, (_, _, site) -> item.site = site }
+                list.zip(plan) { item, place -> item.site = place.site }
                 stops.again(again, at)                  // 重开以后才摆出来的，这时候才知道是哪个网站的
                 stops.begin(list, going, at)
+                for (i in kept) runs[i].let { (item, generation) -> if (generation == item.generation) item.begun = true }        // 马上就好，不算排着队的
             }
-            runs.forEachIndexed { i, (item, generation, privatePick) ->
-                val (line, many) = plan.getOrNull(i) ?: Triple("", 0, "")
-                if (line.isEmpty()) launch {
+            suspend fun ask(i: Int) {
+                val (item, generation, privatePick) = runs[i]
+                val place = plan.getOrNull(i)
+                if (place == null || place.line.isEmpty()) launch {
                     val slow = runCatching { PyBridge.needsQueue(item.url) }.getOrDefault(false)
                     item.waiting = slow
                     (if (slow) slowSlots else parseSlots).withPermit { parseNow(item, generation, privatePick, false) }
                 } else withContext(Dispatchers.Main) {
-                    lines.add(line, ParseLines.Job(item.url, many, { item in items && generation == item.generation },
+                    lines.add(place.line, ParseLines.Job(item.url, place.many, { item in items && generation == item.generation },
                         { if (generation == item.generation) item.note = it }) { parseNow(item, generation, privatePick, true) })
                 }
             }
+            if (kept.isNotEmpty()) launch {
+                var asked = false
+                for (i in kept) if (!recall(runs[i].first, runs[i].second, plan[i].kept == 2)) {
+                    ask(i)
+                    asked = true
+                }
+                if (asked) withContext(Dispatchers.Main) { DownloadService.keepRunning(getApplication()) }
+            }
+            rest.forEach { ask(it) }
             withContext(Dispatchers.Main) { DownloadService.keepRunning(getApplication()) }      // 排着队的，锁屏、切走以后也接着来
+        }
+    }
+
+    /** 用以前留着的结果。返回 false：正好没有了、读不出来，要照常去解析 */
+    private suspend fun recall(item: VideoItem, generation: Int, fresh: Boolean): Boolean {
+        val r = bridgeResult { PyBridge.recall(item.url, !item.fromCollection, fresh, item.playlet) }.getOrNull()
+        try {
+            return withContext(Dispatchers.Main) {
+                if (item !in items || generation != item.generation) return@withContext true        // 卡片移除了、又重新解析了
+                if (r == null) item.begun = false else applyParse(item, r)
+                r != null
+            }
+        } finally {
+            r?.let(PyBridge::releaseParsed)
         }
     }
 
@@ -758,7 +795,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 解析的结果 [r] 说网站要人机验证、太频繁：后面排着的都先停着。返回停住了几个，null = [item] 自己也算先停着 */
     private fun stopRest(item: VideoItem, r: JSONObject, atHand: Set<String>): Int? {
-        if (!r.has("error")) return 0.also { stops.ok(item) }
+        if (!r.has("error")) return 0.also { if (r.optDouble("cached", 0.0) == 0.0) stops.ok(item) }      // 用留着的结果，没有问过网站
         val level = r.optInt("stop")
         val head = r.getString("error")
         val why = if (level == 2) Stop(head, item.site, true, item.url, r.optString("page")) else Stop(head, item.site, false)
@@ -859,6 +896,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun applyParse(item: VideoItem, got: JSONObject, removed: Set<Long> = item.removedDuringParse, atHand: Set<String> = emptySet()) {
         item.removedDuringParse = emptySet()
+        val mine = if (item.keepOld) item.videoKey else ""
         val r = item.sheet?.takeIf { item.keepOld }?.orBlocked(got) ?: got
         if (stops.early(item, r.optInt("stop"))) {
             if (stops.join(item)) tellStopped(item.site) else parse(item)
@@ -878,7 +916,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (less || r.has("error")) {
                 item.state = "ok"
                 val said = if (less) "这次还是没查到更高的清晰度，原来的结果留着" else lookedInVain(r.getString("error"), r.optInt("stop"), rest, items.any { it.waitsFor(item.site) })
-                if (said.isNotEmpty()) toast(said)
+                // 原来就查全了的，卡片上没有「去验证」，在这里问。后面排着的也停住了的，上面已经写着怎么办
+                val site = if (said.isEmpty() || r.optString("act") != "verify" || item.unseen.isNotEmpty()) null else verifySite(item.url, r.optString("site"))
+                val run = item.generation
+                if (site != null) stuckCard = StuckCard(item, site, "这次没查成", r.getString("error"), r.optString("page")) {
+                    if (item in items && item.generation == run) lookAgain(listOf(item), keep = true)
+                } else if (said.isNotEmpty()) toast(said)
                 unseenNow(r).takeIf { it.isNotEmpty() }?.let { markUnseen(item, it, gateOf(r)) }
                 return
             }
@@ -886,10 +929,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (r.has("videos")) {
             // 一个链接里有好几个视频（一条推文里的几个视频 / 动图等）：和电脑版一样，第一个填进这张卡片，
-            // 其余的各一张卡片接在它后面。已经在列表里的（比如这张卡片之后又重新解析）不重复加
-            val others = items.filter { it !== item }.map { it.videoKey }.toSet()
+            // 其余的各一张卡片接在它后面
             val arr = r.getJSONArray("videos")
-            val results = List(arr.length()) { arr.getJSONObject(it) }.filter { it.optString("video_key") !in others }
+            val results = pickVideos(List(arr.length()) { arr.getJSONObject(it) }, items.filter { it !== item }.map { it.videoKey }.toSet(), mine)
             val autoRes = item.autoRes
             if (results.isEmpty()) {
                 items.remove(item)
@@ -977,6 +1019,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             (it.state == "parsing" || it.state == "paused" || it.fromCollection || it.autoRes != null) &&
             loginSiteOfLink(it.url)?.key == PIXIV.key }.forEach { remove(it) }
         kept.dropPixiv()
+        viewModelScope.launch(Dispatchers.IO) { runCatching { PyBridge.forgetParsed(PIXIV.key) } }
     }
 
     fun remove(item: VideoItem) {
@@ -1027,14 +1070,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val key = item.key
         if (!PyBridge.retain(key)) return
         loadingEpisodes = true
-        if (item.collection?.count == -1) toast("正在获取视频列表…")
+        val slow = viewModelScope.launch {
+            if (item.collection?.count != -1) delay(500)        // 早先解析的，要去看看有没有新的几集：平时一下就好，慢了才说
+            toast("正在获取视频列表…")
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val r = runCatching { PyBridge.collectionEntries(key) }.getOrElse { JSONObject().put("error", it.message) }
             withContext(Dispatchers.Main) {
+                slow.cancel()
                 loadingEpisodes = false
                 if (item !in items || item.key != key) return@withContext           // 读的时候卡片移除了、又重新解析了：不再弹出来
                 val site = verifySite("", r.optString("site"))
-                if (site != null) stuckList = StuckList(item, site, r.getString("error"), r.optString("page"))
+                if (site != null) stuckCard = StuckCard(item, site, "选集没有读出来", r.getString("error"), r.optString("page")) { openCollection(item) }
                 else if (r.has("error")) toast("获取列表失败：${r.optString("error")}") else {
                     episodeSheet = sheetOf(r)
                     if (item.collection?.count == -1) kept.again(item)       // 点开才去读的：读好了一起留着
@@ -1072,7 +1119,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 sheet.loading = null
                 if (invalidatePixivLogin(sheet, r)) return@withContext
                 if (r.has("error")) { toast("读取列表失败：${r.optString("error")}"); return@withContext }
-                sheet.selectSource(key, episodesOf(r.optJSONArray("entries") ?: org.json.JSONArray()), r.optJSONObject("posts"))
+                sheet.selectSource(key, episodesOf(r.optJSONArray("entries") ?: JSONArray()), r.optJSONObject("posts"))
                 updateListInfo(sheet)
             }
         }

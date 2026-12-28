@@ -40,10 +40,10 @@ object PyBridge {
     /** 要单独排队慢慢解析的链接（抖音：请求得太快会被要求人机验证） */
     fun needsQueue(url: String): Boolean = module.callAttr("needs_queue", url).toBoolean()
 
-    /** 一起加进来的这些链接，各自排在哪个网站的队里（不用排的是空的）、那一队有几个、是哪个网站的（app/pacing.py） */
-    fun planBatch(urls: List<String>): List<Triple<String, Int, String>> {
-        val rows = JSONArray(module.callAttr("plan_batch", JSONArray(urls).toString()).toString())
-        return List(rows.length()) { i -> rows.getJSONArray(i).let { Triple(it.getString(0), it.getInt(1), it.getString(2)) } }
+    /** 一起加进来的这些链接，各自怎么解析（app/pacing.py）。[reuse]：哪几个可以用以前留着的结果：[[第几个, 要不要所属的合集, 是不是解析完就下载], …] */
+    internal fun planBatch(urls: List<String>, reuse: JSONArray): List<Place> {
+        val rows = JSONArray(module.callAttr("plan_batch", JSONArray(urls).toString(), reuse.toString()).toString())
+        return List(rows.length()) { i -> rows.getJSONArray(i).let { Place(it.getString(0), it.getInt(1), it.getString(2), it.getInt(3)) } }
     }
 
     /** 队里轮到这个链接了：还要等几秒，0 = 现在就开始。busy：这一队里正在解析的有几个 */
@@ -63,6 +63,13 @@ object PyBridge {
     fun parse(url: String, probe: Boolean, playlet: String, privatePick: String, more: Boolean, note: ParseNote): JSONObject =
         JSONObject(module.callAttr("parse", url, probe, note, playlet, privatePick, more).toString())
 
+    /** 以前解析过、结果还留着的，直接拿来用，不问网站（app/parse_cache.py，X-204）。和 [parse] 给的一样，用完要 [releaseParsed]。
+     *  [fresh]：视频地址也得没过期。返回 null：正好没有了、读不出来，要照常去解析 */
+    fun recall(url: String, probe: Boolean, fresh: Boolean, playlet: String): JSONObject? =
+        module.callAttr("recall", url, probe, fresh, playlet).toString().takeIf { it.isNotEmpty() }?.let(::JSONObject)
+    /** 留着的不要了：只要 [site] 这个网站的，空的是全部 */
+    fun forgetParsed(site: String) { module.callAttr("forget_parsed", site) }
+
     // 解析结果留在手机上（KeptResults.kt）
     fun keptIds() = JSONArray(module.callAttr("kept_ids").toString())
     fun keepOrder(ids: String, rest: String): Boolean = module.callAttr("keep_order", ids, rest).toBoolean()
@@ -71,6 +78,7 @@ object PyBridge {
     /** {head, result?}。result 和 [parse] 给的一样，用完要 [releaseParsed] */
     fun keptOpen(sid: String): JSONObject? = module.callAttr("kept_open", sid).toString().takeIf { it.isNotEmpty() }?.let(::JSONObject)
     fun keptDropPixiv() = JSONArray(module.callAttr("kept_drop_pixiv").toString())
+    fun keptLeave() { module.callAttr("kept_leave") }
 
     fun directMedia(key: String, choice: String): String = module.callAttr("direct_media_url", key, choice).toString()
 
@@ -256,6 +264,7 @@ object PyBridge {
     /** 直链多连接下载：每个文件同时用几条连接（1–32） */
     fun setConnections(n: Int) { module.callAttr("set_connections", n) }
     fun setParseGap(seconds: Int) { module.callAttr("set_parse_gap", seconds) }
+    fun setKeepParsed(minutes: Int) { module.callAttr("set_keep_parsed", minutes) }
 
     /** 迅雷链接、只有特征码的磁力先还原成普通链接 */
     fun unwrapLinks(text: String): String = module.callAttr("unwrap_links", text).toString()

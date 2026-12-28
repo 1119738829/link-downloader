@@ -21,7 +21,7 @@ internal fun sheetOf(o: JSONObject): EpisodeSheet {
     return EpisodeSheet(o.optString("kind", "播放列表"), o.optString("title"), o.optInt("current", -1),
         episodesOf(o.getJSONArray("entries")), o.optString("key"),
         List(src?.length() ?: 0) { i -> src!!.getJSONObject(i).let {
-            EpisodeSource(it.optString("key"), it.optString("label"), it.optInt("count"))
+            EpisodeSource(it.optString("key"), it.optString("label"), it.optInt("count"), it.optBoolean("secret"))
         } }, o.optString("source"), o.optInt("episodes")).apply {
             posts = o.optJSONObject("posts")
             o.optJSONObject("pages")?.let { p -> for (k in p.keys()) p.getJSONObject(k).let { pages[k] = episodesOf(it.getJSONArray("entries")) to it.getJSONObject("posts") } }
@@ -73,6 +73,7 @@ internal fun VideoItem.fill(r: JSONObject, removed: Set<Long>, exists: (String) 
     subs = subtitleNames(r)
     history = historyHits(r, removed).filter { exists(it.uri) }
     collection = collectionInfo(r)
+    cached = r.optDouble("cached", 0.0)
     settle(default(options), keep = true)
 }
 

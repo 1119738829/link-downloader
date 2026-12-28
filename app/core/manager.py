@@ -10,7 +10,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from .. import danmaku, fastdl, ffprog, fragfix, human_check, core
+from .. import danmaku, explain, fastdl, ffprog, fragfix, human_check, core
 from ..config import ffmpeg_executable
 from ..history import video_key
 from .redaction import redact
@@ -214,6 +214,7 @@ class DownloadManager:
         self.on_update = on_update      # 回调(task)，在下载线程中调用
         self.log = log
         self.places = lambda stem: []       # 这个标题的图文以前存在哪、各归哪个作品（界面打开历史库以后换成查历史）
+        self.reparsed = lambda url: None    # 地址过期，又问了一次网站：早先留着的解析结果（parse_cache）对不上了，不要了
         self.placed = lambda key, path: None        # 这个作品的图文存在这里
         self._naming = threading.Lock()
         self.tasks = []
@@ -512,12 +513,12 @@ class DownloadManager:
             self._transition(task, _stop=None, stage='正在保存', ended=True)
         return True
 
-    # 下载地址过期（403 / 404 / expired）就用原网址重新解析、接着下。几十 GB 的 8K 视频要下好几个小时，
+    # 下载地址过期（多半是 403 / 404，也有回 400、401 的）就用原网址重新解析、接着下。几十 GB 的 8K 视频要下好几个小时，
     # YouTube 的地址几个小时就失效，一次下载里会遇到好几回：中间下到了新数据就不算次数；
     # 一直下不动的话最多连着重新解析 2 次，一个任务总共最多 20 次
     REPARSE_IDLE, REPARSE_MAX = 2, 20
     CUT_GAP = 3         # 剪一段没有下全：隔几秒从头再剪，第二次再多隔这么久
-    _EXPIRED_RE = re.compile(r'HTTP Error 4(?:03|04|10)|(?<!certificate has )expired|Requested format|'
+    _EXPIRED_RE = re.compile(r'HTTP Error 4(?!08|16|29)\d\d|(?<!certificate has )expired|Requested format|'       # 超时、续传的位置不对、太频繁的不是
                              + '|'.join(map(re.escape, (fastdl.PAGE_TEXT, fragfix.CHANGED, fragfix.TOO_MANY))), re.I)
     # 最后一种是 ffmpeg 碰上了：它不说是被占用，只说没有权限
     _LOCKED_RE = re.compile(r'WinError 32|being used by another process|另一个程序正在使用此文件|processing:.*Permission denied', re.I)
@@ -1134,10 +1135,16 @@ class DownloadManager:
 
         try:
             result = fastdl.cancellable(extract, stopped)
+        except Exception as e:
+            msg, raw = core.friendly_error(e, url)
+            if not stopped() and not explain.passing(explain.Why(msg), raw):
+                self.reparsed(url)
+            raise
         finally:
             retired.set()
         if task._stop:
             raise fastdl.Cancelled()
+        self.reparsed(url)
         new = y.YoutubeDL.sanitize_info(core.same_one(result, video_key(old), old, task.option), True)
         if new.get('_type') == 'playlist' or not (new.get('formats') or new.get('url')):
             raise y.DownloadError(f'重新解析 {url} 没有拿到下载地址')

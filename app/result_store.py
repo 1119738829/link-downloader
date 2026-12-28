@@ -6,7 +6,7 @@
 - 不存登录内容：yt-dlp 会把和视频地址同域名的 Cookie 放进每个格式里，存之前去掉（和 task_store.py 一样）。
 - Pixiv 私密收藏里的一张都不存（和解析记录一样），网址里带着账号密码的、从网页里找到的也不存，由两端自己不往这里放。
 - B站 的稍后再看、私密收藏夹只留链接：换了账号再打开，照那时候的登录重新读（public）。
-- 视频的下载地址过几个小时会过期，下载时碰到了本来就会重新解析。
+- 视频的下载地址过几个小时会过期，下载时碰到了本来就会重新解析。上次关掉软件已经很久了，还没摆出来的只留标题和链接（expire）。
 """
 import json
 import logging
@@ -14,11 +14,11 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import zlib
 
 from .config import SUB_LANG_MODES
 
-VERSION = 1
 HEADERS = {'user-agent', 'referer', 'origin', 'accept', 'accept-language', 'accept-encoding', 'range', 'connection'}
 log = logging.getLogger(__name__)
 
@@ -38,12 +38,17 @@ def has_password(url):
     return bool(re.match(r'(?i)https?://[^/?#]*@', url))
 
 
+def secret(source):
+    """列表的这个来源只有自己看得到：B站 的稍后再看、私密收藏夹"""
+    return source.get('key') == 'watchlater' or bool(source.get('private') and source.get('kind') == '收藏夹')
+
+
 def public(col):
     """列表要存的样子。Pixiv 私密收藏，正看着 B站 的稍后再看、私密收藏夹：整份都不存（None）；别的来源里有它们的，只去掉那几个。
     Pixiv 的来源里只有名字，读到的不放在里面，不用去"""
     if not col or col.get('private'):
         return None
-    gone = [s for s in col.get('sources') or () if s.get('key') == 'watchlater' or s.get('private') and s.get('kind') == '收藏夹']
+    gone = [s for s in col.get('sources') or () if secret(s)]
     if any(s['key'] == col.get('source') for s in gone):
         return None
     return {**col, 'sources': [s for s in col['sources'] if s not in gone]} if gone else col
@@ -69,25 +74,37 @@ def open_list(col):
     return col
 
 
-class ResultStore:
-    """用到时才打开文件。存不下、读不出来都不打扰用户：少的只是重开以后的这一份。
-    put、arrange 返回存上了没有：没存上的（盘满了、正被别的程序占着）由两端过一会儿再存"""
+def pack(body):
+    return zlib.compress(json.dumps(body, ensure_ascii=False).encode('utf-8', 'surrogatepass'), 6)
+
+
+def unpack(blob):
+    """坏了的报 ValueError"""
+    try:
+        return json.loads(zlib.decompress(blob).decode('utf-8', 'surrogatepass'))
+    except zlib.error as e:
+        raise ValueError(str(e)) from e
+
+
+class Store:
+    """本机的一个小数据库，用到时才打开文件。存不下、读不出来都不打扰用户，当成没有存过"""
+    VERSION = 1
+    TABLE = ('', '')                    # 表名，有哪几列
 
     def __init__(self, path):
         self.path = path
         self._lock = threading.Lock()
         self._db = None
-        self._known = set()             # 这次打开以后见过的编号。读不出来时别的有没有都不知道，不能当成不要的删掉
 
     def _open(self):
         if self._db is None:
             db = sqlite3.connect(self.path, check_same_thread=False)
             try:
                 db.execute('PRAGMA secure_delete=ON')       # 清空了的，文件里不留
-                if db.execute('PRAGMA user_version').fetchone()[0] != VERSION:
-                    db.executescript(f'''DROP TABLE IF EXISTS cards; PRAGMA auto_vacuum=FULL; VACUUM;
-                        CREATE TABLE cards (id TEXT PRIMARY KEY, place INTEGER DEFAULT 0, head TEXT, body BLOB);
-                        PRAGMA user_version={VERSION}''')
+                if db.execute('PRAGMA user_version').fetchone()[0] != self.VERSION:
+                    name, columns = self.TABLE
+                    db.executescript(f'''DROP TABLE IF EXISTS {name}; PRAGMA auto_vacuum=FULL; VACUUM;
+                        CREATE TABLE {name} ({columns}); PRAGMA user_version={self.VERSION}''')
             except BaseException:
                 db.close()
                 raise
@@ -129,19 +146,36 @@ class ResultStore:
         with self._lock:
             self._close()
 
+    def _empty(self):
+        return self._db is None and not os.path.exists(self.path)
+
+
+class ResultStore(Store):
+    """put、arrange 返回存上了没有：没存上的（盘满了、正被别的程序占着）由两端过一会儿再存"""
+    TABLE = ('cards', 'id TEXT PRIMARY KEY, place INTEGER DEFAULT 0, head TEXT, body BLOB')
+
+    def __init__(self, path):
+        super().__init__(path)
+        self._known = set()             # 这次打开以后见过的编号。读不出来时别的有没有都不知道，不能当成不要的删掉
+        self.back()
+
+    def back(self):
+        """上次用到什么时候，打开软件时看一眼。手机上划掉以后，后台还在下载的话软件没有退出，再打开时要重新看"""
+        try:
+            self._left = os.path.getmtime(self.path)    # 见 touch、expire。0 = 不用清
+        except OSError:
+            self._left = 0
+
     def put(self, cid, head, body=None):
         """存一张。body 不给：只改 head，解析出来的东西不动"""
         head = json.dumps(head, ensure_ascii=False)
         self._known.add(cid)
         if body is None:
             return bool(self._run(lambda db: db.execute('UPDATE cards SET head=? WHERE id=?', (head, cid))))
-        body = zlib.compress(json.dumps(body, ensure_ascii=False).encode('utf-8', 'surrogatepass'), 6)
+        body = pack(body)
         return bool(self._run(lambda db: db.execute(
             'INSERT INTO cards (id, head, body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET head=excluded.head, body=excluded.body',
             (cid, head, body))))
-
-    def _empty(self):
-        return self._db is None and not os.path.exists(self.path)
 
     def arrange(self, ids, rest=()):
         """只留这些。ids：摆着的，从上到下就是这个先后；rest：上次留下来、这次还没摆出来的"""
@@ -173,6 +207,38 @@ class ResultStore:
             return gone
         return [] if self._empty() else self._run(work, [])
 
+    def touch(self):
+        """软件还开着：下次打开时看这个文件是什么时候改的，就知道上次用到什么时候"""
+        try:
+            os.utime(self.path)
+        except OSError:
+            pass
+
+    def expire(self, ids, minutes):
+        """上次用是很久以前了：那时候留下来、还没摆出来的这几张，读到的东西清掉，只留下标题和链接，和还没解析的一样。
+        同一个链接的（一条推文里的几个视频）只留最上面一张：每张都去解析一遍，三张会变成九张。返回去掉了哪几张。
+        minutes：设置里的「解析结果留多久」。选得再短也留一天，不然关掉软件、睡一觉起来就都没有了"""
+        def work(db):
+            links, gone = set(), []
+            for cid in ids:
+                text = db.execute('SELECT head FROM cards WHERE id=?', (cid,)).fetchone()
+                head = self._head(text[0]) if text else None
+                if not head or head.get('state') not in ('ok', 'list', 'wait'):
+                    continue
+                if head['url'] in links:
+                    gone.append(cid)
+                elif head['state'] != 'wait':
+                    db.execute('UPDATE cards SET head=?, body=NULL WHERE id=?', (json.dumps({**head, 'state': 'wait'}, ensure_ascii=False), cid))
+                links.add(head['url'])
+            db.executemany('DELETE FROM cards WHERE id=?', [(cid,) for cid in gone])
+            return gone
+        if not self._left or time.time() - self._left < max(minutes, 1440) * 60:
+            return []
+        gone = [] if not ids or self._empty() else self._run(work)
+        if gone is not None:            # 没写成的，过一会儿再来
+            self._left = 0
+        return gone or []
+
     def ids(self):
         """(上次摆着的, 上次就没摆出来的)，都是从上到下的编号"""
         rows = [] if self._empty() else self._run(
@@ -187,7 +253,7 @@ class ResultStore:
         if head is None:
             return None
         try:
-            body = json.loads(zlib.decompress(row[1]).decode('utf-8', 'surrogatepass')) if row[1] else {}
-        except (ValueError, zlib.error):
+            body = unpack(row[1]) if row[1] else {}
+        except ValueError:
             body = {}
         return head, body

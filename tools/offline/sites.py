@@ -2844,7 +2844,7 @@ class SeveralLinksTest(unittest.TestCase):
         import android_bridge as b
         for more, probe, want in ((False, True, False), (True, True, True), (False, False, True), (True, False, True)):
             told = []
-            with self.subTest(more=more, probe=probe), mock.patch.multiple(b, _core=core, _video_result=lambda *_a: {}), mock.patch.multiple(
+            with self.subTest(more=more, probe=probe), mock.patch.multiple(b, _core=core, _video_result=lambda *_a, **_k: {}), mock.patch.multiple(
                     core, extract=lambda opts, *_a, **_k: (told.append(opts['vd_more']), dict(self.INFO))[1]):
                 self.assertEqual(json.loads(b.parse(self.URL, probe, None, '', '', more)), {})
                 self.assertEqual(told, [want])

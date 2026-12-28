@@ -1,12 +1,17 @@
 """解析结果留一份在手机上：划掉后台、重启手机以后还能接着用，不用从头解析。存什么、怎么存见 app/result_store.py；
-哪张卡片要存、排在第几个由 Kotlin 定（KeptResults.kt）。"""
+哪张卡片要存、排在第几个由 Kotlin 定（KeptResults.kt）。
+同一个链接再解析，直接用上次读到的，见 app/parse_cache.py。"""
 import json
 import parse_results as results
 
 
 def kept_ids():
-    """[[上次摆着的], [上次就没摆出来的]]，都是从上到下的编号"""
-    return json.dumps(bridge._kept.ids())
+    """[[上次摆着的], [上次就没摆出来的]]，都是从上到下的编号。界面打开时叫一次：上次用是很久以前了，就只留标题和链接"""
+    bridge._kept.back()
+    last, older = bridge._kept.ids()
+    gone = bridge._kept.expire(last + older, bridge._keep_parsed or 0)
+    bridge._kept.touch()                # 打开看过了也算用到
+    return json.dumps([[sid for sid in ids if sid not in gone] for ids in (last, older)])
 
 
 def keep_order(ids, rest):
@@ -76,6 +81,54 @@ def kept_drop_pixiv():
     from app.login_check import key_of
     return json.dumps(bridge._kept.drop(
         lambda head: key_of(head['url']) == 'pixiv.net' and (head.get('state') != 'error' or bool(head.get('listed')) or 'auto' in head)))
+
+
+def kept_leave():
+    """软件切到后台了：记下最近一次用到是什么时候，下次打开就知道过了多久。到时间的解析结果顺便清掉"""
+    bridge._kept.touch()
+    bridge._parsed.sweep()
+
+
+# ---------------------------------------------------------------- 同一个链接再解析（X-204）
+
+def recall(url, probe=True, fresh=False, playlet=''):
+    """以前解析过、结果还留着的（plan_batch 说有）：直接拿来用，不问网站。给的和 parse() 一样，用完照样归还，另外带着 cached：是什么时候解析的。
+    空的：正好到时间清掉了、登录变了、不是选集里勾的那一集、读不出来，要照常去解析"""
+    try:
+        got = _recalled(url, probe, fresh, playlet)
+    except Exception as e:  # noqa: BLE001 - 换了版本、存着的对不上：当成没有
+        print(f'上次的解析结果用不了，重新解析：{type(e).__name__}')
+        got = None
+    return json.dumps(got, ensure_ascii=False) if got else ''
+
+
+@results.publishing
+def _recalled(url, probe, fresh, playlet):
+    from app import collection
+    kept = bridge._parsed.get(url, probe, fresh)
+    videos = []
+    for info, locked in kept.videos if kept else ():
+        if playlet and not collection.apply_playlet(info, json.loads(playlet)):
+            return None
+        info, options = bridge._phone_options(info)         # 清晰度按现在的设置重新列
+        if options and not bridge._core.needs_hdr(info, options, bridge._show_hdr):
+            videos.append({**bridge._shown(info, options, url, collection.kept(kept.col, kept.at, url), locked), 'cached': kept.at})
+    if not videos:
+        return None
+    return videos[0] if len(kept.videos) == 1 else {'videos': videos, 'cached': kept.at}
+
+
+def drop_parsed(urls):
+    """这几个链接留着的不要了：从解析记录里删掉了，作品没有了，下载时发现地址过期"""
+    if bridge._parsed is not None:
+        bridge._parsed.drop(*urls)
+        bridge._parsed.sweep()
+
+
+def forget_parsed(site=''):
+    """这个网站看得到的不一样了（B站 开通了大会员、到期了）：以前解析的不再拿来用。空的是全部（设置里点了「清空」）"""
+    bridge._parsed.forget(site)
+    bridge._parsed.sweep()
 
 
 import android_bridge as bridge  # noqa: E402

@@ -43,6 +43,9 @@ class ResultRow:
         self.gate = ''               # 因为哪个网站要人机验证才停住的：用户做完了自己接着来
         self.busy = ''               # 因为哪个网站说太频繁才停住的（「再查一次」没轮到的也记着，它随后要验证了，一起等）。用户自己点「暂停解析」停的，两个都是空的
         self.sid = uuid.uuid4().hex  # 存一份在本机时的编号
+        self.title = ''              # 上次解析出来的标题：放得太久、读到的东西清掉了，还看得出是哪一个
+        self.cached = 0.0            # 直接用了以前解析这个链接的结果，没有去问网站（parse_cache.py）：那是什么时候解析的
+        self.recall = False          # 正在读那一份：马上就有，不算在排队的里面
         self.kept = None             # 存着的是什么样：(选择和状态, 视频, 列表)；None = 还没存
         self.video = None
         self.error = ''

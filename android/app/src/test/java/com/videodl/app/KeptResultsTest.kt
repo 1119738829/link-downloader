@@ -43,6 +43,7 @@ class KeptResultsTest {
         fun head(item: VideoItem) = cards.getValue(item.sid).getJSONObject("head")
         override fun open(sid: String): JSONObject? = cards[sid]?.let { JSONObject(it.toString()) }
         override fun dropPixiv() = cards.filterValues { "pixiv" in it.getJSONObject("head").getString("url") }.keys.toSet().also { cards.keys.removeAll(it) }
+        override fun leave() { log += "离开" }
         fun said() = log.toList().also { log.clear() }
     }
 
@@ -411,6 +412,45 @@ class KeptResultsTest {
         assertTrue(back.restorePosts("up:1"))
         assertEquals(listOf("v0", "v1", "v2") to 2, back.episodes.map { it.url } to back.posts?.optInt("next"))
         assertTrue(shelf.cards.size == 1)
+    }
+
+    /** 用的是以前留着的结果：是什么时候解析的，重开以后还写得出来。隔得太久、只剩链接的（bridge_results.kept_ids）写着原来的标题，看着只有自己看得到的收藏夹的不写 */
+    @Test fun whenItWasParsed() = lives { shelf, start ->
+        val one = start()
+        val sources = listOf(EpisodeSource("up:1", "投稿", 9), EpisodeSource("fav:1", "不给人看", 3, secret = true))
+        for (source in sources.reversed()) one.add("https://a/${source.key}", "list").apply {
+            title = "甲"
+            sheet = EpisodeSheet("UP 主", "甲", -1, emptyList(), sources = sources, source = source.key)
+        }
+        one.add("bad", "error")
+        one.add("b")
+        one.add("a").cached = 1000.5
+        one.sync()
+        assertEquals(listOf("标题", "标题", "", "甲", ""), one.items.map { shelf.head(it).optString("title") })
+        val two = start()
+        two.open()
+        assertEquals(listOf(1000.5, 0.0), two.items.take(2).map { it.cached })
+        two.items[0].fill(parsed("刚读的"), emptySet(), { true }) { 0 }
+        two.sync()
+        assertFalse(shelf.head(two.items[0]).has("cached"))
+        for (card in shelf.cards.values) card.apply { remove("result") }.getJSONObject("head").put("state", "wait")
+        val three = start()
+        three.open()
+        assertEquals(List(5) { "paused" }, three.items.map { it.state })
+        assertEquals(listOf("标题", "标题", "bad", "甲", "https://a/fav:1"), three.items.map { it.title })
+    }
+
+    /** 切到后台：记下刚刚还在用。还没准备好的、解析组件没起来的不记，不然上次的永远不过期；界面换了新的，旧的不再管 */
+    @Test fun leaving() = runBlocking {
+        val shelf = Shelf()
+        suspend fun said(life: Life) = life.kept.leave().let { repeat(9) { yield() } }.let { shelf.said() }
+        val one = Life(shelf, this)
+        assertEquals(emptyList<String>(), said(one))
+        one.kept.load(false)
+        assertEquals(emptyList<String>(), said(one))
+        val two = Life(shelf, this).also { it.kept.load(true) }
+        assertEquals(listOf("离开"), said(two))
+        assertEquals(emptyList<String>(), said(one))
     }
 
     /** 主页还有别的来源可以看，所以算读成了，可是投稿被限流、一个也没给：别拿空的盖掉原来读到的 */

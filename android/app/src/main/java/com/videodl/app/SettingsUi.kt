@@ -25,14 +25,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 internal fun DownloadOptionRows(vm: MainViewModel) {
@@ -42,21 +46,7 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         if (vm.wantAudioOnly) "已打开「仅音频」，有声音时优先选音频"
         else "当前和以后解析的视频都按这个档位选。没有时优先选低一档，还能在卡片上单独改",
         subtitleIsTip = !vm.wantAudioOnly, onClick = { choosingRes = true }) {
-        Box {
-            Row(Modifier.background(P.subtle, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(VIDEO_RESOLUTIONS.getValue(vm.defaultRes), fontSize = 14.sp, color = P.text)
-                Spacer(Modifier.width(5.dp))
-                LIcon(LineIcons.ChevronDown, P.text3, 16.dp)
-            }
-            DropdownMenu(choosingRes, { choosingRes = false }, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
-                VIDEO_RESOLUTIONS.forEach { (value, label) ->
-                    DropdownMenuItem(text = { Text(label, color = P.text) },
-                        trailingIcon = { if (value == vm.defaultRes) LIcon(LineIcons.Check, P.accent, 18.dp) },
-                        onClick = { choosingRes = false; vm.chooseDefaultRes(value) })
-                }
-            }
-        }
+        DropChoice(VIDEO_RESOLUTIONS, vm.defaultRes, choosingRes, { choosingRes = false }) { vm.chooseDefaultRes(it) }
     }
     SettingsRow(LineIcons.Monitor, "编码偏好", when (vm.codecPref) {
             "quality" -> "同一清晰度优先选 AV1 / H.265：画质差不多，文件小一半左右；很老的手机、电视可能放不了"
@@ -79,9 +69,16 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         subtitleIsTip = true) {
         Choice(listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"), vm.connections) { vm.chooseConnections(it) }
     }
-    SettingsRow(LineIcons.Clock, "批量解析间隔", "一次解析很多个链接时，同一个网站平均隔几秒解析一个（实际有长有短），免得被网站当成机器挡住。" +
-            "自动：抖音超过 5 个时慢一点，越多越慢，80 个以上平均隔 10 秒；别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章", subtitleIsTip = true) {
-        Choice(PARSE_GAPS.map { it to if (it == 0) "自动" else "$it 秒" }, vm.parseGap) { vm.chooseParseGap(it) }
+    ParseGapRow(vm)
+    var choosingKeep by remember { mutableStateOf(false) }
+    SettingsRow(LineIcons.Refresh, "解析结果留多久", "这段时间里再解析同一个链接，直接用上次的结果，不用再等，到时间自动清掉。想看有没有变化（更高的清晰度、新的评论数），" +
+            "点卡片上的「重新解析」。上次还在列表里的，下次在首页能找回来；隔得太久（至少一天）的只留下标题和链接",
+        subtitleIsTip = true, onClick = { choosingKeep = true }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DropChoice(KEEP_PARSED, vm.keepParsed, choosingKeep, { choosingKeep = false }, 130.dp) { vm.chooseKeepParsed(it) }     // 不管选了哪一档都一样宽，不然这一行的排法会跟着变
+            Spacer(Modifier.width(8.dp))
+            OutlineButton("清空") { vm.clearParsed() }
+        }
     }
     SettingsRow(LineIcons.Subtitles, "同时下载字幕", "视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里", subtitleIsTip = true) {
         Switch(vm.wantSubs, { vm.toggleSubs(it) })
@@ -128,6 +125,47 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
             Choice(listOf(false to "兼容优先", true to "允许 H.265"), vm.danmakuHevc) { vm.chooseDanmakuHevc(it) }
         }
     }
+}
+
+/** 设置右边的下拉：写着现在选的哪一个，点这一行就打开 */
+@Composable
+private fun DropChoice(options: Map<Int, String>, now: Int, open: Boolean, close: () -> Unit, width: Dp = 0.dp, choose: (Int) -> Unit) {
+    Box {
+        Row(Modifier.widthIn(min = width).background(P.subtle, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(options.getValue(now), fontSize = 14.sp, color = P.text)
+            Spacer(Modifier.width(5.dp))
+            LIcon(LineIcons.ChevronDown, P.text3, 16.dp)
+        }
+        DropdownMenu(open, close, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
+            options.forEach { (value, label) ->
+                DropdownMenuItem(text = { Text(label, color = P.text) },
+                    trailingIcon = { if (value == now) LIcon(LineIcons.Check, P.accent, 18.dp) },
+                    onClick = { close(); choose(value) })
+            }
+        }
+    }
+}
+
+/** 「批量解析间隔」的滑块：最左边是自动，往右 1～20 秒，每一秒都能停。松手才算选好 */
+@Composable
+private fun ParseGapRow(vm: MainViewModel) {
+    var at by remember(vm.parseGap) { mutableFloatStateOf(vm.parseGap.toFloat()) }
+    val seconds = at.roundToInt()
+    val said = if (seconds == 0) "自动" else "$seconds 秒"
+    SettingsRow(LineIcons.Clock, "批量解析间隔", "一次解析很多个链接时，同一个网站平均隔几秒解析一个（实际有长有短），免得被网站当成机器挡住。" +
+            "拖到最左边是自动：抖音超过 5 个时慢一点，越多越慢，80 个以上平均隔 10 秒；别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章",
+        divider = false, subtitleIsTip = true) {
+        Text(said, fontSize = 14.sp, color = P.text)
+    }
+    Row(Modifier.padding(start = 52.dp, end = 16.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("自动", fontSize = 12.sp, color = P.text3)
+        Slider(at, { at = it }, Modifier.weight(1f).padding(horizontal = 10.dp).semantics { stateDescription = said },
+            valueRange = 0f..MAX_PARSE_GAP.toFloat(), steps = MAX_PARSE_GAP - 1, onValueChangeFinished = { vm.chooseParseGap(at.roundToInt()) },
+            colors = SliderDefaults.colors(thumbColor = P.accent, activeTrackColor = P.accent, inactiveTrackColor = P.border))
+        Text("$MAX_PARSE_GAP 秒", fontSize = 12.sp, color = P.text3)
+    }
+    Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(P.border))
 }
 
 /** 设置 → 下载 → 保存位置：默认「下载/链接解析下载器」/「影片/链接解析下载器」/ 自己选的文件夹（可以是隐藏文件夹） */

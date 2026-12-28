@@ -5,6 +5,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -78,6 +79,52 @@ class ResultStoreTest(unittest.TestCase):
         self.assertEqual(store.ids(), (['b'], ['a1', 'a0', 'a2']))
         store.arrange([], ['b'])
         self.assertEqual(self.again(store).ids(), ([], ['b']))
+
+    def test_old_ones_keep_only_the_link(self):
+        """上次关掉软件是很久以前了：还没摆出来的只剩标题和链接，和还没解析的一样。设置里选得再短也留一天；没解析成的、已经摆着的不动"""
+        def closed(days):                   # 几天以前关掉的，这时候再打开
+            nonlocal store
+            store.close()
+            os.utime(self.path, (time.time() - days * 86400 - 60,) * 2)
+            store = ResultStore(self.path)
+            self.addCleanup(store.close)
+
+        def left():
+            return {cid: (store.one(cid)[0]['state'], bool(store.one(cid)[1])) for cid in ('ok', 'list', 'error', 'shown')}
+        store, all_there = self.store(), {'ok': ('ok', True), 'list': ('list', True), 'error': ('error', True), 'shown': ('ok', True)}
+        for cid, (state, _) in all_there.items():
+            store.put(cid, {'url': cid, 'state': state, 'title': '标题', 'picked': '1080'}, {'info': _video()})
+        ids = ['ok', 'list', 'error', '没有这一张']
+        for days, minutes in ((0, 0), (.9, 5), (.9, 1440), (2, 4320)):
+            closed(days)
+            store.expire(ids, minutes)
+            with self.subTest(days=days, minutes=minutes):
+                self.assertEqual(left(), all_there)
+        store.touch()                       # 软件开着，每分钟记一次：上次是两天以前，还是两天以前
+        store.expire(ids, 1440)
+        self.assertEqual(left(), {**all_there, 'ok': ('wait', False), 'list': ('wait', False)})
+        self.assertEqual((store.one('ok')[0]['title'], store.one('ok')[0]['picked']), ('标题', '1080'))
+        self.assertLess(time.time() - os.path.getmtime(self.path), 60)
+        closed(-30)                         # 电脑的时间往回调过
+        store.expire(['shown'], 0)
+        self.assertEqual(left()['shown'], ('ok', True))
+
+    def test_several_of_one_link(self):
+        """一条推文里有三个视频，很久以后再打开：三张都只剩同一个链接，留最上面一张就行，不然每张都去解析、各变出三张。没解析成的不去掉"""
+        store, cards = self.store(), (('a1', 'a', 'ok'), ('b1', 'b', 'ok'), ('a2', 'a', 'ok'), ('a3', 'a', 'error'), ('b2', 'b', 'wait'), ('a4', 'a', 'list'))
+        for cid, url, state in cards:
+            store.put(cid, {'url': url, 'state': state, 'title': cid}, {'info': {}})
+        store.arrange([cid for cid, *_ in cards])
+        self.assertEqual((store.expire(store.ids()[0], 5), len(store.ids()[0])), ([], 6))           # 刚关掉的，解析结果都还在
+        store.close()
+        os.utime(self.path, (time.time() - 2 * 86400,) * 2)
+        store = self.store()
+        ids = store.ids()[0]
+        with mock.patch.object(store, '_open', side_effect=sqlite3.OperationalError('database is locked')), self.assertLogs('app.result_store', 'WARNING'):
+            self.assertEqual(store.expire(ids, 1440), [])               # 正被别的程序占着：过一会儿再来
+        self.assertEqual(store.expire(ids, 1440), ['a2', 'b2', 'a4'])
+        self.assertEqual([(cid, store.one(cid)[0]['state']) for cid in store.ids()[0]], [('a1', 'wait'), ('b1', 'wait'), ('a3', 'error')])
+        self.assertEqual((store.expire(ids, 1440), len(store.ids()[0])), ([], 3))
 
     def test_no_logins_on_disk(self):
         """登录内容不写进文件：每个格式里的 Cookie、请求头里的 Cookie 和 Authorization。清空以后，解析出来的东西也不留在文件里"""

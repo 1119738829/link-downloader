@@ -706,6 +706,21 @@ class VideoRestoreTest(unittest.TestCase):
                 self.assertEqual(bool(self.b._refresh_info(key, opt, self.cb)), found)
                 self.assertEqual({f['format_id']: f['url'] for f in self.b.results.video(key)[0]['formats']}['low'], 'https://cdn.example.invalid/s/low.mp4')       # 换过了的那一档还是原来的地址，不能悄悄换成别的
 
+    def test_kuaishou_names(self):
+        """快手的同一档，电脑网页里叫 h264-720p，手机分享页里叫 avc-720p，这次打得开的是哪个网页说不准：重新解析以后照原来的叫，不能说没有这一档了"""
+        def video(*names):
+            return {'id': '3x', 'extractor_key': 'KuaishouShare', 'formats': [{'format_id': n, 'url': f'https://a.invalid/{n}'} for n in names]}
+        pick = lambda name: core.QualityOption('', '', name, 'video', streams=[(name, 0)])         # noqa: E731
+        for was, opt, now, want in (
+                (['h264-720p', 'hevc-720p'], None, ['avc-720p', 'hevc-720p'], ['h264-720p', 'hevc-720p']),
+                (['avc-720p'], None, ['h264-720p', 'h264-540p'], ['avc-720p', 'h264-540p']),
+                (['h264-720p'], None, ['avc-540p'], ['avc-540p']),                      # 真的没有了
+                (['avc-720p', 'h264-720p'], None, ['avc-720p'], ['avc-720p']),
+                ([], 'avc-720p', ['h264-720p', 'hevc-720p'], ['avc-720p', 'hevc-720p'])):       # 重开以后的任务，只记着选的是哪一档
+            with self.subTest(was, now=now):
+                got = core.same_one(video(*now), 'kuaishou:3x', video(*was), opt and pick(opt))
+                self.assertEqual([(f['format_id'], f['url']) for f in got['formats']], [(a, f'https://a.invalid/{b}') for a, b in zip(want, now)])
+
     def test_named_by_its_place_every_way(self):
         """上一条，网页改过以后的样子都走一遍（电脑、手机用的是同一个 same_one）：原来的网页上有甲、乙两个，现在多了、少了、换了先后，每个少了一档、换了一档、排得不一样；视频是哪一个，写在路径里、写在 ? 后面、
         两种混着。接上的，列着的每一档都还是原来那个视频的那一档；还在原来的位置、选的那一档没变，就接得上。只有签名不一样的，还有别的视频在就不接"""

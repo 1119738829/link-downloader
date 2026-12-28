@@ -19,11 +19,23 @@ def needs_queue(url):
     return bool(bridge._core.needs_queue(url))
 
 
-def plan_batch(urls):
-    """一起加进来的链接（JSON 数组），各自排在哪个网站的队里、那一队有几个、是哪个网站的（app/pacing.py）→ [[队, 几个, 网站], …]，不用排的队是空的"""
+def plan_batch(urls, reuse='[]'):
+    """一起加进来的链接（JSON 数组），各自排在哪个网站的队里、那一队有几个、是哪个网站的（app/pacing.py）、有没有留着的 → [[队, 几个, 网站, 留着的], …]，不用排的队是空的。
+    reuse：哪几个可以直接用以前留着的结果（X-204）：[[第几个, 要不要所属的合集, 是不是解析完就下载], …]，别的都去网站重新读。
+    留着的：0 没有；1 有；2 有，视频地址也没过期（recall 的 fresh）：马上就要下载的、要排队慢慢问的，不然下载时各自去重新解析，中间没有间隔。
+    有留着的不用排队，别的照剩下几个来算；它自己写的是整批一起算的，正好读不出来时照着去排"""
     from app import pacing
     urls = json.loads(urls)
-    return json.dumps([[*p, pacing.site(u)] for u, p in zip(urls, pacing.plan(urls, bridge._parse_gap))])
+
+    def plan(some):
+        return dict(zip(some, pacing.plan([urls[i] for i in some], bridge._parse_gap)))
+    lines, kept = plan(range(len(urls))), {}
+    for i, probe, auto in json.loads(reuse):
+        fresh = bool(auto or lines[i][0])
+        if bridge._parsed.has(urls[i], probe, fresh):
+            kept[i] = 2 if fresh else 1
+    lines.update(plan([i for i in lines if i not in kept]))
+    return json.dumps([[*lines[i], pacing.site(u), kept.get(i, 0)] for i, u in enumerate(urls)])
 
 
 def turn(url, site, many, busy):
@@ -59,10 +71,22 @@ def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
     """
     from app import explain
     core = bridge._core
-    for ours, read in ((private_pick or 'pixiv.net' in url.lower(), lambda: _pixiv_result(url, private_pick)), (True, lambda: _bili_list_result(url))):
+    cache = None if private_pick else bridge._parsed
+    since = cache and cache.begin()
+
+    def keep(videos, col=None):
+        """留一份，下次解析同一个链接直接用（哪些不留见 parse_cache.pack）。col 是 False：所属的合集没查成，当成没查过"""
+        if cache is not None:
+            cache.put(url, videos, col or None, probe and col is not False, since)
+
+    def failed(why, raw):
+        if not explain.passing(why, raw):           # 作品没有了、看不了了：以前留着的也不能再用
+            bridge.drop_parsed([url])
+        return why
+    for ours, read in ((private_pick or 'pixiv.net' in url.lower(), lambda: _pixiv_result(url, private_pick, keep)), (True, lambda: _bili_list_result(url))):
         if ours and (value := read()) is not None:          # 自己读的，不经过解析内核
             if value.get('error'):
-                value.setdefault('stop', explain.stops(explain.Why(value['error'])))
+                value.setdefault('stop', explain.stops(failed(explain.Why(value['error']), '')))
             return json.dumps(value, ensure_ascii=False)
     s = bridge._settings()
     logger = core._Logger()
@@ -98,19 +122,20 @@ def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
                     why = (explain.nothing_found(url, s, bridge._login_saved, bridge._print, drm=drm, title=title) if msg.startswith('暂不支持') or title else
                            explain.explain(url, core.parse_message(msg, raw), raw, s, bridge._login_saved, bridge._print, looked=True))
         if raw_info is None:
-            return json.dumps(_failed(why, raw, logger), ensure_ascii=False)
+            return json.dumps(_failed(failed(why, raw), raw, logger), ensure_ascii=False)
     if raw_info.get('_type') == 'playlist':
         # 注意：sanitize_info(…, True) 会删掉 entries，所以播放列表要在清理前处理
-        res = _playlist_result(raw_info, url, s, logger)
+        res = _playlist_result(raw_info, url, s, logger, keep)
     else:
         info = core.yt().YoutubeDL.sanitize_info(raw_info, True)
+        given = dict(info)          # 选集里的标题只管这一次，留着的是网站给的原样
         if playlet:
             from app import collection
             if not collection.apply_playlet(info, json.loads(playlet)):
                 return json.dumps({'error': '作品编号和所选短剧不符，请重新打开短剧选集'}, ensure_ascii=False)
-        res = bridge._video_result(info, url, s, logger, probe)
+        res = bridge._video_result(info, url, s, logger, probe, done=lambda col: keep([(given, logger.locked_formats)], col))
     if 'error' in res:
-        res = _failed(explain.explain(url, res['error'], '', s, bridge._login_saved, bridge._print), '', logger)
+        res = _failed(failed(explain.explain(url, res['error'], '', s, bridge._login_saved, bridge._print), ''), '', logger)
     return json.dumps(res, ensure_ascii=False)
 
 
@@ -124,8 +149,8 @@ def _failed(why, raw, logger):
             'latest_error': core.OUTDATED_LATEST_TEXT if why.head == core.OUTDATED_TEXT else ''}
 
 
-def _pixiv_result(url, private_pick=''):
-    """已识别的 Pixiv 链接只走登录会话。列表、作品、小说沿用各自的解析结果生命周期。"""
+def _pixiv_result(url, private_pick='', keep=None):
+    """已识别的 Pixiv 链接只走登录会话。列表、作品、小说沿用各自的解析结果生命周期。keep：见 parse"""
     from app import pixiv, pixiv_lists
     from bridge_login import pixiv_revision, pixiv_result, private_ticket
     revision = pixiv_revision()
@@ -150,7 +175,7 @@ def _pixiv_result(url, private_pick=''):
         with pixiv_result(revision):
             if private_pick and private_ticket(info.get('vd_pixiv_uid')) != private_pick:
                 raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新打开自己的收藏')
-            result = _video_result(info, url, settings, bridge._core._Logger(), probe=False, private=bool(private_pick))
+            result = _video_result(info, url, settings, bridge._core._Logger(), probe=False, private=bool(private_pick), done=keep and (lambda _col: keep([(info, '')])))
         return result
     except pixiv.PixivLoginRequired:
         if private_pick:
@@ -208,12 +233,13 @@ def _list_sheet(col):
     # 关闭面板后不保留私密收藏。切回该来源时重新验证当前使用者，再读取新的一页。
     key = results.remember(col=dict(col, entries=[], posts=None) if col.get('private') else col)
     from app import collection
+    from app.result_store import secret
     return {'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': -1,
             'posts': _phone_posts(col),
             'platform': col.get('platform') or '', 'uploader': col.get('uploader') or '',
             'label': collection.kind_label(col), 'summary': collection.summary(col),
             'entries': col.get('entries') or [], 'source': col.get('source') or '',
-            'sources': [{'key': x['key'], 'label': x.get('label') or x.get('title') or '', 'count': x.get('count') or 0}
+            'sources': [{'key': x['key'], 'label': x.get('label') or x.get('title') or '', 'count': x.get('count') or 0, 'secret': secret(x)}
                         for x in col.get('sources') or []]}
 
 
@@ -314,16 +340,19 @@ def _is_full_video(e):
     return bool(e.get('formats') or (e.get('url') and e.get('_type', 'video') == 'video'))
 
 
-def _playlist_result(raw_info, url, s, logger):
+def _playlist_result(raw_info, url, s, logger, keep=None):
     """yt-dlp 给的是一组视频时：完整的视频直接变成解析结果 {videos: […]}（以前这种会弹出一个点了也解析不出来的选集），
-    只有地址的那些才弹选集 {playlist: …}"""
+    只有地址的那些才弹选集 {playlist: …}。keep：见 parse。还要弹选集的不留，每次都重新读"""
     from app import collection
     entries = [e for e in (raw_info.get('entries') or []) if e]
     full = [e for e in entries if _is_full_video(e)]
     refs = [e for e in entries if not _is_full_video(e)]
+    full = [bridge._core.yt().YoutubeDL.sanitize_info(e, True) for e in full]
+    if keep and full and not refs:
+        keep([(info, logger.locked_formats) for info in full])
     videos, first_error = [], None
-    for e in full:
-        r = bridge._video_result(bridge._core.yt().YoutubeDL.sanitize_info(e, True), url, s, logger, probe=False)
+    for info in full:
+        r = bridge._video_result(info, url, s, logger, probe=False)
         if 'error' in r:
             first_error = first_error or r
         else:
@@ -343,8 +372,8 @@ def _playlist_result(raw_info, url, s, logger):
     return out or first_error or {'error': '播放列表是空的'}
 
 
-def _video_result(info, url, s, logger, probe=True, private=False):
-    """一个视频（已经 sanitize 过的 info）→ 交给界面的解析结果（dict），并记一条解析记录"""
+def _video_result(info, url, s, logger, probe=True, private=False, done=None):
+    """一个视频（已经 sanitize 过的 info）→ 交给界面的解析结果（dict），并记一条解析记录。done(所属的合集)：都查好了，交给界面以前叫一次"""
     core = bridge._core
     if info.get('is_live'):         # 手机上的 FFmpeg 不联网、只会换封装：直播录不了
         return {'error': '正在直播的在手机上录不了：等直播结束、有了回放再下载，或者用电脑版录（边播边录，存成 MP4）'}
@@ -353,11 +382,19 @@ def _video_result(info, url, s, logger, probe=True, private=False):
         return {'error': '这个视频只有 HDR / 杜比视界版本：在「下载选项」里打开「显示 HDR / 杜比视界版本」后可以下载'}
     if not options:
         return {'error': '这个视频的格式手机版暂时处理不了'}
-    from app.history import video_key
     col = None
     if probe:
         from app import collection
         col = collection.probe(info, url, lambda u: core.Parser._flat(u, s))
+    if done:
+        done(col)
+    return _shown(info, options, url, col or None, logger.locked_formats, private)
+
+
+def _shown(info, options, url, col, locked, private=False):
+    """登记好这一个视频，记一条解析记录，返回卡片上要的东西"""
+    core = bridge._core
+    from app.history import video_key
     key = results.remember((info, options), col)
     try:
         dur = int(round(info.get('duration') or 0))
@@ -369,7 +406,7 @@ def _video_result(info, url, s, logger, probe=True, private=False):
                                core.short_summary(info, options, length))
     except Exception:  # noqa: BLE001 - 记不上历史不影响解析
         pass
-    return _video_card(key, info, options, url, col, logger.locked_formats, private)
+    return _video_card(key, info, options, url, col, locked, private)
 
 
 def _video_card(key, info, options, url, col, locked, private=False):
@@ -505,10 +542,15 @@ def collection_entries(key):
     col = results.collection(key)
     if not col:
         return json.dumps({'error': '没有找到这个合集'}, ensure_ascii=False)
+    from app import collection, human_check
+
+    def flat(u, quick=False):
+        return bridge._core.Parser._flat(u, bridge._settings(), quick)
+    if collection.outdated(col):
+        collection.renew(col, results.video(key)[0], lambda u: flat(u, True))
     if col.get('entries') is None:
-        from app import collection, human_check
         try:
-            collection.load_lazy(col, lambda u: bridge._core.Parser._flat(u, bridge._settings()))
+            collection.load_lazy(col, flat)
         except Exception as e:  # noqa: BLE001
             text = bridge._core.friendly_error(e)[0]
             site = human_check.asked(text, col['lazy'])

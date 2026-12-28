@@ -1922,6 +1922,15 @@ class FastDownloadTest(unittest.TestCase):
         y.urlopen('http://a/page')
         self.assertEqual(seen, [None])
 
+    def test_parse_gap_is_capped(self):
+        """「批量解析间隔」以前能写到 60 秒，现在的滑块最多 20 秒：以前写得更大的按 20 秒算，两端一样"""
+        from app import config
+        with mock.patch.object(config, 'CONFIG_PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'settings.json')):
+            for saved, want in ((0, 0), (1, 1), (13, 13), (20, 20), (21, 20), (60, 20), (-1, 0)):
+                with open(config.CONFIG_PATH, 'w', encoding='utf-8') as f:
+                    json.dump({'parse_gap': saved}, f)
+                self.assertEqual(config.Settings.load().parse_gap, want)
+
     def test_old_default_of_parallel_pieces(self):
         """分片线程以前默认 4，现在默认 8：没改过的跟着变一次，之后用户自己改成 4 的不再动"""
         from app import config

@@ -303,6 +303,11 @@ def _write_manifest(root, extra=None):
         json.dump(data, f)
 
 
+def loaded_version():
+    """这次启动用的解析内核是哪个版本。只看写着的，不会为了知道它去加载内核；从源码运行、没写着的是空的"""
+    return (_dir_version(OVERRIDE_DIR) if override_active() else bundled_version()) or ''
+
+
 def _version_from_file():
     """不导入 yt_dlp，直接读 version.py（后台线程正在导入 yt_dlp 时，界面线程再导入会触发导入锁死锁）。"""
     import importlib.util

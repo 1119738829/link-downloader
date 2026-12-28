@@ -44,7 +44,7 @@ class HistoryPage:
         if h.get('section_id'):
             sub.addAction(ic('x'), '移出分区', lambda: self._move_record(h, None))
         m.addSeparator()
-        m.addAction(ic('refresh'), '重新解析', lambda: self._reparse_url(h['url']))
+        m.addAction(ic('refresh'), '重新解析', lambda: self._reparse_url(h['url'], renew=True))
         m.addAction(ic('copy'), '复制原链接', lambda: QGuiApplication.clipboard().setText(h['url']))
         if comments.supported(h['url']):
             m.addAction(ic('chat'), '抓取评论…', lambda: self.open_comments(h['url'], h.get('title') or ''))
@@ -63,7 +63,7 @@ class HistoryPage:
         """一条解析记录的菜单（历史记录、网盘分区、搜索里通用）：重新解析、重命名、移至分区……"""
         m = ui.popup_menu(self)
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
-        m.addAction(ic('refresh'), '重新解析', lambda: self._reparse_record(rec))
+        m.addAction(ic('refresh'), '重新解析', lambda: self._reparse_record(rec, renew=True))
         m.addAction(ic('copy'), '复制链接', lambda: QGuiApplication.clipboard().setText(rec['url']))
         if rec['kind'] != PAN and comments.supported(rec['url']):
             m.addAction(ic('chat'), '抓取评论…', lambda: self.open_comments(rec['url'], rec.get('title') or ''))
@@ -86,10 +86,10 @@ class HistoryPage:
         if after:
             after()
 
-    def _reparse_record(self, rec):
+    def _reparse_record(self, rec, renew=False):
         if self.search_panel is not None and self.search_panel.isVisible():
             self.search_panel.close_panel()
-        self._reparse_url(rec['url'])
+        self._reparse_url(rec['url'], renew)
 
     def _rename_parse(self, rec):
         what = '网盘分享' if rec['kind'] == PAN else '视频'
@@ -110,16 +110,20 @@ class HistoryPage:
         self.history.delete_parse(rec['id'])
         self._after_history_change()
 
-    def _record_parse(self, kind, pkey, title, platform, uploader, url, info='', count=0, size=0):
-        """解析成功后记一条解析记录（历史记录页；网盘分享还会放进网盘分区）。"""
+    def _record_parse(self, kind, pkey, title, platform, uploader, url, info='', count=0, size=0, soon=False):
+        """解析成功后记一条解析记录（历史记录页；网盘分享还会放进网盘分区）。soon：见 History.add_parse"""
         if not self.history or not pkey:
             return
         try:
-            self.history.add_parse(kind, pkey, title, platform, uploader, url, info, count, size)
+            self.history.add_parse(kind, pkey, title, platform, uploader, url, info, count, size, soon)
         except Exception as e:  # noqa: BLE001
             log.warning('写入解析记录失败: %s', e)
             return
         self._parse_timer.start()
+
+    def _parses_recorded(self):
+        self.history.commit()
+        self._after_history_change()
 
     def _rename_record(self, h):
         dlg = TextDialog(self, '重命名', h['title'] or '', placeholder=h.get('orig_title') or '',
@@ -383,7 +387,7 @@ class HistoryPage:
     def _pick_count(self):
         n, total = len(self.hist_selected), len(self.hist_targets)
         self.hist_all.setText('取消全选' if n and n == total else f'全选（{total}）')
-        self.hist_send.setText(f'重新解析（{n}）' if n else '全部解析')
+        self.hist_send.setText(f'解析（{n}）' if n else '全部解析')
         self.hist_delete.setText(f'删除（{n}）' if n else '全部删除')
         self.hist_actions.setEnabled(self.hist_picking and not self.hist_submitting and bool(total))
 
@@ -441,7 +445,7 @@ class HistoryPage:
         picked = [url.strip() for i, url in self.hist_targets.items() if not self.hist_selected or i in self.hist_selected]
         urls = list(dict.fromkeys(u for u in picked if u))
         if not urls:
-            self.notify('这些记录没有可以重新解析的链接', 'warning')
+            self.notify('这些记录里没有可以解析的链接', 'warning')
             return
         self.hist_submitting = True
         self._pick_history(False)
@@ -529,8 +533,8 @@ class HistoryPage:
         else:
             kind = None if sec else self.hist_kind
             what = {VIDEO: '视频', PAN: '网盘分享'}.get(kind, '')
-            head = (f'「{sec["name"]}」分区 {total} 个网盘分享，点一下重新解析' if sec else
-                    f'共 {total} 条{what}解析记录，点一下重新解析')
+            head = (f'「{sec["name"]}」分区 {total} 个网盘分享，点一下就解析' if sec else
+                    f'共 {total} 条{what}解析记录，点一下就解析')
         more = len(recs) > limit
         recs = recs[:limit]
         self.hist_count.setText(head + (f'；找到 {len(recs)}{"+" if more else ""} 条' if search else ''))
@@ -569,7 +573,7 @@ class HistoryPage:
             elif downloads:
                 t, sub = '还没有下载好的视频', '视频下载完成后会记录在这里，方便再次打开'
             else:
-                t, sub = '还没有解析记录', '解析过的视频和网盘分享会记录在这里，点一下就能重新解析'
+                t, sub = '还没有解析记录', '解析过的视频和网盘分享会记录在这里，点一下就能再解析'
             lay.insertWidget(0, self._empty_state(t, sub))
 
     def _set_library_view(self, view):
@@ -647,8 +651,8 @@ class HistoryPage:
         self._hist_limit += 300
         self._refresh_history()
 
-    def _reparse_url(self, url):
-        """重新解析一条记录的链接；已经在解析列表里的，直接跳到那张卡片。"""
+    def _reparse_url(self, url, renew=False):
+        """再解析一条记录的链接；已经在解析列表里的，直接跳到那张卡片。renew：点的是「重新解析」，不用以前留着的结果"""
         if not url:
             return
 
@@ -657,12 +661,13 @@ class HistoryPage:
                 self.notify('已加入解析列表')
             elif res and res[1]:
                 self._show_results()
-                card = self._pan_last_hit or next((r.card for r in self.rows.values() if r.url == url), None)
+                share = self._pan_last_hit          # 网盘、Telegram 的分享：打开过的只是跳过去看，没打开成的才又打开一次
+                card = share or next((r.card for r in self.rows.values() if r.url == url), None)
                 if card is not None and shiboken6.isValid(card):
                     QTimer.singleShot(50, lambda: shiboken6.isValid(card) and self.res_scroll.ensureWidgetVisible(card, 0, 40))
-                self.notify('已经在解析列表里了')
+                self.notify('正在重新解析' if renew and (share is None or share.state == 'opening') else '已经在解析列表里了')
 
-        self._submit_text(url, submitted)
+        self._submit_text(url, submitted, renew=renew)
 
     def _delete_history(self, row_id):
         self.history.delete(row_id)

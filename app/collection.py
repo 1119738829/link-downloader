@@ -7,6 +7,7 @@ B站 合集里某一集自己有好几个分P时，这一集展开成每个分P�
 界面上按集分组显示（点组名整集勾选）；合集里每一行都带 'no'，列表带 'episodes'（一共几集）。
 """
 import re
+import time
 import urllib.parse
 
 from . import bilibili
@@ -15,8 +16,14 @@ MAX_ENTRIES = 1000
 MAX_PAGES = 3000        # B站 合集里每集的分P都展开时，最多列这么多行
 
 
+def asks(info):
+    """所属的合集要不要另外去问网站：B站、YouTube 要；抖音的就写在作品里，别的网站没有"""
+    return (info.get('extractor_key') or '').startswith(('BiliBili', 'Youtube'))
+
+
 def probe(info, url, flat_extract):
-    """flat_extract(url) -> yt-dlp 平铺解析的播放列表 info（只取标题/链接，不解析每个视频）。"""
+    """flat_extract(url) -> yt-dlp 平铺解析的播放列表 info（只取标题/链接，不解析每个视频）。
+    不属于哪个合集是 None；没查成（网络不稳）是 False：只是不显示「选集」，不影响当前视频，下次解析再查"""
     key = info.get('extractor_key') or ''
     try:
         if key.startswith('BiliBili'):
@@ -25,9 +32,32 @@ def probe(info, url, flat_extract):
             return _youtube(info, url, flat_extract)
         if key == 'DouyinShare':
             return _douyin(info)
-    except Exception:  # noqa: BLE001 - 识别失败只是不显示「选集」，不影响当前视频
-        return None
+    except Exception:  # noqa: BLE001
+        return False
     return None
+
+
+def kept(col, at, url):
+    """早先解析时一起读到的列表（parse_cache）：记下是什么时候、照哪个链接查的"""
+    return col and {**col, 'read': at, 'link': url}
+
+
+def outdated(col):
+    """列表是早先读的，过了一个多小时，也许又多了几集：打开选集以前先 renew"""
+    return col.get('entries') is not None and bool(col.get('read')) and not 0 <= time.time() - col['read'] < 3600
+
+
+def renew(col, info, flat_extract):
+    """再查一次所属的合集，直接改 col。没查成的照旧用原来的"""
+    new = probe(info, col['link'], flat_extract)
+    if new and new['entries'] is None:          # 抖音合集、YouTube 频道：里面有哪些视频要另外去读，不能拿空的换掉已经读好的
+        try:
+            load_lazy(new, flat_extract)
+        except Exception:  # noqa: BLE001
+            return
+    if new:
+        col.update({'episodes': None, **new})
+        col['read'] = time.time()
 
 
 def _bilibili(info, url):
@@ -35,8 +65,10 @@ def _bilibili(info, url):
     if not m:
         return None
     bvid = m.group(0)
-    data = bilibili._session_with_cookies().get(
-        'https://api.bilibili.com/x/web-interface/view', params={'bvid': bvid}, timeout=10).json().get('data') or {}
+    answer = bilibili._session_with_cookies().get('https://api.bilibili.com/x/web-interface/view', params={'bvid': bvid}, timeout=10).json()
+    if answer.get('code'):              # 问得太频繁之类的：没问成，不是没有合集
+        raise RuntimeError(f'B站返回错误 {answer["code"]}')
+    data = answer.get('data') or {}
     p = _page_of(url, info)
     season = data.get('ugc_season')
     if season:
@@ -138,6 +170,8 @@ def load_lazy(col, flat_extract):
         raise RuntimeError('没有获取到视频列表')
     col['entries'] = full['entries']
     col['current'] = next((i for i, e in enumerate(full['entries']) if e['id'] == col.get('video_id')), -1)
+    if col.get('read'):                 # 早先解析时只记着属于哪个合集，里面有哪些是现在才读的（outdated）
+        col['read'] = time.time()
     return col
 
 

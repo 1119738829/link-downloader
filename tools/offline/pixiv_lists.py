@@ -350,7 +350,7 @@ class PixivListsTest(unittest.TestCase):
         win.rows[2].private_account = '12'
         ResultsPage._on_expanded(win, 1, col)
         ResultsPage._on_parsed(win, 2, SimpleNamespace(info={'thumbnail': 'https://i.pximg.net/image.jpg',
-                                                           'vd_pixiv_uid': '12'}))
+                                                           'vd_pixiv_uid': '12'}, cached=0))
         win._record_parse.assert_not_called()
         win.thumbs.request.assert_not_called()
         dlg = Mock(col=col)
