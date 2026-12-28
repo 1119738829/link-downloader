@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -98,7 +99,7 @@ def dns(*ips):
 
 class ProxyCase(TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)      # 真的浏览器关了以后，它的子进程还会占着文件几秒
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.desktop = self.root / 'roaming' / 'VideoDownloader'
@@ -316,6 +317,23 @@ class DouyinPage(ProxyCase):
 
     def test_real_browser_reaches_only_listed_sites_through_socks_proxy(self):
         self.browse('socks', 'socks5')
+
+    def test_page_is_kept_when_the_browser_is_slow_to_quit(self):
+        """电脑很忙时，浏览器六秒还没关掉，临时资料也删不掉。网页已经读到了，不能说「未能完成加载」。剩下的下次开网页时再清"""
+        process = mock.Mock(**{'poll.return_value': None, 'wait.side_effect': subprocess.TimeoutExpired('x', 3)})
+
+        def launch(_exe, directory, _routing):
+            busy = (directory / 'lockfile').open('wb')
+            self.addCleanup(busy.close)
+            (read, out), (into, write) = os.pipe(), os.pipe()
+            os.close(out)
+            self.addCleanup(os.close, into)
+            return process, read, write
+        with dns('93.184.216.34'), mock.patch.object(page_process, 'launch', launch), \
+                page_process.open_page(self.runtime, 'x.exe', {'www.douyin.com'}):
+            pass
+        process.kill.assert_called_once_with()
+        self.assertEqual(len(list((self.runtime.home / 'isolated').glob('public-page-*'))), 1)
 
     def test_profiles_left_by_a_killed_process_are_removed(self):
         """AI 工具关掉时会连带结束正在开网页的进程，它的临时资料来不及删（每份几 MB）。下次开网页时清掉，正在用的不碰"""

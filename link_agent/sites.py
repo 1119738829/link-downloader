@@ -119,6 +119,8 @@ def checked_formats(inspector, info, ref, playback=None):
     entries = info.get('formats') or [info]
     truncated = len(entries) > 256
     bili = ref == 'https://www.bilibili.com/'
+    if any(isinstance(f, dict) and ('m3u8' in str(f.get('protocol')) or f.get('acodec') == 'none') for f in entries):
+        inspector.net.whole_until = 0           # 有苹果清单的、画面和声音分开给的（X、YouTube），各档从那里就认得出，不用去取整个文件的长目录
     # 先看高分辨率、独立音轨，再看其他候选。对过多同类编码先各取一种。
     def rank(f):
         def number(field):
@@ -373,6 +375,8 @@ def extract(inspector, url, depth=0, *, allow_login=False):
                 and f' p{int(part[1]):02d} ' in str(info.get('title'))):
             inspector.warnings.append(PARTS.format(part[1]))
         multiple = info.get('_type') in ('multi_video', 'playlist')
+        if multiple:
+            inspector.net.whole_until = 0       # 好几个作品分着用一份额度、一份时间
         entries = info.get('entries', []) if multiple else [info]
         last = None
         for entry in itertools.islice(entries, MAX_ITEMS):

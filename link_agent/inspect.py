@@ -3,6 +3,7 @@ import hashlib
 import html
 import json
 import re
+import time
 from html.parser import HTMLParser
 from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
@@ -13,7 +14,8 @@ from .runtime import Problem
 
 HEADER = 96 * 1024
 MAX_PAGE = 3 * 1024 * 1024
-MAX_MOOV = 8 * 1024 * 1024
+MB = 1024 * 1024
+MAX_MOOV = 8 * MB
 SHARE_URL = re.compile(r'https?://[^\s"<>“”‘’【】（）。，；、！？：]+', re.I)
 LIMITED = '部分来源无法核实，只列出已查到的选项。'
 
@@ -197,16 +199,27 @@ def cover_ref(net, url, base):
     return None
 
 
-def direct(runtime, net, url, ref, head, size, etag, playback=None):
+def moov_range(net, head, size):
+    """要认出一个 MP4，还得取它的哪一段。平时最多取 1 MB；目录（moov）一分钟约 65 KB，十几分钟以上的视频要整个取回来才认得出。
+    整个取很费：后面的会没有额度，网慢时整条链接会超时。所以只在用得着的时候取：一条链接就一个作品，没有别的来源可认（whole_until 不是 0）。
+    从第一份算起只取十五秒，给封面和别的留 4 MB；比 8 MB 还长的不取"""
     from app.extractors import mp4_info_range
 
+    extra = mp4_info_range(head, size, MAX_MOOV)
+    need = extra[1] - extra[0] + 1 if extra else 0
+    if need <= MB:
+        return extra if need > 0 else None
+    if net.whole_until == 0 or need >= MAX_MOOV:
+        return mp4_info_range(head, size)
+    now = time.monotonic()
+    net.whole_until = net.whole_until or now + 15
+    return extra if now < net.whole_until and need < net.read_remaining - 4 * MB else None
+
+
+def direct(runtime, net, url, ref, head, size, etag, playback=None):
     prefix = head
     if head[4:8] in (b'ftyp', b'mdat', b'free'):
-        extra = mp4_info_range(head, size, MAX_MOOV)         # 一分钟约 65 KB，只取 1 MB 的话，超过 17 分钟的视频就认不出来了
-        if extra and extra[1] - extra[0] + 1 >= MAX_MOOV:     # 比这还长的取不完，取了也认不出，照旧只看 1 MB
-            extra = mp4_info_range(head, size)
-        # 剩下的额度不够取完就不取，留给封面和别的
-        if extra and 0 <= extra[1] - extra[0] < net.read_remaining - 1024 * 1024:
+        if extra := moov_range(net, head, size):
             start, end = extra
             with net.open(url, referer=ref, span=f'bytes={start}-{end}', playback=playback) as (r, _):
                 if r.status == 206 and r.getheader('Content-Range', '').startswith(f'bytes {start}-'):
@@ -384,7 +397,7 @@ class Inspector:
         for number, url in enumerate(urls, 1):
             start = len(self.warnings)
             site = site_name(url)
-            self.net.read_remaining = READ_BUDGET       # 每条链接各算各的：前面有一条很长的，后面的也还读得到
+            self.net.read_remaining, self.net.whole_until = READ_BUDGET, None       # 每条链接各算各的：前面有一条很长的，后面的也还读得到
             try:
                 if site in paused:
                     raise Problem('skipped', f'{site}前一条链接遇到访问限制，本次未再请求同站链接。')

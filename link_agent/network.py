@@ -172,6 +172,7 @@ class Network:
         self.limit = limit
         self.budget_lock = threading.Lock()
         self.read_remaining = read_budget
+        self.whole_until = None         # 很长的视频，目录整个取到几点为止，见 inspect.moov_range。0：不整个取
         self.plan_remaining = 8 * 1024**2
         self.ssl = None
         self.ipv6_failed = False

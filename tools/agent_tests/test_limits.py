@@ -9,10 +9,11 @@ import zlib
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
-from link_agent import entry, inspect
+from link_agent import entry, inspect, site_reader
 from link_agent.network import Network
 from link_agent.runtime import Problem, Runtime
 from link_agent.segments import segment, together
+from link_agent.sites import checked_formats
 
 from .fixture import ROOT, VIDEO, streams
 from .test_mcp import Harness
@@ -34,20 +35,53 @@ class Limits(TestCase):
         self.assertEqual(caught.exception.code, 'too_large')
 
     def test_long_directory(self):
-        """视频的目录要整个取回来才认得出：比 8 MB 还长的照旧只看 1 MB；剩下的额度不够取完的不取，留给封面和别的"""
+        """很长的视频，目录要整个取回来才认得出。这很费，只在用得着的时候取"""
         sizes = []
 
         def opened(url, span, **_):
             first, last = map(int, span[6:].split('-'))
-            sizes.append(round((last - first + 1) / 2**20))
+            sizes.append(round((last - first + 1) / 2**20, 1))
             raise Problem('network', '')
-        for size, left, want in ((2, 32, [2]), (5, 32, [5]), (9, 32, [1]), (5, 5, []), (9, 1, [])):
-            head = struct.pack('>I4s8xI4s', 16, b'ftyp', size << 20, b'moov') + bytes(200)
-            net = SimpleNamespace(open=opened, read_remaining=left << 20)
-            with self.subTest(size=size, left=left), mock.patch.object(inspect, 'probe_bytes', side_effect=Problem('media', '')), self.assertRaises(Problem):
+        for why, size, left, until, want in (
+                ('短的', .5, 32, None, [.5]), ('短的，额度快用完了也照样取', .5, 1, 0, [.5]),
+                ('长的', 2, 32, None, [2]), ('长的', 7.5, 12, None, [7.5]), ('还在时限里', 5, 32, time.monotonic() + 9, [5]),
+                ('有别的来源可认，照旧只看 1 MB', 5, 32, 0, [1]), ('太长了，照旧只看 1 MB', 9, 32, None, [1]),
+                ('剩下的额度不够，留给封面和别的', 5, 8, None, []), ('已经取了十五秒', 5, 32, 1, [])):
+            head = struct.pack('>I4s8xI4s', 16, b'ftyp', int(size * 2**20), b'moov') + bytes(200)
+            net = SimpleNamespace(open=opened, read_remaining=left << 20, whole_until=until)
+            with self.subTest(why, size=size), mock.patch.object(inspect, 'probe_bytes', side_effect=Problem('media', '')), self.assertRaises(Problem):
                 sizes.clear()
                 inspect.direct(None, net, 'https://example.org/a.mp4', '', head, 1 << 30, '')
-            self.assertEqual(sizes, want)
+            self.assertEqual(sizes, want, why)
+            if why == '长的':
+                self.assertAlmostEqual(net.whole_until, time.monotonic() + 15, delta=3)
+
+    def test_long_directory_not_needed(self):
+        """有苹果清单的、画面和声音分开给的，各档从那里就认得出；一条链接里好几个作品的，额度和时间要分着用：目录都不整个取"""
+        file, hls, apart = (dict(url=f'https://video.example.org/{n}', height=720, **more) for n, more in enumerate(
+            (dict(acodec='aac'), dict(protocol='m3u8_native'), dict(acodec='none'))))
+        found = {'1': [file], '2': [file, hls], '3': [file, apart], '4': [file], '5': [file]}
+
+        def work(number):
+            return dict(id=number, title='标题', formats=found[number])
+        inspector, seen = inspect.Inspector(Runtime(ROOT, ROOT, ())), []
+
+        def read(url, ref):
+            seen.append(inspector.net.whole_until)
+            return [dict(url=url, vcodec='h264', acodec='aac', width=1280, height=720)]
+        inspector.read = read
+        for number, want in (('1', None), ('2', 0), ('3', 0)):
+            with self.subTest(number):
+                inspector.net.whole_until = None
+                seen.clear()
+                checked_formats(inspector, work(number), 'https://x.com/')
+                self.assertEqual(set(seen), {want})
+        got = {'101': work('1'), '102': dict(_type='playlist', id='102', entries=[work('4'), work('5')]), '103': work('1')}
+        seen.clear()
+        with mock.patch.object(site_reader.Reader, 'read', lambda _reader, url, _cls: got[url[-3:]]):
+            doc = inspector.inspect(' '.join(f'https://x.com/a/status/{n}' for n in got))
+        self.assertEqual([(i['link_index'], i['position']) for i in doc['items']], [(1, 1), (2, 1), (2, 2), (3, 1)])
+        self.assertEqual(seen, [None, 0, 0, None])
 
     def test_segment_expansion_is_bounded(self):
         net = Network(Runtime(ROOT, ROOT, ()))
