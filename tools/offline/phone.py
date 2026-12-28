@@ -1583,12 +1583,13 @@ class PhoneOfflineTest(unittest.TestCase):
         from yt_dlp.utils import DownloadError
         calls = self.reparse(fails=[DownloadError('ERROR: [kuaishou:share] v: 快手要求人机验证（这个网络解析得太频繁了）：过一个小时左右，或者换一个网络再试')])
         self.page = 'https://www.kuaishou.com/short-video/3x'
-        self.net.at.append((8_000_000, lambda: setattr(self.net, 'soft', {'hi', 'lo'})))
+        # 已经连上的也得在这里断掉。只给新请求返回网页时，原来的连接有时就把整个文件下完了。
+        self.net.at.append((8_000_000, lambda: setattr(self.net, 'mode', 'page')))
         self.stop = lambda: len(calls) > 3
         r = self.run_phone()
         self.assertIn('快手要求人机验证', r['error'], calls)
         self.assertEqual((len(calls), self.b._half_done(self.dir)), (1, True))
-        self.net.soft, before = set(), self.net.sent['hi']          # 验证好了，接着下
+        self.net.mode, before = '', self.net.sent['hi']          # 验证好了，接着下
         self.complete(self.again())
         self.assertLess(self.net.sent['hi'] - before, 9_000_000)
 
