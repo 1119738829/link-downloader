@@ -1,7 +1,7 @@
 import re
 
 APP_NAME = '链接解析下载器'
-APP_VERSION = '2.9.9'
+APP_VERSION = '2.9.9-preview.1'
 VERSION_PATTERN = r'\d+(?:\.\d+)*(?:-preview\.[1-9]\d*)?'
 
 

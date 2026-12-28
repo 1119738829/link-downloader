@@ -4,7 +4,11 @@
 
 Link Downloader is a free, open-source app for Windows and Android. Paste a share link to see the available video qualities, images or files, then choose what to save. You can also import a QR code from a screenshot or open a torrent file.
 
-The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.9](#whats-new-in-299) or read the [full release notes in Chinese](../发布说明/2.9.9.md).
+The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.9](#whats-new-in-299) or read the [full release notes in Chinese](../发布说明/2.9.9-preview.1.md).
+
+**Trying 2.9.9?** Select `v2.9.9-preview.1` on the [GitHub releases page](https://github.com/MoyerZhang-Claude/link-downloader/releases). This is a preview. Stable users will not receive it automatically.
+
+The preview shares settings and sign-ins with the stable release. Back up important data before upgrading. On Android, you cannot install 2.9.8 directly over the preview.
 
 Use the app only for content you own or have explicit permission to download. Read the [terms and disclaimer](../README.md#使用条款与免责声明) before using it. DRM-protected content and material your account cannot access are unsupported.
 
