@@ -171,7 +171,6 @@ class ExplainTest(unittest.TestCase):
 
     def test_change_the_network(self):
         """按上网的 IP 拦人的（国内网站嫌太频繁、小红书说 IP 有风险）：说到怎么换一个 IP。要开代理才能上的网站说的是换节点；和网络没有关系的不说"""
-        from app import explain as e
         busy = 'Unable to download webpage: HTTP Error 412: Precondition Failed'
         for url, raw in (('https://www.xiaohongshu.com/explore/65f0', '[XiaoHongShuNote] 65f0: 小红书不让访问：IP存在风险，请切换可靠网络环境后重试'), ('https://www.bilibili.com/video/BV1', busy),
                          ('https://abc.com/v/1', 'HTTP Error 429: Too Many Requests'), ('https://www.douyin.com/video/1', '[DouyinShare] 1: 抖音这次没有给出作品数据，过一会儿再试'),
@@ -603,24 +602,24 @@ class AndroidHintTest(unittest.TestCase):
     """手机上的报错不能写电脑版才有的位置（「设置 → 网络与登录」「程序目录」……）"""
 
     def test_places(self):
-        sys.path.insert(0, BRIDGE)
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
         import android_bridge as b
+        from app import explain
         errors = ['HTTP Error 403: Forbidden', 'Private video. Sign in', 'Private video', 'This video requires login', 'HTTP Error 404',
                   "Sign in to confirm you're not a bot", 'YouTube is requiring a captcha challenge before playback', 'timed out', '[Errno 13] Permission denied', 'Video unavailable',
                   'HTTP Error 429: Too Many Requests', 'No space left on device', 'geo restricted', 'Unsupported URL: x']
-        saved = b._core, core.friendly_error
-        b._core = core
-        try:
+        original = core.friendly_error
+        with mock.patch.multiple(b, _core=core, _plain_error=None), mock.patch.object(core, 'friendly_error', original), \
+                mock.patch.object(explain, 'PHONE', False):
             b._use_android_error_hints()
-            self.assertIsNot(core.friendly_error, saved[1])
+            self.assertTrue(explain.PHONE)
+            self.assertIsNot(core.friendly_error, original)
             for e in errors:
                 for url in (None, 'https://www.youtube.com/watch?v=x', 'https://x.com/a/status/1', 'https://example.com/a'):
                     msg = core.friendly_error(Exception(e), url)[0]
                     for word in ('网络与登录', '程序目录', '下载文件夹', '代理设置', '代理地址', '内置浏览器'):
                         self.assertNotIn(word, msg, e)
             self.assertIn('设置 → 后台与网站登录 → 网站登录信息', core.friendly_error(Exception('HTTP Error 403: Forbidden'))[0])
-        finally:
-            b._core, core.friendly_error = saved
 
 
 @needs('yt_dlp')
