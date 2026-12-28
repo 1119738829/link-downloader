@@ -918,13 +918,15 @@ class DouyinCommentTest(unittest.TestCase):
             self.assertLess(tab.now, 40)
         # 挡着的是登录窗口：登录过期了，不用再等。弹出了人机验证（也可能是「身份验证」这样的，没有现成的记号）：马上停，不能去藏它
         for covered, captcha, why in (('login', False, 'stale'), (-1, True, 'verify'), ('verify', False, 'verify')):
-            tab = _Tab(page, under={i: [_Tab.under_page(_dy(i * 1000))] for i in range(1, 101)}, captcha=captcha)
-            tab.covered = covered
-            r = self.run_tab(tab, sub_mode='all', total=600)
-            self.assertEqual((r.n_main, tab.pressed, r.need_login), (100, [], covered == 'login'))
-            self.assertRegex(r.stopped, {'stale': '重新登录', 'verify': '人机验证'}[why])
-            self.assertLess(tab.now, 15)
-        self.pace.blocked = 0
+            # 三个独立网页都从第 0 秒开始。上次模拟验证留下的暂停期限不能带到下一次
+            with self.subTest(covered=covered, captcha=captcha), mock.patch.object(self.pace, 'blocked', 0):
+                tab = _Tab(page, under={i: [_Tab.under_page(_dy(i * 1000))] for i in range(1, 101)}, captcha=captcha)
+                tab.covered = covered
+                r = self.run_tab(tab, sub_mode='all', total=600)
+                self.assertEqual((r.n_main, tab.pressed, r.need_login), (100, [], covered == 'login'))
+                self.assertRegex(r.stopped, {'stale': '重新登录', 'verify': '人机验证'}[why])
+                self.assertLess(tab.now, 15)
+                self.assertEqual(self.pace.blocked > tab.now, why == 'verify')
         # 别的弹窗一直盖着：藏起来接着点，后面的不用再等。两层叠着的，一层一层藏，头一条的回复不能少
         for layers in (1, 2, 4):
             tab = _Tab(_Tab.page(*[_dy(i, reply_comment_total=1) for i in (1, 2, 3)], more=0, total=6), under={i: [_Tab.under_page(_dy(i * 1000))] for i in (1, 2, 3)})
