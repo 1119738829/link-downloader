@@ -201,7 +201,7 @@ def cover_ref(net, url, base):
 
 def moov_range(net, head, size):
     """要认出一个 MP4，还得取它的哪一段。平时最多取 1 MB；目录（moov）一分钟约 65 KB，十几分钟以上的视频要整个取回来才认得出。
-    整个取很费：后面的会没有额度，网慢时整条链接会超时。所以只在用得着的时候取：一条链接就一个作品，没有别的来源可认（whole_until 不是 0）。
+    整个取很费：后面的会没有额度，网慢时整条链接会超时。所以只在用得着的时候取：一条链接就一个作品，又没有苹果清单可认（whole_until 不是 0）。
     从第一份算起只取十五秒，给封面和别的留 4 MB；比 8 MB 还长的不取"""
     from app.extractors import mp4_info_range
 

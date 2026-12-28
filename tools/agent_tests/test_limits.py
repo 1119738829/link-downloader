@@ -57,10 +57,11 @@ class Limits(TestCase):
                 self.assertAlmostEqual(net.whole_until, time.monotonic() + 15, delta=3)
 
     def test_long_directory_not_needed(self):
-        """有苹果清单的、画面和声音分开给的，各档从那里就认得出；一条链接里好几个作品的，额度和时间要分着用：目录都不整个取"""
-        file, hls, apart = (dict(url=f'https://video.example.org/{n}', height=720, **more) for n, more in enumerate(
+        """有苹果清单的，各档从那里就认得出；一条链接里好几个作品的，额度和时间要分着用：目录都不整个取。
+        只是多一档没有声音的不算，那一档常常打不开（TikTok），或者只是预览图（YouTube），还得靠整个的文件"""
+        file, hls, mute = (dict(url=f'https://video.example.org/{n}', height=720, **more) for n, more in enumerate(
             (dict(acodec='aac'), dict(protocol='m3u8_native'), dict(acodec='none'))))
-        found = {'1': [file], '2': [file, hls], '3': [file, apart], '4': [file], '5': [file]}
+        found = {'1': [file], '2': [file, hls], '3': [file, mute], '4': [file], '5': [file]}
 
         def work(number):
             return dict(id=number, title='标题', formats=found[number])
@@ -70,7 +71,7 @@ class Limits(TestCase):
             seen.append(inspector.net.whole_until)
             return [dict(url=url, vcodec='h264', acodec='aac', width=1280, height=720)]
         inspector.read = read
-        for number, want in (('1', None), ('2', 0), ('3', 0)):
+        for number, want in (('1', None), ('2', 0), ('3', None)):
             with self.subTest(number):
                 inspector.net.whole_until = None
                 seen.clear()
