@@ -91,6 +91,14 @@ object Storage {
 
     /** 同一份目标同时用于写入和完成提示。自选目录授权失效时，回到系统默认目录。 */
     internal data class MediaTarget(val mime: String, val folder: String, val movies: Boolean, val pictures: Boolean) {
+        // 系统用扩展名和 MIME 的对应关系决定重名编号的位置。Android 15 上给 .webm 传 audio/webm
+        // 会存成「歌.webm (1)」，给 .mp4 传 audio/mp4 会存成「歌.mp4.m4a」。只在建文件时用系统映射。
+        fun creationMime(name: String): String = when {
+            mime == "audio/webm" && name.endsWith(".webm", true) -> systemMime("webm") ?: "video/webm"
+            mime == "audio/mp4" && name.endsWith(".mp4", true) -> systemMime("mp4") ?: "video/mp4"
+            else -> mime
+        }
+
         fun describe(tree: Uri?): String {
             if (pictures) return describePictures(tree, folder)
             val root = tree?.let(::treeLabel) ?: if (movies) "影片/$FOLDER" else "下载/$FOLDER"
@@ -171,10 +179,11 @@ object Storage {
     /** 下载好的视频、音频（主文件）：按保存位置存；GIF 是图片，存到相册（「图片/链接解析下载器」） */
     internal fun saveMedia(ctx: Context, src: File, displayName: String, target: MediaTarget,
                            tree: Uri?, isCancelled: () -> Boolean): Written {
-        val (mime, folder, movies, pictures) = target
-        if (pictures) return saveToPictures(ctx, src, folder, displayName, mime, tree, isCancelled)
+        val mime = target.creationMime(displayName)
+        val folder = target.folder
+        if (target.pictures) return saveToPictures(ctx, src, folder, displayName, mime, tree, isCancelled)
         tree?.let { return writeToTree(ctx, it, folder, displayName, mime) { out -> copy(src, out, isCancelled) } }
-        if (movies) {
+        if (target.movies) {
             val dir = subpath("${Environment.DIRECTORY_MOVIES}/$FOLDER", folder)
             return Written(save(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, dir, displayName, mime) { out ->
                 copy(src, out, isCancelled)

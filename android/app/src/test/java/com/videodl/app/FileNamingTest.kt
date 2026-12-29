@@ -71,6 +71,20 @@ class FileNamingTest {
         assertEquals("今天 [片段 0m10s-1m30s]", FileNaming().base(item.put("title", "今天"), "audio", 10.0 to 90.0))
     }
 
+    @Test fun audioContainersKeepTheExtensionAndAudioRouteWhenCreatingFiles() {
+        for (ext in listOf("webm", "mp4")) {
+            val target = Storage.mediaTarget("movies", "audio", ext, "网页")
+            assertEquals("video/$ext", target.creationMime("音轨 (1).${ext.uppercase()}"))
+            assertEquals("audio/$ext", target.mime)
+            assertEquals("音频/网页", target.folder)
+            assertFalse(target.movies || target.pictures)
+        }
+        for ((ext, type) in listOf("m4a" to "audio/mp4", "mp3" to "audio/mpeg")) {
+            val target = Storage.mediaTarget("tree", "audio", ext, "")
+            assertEquals(type, target.creationMime("带.mp4.的歌名.$ext"))
+        }
+    }
+
     @Test fun sameRouteForSavingAndShowing() {
         val folders = "视频平台/作者"
         for (location in listOf("tree", "movies", "download")) {
