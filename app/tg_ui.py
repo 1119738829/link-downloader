@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .favorites_ui import favorite_heading
 from . import icons, theme, ui
 from .history import PAN
 from .pan import error_code, fmt_bytes
@@ -684,7 +685,13 @@ class TgCard(Card):
         self.tile.set_avatar(res.get('avatar') or '')
         t = ElidedLabel(self.title, 'cardTitle')
         t.set_full_text(self.title, self.title + ('' if self.direct or res.get('kind') == 'saved' else f'\n{res.get("url", "")}'))
-        col.addWidget(t)
+        public_link = ''
+        if not self.direct and res.get('username') and res.get('kind') in ('channel', 'group'):
+            from .favorites import favorite_url
+            if favorite_url(self.share_url()).startswith('https://t.me/'):
+                post = self.link.get('post')
+                public_link = f'https://t.me/{res["username"]}' + (f'/{post}' if post else '')
+        favorite_heading(self.win, col, t, public_link, self.title, NAME)
         line = QHBoxLayout()
         line.setSpacing(6)
         line.addWidget(PlatformTag(NAME))
@@ -1694,13 +1701,13 @@ class TgMixin:
         else:
             receive(None, '')
 
-    def _tg_submit_links(self, links):
+    def _tg_submit_links(self, links, renew=False):
         n = 0
         for link in links:
             key = link_key(link)
             old = self.tg_cards.get(key)
             if old is not None and shiboken6.isValid(old):
-                if old.state in ('error', 'login'):
+                if old.state in ('error', 'login') or renew and old.state == 'list':
                     old.open()
                 self._pan_last_hit = old
                 continue

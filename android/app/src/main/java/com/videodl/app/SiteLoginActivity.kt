@@ -43,16 +43,19 @@ import kotlin.coroutines.resume
 /**
  * 可以在 App 里直接登录的网站。[key] 主域名（也是保存登录信息的文件名）；[domains] 这些域名的 Cookie 都属于它；
  * [names] 出现了就说明已经登录的 Cookie（空 = 认不出来，由用户点「完成」）。
- * [use] 拿来做什么用的（网站本身不是要下载的那个、平时下载不用登录的）；[desktop] 手机版网页不能登录，要像「桌面版网站」那样打开。
+ * [use] 拿来做什么用的（网站本身不是要下载的那个、平时下载不用登录的）。登录一律用桌面版，只有人机验证会按原网页改 [desktop]。
  */
 data class LoginSite(val key: String, val name: String, val url: String, val domains: List<String>, val names: List<String> = emptyList(),
-                     val use: String = "", val desktop: Boolean = false)
+                     val use: String = "", val desktop: Boolean = true)
 
 /** 微信视频号要借腾讯元宝的网页来解析（Python 端 extractors.WeixinChannelsIE） */
 val YUANBAO = LoginSite("tencent.com", "腾讯元宝", "https://yuanbao.tencent.com/", listOf("tencent.com"), listOf("hy_token"), "解析视频号用")
 
 /** 下载不用登录。手机版网页只会叫人打开抖音，没有登录的地方 */
-val DOUYIN = LoginSite("douyin.com", "抖音", "https://www.douyin.com/", listOf("douyin.com"), listOf("sessionid"), "看评论、作者主页用", desktop = true)
+val DOUYIN = LoginSite("douyin.com", "抖音", "https://www.douyin.com/", listOf("douyin.com"), listOf("sessionid"), "看评论、作者主页用")
+
+/** 裸域名和分享页可能只给「打开 App」。和电脑版、登录有效性检查走同一个入口。 */
+private val XHS = LoginSite("xiaohongshu.com", "小红书", "https://www.xiaohongshu.com/explore", listOf("xiaohongshu.com"), listOf("web_session"))
 
 val PIXIV = LoginSite("pixiv.net", "Pixiv", "https://accounts.pixiv.net/login", listOf("pixiv.net"), listOf("PHPSESSID"))
 
@@ -63,6 +66,7 @@ internal fun pixivSession(header: String?): String? = header.orEmpty().split(';'
 /** 常用网站。YouTube 不在这里：谷歌不允许在 App 内嵌的网页里登录，还是用「导入 cookies.txt」。 */
 val LOGIN_SITES = listOf(
     PIXIV,
+    XHS,
     LoginSite("tiktok.com", "TikTok", "https://www.tiktok.com/login", listOf("tiktok.com"), listOf("sessionid")),
     LoginSite("x.com", "X", "https://x.com/i/flow/login", listOf("x.com", "twitter.com"), listOf("auth_token")),
     LoginSite("instagram.com", "Instagram", "https://www.instagram.com/accounts/login/", listOf("instagram.com"), listOf("sessionid")),
@@ -178,7 +182,7 @@ class SiteLoginActivity : ComponentActivity() {
         fun intent(ctx: Context, site: LoginSite, again: Boolean = false): Intent = Intent(ctx, SiteLoginActivity::class.java)
             .putExtra("key", site.key).putExtra("name", site.name).putExtra("url", site.url)
             .putExtra("domains", site.domains.toTypedArray()).putExtra("names", site.names.toTypedArray())
-            .putExtra("desktop", site.desktop).putExtra("again", again)
+            .putExtra("again", again)
 
         /** 「去验证」。[url] 是要解析的链接，[page] 是拦人的那个网页；卡片上没有记着的是空的，由 Python 找最近拦人的 */
         fun verify(ctx: Context, site: LoginSite, url: String, page: String): Intent = intent(ctx, site).putExtra("verify", url).putExtra("page", page)
@@ -253,7 +257,7 @@ class SiteLoginActivity : ComponentActivity() {
     private fun openLogin(savedInstanceState: Bundle?) {
         site = LoginSite(intent.getStringExtra("key") ?: "", intent.getStringExtra("name") ?: "",
             intent.getStringExtra("url") ?: "", intent.getStringArrayExtra("domains")?.toList() ?: emptyList(),
-            intent.getStringArrayExtra("names")?.toList() ?: emptyList(), desktop = intent.getBooleanExtra("desktop", false))
+            intent.getStringArrayExtra("names")?.toList() ?: emptyList())
         if (site.key.isEmpty() || site.url.isEmpty()) { finish(); return }
         CookieManager.getInstance().setAcceptCookie(true)
         val stuck = intent.getStringExtra("verify")
@@ -280,9 +284,10 @@ class SiteLoginActivity : ComponentActivity() {
             "没有弹出验证、网页能正常看的，点右上角的「完成」" + if (site.desktop) "。字太小可以用两个手指放大" else ""
         site.key == YUANBAO.key -> "微信不在网页上放视频号的视频，要借腾讯元宝的网页来解析。用手机号或 QQ 登录一次，登录好会自动保存"
         site.key == DOUYIN.key -> "这是抖音的电脑版网页，可以用两个手指放大。点网页右上角的「登录」，用手机号登录，登录好会自动保存"
+        site.key == XHS.key -> "这是小红书的电脑版网页，可以双指放大。登录后点右上角的「完成」。"
         site.key == PIXIV.key -> "请在 Pixiv 网页登录，完成验证后点「完成」。核对账号后才会加密保存登录信息。"
-        else -> (if (site.names.isEmpty()) "登录好、看得到视频了，就点右上角的「完成」" else "登录好以后会自动保存；没有反应就点右上角的「完成」") +
-            "。用谷歌账号登录会弹出小窗口，停住不动的话关掉它，改用邮箱或手机号登录"
+        else -> "电脑版网页可以双指放大。" + (if (site.names.isEmpty()) "登录好后点右上角的「完成」。" else "登录好后会自动保存，也可以点「完成」。") +
+            "谷歌登录的小窗口卡住时，关掉它，改用邮箱或手机号登录。"
     }
 
     private fun show() {
@@ -330,7 +335,8 @@ class SiteLoginActivity : ComponentActivity() {
                             if (gate.look(ask(w, script) ?: continue)) passed { status = it }
                         }
                     }
-                    while (look == null && site.names.isNotEmpty()) {
+                    // 小红书可能还留着上次的会话，等用户确认后再保存，避免刚打开就关掉登录页。
+                    while (look == null && site.names.isNotEmpty() && site.key != XHS.key) {
                         delay(1000)
                         if (!saving && loggedIn() && (site.key != PIXIV.key || web?.url?.startsWith("https://www.pixiv.net/") == true)) {
                             status = "已检测到登录，正在保存…"
@@ -515,7 +521,7 @@ class SiteLoginActivity : ComponentActivity() {
         val cookies = collect()
         // 「完成」点早了（还没登录上）：不要保存，不然会盖掉以前的登录信息，别处还显示成「登录已失效」
         if (cookies.length() == 0 || site.names.isNotEmpty() && !loggedIn()) {
-            if (manual) onStatus("还没有登录上 ${site.name}：先在下面登录，登录好会自动保存")
+            if (manual) onStatus("还没有登录上 ${site.name}，请先在下面登录，再点右上角的「完成」。")
             return
         }
         saving = true

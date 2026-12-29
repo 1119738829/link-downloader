@@ -118,6 +118,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                     }
                 }
             }
+            FavoriteButton(item, vm.favorites)
         }
         if (item.state == "error") ErrorNote(item.error, item.errorBody, if (item.help.isEmpty()) null else ({ vm.helpTitle = item.help }))
         if (item.state == "ok") {

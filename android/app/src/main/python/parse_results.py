@@ -62,6 +62,14 @@ def publishing(func):
     return run
 
 
+def file_info(info):
+    """保存时取原解析里的命名信息。旧卡片、重启续传和只下一段也走这里，任务快照不必再存一份。"""
+    from app.details import publication_date
+    work = str(info.get('id') or '')
+    return {'author': info.get('uploader') or info.get('channel') or info.get('creator') or '',
+            'workId': work if '://' not in work else '', 'published': publication_date(info)}
+
+
 def _choice(opt):
     """只认音视频流和存法，不依赖清晰度列表的顺序、显示文字、临时网址或预估大小。"""
     return json.dumps([opt.kind, opt.format, [fid for fid, _ in opt.streams], opt.convert, opt.limit])

@@ -56,7 +56,8 @@ def _urlopen(url, headers):
 
 def core_settings():
     from app import config
-    return config.Settings()
+    # 旧版样例里的断点、邻居文件和附件按「标题 [清晰度]」建，继续覆盖升级场景。
+    return config.Settings(filename_template='title_quality')
 
 
 def _small_buffer(sock, addr, real=socket.socket.connect):

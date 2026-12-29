@@ -1,5 +1,5 @@
 链接解析下载器 · 安卓随包组件
-项目原文、字体、CPython 和引擎的共用声明另见「项目和共用组件」。安卓使用系统媒体能力和 AndroidX Media3，另带一个只做换封装的 FFmpeg 可执行文件（见「FFmpeg 9.0.3」一节），不是桌面端的那一份。
+项目原文、字体、CPython 和引擎的共用声明另见「项目和共用组件」。安卓使用系统媒体能力和 AndroidX Media3，另带一个用于换封装和 MP3 转码的 FFmpeg 可执行文件（见「FFmpeg 9.0.3」一节），不是桌面端的那一份。
 Chaquopy 17.1.0 使用 CPython 3.13.16（target 3.13.16-0，arm64-v8a）。来源 https://github.com/chaquo/chaquopy/tree/17.1.0 。原生依赖还包括 SQLite、OpenSSL 3.5.9 和 AndroidX graphics path。
 运行时依赖按 Gradle 坐标列出。AndroidX 来自 Google Maven，其他可按组名、模块与版本在 Maven Central 查找。除另注项目外，依赖声明采用 Apache License 2.0，全文见下方。Checker Framework qualifiers 使用随包 MIT 声明。OkHttp 的公共后缀清单另有 MPL 声明。JSR-305 的 Maven 声明和 FindBugs 旧说明不同，另列上游信息，未据此判定。
 
@@ -11,12 +11,18 @@ CPython 3.13.16 的 Android/android.py 指定 bzip2-1.0.8-3、libffi-3.4.4-3、o
 libandroidx.graphics.path.so 来自 androidx.graphics:graphics-path:1.0.1。cd 和 md 两个 Python 扩展来自 charset-normalizer，声明见下方。libpanengine.so 的 Go 组件分列于共用清单与本清单。
 
 ━━ FFmpeg 9.0.3 · lib/arm64-v8a/libffmpeg.so ━━
-FFmpeg 作为外部程序运行，只用来换封装（把分片视频装成 MP4、合并分开下载的画面和声音、取出音轨），不重新编码。Copyright (c) 2000-2026 the FFmpeg developers
-该程序静态包含 libavutil、libavcodec、libavformat、libavfilter 和 libswresample。构建时没有启用 --enable-gpl、--enable-version3 和 --enable-nonfree，按 GNU Lesser General Public License 2.1 或更高版本提供，许可原文附后。
+FFmpeg 作为外部程序运行，用于换封装、合并和音频提取，选 MP3 时按需转码。Copyright (c) 2000-2026 the FFmpeg developers
+该程序静态包含 libavutil、libavcodec、libavformat、libavfilter、libswresample 和 libmp3lame。构建时没有启用 --enable-gpl、--enable-version3 和 --enable-nonfree，按 GNU Lesser General Public License 2.1 或更高版本提供，许可原文附后。
 源码为官方发布包 https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz ，SHA-256 为 ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da ，已用 FFmpeg 发布签名密钥 FCF986EA15E6E293A5644F10B4322F04D67658D8 核对签名。没有另加补丁。
-构建脚本为本项目的 tools/android_ffmpeg/build.sh ，使用 Android NDK 28.2.13676358（r28c）的 clang，目标为 arm64-v8a、API 29。成品的 SHA-256 为 0f7bad557bfe70350cf2e2dd81e18452f1587028448dc9cd1581f66e1dd6e95b ，记录见 tools/android_ffmpeg/build-info.txt 。
+构建脚本为本项目的 tools/android_ffmpeg/build.sh ，使用 Android NDK 28.2.13676358（r28c）的 clang，目标为 arm64-v8a、API 29。成品的 SHA-256 为 dba5afb1168593a5000fce49b4fc5c4f1f4b2a4382e865e50fa7d3f3b387175e ，记录见 tools/android_ffmpeg/build-info.txt 。
 无法从上述地址取得这份源码时，可在 https://github.com/MoyerZhang-Claude/link-downloader 提出，我们会提供同一份源码包。按该许可，可以用自己修改并重新编译的 FFmpeg 替换安装包里的这个文件后重新签名安装。
-配置参数：--target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile --cc=<NDK 工具链>/bin/clang.exe --target=aarch64-linux-android29 --cxx=<NDK 工具链>/bin/clang++.exe --target=aarch64-linux-android29 --ar=<NDK 工具链>/bin/llvm-ar.exe --nm=<NDK 工具链>/bin/llvm-nm.exe --ranlib=<NDK 工具链>/bin/llvm-ranlib.exe --strip=<NDK 工具链>/bin/llvm-strip.exe --sysroot=<NDK 工具链>/sysroot --extra-cflags=-fPIE -ffunction-sections -fdata-sections --extra-ldflags=-pie -Wl,--gc-sections -Wl,-z,max-page-size=16384 --disable-shared --enable-static --enable-pic --enable-small --disable-debug --disable-doc --disable-autodetect --disable-network --disable-everything --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --enable-ffmpeg --enable-protocol=file,pipe --enable-demuxer=mpegts,mov,matroska,aac,mp3,flac,ogg,flv,h264,hevc,concat --enable-muxer=mp4,mov,ipod,matroska,webm,adts,mp3,flac,ogg,opus,mpegts --enable-parser=h264,hevc,aac,aac_latm,mpegaudio,ac3,opus,vorbis,flac,vp9,av1,mpeg4video --enable-decoder=aac,aac_latm,mp3,ac3,eac3,opus,vorbis,flac,h264,hevc,vp9,mpeg4 --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,vp9_superframe,vp9_superframe_split,av1_frame_merge
+配置参数：--target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile --cc=<NDK 工具链>/bin/clang.exe --target=aarch64-linux-android29 --cxx=<NDK 工具链>/bin/clang++.exe --target=aarch64-linux-android29 --ar=<NDK 工具链>/bin/llvm-ar.exe --nm=<NDK 工具链>/bin/llvm-nm.exe --ranlib=<NDK 工具链>/bin/llvm-ranlib.exe --strip=<NDK 工具链>/bin/llvm-strip.exe --sysroot=<NDK 工具链>/sysroot --extra-cflags=-fPIE -ffunction-sections -fdata-sections --extra-ldflags=-pie -Wl,--gc-sections -Wl,-z,max-page-size=16384 --disable-shared --enable-static --enable-pic --enable-small --disable-debug --disable-doc --disable-autodetect --disable-network --disable-everything --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --enable-ffmpeg --enable-libmp3lame --enable-encoder=libmp3lame --enable-filter=aresample,aformat,atrim,anull --extra-cflags=-I../prefix/include --extra-ldflags=-L../prefix/lib --enable-protocol=file,pipe --enable-demuxer=wav,mpegts,mov,matroska,aac,mp3,flac,ogg,flv,h264,hevc,concat --enable-muxer=mp4,mov,ipod,matroska,webm,adts,mp3,flac,ogg,opus,mpegts --enable-parser=h264,hevc,aac,aac_latm,mpegaudio,ac3,opus,vorbis,flac,vp9,av1,mpeg4video --enable-decoder=alac,pcm_s16le,pcm_s24le,pcm_f32le,mp2,aac,aac_latm,mp3,ac3,eac3,opus,vorbis,flac,h264,hevc,vp9,mpeg4 --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,vp9_superframe,vp9_superframe_split,av1_frame_merge
+
+━━ LAME 3.100 · MP3 编码器 ━━
+本版使用 LAME 项目的 libmp3lame（https://lame.sourceforge.io/），Copyright (c) The LAME Project and contributors。
+GNU Library General Public License version 2 or later，随 FFmpeg 按下方的 LGPL 2.1 或更高版本提供。
+未修改上游源码。源码 https://downloads.sourceforge.net/lame/lame-3.100.tar.gz ，SHA-256 为 ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e 。
+可将该源码包作为第四个参数传给 tools/android_ffmpeg/build.sh，重新构建及替换包含该库的 FFmpeg。
 
 ━━ FFmpeg 9.0.3 · COPYING.LGPLv2.1 · GNU LGPL v2.1 ━━
                   GNU LESSER GENERAL PUBLIC LICENSE

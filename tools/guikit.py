@@ -679,10 +679,11 @@ def _working():
 
 
 def settle():
-    """等后台的活忙完：查历史库的那条线程（侧边栏、历史记录页、搜索是后台查好再画的），和软件临时开的线程"""
+    """等后台的活忙完：历史记录、收藏与解析结果的读写队列，以及软件临时开的线程"""
     for _ in range(2):
         spin()
         WIN._io.submit(lambda: None).result(20)
+        WIN._kept_io.submit(lambda: None).result(20)
         spin(lambda: not _working(), why=f'后台线程还没做完：{_working()}')
 
 
@@ -1462,6 +1463,8 @@ def blank():
     for path in _files() - _first['files']:
         with contextlib.suppress(OSError):          # 还开着的（日志）删不掉，没关系
             os.remove(path)
+    if WIN.favorites.links:
+        WIN.favorites.run({'op': 'load'})           # 上一条测试的收藏库已移除，内存里的星标也要清掉
     for h in WIN.findChildren(ui.SideHeader):       # 折叠起来的「视频分区」「最近下载」展开
         if not h.open:
             h.click()

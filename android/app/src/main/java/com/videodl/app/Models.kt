@@ -16,7 +16,7 @@ data class CoreInfo(val version: String, val bundled: String, val downloaded: St
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
                       val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false,
-                      val original: Boolean = false, val premium: Boolean = false) {
+                      val original: Boolean = false, val premium: Boolean = false, val convertMp3: Boolean = false) {
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }
@@ -25,9 +25,11 @@ data class QualityOpt(val label: String, val tag: String, val kind: String, val 
  * 「仅音频」开着时默认选哪一个：合并视频用的那条音轨（普通音轨里音质最好的，标着「音频」）> 列出来的第一条音频。
  * 没有单独音轨的视频，列表里是「提取 M4A」（先下视频再取出声音），也算。没有音频可选的（没声音的视频、动图、图文）不动。
  */
-internal fun pickAudio(opts: List<QualityOpt>): Int {
+internal fun pickAudio(opts: List<QualityOpt>, mp3: Boolean = false): Int {
     if (opts.firstOrNull()?.kind in listOf("image", "gallery")) return 0
-    val audio = opts.withIndex().filter { it.value.kind == "audio" }
+    val all = opts.withIndex().filter { it.value.kind == "audio" }
+    val audio = all.filterNot { it.value.preview || it.value.tag.startsWith("试听") }.ifEmpty { all }
+    if (mp3) audio.firstOrNull { it.value.convertMp3 }?.let { return it.index }
     return (audio.firstOrNull { it.value.tag == "音频" } ?: audio.firstOrNull())?.index ?: 0
 }
 
@@ -56,11 +58,11 @@ internal fun pickByRes(opts: List<QualityOpt>, res: Int, saveData: Boolean = fal
 
 /** 选集自动下载按这次在面板上选的档位。普通解析先看「仅音频」，没有声音可选时仍按默认清晰度。小说看设置里默认存成哪一种。 */
 internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boolean, autoRes: Int? = null, epub: Boolean = false,
-                                saveData: Boolean = false): Int {
+                                saveData: Boolean = false, mp3: Boolean = false): Int {
     if (opts.firstOrNull()?.kind == "text") return if (epub) opts.lastIndex else 0
     if (autoRes != null) return pickByRes(opts, autoRes, saveData)
     if (audioOnly) {
-        val index = pickAudio(opts)
+        val index = pickAudio(opts, mp3)
         if (opts.getOrNull(index)?.kind == "audio") return index
     }
     return pickByRes(opts, res, saveData)
@@ -85,8 +87,8 @@ internal class Repicks(private val items: List<VideoItem>) {
     }
 
     /** 打开时选声音，关闭时选着声音的回到默认画质，手动挑过的视频不动 */
-    fun audioOnly(on: Boolean, res: Int, saveData: Boolean = false) = change("仅音频") {
-        val index = if (on) pickAudio(it.options) else it.selected
+    fun audioOnly(on: Boolean, res: Int, saveData: Boolean = false, mp3: Boolean = false) = change("仅音频") {
+        val index = if (on) pickAudio(it.options, mp3) else it.selected
         if (it.options.getOrNull(index)?.kind == "audio") it.settle(if (on) index else pickByRes(it.options, res, saveData))
     }
 

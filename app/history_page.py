@@ -660,7 +660,7 @@ class HistoryPage:
                 self._notify_submitted(res)
             elif res and res.total:
                 self._show_results()
-                share = self._pan_last_hit          # 网盘、Telegram 的分享：打开过的只是跳过去看，没打开成的才又打开一次
+                share = self._pan_last_hit          # 网盘、Telegram 的分享：点标题只跳过去看，点「重新解析」才重新打开
                 card = share or next((r.card for r in self.rows.values() if r.url == url), None)
                 if card is not None and shiboken6.isValid(card):
                     QTimer.singleShot(50, lambda: shiboken6.isValid(card) and self.res_scroll.ensureWidgetVisible(card, 0, 40))

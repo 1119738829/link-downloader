@@ -652,7 +652,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         else:
             for option in options:
                 if option.kind == 'video' and '无音轨' not in option.label:
-                    option.label += ' · 暂不支持提取此音轨'
+                    option.label += ' · 不支持直接提取 M4A'
     if formats:
         src = best_audio or min(combined, key=transfer, default=None)
         if src is not None:

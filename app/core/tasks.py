@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from .. import clip, fragfix
 from .parser import ParsedVideo
 from .quality import QualityOption
-from ..task_files import TaskFiles
+from ..task_files import TaskFiles, TaskNaming
 
 
 QUEUED, RUNNING, MERGING, PAUSED, DONE, EXISTS, FAILED, CANCELED = (
@@ -26,6 +26,7 @@ class DownloadTask:
     video: ParsedVideo
     option: QualityOption
     out_dir: str
+    naming: TaskNaming | None
     save_cover: bool
     id: int
     status: str
@@ -83,6 +84,7 @@ class DownloadTask:
         self.video = video
         self.option = option
         self.out_dir = out_dir
+        self.naming = None
         self.status = QUEUED
         self.progress = 0.0
         self.speed = 0

@@ -148,6 +148,7 @@ fun TgShareCard(s: TgShare, vm: MainViewModel) {
                     }
                 }
             }
+            FavoriteButton(s, vm.favorites)
         }
         if (s.state == "error") ErrorNote(s.error)
         when (s.state) {

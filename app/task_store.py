@@ -15,6 +15,7 @@ from dataclasses import asdict, fields
 
 from . import config, core, logsafe
 from .config import DATA, SUB_LANG_MODES
+from .task_files import TaskNaming
 
 PATH = os.path.join(DATA, 'tasks.json')
 UNFINISHED = (core.QUEUED, core.RUNNING, core.MERGING, core.PAUSED, core.FAILED)
@@ -116,6 +117,7 @@ def _snapshot(tasks):
                       'duration': v.duration, 'uploader': v.uploader, 'locked': v.locked},
             'option': asdict(t.option),
             'out_dir': t.out_dir, 'save_cover': t.save_cover, 'save_subs': t.save_subs,
+            'naming': asdict(t.naming) if t.naming else None,
             'save_danmaku': t.save_danmaku, 'overwrite': t.overwrite, 'section': t.section, 'precise': t.precise,
             'cloud': t.cloud, 'cloud_account': t.cloud_account if t.cloud else '',
             'expected_name': t._expected_name, 'files': t.files.dump(),
@@ -298,6 +300,11 @@ def load():
             option.streams = [tuple(stream) for stream in option.streams]
             video.options = [option]
             t = core.DownloadTask(video, option, it['out_dir'], save_cover=get(it, 'save_cover', False))
+            if it.get('naming') is not None:
+                try:
+                    t.naming = TaskNaming.restore(it['naming'])
+                except (TypeError, ValueError):
+                    broken = True  # 命名设置坏了也保留任务
             for k in ('save_subs', 'save_danmaku', 'overwrite', 'precise', 'cloud', 'cloud_account', 'progress'):
                 setattr(t, k, get(it, k, getattr(t, k)))
             for k in ('downloaded', 'total'):       # 2.9.2 存的总大小会带小数

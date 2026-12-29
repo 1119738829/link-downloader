@@ -17,6 +17,9 @@ def _signature(info, opt):
     keys = ('width', 'height', 'vcodec', 'acodec', 'ext', 'language', 'dynamic_range')
     if info.get('extractor_key') == 'DouyinShare':
         keys += ('filesize',)
+    # 试听和整首可能有完全相同的格式编号。普通任务沿用旧标记，只有试听另作区分。
+    if any(fmts.get(fid, {}).get('vd_preview') for fid, _ in opt.streams):
+        keys += ('vd_preview',)
     return _hash([results._choice(opt), opt.res, [[fmts.get(fid, {}).get(k) for k in keys] for fid, _ in opt.streams]])
 
 

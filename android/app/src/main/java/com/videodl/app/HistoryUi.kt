@@ -257,7 +257,7 @@ private fun ParseMenu(r: ParseRecord, vm: MainViewModel, expanded: Boolean, onDi
 }
 
 @Composable
-private fun FilterChipRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, selected: Boolean, onClick: () -> Unit) {
+internal fun FilterChipRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.clip(CircleShape).background(if (selected) P.tintAccent else Color.Transparent)
         .border(1.dp, if (selected) P.accent.copy(alpha = 0.4f) else P.borderStrong, CircleShape)
         .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {

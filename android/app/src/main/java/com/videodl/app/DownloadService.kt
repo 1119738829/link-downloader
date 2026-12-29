@@ -180,10 +180,10 @@ object Notifier {
             parsing > 0 -> "隔一会儿解析一个，免得被网站拦住"
             book != null -> book.stage.ifEmpty { "正在连接…" }
             one?.status == TaskStatus.MERGING -> "合并音视频" + postText(one.postProgress, one.postLeft).ifEmpty { "…" }
-            one?.status == TaskStatus.CONVERTING -> (if (one.stage == "转成 GIF") "转成 GIF" else "转换为 MP4") +
+            one?.status == TaskStatus.CONVERTING -> one.conversionLabel +
                 postText(one.postProgress, one.postLeft).ifEmpty { "…" }
             one?.status == TaskStatus.BURNING -> "生成弹幕版 ${(one.progress * 100).toInt()}%"
-            one?.status == TaskStatus.SAVING -> "保存到下载文件夹…"
+            one?.status == TaskStatus.SAVING -> "正在保存文件…"
             one?.status == TaskStatus.FINISHING -> "正在收尾…"
             else -> listOfNotNull(
                 if (total > 0) doneOf(done, total) else if (done > 0) "已下 ${fmtSize(done)}" else null,

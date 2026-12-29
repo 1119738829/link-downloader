@@ -20,6 +20,7 @@ from .result_store import Store, has_password, pack, public, slim, unpack
 
 log = logging.getLogger(__name__)
 HOUR, DAY = 3600, 86400
+FAVORITE_MOST = 100 << 20      # 收藏夹另算，超限只淘汰缓存，不删链接
 MOST = 30 << 20                 # 最多占多大，超了从最早的开始清
 
 # 是哪个作品全写在路径里的网址，后面的参数只留真正管用的，别的都是从哪里点开的、谁分享的：(域名, 路径, 留哪些参数)
@@ -84,6 +85,7 @@ class _Row(NamedTuple):
     at: float
     until: float        # 最多能用到什么时候，0 = 只看设置里选的
     good: float         # 视频地址管到什么时候，0 = 不过期。过了也能用，下载时会自动重新解析
+    deadline: float     # 媒体链接明确写出的到期时间，区别于 good 中的估计值
     probed: int         # 所属合集：0 没查过，1 查过，2 查过、是照这个链接查的（链接里带着播放列表），换一个链接就不对了
     size: int
 
@@ -128,19 +130,22 @@ def _good(info, now):
 
 class ParseCache(Store):
     """has、forget、drop 只动内存，界面线程可以直接用；别的都碰磁盘，要在后台。forget、drop 以后在后台叫一次 sweep，文件里的才跟着删"""
-    TABLE = ('works', 'link TEXT PRIMARY KEY, pages TEXT, named INTEGER, sites TEXT, at REAL, until REAL, good REAL, probed INTEGER, body BLOB')
+    TABLE = ('works', 'link TEXT PRIMARY KEY, pages TEXT, named INTEGER, sites TEXT, at REAL, until REAL, good REAL, deadline REAL, probed INTEGER, body BLOB')
 
     def __init__(self, path, minutes, logins=dict):
         super().__init__(path)
         # 换了软件、解析内核的版本，_open 就整个重来：以前解析得不全的，也许正是新版修好的
         self.VERSION = zlib.crc32(f'{self.TABLE} {APP_VERSION} {core_update.loaded_version()}'.encode()) >> 1 | 1
+        self.favorites = None
+        self._recent = {}               # 普通缓存关着时只在内存短暂保留，点星标才落盘
         self._minutes = minutes         # () -> 留几分钟，0 是不留。改了设置马上照新的来
         self._logins = logins           # () -> {网站: 现在是哪份登录}（core.login_marks）
-        self._index = threading.Lock()  # 只管下面这几个，不在里面碰磁盘
+        self._index = threading.RLock()  # 只管下面这几个，不在里面碰磁盘
         self._rows = {}                 # {整理过的链接: _Row}
         self._names = {}                # {链接、作品的地址: 是哪几行}
         self._gone = set()              # 不要了，可是文件里还没删掉的
         self.mark = 0                   # 登录变了、清空了就加一：在这之前开始解析的，读回来也不留
+        self._cleared = [0, 0]          # 普通、收藏各自上一次清理的序号
 
     def begin(self):
         """开始解析以前叫一次，要留的时候交给 pack：解析到一半登录变了、清空了，看得出来"""
@@ -154,8 +159,8 @@ class ParseCache(Store):
         return {row.link, row.pages} if row.named else {row.link}
 
     def _add(self, row):
-        self._cut(row.link)
         with self._index:
+            self._cut(row.link)
             self._rows[row.link] = row
             for name in self._names_of(row):
                 self._names.setdefault(name, set()).add(row.link)
@@ -168,9 +173,39 @@ class ParseCache(Store):
                 if not self._names[name]:
                     del self._names[name]
 
+    def _favorite(self, row):
+        links = self.favorites.links if self.favorites is not None else ()
+        return row.link in links or bool(row.named and row.pages in links)
+
     def _alive(self, row):
         now = time.time()
-        return 0 <= now - row.at < self._minutes() * 60 and (not row.until or now < row.until)
+        if now < row.at or row.until and now >= row.until:
+            return False
+        if self._favorite(row):
+            # 已知的媒体和图片期限都要遵守。网站没有给出任何期限时最多保留 30 天。
+            return now < (row.deadline or row.until or row.at + 30 * DAY)
+        return now - row.at < self._minutes() * 60
+
+    def favorite_size(self):
+        return sum(row.size for row in list(self._rows.values()) if self._favorite(row) and self._alive(row))
+
+    def pending_delete(self):
+        return bool(self._gone)
+
+    def clear(self, favorites):
+        """仅清理指定区域。登录变化仍调用 forget，两个区域一起失效。"""
+        with self._index:
+            self.mark += 1
+            self._cleared[favorites] = self.mark
+            self._recent = {k: p for k, p in self._recent.items() if self._favorite(p[0]) != favorites}
+            self._toss([r.link for r in self._rows.values() if self._favorite(r) == favorites])
+
+    def promote(self, url):
+        """普通缓存关闭时，用户刚点了收藏的结果也可以直接留下。原始时间、登录与截止时间均不改。"""
+        with self._index:
+            packed = self._recent.pop(link_key(url), None)
+        if packed and time.time() - packed[0].at < HOUR and self._alive(packed[0]):
+            self.save(packed)
 
     def _find(self, url, probe, fresh):
         key, soon = link_key(url), time.time() + 600
@@ -183,9 +218,15 @@ class ParseCache(Store):
     def load(self):
         """软件打开时读一次有哪些，顺便把到时间的清掉"""
         for row in [] if self._empty() else self._run(
-                lambda db: db.execute('SELECT link, pages, named, sites, at, until, good, probed, length(body) FROM works').fetchall(), []):
-            if row[0] not in self._rows:        # 还没读完就又解析了一次的，用新的
-                self._add(_Row(*row))
+                lambda db: db.execute('SELECT link, pages, named, sites, at, until, good, deadline, probed, length(body) FROM works').fetchall(), []):
+            row = _Row(*row)
+            with self._index:
+                if row.link in self._rows or row.link in self._gone:         # 还没读完就又解析了一次的，用新的
+                    continue
+                if self._cleared[self._favorite(row)]:
+                    self._gone.add(row.link)
+                else:
+                    self._add(row)
         self.sweep()
 
     def has(self, url, probe=True, fresh=False):
@@ -200,14 +241,20 @@ class ParseCache(Store):
             return None
         now = self._logins()
         if any(now.get(site, 0) != mark for site, mark in row.logins().items()):
-            self._toss([row.link])
+            with self._index:
+                if self._rows.get(row.link) is row:
+                    self._toss([row.link])
             return None
         found = self._run(lambda db: db.execute('SELECT body FROM works WHERE link=?', (row.link,)).fetchone())
         try:
             body = unpack(found[0])
+            if self._rows.get(row.link) is not row or not self._alive(row):
+                return None
             return Kept(row.at, [tuple(v) for v in body['videos']], body['col'] if probe else None)
         except (KeyError, TypeError, ValueError):
-            self._cut(row.link)
+            with self._index:
+                if self._rows.get(row.link) is row:
+                    self._cut(row.link)
             return None
 
     def pack(self, url, videos, col=None, probe=True, since=None):
@@ -223,7 +270,7 @@ class ParseCache(Store):
         mark, logins = since or self.begin()
         if not probe and not any(collection.asks(info) for info, _ in videos):      # 从选集里勾的，解析时没查；不用另外去问的现在补上，单独贴它、从历史记录里点也用得上
             col, probe = videos and collection.probe(videos[0][0], url, None) or None, True
-        if (not self._minutes() or not videos or mark != self.mark or has_password(url) or explain.page_kind(url) or col and public(col) is not col
+        if (not self._minutes() and self.favorites is None or not videos or mark < min(self._cleared) or has_password(url) or explain.page_kind(url) or col and public(col) is not col
                 or not all(_lasting(info) for info, _ in videos)):
             return None
         body = pack({'videos': [(slim(info), locked) for info, locked in videos], 'col': col})
@@ -234,9 +281,11 @@ class ParseCache(Store):
         if len(videos) > 1 and _exact(urlsplit(url)) is None:       # 帖子、网页里的好几个视频：说不准过一会儿又添了一个
             until.append(now + HOUR)
         good = [end for info, _ in videos for end in _good(info, now)]
+        deadlines = [end for info, _ in videos for f in (info.get('formats') or [info])
+                     if (end := _ends(f.get('url')))]
         probed = 0 if not probe else 2 if 'list' in parse_qs(urlsplit(url).query) else 1
         row = _Row(link_key(url), '\n'.join(sorted(map(link_key, pages))), int(named), ' '.join(f'{s}={logins.get(s, 0)}' for s in sorted(sites)),
-                   now, min(until, default=0), min(good, default=0), probed, len(body))
+                   now, min(until, default=0), min(good, default=0), min(deadlines, default=0), probed, len(body))
         f'{row.link}{row.pages}{row.sites}'.encode()            # 链接里有写不进数据库的字：在这里就说存不下来
         return row, body, mark
 
@@ -246,17 +295,45 @@ class ParseCache(Store):
             return False
         row, body, mark = packed
 
-        def work(db):
-            if mark != self.mark:
+        def stale():
+            old = self._rows.get(row.link)
+            return mark < self._cleared[self._favorite(row)] or bool(old and old.at > row.at)
+
+        with self._index:
+            if stale():
                 return False
-            db.execute('INSERT OR REPLACE INTO works VALUES (?,?,?,?,?,?,?,?,?)', (*row[:-1], body))
-            self._add(row)
+            recent = self._recent.get(row.link)
+            if recent and recent[0].at <= row.at:
+                del self._recent[row.link]
+            if not self._minutes() and not self._favorite(row):
+                if row.link in self._recent:
+                    return False
+                # 不用于普通解析，也不写盘。避免长批次无上限地多占内存。
+                self._recent[row.link] = packed
+                while sum(p[0].size for p in self._recent.values()) > 6 << 20:
+                    del self._recent[next(iter(self._recent))]
+                return False
+
+        def work(db):
             with self._index:
+                if stale():
+                    return False
+            db.execute('INSERT OR REPLACE INTO works VALUES (?,?,?,?,?,?,?,?,?,?)', (*row[:-1], body))
+            if mark < self._cleared[self._favorite(row)]:
+                db.rollback()
+                return False
+            db.commit()  # 提交成功以后才让界面读到。等磁盘期间也可能已经点过清理。
+            with self._index:
+                if stale():
+                    self._toss([row.link])
+                    return False
+                self._add(row)
                 self._gone.discard(row.link)
-            return True
+                return True
         if not self._run(work, False):
             return False
-        if sum(r.size for r in list(self._rows.values())) > MOST:
+        starred = self._favorite(row)
+        if sum(r.size for r in list(self._rows.values()) if self._favorite(r) == starred) > (FAVORITE_MOST if starred else MOST):
             self.sweep()
         return True
 
@@ -264,30 +341,40 @@ class ParseCache(Store):
         return self.save(self.pack(*args, **kw))
 
     def _toss(self, links):
-        for link in links:
-            self._cut(link)
         with self._index:
+            for link in links:
+                self._cut(link)
             self._gone.update(links)
 
     def forget(self, site=''):
         """这个网站的登录变了（登录、退出、换账号）：看得到的可能不一样了，都重新解析。空的是全部"""
-        self.mark += 1
         key = host_key(site)
-        self._toss([r.link for r in list(self._rows.values()) if not site or key in r.logins()])
+        with self._index:
+            self.mark += 1
+            self._cleared = [self.mark, self.mark]
+            self._recent.clear()
+            self._toss([r.link for r in self._rows.values() if not site or key in r.logins()])
 
     def drop(self, *urls):
         """这几个链接、作品的旧结果不能再用。删历史不影响这里。"""
         gone = set(map(link_key, urls))
-        self._toss([r.link for r in list(self._rows.values()) if not gone.isdisjoint((r.link, *r.pages.split('\n')))])
+        with self._index:
+            self._recent = {k: p for k, p in self._recent.items() if gone.isdisjoint(self._names_of(p[0]))}
+            self._toss([r.link for r in self._rows.values() if not gone.isdisjoint((r.link, *r.pages.split('\n')))])
 
     def sweep(self):
         """到时间的清掉；占得太多了，从最早的开始清。没有要清的不碰磁盘。删文件里的要等磁盘，这时候不能拿着 _index：界面线程在等它"""
-        gone, total = [], 0
+        gone, total = [], [0, 0]
+        with self._index:
+            self._recent = {k: p for k, p in self._recent.items() if time.time() - p[0].at < HOUR}
         for row in sorted(list(self._rows.values()), key=lambda r: -r.at):
-            total += row.size
-            if total > MOST or not self._alive(row):
-                gone.append(row.link)
-        self._toss(gone)
+            starred = self._favorite(row)
+            if not self._alive(row) or total[starred] + row.size > (FAVORITE_MOST if starred else MOST):
+                gone.append(row)
+            else:
+                total[starred] += row.size
+        with self._index:
+            self._toss([r.link for r in gone if self._rows.get(r.link) is r])
 
         def work(db):
             with self._index:

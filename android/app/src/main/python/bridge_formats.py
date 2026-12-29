@@ -115,8 +115,13 @@ def _phone_options(info, hdr=None, codec=None):
             label = f'全部 {len(imgs)} 张图片 · 其中 {n} 张存成动态照片（相册里长按会动）' if len(imgs) > 1 else '存成动态照片（相册里长按会动）'
             options.insert(1, core.QualityOption(label=label, tag=core.GALLERY_TAG, format='gallery+motion', kind='gallery',
                                                  streams=[('gallery', 0)]))
-    # 无损音轨：手机上的 FFmpeg 只在合并和转 MP4 时用，这里不转存 .flac，原样保存（MP4 容器里的 FLAC，存成 .m4a，播放器都能放）
+    # 无损音轨：这里不转存 .flac，原样保存（MP4 容器里的 FLAC，存成 .m4a，播放器都能放）
     for o in options:
+        if o.convert == 'mp3':
+            source = fmts.get(o.streams[0][0]) or {}
+            if core._is_video(source):
+                size = core.fmt_size(o.size) if o.size else '大小未知'
+                o.label += ' · 需下载视频 ' + size
         if o.convert == 'flac':
             o.convert = ''
             o.label = o.label.replace(' · FLAC · ', ' · M4A · ')
@@ -132,15 +137,15 @@ def _option_rows(info, options):
     from app.core import direct_media
     from parse_results import _choice
     return [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
-             'original': o.original, 'premium': o.premium,
+             'original': o.original, 'premium': o.premium, 'convertMp3': o.convert == 'mp3',
              'preview': o.preview, 'streams': len(o.streams), 'direct': direct_media.candidate(info, o),
              'save': _GALLERY_SAVE.get(o.format, '')} for o in options]
 
 
 def _usable(info, opt):
-    """手机端能处理的选项：不需要 ffmpeg 转换（转 GIF 由 Kotlin 的 GifMaker 做），且两条流都能被系统合并。"""
+    """手机端能处理的选项：允许本机提取声音、转 MP3 和生成 GIF，双流需要能合并。"""
     if opt.convert:
-        return opt.convert in ('gif', 'm4a')
+        return opt.convert in ('gif', 'm4a', 'mp3')
     if len(opt.streams) < 2:
         return bool(opt.streams)
     fmts = {f.get('format_id'): f for f in info.get('formats') or []}

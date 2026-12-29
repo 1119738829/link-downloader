@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +30,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,12 +91,16 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
     SettingsRow(LineIcons.Subtitles, "同时下载字幕", "视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里", subtitleIsTip = true) {
         Switch(vm.wantSubs, { vm.toggleSubs(it) })
     }
-    SettingsRow(LineIcons.Image, "同时保存封面", "把视频封面原图存到相册", subtitleIsTip = true) {
+    SettingsRow(LineIcons.Image, "同时保存封面", "跟随主文件名保存原图，默认存到相册", subtitleIsTip = true) {
         Switch(vm.wantCover, { vm.toggleCover(it) })
     }
     SettingsRow(LineIcons.Music, "仅音频", "解析出来默认选声音，只下载音频。没有单独音轨的会先下视频再取出声音；没有声音的视频、图文不受影响",
         subtitleIsTip = true) {
         Switch(vm.wantAudioOnly, { vm.toggleAudioOnly(it) })
+    }
+    if (vm.wantAudioOnly) SettingsRow(LineIcons.Music, "默认选 MP3", "在手机上转成 MP3，兼容更多播放器。转码会花时间，不能提高原音质。单个作品可在卡片里另选格式",
+        subtitleIsTip = true) {
+        Switch(vm.preferMp3, { vm.toggleMp3(it) })
     }
     SettingsRow(LineIcons.Book, "Pixiv 小说默认存成 EPUB", if (vm.novelEpub) "开：有封面、目录和文中的插图，要用看书的软件打开。卡片上也可以单独换成 TXT"
                 else "关：默认存成 TXT，只有文字。卡片上也可以单独换成带插图的 EPUB", subtitleIsTip = true) {
@@ -202,7 +210,8 @@ private fun SaveLocationRows(vm: MainViewModel) {
             Switch(vm.saveHide, { vm.toggleSaveHide(it) })
         }
     }
-    Text("网盘、磁力和 Telegram 下载的文件还在「下载/${Storage.FOLDER}」里；改保存位置只影响以后的下载",
+    Text("音频和小说各有自己的文件夹。「影片」只存视频，声音、小说、字幕和弹幕数据仍在「下载」。" +
+        "网盘、磁力和 Telegram 的文件仍按原名存到「下载/${Storage.FOLDER}」。",
         fontSize = 12.sp, color = P.text3, lineHeight = 17.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
 }
 
@@ -317,7 +326,7 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
     BackHandler(enabled = section != null) { section = null }
     val sections = listOf(
         Triple("personal", "个人与外观", LineIcons.User) to "头像、称呼、浅色 / 深色、字号与字体",
-        Triple("download", "下载", LineIcons.Download) to "清晰度偏好、HDR、字幕、封面、弹幕版",
+        Triple("download", "下载", LineIcons.Download) to "清晰度、音频、字幕、文件命名和保存位置",
         Triple("pan", "网盘与 Telegram", LineIcons.Folder) to "百度、夸克、123 云盘、UC、迅雷、PikPak 和 Telegram 账号，网盘下载速度",
         Triple("cloud", "谷歌云盘", LineIcons.CloudUp) to "把下载的文件备份到谷歌云盘",
         Triple("background", "后台与网站登录", LineIcons.Globe) to "锁屏后继续下载、用移动数据时、导入网站登录信息",
@@ -417,6 +426,7 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
             SettingsGroup("字号与字体") { FontRows(vm) }
             }
             if (section == "download") {
+                SettingsGroup("文件名与分类") { FileNamingRows(vm) }
                 SettingsGroup { DownloadOptionRows(vm) }
                 Spacer(Modifier.height(16.dp))
                 SettingsGroup("保存位置") { SaveLocationRows(vm) }
@@ -543,7 +553,6 @@ internal fun CookieManagerDialog(vm: MainViewModel) {
         if (it.resultCode == android.app.Activity.RESULT_OK)
             vm.onSiteLoggedIn(it.data)
     }
-    var other by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.checkLogins() }
     // 固定列出的几个常用网站 + 登录 / 导入过的其它网站
     val saved = vm.cookieSites.associateBy { it.site }
@@ -555,44 +564,38 @@ internal fun CookieManagerDialog(vm: MainViewModel) {
         title = { Text("网站登录信息", color = P.text, fontSize = 18.sp) },
         text = {
             FitAboveKeyboard()
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (vm.loginNote.isNotEmpty()) Text(vm.loginNote, fontSize = 13.sp, color = P.accent, lineHeight = 19.sp,
-                    modifier = Modifier.padding(bottom = 8.dp))
-                else if (LocalShowTips.current) Text("有些网站要登录才能下载。点「登录」在 App 里打开网站登录，登录信息加密保存在本机。",
-                    fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(bottom = 6.dp))
-                rows.forEach { (site, s) ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text((site?.name ?: s?.name ?: "") + if (site?.use.isNullOrEmpty()) "" else "（${site?.use}）", fontSize = 15.sp, color = P.text)
-                            // 问过网站了：写登录有没有效；还没问到：写什么时候保存的
-                            val st = s?.let { vm.loginStates[it.site] }
-                            Text(when {
-                                s == null -> "未登录"
-                                st != null -> st.text
-                                vm.checkingLogins -> "正在问网站认不认这个登录…"
-                                else -> (if (s.ageDays > 0) "${s.ageDays} 天前保存" else "今天保存") + if (s.expired) " · 已过期" else ""
-                            }, fontSize = 12.sp, lineHeight = 17.sp, color = if (st?.state == "bad") P.err else if (st?.state == "ok") P.ok else P.text3)
+            Column {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    if (vm.loginNote.isNotEmpty()) Text(vm.loginNote, fontSize = 13.sp, color = P.accent, lineHeight = 19.sp,
+                        modifier = Modifier.padding(bottom = 8.dp))
+                    else if (LocalShowTips.current) Text("有些网站要登录才能下载。点「登录」在 App 里打开网站登录，登录信息加密保存在本机。",
+                        fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(bottom = 6.dp))
+                    rows.forEach { (site, s) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text((site?.name ?: s?.name ?: "") + if (site?.use.isNullOrEmpty()) "" else "（${site?.use}）", fontSize = 15.sp, color = P.text)
+                                // 问过网站了：写登录有没有效；还没问到：写什么时候保存的
+                                val st = s?.let { vm.loginStates[it.site] }
+                                Text(when {
+                                    s == null -> "未登录"
+                                    st != null -> st.text
+                                    vm.checkingLogins -> "正在问网站认不认这个登录…"
+                                    else -> (if (s.ageDays > 0) "${s.ageDays} 天前保存" else "今天保存") + if (s.expired) " · 已过期" else ""
+                                }, fontSize = 12.sp, lineHeight = 17.sp, color = if (st?.state == "bad") P.err else if (st?.state == "ok") P.ok else P.text3)
+                            }
+                            if (site != null && site.key != "youtube.com") TextButton(onClick = { login.launch(SiteLoginActivity.intent(ctx, site, s != null)) }) {
+                                Text(if (s == null) "登录" else "重新登录", color = P.accent)
+                            }
+                            if (s != null) TextButton(onClick = { vm.clearCookies(s) }) { Text("清除", color = P.err) }
                         }
-                        if (site != null && site.key != "youtube.com") TextButton(onClick = { login.launch(SiteLoginActivity.intent(ctx, site, s != null)) }) {
-                            Text(if (s == null) "登录" else "重新登录", color = P.accent)
-                        }
-                        if (s != null) TextButton(onClick = { vm.clearCookies(s) }) { Text("清除", color = P.err) }
                     }
+                    Text("YouTube 不能在 App 里登录（谷歌不允许），需要的话在电脑浏览器里导出 cookies.txt 再「导入」。",
+                        fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp))
+                    if (vm.cookieSites.isNotEmpty() && !vm.checkingLogins) Text("重新检查登录有没有效", fontSize = 13.sp, color = P.accent,
+                        modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.checkLogins(force = true) }.padding(vertical = 6.dp))
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(other, { other = it }, singleLine = true, shape = RoundedCornerShape(12.dp),
-                        placeholder = { Text("其它网址", fontSize = 14.sp) }, modifier = Modifier.weight(1f))
-                    TextButton(onClick = {
-                        val site = loginSiteFor(other)
-                        if (site == null) vm.toast("请填要登录的网站网址，例如 www.example.com")
-                        else { other = ""; login.launch(SiteLoginActivity.intent(ctx, site)) }
-                    }) { Text("登录", color = P.accent) }
-                }
-                Text("YouTube 不能在 App 里登录（谷歌不允许），需要的话在电脑浏览器里导出 cookies.txt 再「导入」。",
-                    fontSize = 12.sp, color = P.text3, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp))
-                if (vm.cookieSites.isNotEmpty() && !vm.checkingLogins) Text("重新检查登录有没有效", fontSize = 13.sp, color = P.accent,
-                    modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.checkLogins(force = true) }.padding(vertical = 6.dp))
+                CustomSiteLogin { login.launch(SiteLoginActivity.intent(ctx, it)) }
             }
         },
         confirmButton = { TextButton(onClick = { vm.showCookieManager = false }) { Text("关闭", color = P.text2) } },
@@ -605,6 +608,29 @@ internal fun CookieManagerDialog(vm: MainViewModel) {
             }
         },
     )
+}
+
+/** 让网址框独立于滚动区。输入时只更新这一行，光标和输入法不用反复滚动整个网站列表。 */
+@Composable
+private fun CustomSiteLogin(open: (LoginSite) -> Unit) {
+    var address by remember { mutableStateOf("") }
+    var invalid by remember { mutableStateOf(false) }
+    fun submit() {
+        val site = loginSiteFor(address)
+        if (site == null) invalid = true
+        else {
+            address = ""
+            open(site)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(address, { address = it; invalid = false }, singleLine = true, shape = RoundedCornerShape(12.dp),
+            label = { Text(if (invalid) "请填写完整网址" else "其它网址", fontSize = 14.sp, maxLines = 1) },
+            modifier = Modifier.weight(1f), isError = invalid,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { submit() }))
+        TextButton(onClick = { submit() }) { Text("登录", color = P.accent) }
+    }
 }
 
 @Composable

@@ -414,7 +414,12 @@ class SeparateHlsAudioTest(unittest.TestCase):
         import android_bridge as b
         saved, b._core = b._core, core
         try:
-            self.assertEqual([len(x.streams) for x in b._phone_options(self.INFO)[1]], [2, 1])
+            phone = b._phone_options(self.INFO)[1]
+            self.assertEqual([(x.kind, x.convert, [fid for fid, _ in x.streams]) for x in phone], [
+                ('video', '', ['v720', 'aud2']),
+                ('audio', '', ['aud2']),
+                ('audio', 'mp3', ['aud2']),
+            ])
         finally:
             b._core = saved
 
@@ -1237,7 +1242,8 @@ class OriginalAudioTest(unittest.TestCase):
             self.assertIn('无音轨', opts[0].label)
         for opts in self.variants('opus'):
             self.assertFalse(any(o.convert == 'm4a' for o in opts))
-            self.assertIn('不支持', opts[0].label)
+            self.assertIn('不支持直接提取 M4A', opts[0].label)
+            self.assertTrue(any(o.convert == 'mp3' for o in opts))
         for opts in self.variants(None):
             self.assertIn('确认', next(o for o in opts if o.convert == 'm4a').label)
 
@@ -1376,6 +1382,111 @@ class OriginalAudioTest(unittest.TestCase):
         self.assertEqual(output_paths(task.outputs, str(neighbor)), [])
 
 
+class FilenameTest(unittest.TestCase):
+    def task(self, kind='video', **info):
+        opt = core.QualityOption('1080p', '1080p', 'v', kind)
+        info.setdefault('title', '旅行')
+        return core.DownloadTask(core.ParsedVideo('u', info, info['title'], 'B站', 3, '', [opt]), opt, _TMP)
+
+    def test_settings_and_upgrade(self):
+        from app import config
+        with tempfile.TemporaryDirectory(dir=_TMP) as home, mock.patch.object(config, 'CONFIG_PATH', os.path.join(home, 's.json')):
+            settings = config.Settings.load()
+            self.assertEqual(settings.filename_template, 'title')
+            config.write_json(config.CONFIG_PATH, {'save_cover': True})
+            self.assertEqual(config.Settings.load().filename_template, 'title_quality')
+            for template in (*config.FILENAME_TEMPLATES, 'custom:published,id,author,title,saved,quality'):
+                settings.filename_template = template
+                settings.save()
+                self.assertEqual(config.Settings.load().filename_template, template)
+            for bad in ('custom:', 'custom:../x', 'custom:author,author', 'custom:title,', 'custom:%(url)s', ['title']):
+                self.assertFalse(config.filename_parts(bad))
+
+    def test_publication_date(self):
+        from datetime import datetime
+        from app.details import publication_date
+        stamp = datetime(2026, 3, 1, 0, 1).timestamp()
+        self.assertEqual(publication_date(dict(timestamp=stamp, upload_date='20260228')), '20260301')
+        self.assertEqual(publication_date(dict(upload_date='20240229')), '20240229')
+        for bad in ('', '20260229', 'abcdefgh', '../files', None, '20260431'):
+            self.assertEqual(publication_date(dict(upload_date=bad, timestamp=10 ** 200)), '')
+
+    def name(self, task, template, mode='none'):
+        from app.config import Settings
+        s = Settings(filename_template=template, subfolder=mode)
+        with core.new_ydl(core.base_options(s, core._Logger())) as ydl:
+            path = ydl.prepare_filename({**task.video.info, 'ext': 'mp4'}, outtmpl=core.DownloadManager._outtmpl(task, s))
+        return os.path.relpath(path, _TMP).replace('\\', '/')
+
+    @needs('yt_dlp')
+    def test_names(self):
+        for template, expected in [('title', '旅行'), ('title_quality', '旅行 [1080p]'), ('title_id', '旅行 [123]'),
+                                   ('uploader_title', '小林 - 旅行'), ('custom:author,id,title,quality', '小林_123_旅行_1080p')]:
+            self.assertEqual(self.name(self.task(id=123, uploader='小林'), template), expected + '.mp4')
+        self.assertEqual(self.name(self.task(), 'custom:published,title,author,id,quality'), '旅行_1080p.mp4')
+        self.assertEqual(self.name(self.task(), 'custom:author,id,quality', 'platform_uploader'), 'B站/未知作者/1080p.mp4')
+        self.assertEqual(self.name(self.task(channel='小林'), 'custom:author,title', 'platform_uploader'), 'B站/小林/小林_旅行.mp4')
+        for kind in ('audio', 'text', 'gallery', 'image'):
+            self.assertEqual(self.name(self.task(kind), 'custom:author,id,quality'), '旅行.mp4')
+        task = self.task(id='AB12')
+        task.section, task.precise = (1, 63), True
+        self.assertEqual(self.name(task, 'custom:id'), 'AB12 [片段 0m01s-1m03s 精确].mp4')
+        task = self.task(id='AB12', is_live=True)
+        task.began = '2026-08-15 14_11_12'
+        self.assertEqual(self.name(task, 'custom:id'), 'AB12 2026-08-15 14_11_12.mp4')
+
+    @needs('yt_dlp')
+    def test_path_safety_and_length(self):
+        task = self.task(title='%(id)s $PATH %PATH%', uploader='..', id='AB12')
+        task.video.platform = '..'
+        self.assertEqual(self.name(task, 'custom:title', 'platform_uploader'), '其它/未知作者/%(id)s $PATH %PATH%.mp4')
+        task = self.task(title='CON', uploader='NUL')
+        self.assertEqual(self.name(task, 'title', 'platform_uploader'), 'B站/_NUL/_CON.mp4')
+        task = self.task(title='🌸' * 300, uploader='🪷' * 100, id='5' * 100, upload_date='20260203')
+        task.section, task.option.tag = (21, 135), '../..\\<bad>|?*:'
+        name = self.name(task, 'custom:title,author,id,published,saved,quality')
+        self.assertLess(len(name.encode('utf-16-le')) // 2, 188)
+        self.assertIn('_20260203_', name)
+        self.assertNotRegex(name, r'[/\\<>|?*:]')
+        self.assertTrue(name.endswith(' [片段 0m21s-2m15s].mp4'))
+
+    @needs('yt_dlp')
+    def test_author_junction(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(dir=_TMP) as home:
+            dest, other = Path(home, '下载'), Path(home, '别处')
+            (dest / 'B站').mkdir(parents=True)
+            jump = dest / 'B站' / '小林'
+            net_drive(jump, other)
+            old = self.task(uploader='小林')
+            task = core.DownloadTask(old.video, old.option, str(dest))
+            with self.assertRaisesRegex(OSError, '保存目录以外'):
+                self.name(task, 'custom:title', 'platform_uploader')
+            with self.assertRaisesRegex(OSError, '保存位置'):
+                task.files.temp(str(jump / '样例.mp4'))
+            self.assertEqual(list(other.iterdir()), [])
+
+    @needs('yt_dlp')
+    def test_pending_restart(self):
+        from dataclasses import replace
+        from app import config, task_store
+        s = config.Settings(filename_template='custom:published,id,title,saved', subfolder='platform', max_concurrent=0)
+        task = self.task(upload_date='20260203', id='AB')
+        manager = core.DownloadManager(lambda: s, lambda t: None, lambda *_: None)
+        manager.add(task)
+        self.assertEqual(task.naming.saved, '')  # 排队时还不算保存日期
+        s.filename_template, s.subfolder = 'title', 'none'
+        task.video.info.pop('upload_date')
+        name = self.name(task, 'title')
+        self.assertEqual(name, f'B站/20260203_AB_旅行_{task.naming.saved}.mp4')
+        task.naming = replace(task.naming, saved='20261001')
+        snapshot = json.loads(json.dumps(task_store._snapshot([task])))
+        with mock.patch.object(task_store.config, 'read_json', return_value=snapshot):
+            again, = task_store.load()
+        manager.restore(again)
+        self.assertEqual(self.name(again, 'title'), 'B站/20260203_AB_旅行_20261001.mp4')
+
+
 @needs('yt_dlp')
 @needs_program('ffmpeg')
 class SameNameTest(unittest.TestCase):
@@ -1506,6 +1617,64 @@ class SameNameTest(unittest.TestCase):
             self.assertEqual(record['filepath'], t.filepath)
             self.assertEqual(Path(t.filepath).read_bytes(), self.data[f'/{i}.mp4'])
             self.assertEqual(output_paths(t.outputs, ''), [(t.filepath, t.outputs[0]['stamp'])])
+
+    def test_title_only_video_original_audio_and_mp3(self):
+        """新装只用标题。MP4、提取的 M4A、原始 WebM 和 MP3 同名时，相互不覆盖。"""
+        from pathlib import Path
+        from app.config import Settings
+        self.settings = Settings()
+        self.data['/1.webm'] = subprocess.check_output([PROGRAMS['ffmpeg'], '-v', 'error', '-i', self.root / '1.mp4',
+                                                        '-vn', '-c:a', 'libopus', '-f', 'webm', '-'])
+        for ext, codec in [('mp4', 'h264'), ('m4a', 'aac'), ('mp3', 'mp3'), ('webm', 'opus')]:
+            for number in (1, 2):
+                task = self.task(1)
+                info = task.video.info
+                if ext == 'webm':
+                    info['formats'][0].update(url=task.video.url[:-3] + 'webm', ext='webm', vcodec='none', acodec='opus')
+                if ext != 'mp4':
+                    task.option = next(o for o in core.build_options(info) if o.kind == 'audio' and o.convert == ('' if ext == 'webm' else ext))
+                self.manager._download(task)
+                self.assertEqual(task.status, core.DONE, task.error)
+                path = Path(task.filepath)
+                self.assertEqual(path.name, ('同名' if number == 1 else '同名 (2)') + '.' + ext)
+                probe = os.path.join(os.path.dirname(PROGRAMS['ffmpeg']), exe_name('ffprobe'))
+                streams = json.loads(subprocess.check_output([probe, '-v', 'error', '-show_streams', '-of', 'json', path]))['streams']
+                self.assertEqual([s['codec_name'] for s in streams], [codec, 'aac'] if ext == 'mp4' else [codec])
+                self.assertEqual((self.dest / '同名.mp4').read_bytes(), self.data['/1.mp4'])
+        self.assertEqual((self.dest / '同名.webm').read_bytes(), self.data['/1.webm'])
+        self.assertEqual(len(list(self.dest.iterdir())), 8)
+
+    def test_overnight_custom_names(self):
+        from datetime import date
+        from pathlib import Path
+        from app.task_files import TaskNaming
+        self.settings.embed_cover = False
+        self.data['/1.srt'] = b'1\n00:00:00,000 --> 00:00:00,500\nTest\n'
+        self.data['/1.jpg'] = subprocess.check_output([PROGRAMS['ffmpeg'], '-v', 'error', '-i', self.root / '1.mp4',
+                                                       '-frames:v', '1', '-f', 'mjpeg', '-'])
+        root = self.dest / '网页' / '小林'
+        root.mkdir(parents=True)
+        today = date.today().strftime('%Y%m%d')
+        base = f'20240102_{today}_%(id)s $PATH %PATH%'
+        old = root / (base + '.zh.srt')
+        old.write_bytes(b'user')
+        for kind in ('video', 'm4a'):
+            task = self.task(1, title='%(id)s $PATH %PATH%')
+            task.naming = TaskNaming('custom:published,saved,title', 'platform_uploader', '20240102', '20240102')
+            url = task.video.url.rsplit('/', 1)[0]
+            task.video.info.update(uploader='小林', thumbnail=url + '/1.jpg', subtitles={'zh': [{'url': url + '/1.srt', 'ext': 'srt'}]})
+            if kind == 'm4a':
+                task.option = next(o for o in core.build_options(task.video.info) if o.convert == 'm4a')
+            else:
+                task.save_cover = True
+            self.manager._download(task)
+            self.assertEqual(task.status, core.DONE, task.error_raw)
+            if kind == 'm4a':
+                self.assertEqual(Path(task.filepath), root / (base + '.m4a'))
+            else:
+                for suffix, src in [('.mp4', '.mp4'), ('.jpg', '.jpg'), ('.zh.srt', '.srt')]:
+                    self.assertEqual((root / (base + ' (2)' + suffix)).read_bytes(), self.data['/1' + src])
+            self.assertEqual(old.read_bytes(), b'user')
 
     def test_paused_first_finishes_last(self):
         from unittest import mock

@@ -83,6 +83,7 @@ object LineIcons {
     val Edit by lazy { build("edit", listOf("M14.5 5.5l4 4M4 20l1-4.5L15.8 4.7a2 2 0 0 1 2.9 0l.6.6a2 2 0 0 1 0 2.9L8.5 19z"), listOf()) }
     val FolderMove by lazy { build("folder_move", listOf("M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2.2h8A1.5 1.5 0 0 1 20.5 9.2v8.8a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z", "M9 13.5h6.5M13 11l2.5 2.5L13 16"), listOf()) }
     val FolderPlus by lazy { build("folder_plus", listOf("M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2.2h8A1.5 1.5 0 0 1 20.5 9.2v8.8a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z", "M12 10.5v6M9 13.5h6"), listOf()) }
+    val StarFilled by lazy { build("star_filled", listOf(), listOf("M12 3.6l2.5 5.2 5.7.8-4.1 4 1 5.7L12 16.6l-5.1 2.7 1-5.7-4.1-4 5.7-.8z")) }
     val Star by lazy { build("star", listOf("M12 3.6l2.5 5.2 5.7.8-4.1 4 1 5.7L12 16.6l-5.1 2.7 1-5.7-4.1-4 5.7-.8z"), listOf()) }
     val Music by lazy { build("music", listOf("M9 17.5V6.2l10-2.2v11.5", "M4,17.5a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0Z", "M14,15.5a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0Z"), listOf()) }
     val Game by lazy { build("game", listOf("M7.2 8h9.6a4.5 4.5 0 0 1 4.4 5.4l-.7 3.5a2.3 2.3 0 0 1-4.1 1l-1.9-2.4H9.5l-1.9 2.4a2.3 2.3 0 0 1-4.1-1l-.7-3.5A4.5 4.5 0 0 1 7.2 8z", "M7.5 10.5v3.5M5.75 12.25h3.5"), listOf("M14.45,11a1.05,1.05 0 1,0 2.1,0a1.05,1.05 0 1,0 -2.1,0Z", "M16.45,13.2a1.05,1.05 0 1,0 2.1,0a1.05,1.05 0 1,0 -2.1,0Z")) }
@@ -198,6 +199,7 @@ object LineIcons {
         "edit" to { Edit },
         "folder_move" to { FolderMove },
         "folder_plus" to { FolderPlus },
+        "star_filled" to { StarFilled },
         "star" to { Star },
         "music" to { Music },
         "game" to { Game },

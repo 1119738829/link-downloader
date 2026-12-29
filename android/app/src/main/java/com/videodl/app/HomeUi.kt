@@ -89,6 +89,7 @@ internal fun Drawer(vm: MainViewModel, page: String, onNavigate: (String) -> Uni
                 item {
                     val active = vm.tasks.count { it.active } + PanEngine.activeCount
                     DrawerItem(LineIcons.Download, "下载", page == "tasks", if (active > 0) "$active" else "") { onNavigate("tasks") }
+                    DrawerItem(LineIcons.Star, "收藏夹", page == "favorites") { onNavigate("favorites") }
                     DrawerItem(LineIcons.Clock, "历史记录", page == "history" && vm.historySection < 0 && vm.historyMode == "parses") {
                         vm.showSection(-1); onNavigate("history")
                     }
@@ -491,7 +492,7 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                 Spacer(Modifier.width(8.dp))
                 // 仅音频时不生成弹幕版（弹幕是画在画面上的），胶囊上也不写
                 val quality = when {
-                    vm.wantAudioOnly -> "仅音频"
+                    vm.wantAudioOnly -> if (vm.preferMp3) "仅音频 · MP3" else "仅音频"
                     vm.defaultRes > 0 -> VIDEO_RESOLUTIONS[vm.defaultRes]
                     else -> null
                 }

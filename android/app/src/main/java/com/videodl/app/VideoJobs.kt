@@ -32,7 +32,7 @@ internal fun DownloadTask.duplicates(other: DownloadTask): Boolean =
 
 internal fun DownloadTask.newJob() = VideoJob(source = source, title = title, platform = platform, kind = option.kind,
     tag = option.tag, duration = duration, section = section, picked = pick, imageCount = imageCount,
-    burn = burn, cover = saveCover, total = total)
+    burn = burn, cover = saveCover, total = total, nameRules = nameRules)
 
 internal fun VideoJob.pausedTask(nextId: Long): DownloadTask {
     val item = VideoItem(nextId, "", 0).also {
@@ -43,6 +43,7 @@ internal fun VideoJob.pausedTask(nextId: Long): DownloadTask {
     }
     return DownloadTask(nextId, item, 0, burn, cover, section).also {
         it.job = this
+        it.nameRules = nameRules
         it.source = source
         it.status = TaskStatus.PAUSED
         it.pick = picked
@@ -86,6 +87,7 @@ internal data class VideoJob(
     val workFiles: Set<String>? = null,
     val history: Long = 0,
     val mime: String = "",
+    val nameRules: FileNaming = FileNaming.OLD,
 ) {
     fun json(): JSONObject {
         val row = JSONObject().put("v", 1).put("id", id).put("created", created)
@@ -95,7 +97,7 @@ internal data class VideoJob(
             .put("duration", duration).put("from", section?.first).put("to", section?.second)
             .put("picked", picked?.let { JSONArray(it) }).put("images", imageCount)
             .put("burn", burn).put("cover", cover).put("done", done).put("total", total)
-            .put("state", state).put("work", work).put("identity", identity)
+            .put("state", state).put("work", work).put("identity", identity).put("naming", nameRules.encoded)
             .put("workFiles", workFiles?.let { JSONArray(it.toList()) })
     }
 
@@ -135,7 +137,8 @@ internal data class VideoJob(
                 row.optString("title"), row.optString("platform"), row.getString("kind"), row.optString("tag"),
                 row.optDouble("duration", 0.0), section, picks, row.optInt("images"), row.optBoolean("burn"),
                 row.optBoolean("cover"), row.getLong("done").coerceAtLeast(0), row.getLong("total").coerceAtLeast(0),
-                row.getString("state"), row.optString("work"), row.optString("identity"), files)
+                row.getString("state"), row.optString("work"), row.optString("identity"), files,
+                nameRules = FileNaming.read(row.optString("naming")))
         }
     }
 }

@@ -37,6 +37,8 @@ object PyBridge {
     /** 后台预先加载 yt-dlp（第一次解析就不用等了），返回用了几秒 */
     fun preload(): Double = module.callAttr("preload").toDouble()
 
+    internal fun favorites(request: String): String = module.callAttr("favorites", request).toString()
+
     /** 要单独排队慢慢解析的链接（抖音：请求得太快会被要求人机验证） */
     fun needsQueue(url: String): Boolean = module.callAttr("needs_queue", url).toBoolean()
 
@@ -119,6 +121,8 @@ object PyBridge {
     /** pick：图文帖只下这几张（「1,3,7」）；空 = 全部 */
     fun download(key: String, choice: String, outDir: String, cb: DownloadCallback, wantSubs: Boolean, pick: String = ""): JSONObject =
         JSONObject(module.callAttr("download", key, choice, outDir, cb, wantSubs, pick).toString())
+
+    fun tagMp3(key: String, path: String): String = module.callAttr("tag_mp3", key, path).toString()
 
     fun videoResumeToken(key: String, choice: String): String =
         module.callAttr("video_resume_token", key, choice).toString()

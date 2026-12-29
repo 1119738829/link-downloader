@@ -35,6 +35,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val items = mutableStateListOf<VideoItem>()
     val tasks get() = DownloadRepo.tasks
 
+    internal val favorites = FavoriteModel(viewModelScope, ::toast) { request ->
+        check(awaitReady())
+        PyBridge.favorites(request)
+    }
     internal val historyModel = HistoryModel(this)
     val history get() = historyModel.history
     var historySearch by historyModel::historySearch
@@ -140,6 +144,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var wantCover by settingsModel::wantCover
         private set
+    val preferMp3 get() = settingsModel.preferMp3
+    fun toggleMp3(on: Boolean) = settingsModel.toggleMp3(on)
     var wantAudioOnly by settingsModel::wantAudioOnly
         private set
     val defaultRes get() = settingsModel.defaultRes
@@ -204,6 +210,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSubs(on: Boolean) = settingsModel.toggleSubs(on)
     fun toggleCover(on: Boolean) = settingsModel.toggleCover(on)
     fun toggleAudioOnly(on: Boolean) = settingsModel.toggleAudioOnly(on)
+    internal val nameRules get() = DownloadRepo.nameRules
+    internal fun changeNameRules(rules: FileNaming) = settingsModel.changeNameRules(rules)
     var saveLocation by settingsModel::saveLocation
     var saveTreeLabel by settingsModel::saveTreeLabel
     var saveHide by settingsModel::saveHide
@@ -293,7 +301,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var showTour by mutableStateOf(false)
     var galleryItem by mutableStateOf<VideoItem?>(null)     // 正在选图片的图文帖
     var showQrScanner by mutableStateOf(false)               // 扫二维码界面
-    private val freshInstall = prefs.all.isEmpty()
+    // 首次显示引导前旋转屏幕或重开，可能已经写过默认命名规则。
+    private val freshInstall = prefs.all.keys.none { it != "filename_rules" }
 
     fun loadHelp() {
         if (help != null) return
@@ -338,6 +347,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         checkAppUpdate = prefs.getBoolean("check_app_update", true)
         settingsModel.newGreeting()
         DownloadRepo.attach(app)
+        settingsModel.loadNameRules(freshInstall)
         DownloadRepo.wantSubs = wantSubs
         DownloadRepo.wantCover = wantCover
         DownloadRepo.wantDanmaku = wantDanmaku
@@ -562,13 +572,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveCoverNow(item: VideoItem) {
         val key = item.key
         if (!PyBridge.retain(key)) return
+        val naming = nameRules
+        val platform = item.platform
         viewModelScope.launch(Dispatchers.IO) {
-            val work = java.io.File(getApplication<Application>().cacheDir, "cover_${item.id}")
-            val ok = DownloadRepo.saveCover(key, Storage.safeName(item.title), work) != null
+            val work = File(getApplication<Application>().cacheDir, "cover_${java.util.UUID.randomUUID()}")
+            val cover = DownloadRepo.saveCover(key, work, naming, platform)
             work.deleteRecursively()
             withContext(Dispatchers.Main) {
-                toast(if (ok) "✓ 封面已保存到" + Storage.describePictures(getApplication()).let { if (it.startsWith("相册")) it else "「$it」" }
-                      else "保存封面失败，请稍后重试")
+                toast(if (cover != null) "✓ 封面已保存到" + cover.where else "保存封面失败，请稍后重试")
             }
         }.invokeOnCompletion { PyBridge.release(key) }
     }
@@ -592,6 +603,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 从输入框 / 分享过来的文字里提取链接并解析：网盘分享交给网盘引擎，Telegram 频道交给 Telegram 部分（同一个引擎），
      *  其余的交给视频解析。[renew] 见 [submitUrls] */
     fun submit(raw: String, renew: Boolean = false) = submitInput(raw, renew = renew)
+
+    internal fun openFavorite(url: String, renew: Boolean) {
+        if (renew || items.none { it.url == url && it.state == "ok" }) return submit(url, renew)
+        // 首页有旧卡片时也按点击当时的缓存判断。用户可能刚清理过，或者停在收藏夹时链接过期。
+        bridgeJob("打开收藏失败，请重试") {
+            val request = JSONObject().put("op", "cached").put("url", url)
+            val cached = JSONObject(PyBridge.favorites(request.toString())).optBoolean("cached")
+            withContext(Dispatchers.Main) { submit(url, renew = !cached) }
+        }
+    }
 
     /** 软件在后台被系统关掉过、重新打开，还是上次分享来的那段文字、那个文件：视频上次就解析过了，结果留着（没有了是用户自己移除的）；
      *  网盘、Telegram 的卡片不留，要再打开一次 */
@@ -634,7 +655,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     fresh = false
                 }
                 val batch = ++batchNo          // 一次粘贴的算同一批
-                val np = pan.addShares(shares, batch) + tg.addLinks(tgLinks, batch)
+                val np = pan.addShares(shares, batch, renew) + tg.addLinks(tgLinks, batch, renew)
                 val total = urls.size + shares.size + tgLinks.size
                 fun report(nv: Int, cached: Int) {
                     toast(submissionMessage(nv + np, cached, selected - unique + total - nv - np,
@@ -1008,7 +1029,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun defaultQuality(item: VideoItem, opts: List<QualityOpt>) =
-        pickDefaultQuality(opts, defaultRes, wantAudioOnly, item.autoRes, novelEpub, saveData)
+        pickDefaultQuality(opts, defaultRes, wantAudioOnly, item.autoRes, novelEpub, saveData, preferMp3)
 
     private fun releaseCard(item: VideoItem) {
         PyBridge.release(item.key)

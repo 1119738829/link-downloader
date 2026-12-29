@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .. import danmaku, explain, fastdl, ffprog, fragfix, human_check, core
 from ..config import ffmpeg_executable
 from ..history import video_key
+from ..task_files import TaskNaming, final_stem, literal_template
 from .redaction import redact
 
 
@@ -227,6 +228,7 @@ class DownloadManager:
 
     # 队列控制 ----------------------------------------------------------
     def add(self, task):
+        task.naming = TaskNaming.capture(task, self.get_settings())
         if not task.downloaded:
             task.total = task.estimated_size()
         with self._lock:
@@ -236,6 +238,8 @@ class DownloadManager:
 
     def restore(self, task):
         """恢复上次未完成的任务（已暂停，不自动开始）。"""
+        if not task.naming:      # 旧版任务没有存命名规则，用打开软件时的设置
+            task.naming = TaskNaming.capture(task, self.get_settings())
         if task.section and not task.downloaded:
             task.total = task.estimated_size()
         with self._lock:
@@ -1268,7 +1272,7 @@ class DownloadManager:
             'subtitleslangs': langs,
             'subtitlesformat': 'srt/best', 'ignoreerrors': True, 'overwrites': True,
             'format': task.option.format,
-            'outtmpl': {'default': base.replace('%', '%%') + '.%(ext)s'},
+            'outtmpl': {'default': literal_template(base) + '.%(ext)s'},
         })
         source = None
         try:
@@ -1502,7 +1506,8 @@ class DownloadManager:
             task.files.remember(temp)
         if task._stop:
             raise InterruptedError()
-        return self._publish_audio(temp, task._expected_name)
+        folder, name = os.path.split(task._expected_name)
+        return self._publish_audio(temp, os.path.join(folder, final_stem(task, os.path.splitext(name)[0]) + '.m4a'))
 
     def _make_gif(self, task):
         """X 的动图：把下载下来的 MP4 转成 GIF，转好后删掉 MP4（想要 MP4 的可以选「MP4 视频」）"""

@@ -129,6 +129,59 @@ def open_cloud_help():
     kit.step(lambda: cloud_help.show_help(WIN, WIN.notify), (cloud_help.CloudHelpDialog, lambda d: kit.click_all(lambda: d, skip=('关闭',))))
 
 
+@opens('filename_dialog.FilenameDialog')
+def open_filename():
+    from app.filename_dialog import FilenameDialog, filename_example
+    WIN._open_settings('download')
+    panel, initial = WIN.settings_panel, WIN.settings.filename_template
+    button = next(b for b in kit.buttons(panel) if b.text() == '组合与排序…')
+
+    def edit(d):
+        kit.each_item(d.preset)
+        d.preset.setCurrentIndex(d.preset.findData('title'))
+        assert not d.switches['title'].isEnabled()
+        d.switches['title'].setChecked(False)
+        assert d.switches['title'].isChecked() and d.order.count() == 1
+        assert d.example.text() == '今天过得好舒服.mp4'
+        for key in ('author', 'id', 'saved', 'published', 'quality'):
+            d.switches[key].click()
+        assert d.order.count() == 6 and '已开启 6 项' in d.count.text()
+        d.up.click()
+        assert d.template == 'custom:title,author,id,saved,quality,published'
+        d.down.click()
+        assert d.template == 'custom:title,author,id,saved,published,quality'
+        # 拖动和键盘按钮都能改顺序。走 Qt 拖放用的模型接口，offscreen 无需操作系统的拖放服务。
+        root = d.order.rootIndex()
+        assert d.order.model().moveRow(root, 1, root, 0)
+        d.preset.setCurrentIndex(d.preset.findData('title_quality'))
+        assert d.example.text() == '今天过得好舒服 [1080p].mp4'
+        d.preset.setCurrentIndex(d.preset.findData('custom'))
+        assert d.example.text() == filename_example('custom:author,title,id,saved,published,quality')
+        for key in ('id', 'saved', 'published', 'quality'):
+            d.switches[key].click()
+        assert d.example.text() == '小林_今天过得好舒服.mp4'
+
+    def save(d):
+        edit(d)
+        kit.agree(d)
+
+    def restore(d):
+        d.preset.setCurrentIndex(d.preset.findData(initial))
+        kit.agree(d)
+
+    try:
+        kit.step(button.click, (FilenameDialog, edit))
+        assert WIN.settings.filename_template == initial
+        kit.step(button.click, (FilenameDialog, save))
+        assert WIN.settings.filename_template == 'custom:author,title'
+        assert panel.name_example.text() == '小林_今天过得好舒服.mp4'
+        kit.step(button.click, (FilenameDialog, restore))
+        assert WIN.settings.filename_template == initial
+        assert panel.name_example.text() == filename_example(initial)
+    finally:
+        panel.close_panel()
+
+
 @opens('comment_ui.CommentDialog')
 def open_comment():
     progress = {'count': 10, 'count_goal': 100, 'main': 3, 'main_target': 10, 'main_total': 100, 'sub': 2, 'sub_target': 9,
@@ -814,9 +867,9 @@ for _fn in dict.fromkeys(DIALOGS.values()):
 @needs('PySide6')
 class PageTest(kit.Smoke):
     def test_pages(self):
-        """四个页面各开一遍，再用「后退 / 前进」（快捷键、鼠标侧键）走回来"""
+        """五个页面各开一遍，再用「后退 / 前进」（快捷键、鼠标侧键）走回来"""
         kit.seed()
-        self.assertEqual(set(WIN.pages), {'parse', 'tasks', 'history', 'log'})
+        self.assertEqual(list(WIN.pages), ['parse', 'tasks', 'favorites', 'history', 'log'])
         for page in WIN.pages:
             with self.subTest(page):
                 WIN._go(page)
@@ -5259,6 +5312,28 @@ class QuitTest(kit.Smoke):
         kit.run_loop(WIN._quit)
         self.reopen()
 
+    def test_favorite_queued_at_exit(self):
+        """慢盘上星标和分类都还在排队时退出，重开后仍应按顺序保存。"""
+        row, = kit.parse('video')
+        hold, stop = threading.Event(), WIN._io.shutdown
+
+        def release(*args, **kw):
+            stop(*args, **kw)
+            hold.set()
+
+        with mock.patch.object(WIN._io, 'shutdown', release):
+            WIN._io.submit(hold.wait, 10)
+            WIN._kept_io.submit(hold.wait, 10)
+            next(w for w in row.card.body.findChildren(ui.IconButton) if w.accessibleName() == '收藏').click()
+            WIN.pages['favorites'].request('create', name='旅行', urls=[row.url])
+            self.restart()
+        self.assertTrue(WIN.favorites.contains(row.url))
+        WIN.nav_favorites.click()
+        kit.settle()
+        page = WIN.pages['favorites']
+        item, = page.visible_items()
+        self.assertEqual((item['url'], page.folders()[item['folder']], item['cached']), (row.url, '旅行', True))
+
     def test_results_are_kept(self):
         """关掉软件再打开：在首页点一下，解析结果一张张和原来一样，选过的清晰度也在；没解析完的先停着，点继续才接着来。不自己联网、不自己下载"""
         def shown():
@@ -5916,6 +5991,81 @@ class ParsedAgainTest(kit.Smoke):
     def chip(row):
         return next((b for b in row.card.body.findChildren(ui.Chip) if b.text() == '缓存 · 重新解析'), None)
 
+    def test_starred_links(self):
+        row, = kit.parse('video')
+        star = next(w for w in row.card.body.findChildren(ui.IconButton) if w.accessibleName() == '收藏')
+        star.click()
+        kit.settle()
+        self.assertEqual(star.accessibleName(), '取消收藏')
+        WIN.history.clear_parses()
+        WIN.nav_favorites.click()
+        kit.settle()
+        page = WIN.pages['favorites']
+        self.assertEqual(page.visible_items()[0]['url'], row.url)
+        page.request('create', name='旅行', urls=[row.url])
+        kit.settle()
+        page.category.setCurrentIndex(1)
+        self.assertFalse(page.visible_items())
+        page.category.setCurrentIndex(2)
+        page.search.setText('旅行')
+        self.assertEqual(len(page.visible_items()), 1)
+        page.search.setText('不存在的')
+        self.assertFalse(page.visible_items())
+        page.search.clear()
+        self.assertTrue(page.visible_items()[0]['cached'])
+        page.set_picking(True)
+        page.select_all()
+        self.assertEqual(page.picked, {row.url})
+        page.set_picking(False)
+        kit.look(WIN, 'favorite-folder')
+        with mock.patch.object(ui, 'confirm', return_value=False):
+            page.clear_cache()
+        self.assertTrue(WIN._parsed.has(row.url))
+        with mock.patch.object(ui, 'confirm', return_value=True):
+            page.clear_cache()
+        kit.settle()
+        self.assertFalse(WIN._parsed.has(row.url))
+        page.request('delete', folder=page.category.currentData())
+        kit.settle()
+        self.assertEqual(page.visible_items()[0]['folder'], 0)
+        WIN._go('parse')
+        star.click()
+        kit.settle()
+        self.assertEqual(star.accessibleName(), '收藏')
+        self.assertFalse(WIN.favorites.contains(row.url))
+        star.click()
+        star.click()
+        kit.settle()
+        self.assertFalse(WIN.favorites.contains(row.url))
+
+    def test_starred_existing_card(self):
+        """有效期内跳到已有卡片。清理或过期后，从收藏标题打开同一张卡片必须重新解析。"""
+        row, = kit.parse('video')
+        next(w for w in row.card.body.findChildren(ui.IconButton) if w.accessibleName() == '收藏').click()
+        page = WIN.pages['favorites']
+
+        def open_item():
+            page.rows.itemAt(0).widget().findChild(widgets.TitleLink).clicked.emit()
+            kit.parsed()
+            self.assertEqual(WIN.page, 'parse')
+            self.assertEqual(self.rows(), [row])
+
+        WIN.nav_favorites.click()
+        kit.settle()
+        open_item()
+        self.assertEqual(self.asked, ['video'])
+        WIN.nav_favorites.click()
+        page.request('clear')
+        kit.settle()
+        open_item()
+        self.assertEqual(self.asked, ['video', 'video'])
+        WIN.nav_favorites.click()
+        kit.settle()
+        self.assertTrue(page.visible_items()[0]['cached'])
+        with mock.patch.object(parse_cache, 'time', mock.Mock(time=lambda: time.time() + 31 * 86400)):
+            open_item()
+        self.assertEqual(self.asked, ['video'] * 3)
+
     def test_clear_history_and_report_actual_hits(self):
         """清除历史后再粘贴，按实际命中的链接数提示。查过索引但读不出也要算作重新解析。"""
         kit.parse('video')
@@ -6085,17 +6235,25 @@ class ParsedAgainTest(kit.Smoke):
         self.assertEqual(WIN.history.parse_count(), 1)
 
     def test_shares_are_only_shown(self):
-        """网盘、Telegram 的分享已经在列表里，点「重新解析」是跳过去看，没有重新读：不能说正在重新解析"""
+        """网盘、Telegram 已在列表里，点收藏标题只跳过去看，保留勾选。明确点「重新解析」才重新打开。"""
         for card, url in ((kit.pan_card, 'https://pan.quark.cn/s/abc'), (kit.tg_card, 'https://t.me/some_channel')):
             one = card()
-            with self.subTest(url):
-                for state, said in ((one.state, '已经在解析列表里了'), ('error', '正在重新解析')):          # 没打开成的，真的又打开一次
+            with self.subTest(url), mock.patch.object(one, 'open', wraps=one.open) as reopen:
+                with mock.patch.object(WIN, 'notify') as say:
+                    WIN.pages['favorites'].open_link(url)
+                    kit.spin(lambda: say.called, why='跳转到已有分享')
+                    self.assertEqual(say.call_args[0][0], '已经在解析列表里了')
+                    reopen.assert_not_called()
+                for state in ('list', 'error'):
+                    reopen.reset_mock()
                     one.state = state
                     with mock.patch.object(WIN, 'notify') as say:
                         WIN._reparse_url(url, renew=True)
                         kit.spin(lambda: say.called, why='提示')
-                        self.assertEqual(say.call_args[0][0], said)
+                        self.assertEqual(say.call_args[0][0], '正在重新解析')
+                        reopen.assert_called_once_with()
                     kit.spin(lambda: one.state != 'opening', why='打开好')
+                    self.assertEqual(one.state, 'list')
         b = kit.pan_batch('completed', filePath=kit.saved_file())           # 下载页右键「重新解析这个分享」也是这样，原来点了没反应
         WIN._go('tasks')
         with mock.patch.object(WIN, 'notify') as say:
@@ -6103,7 +6261,7 @@ class ParsedAgainTest(kit.Smoke):
             kit.MENU.pick = kit.MENU.items.index('重新解析这个分享')
             WIN.pan_batch_menu(b, QPoint())
             kit.spin(lambda: say.called, why='提示')
-        self.assertEqual((say.call_args[0][0], WIN.page), ('已经在解析列表里了', 'parse'))
+        self.assertEqual((say.call_args[0][0], WIN.page), ('正在重新解析', 'parse'))
 
     def test_settings(self):
         """设置里的「解析结果留多久」：清空以后重新去读，摆着的卡片不动；选「不留」以后就不留。滚轮停在上面翻页，不会把它改了"""

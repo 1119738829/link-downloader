@@ -130,7 +130,10 @@ def drop_parsed(urls):
 
 def forget_parsed(site=''):
     """这个网站看得到的不一样了（B站 开通了大会员、到期了）：以前解析的不再拿来用。空的是全部（设置里点了「清空」）"""
-    bridge._parsed.forget(site)
+    if site:
+        bridge._parsed.forget(site)
+    else:
+        bridge._parsed.clear(False)
     bridge._parsed.sweep()
 
 

@@ -105,9 +105,9 @@ class StorageTest {
 
     @Test
     fun whereFilesGo() {
-        assertEquals("影片/链接解析下载器", Storage.folder("movies", true))
-        assertEquals("下载/链接解析下载器", Storage.folder("movies", false))         // 选了「影片」，声音还是在「下载」
-        assertEquals("下载/链接解析下载器", Storage.folder("download", true))
+        assertEquals("「影片/链接解析下载器」", Storage.mediaTarget("movies", "video", "mp4", "").describe(null))
+        assertEquals("「下载/链接解析下载器/音频」", Storage.mediaTarget("movies", "audio", "webm", "").describe(null))
+        assertEquals("「下载/链接解析下载器」", Storage.mediaTarget("download", "video", "mp4", "").describe(null))
     }
 
     @Test
@@ -226,12 +226,23 @@ class CommentJobTest {
     ) { picsNote(it) }
 }
 
-/** 登录页要不要像「桌面版网站」那样打开：只有抖音 */
+/** 登录用电脑版，网站的人机验证页仍可单独要求手机版。 */
 class LoginSiteTest {
     @Test
-    fun desktopOnes() {
-        assertEquals(listOf(DOUYIN), LOGIN_SITES.filter { it.desktop })
+    fun desktopForAllLogins() {
+        assertTrue(LoginSite("demo.org", "demo.org", "https://demo.org/login", listOf("demo.org")).desktop)
+        LOGIN_SITES.forEach { assertTrue(it.key, it.desktop) }
         assertEquals(LOGIN_SITES.size, LOGIN_SITES.map { it.key }.toSet().size)
+    }
+
+    @Test
+    fun redNoteLinksUseTheDesktopHome() {
+        for (host in listOf("xiaohongshu.com", "m.xiaohongshu.com", "xhslink.cn", "xhslink.com", "rednote.com")) {
+            val site = LOGIN_SITES.single { it.key == siteKey(host) }
+            assertEquals("https://www.xiaohongshu.com/explore", site.url)
+            assertEquals(listOf("xiaohongshu.com"), site.domains)
+            assertEquals(listOf("web_session"), site.names)
+        }
     }
 }
 

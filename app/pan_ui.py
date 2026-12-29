@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from .icon_motion import MotionButton
 from .ui_kit import label as _label, clear_widget as _clear, set_btn_icon
+from .favorites_ui import favorite_heading
 from . import icons, theme, ui
 from .folder_dialog import TextDialog
 from .history import PAN
@@ -841,7 +842,7 @@ class PanCard(Card):
         title = res.get('title') or (entries[0]['name'] if len(entries) == 1 else self.link.get('url', ''))
         t = ElidedLabel(title, 'cardTitle')
         t.set_full_text(title, f'{title}\n{self.link.get("url", "")}')
-        col.addWidget(t)
+        favorite_heading(self.win, col, t, self.link.get('url', ''), title, self.name)
         line = QHBoxLayout()
         line.setSpacing(6)
         line.addWidget(PlatformTag(self.name))
@@ -2059,7 +2060,7 @@ class PanMixin:
                            ' · '.join(b for b in bits if b), len(entries), size)
 
     # ---- 解析页
-    def _pan_submit_links(self, links):
+    def _pan_submit_links(self, links, renew=False):
         """把识别到的网盘分享放进解析页（已经在列表里的不重复加）。返回新加的个数。"""
         n = 0
         for link in links:
@@ -2068,7 +2069,7 @@ class PanMixin:
                 old = self.pan_cards[key]
                 if old.state in ('error', 'password') and link.get('pwd') and link.get('pwd') != old.pwd:
                     old.open(link['pwd'])
-                elif old.state == 'error':
+                elif old.state == 'error' or renew and old.state == 'list':
                     old.open()
                 self._pan_last_hit = old
                 continue

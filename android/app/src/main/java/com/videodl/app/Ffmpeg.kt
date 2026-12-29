@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 随包的 FFmpeg（libffmpeg.so，其实是个可执行文件，和网盘引擎一样装在 nativeLibraryDir；怎么编的见 tools/android_ffmpeg）。
- * 只用来换封装，不重新编码：把 HLS 下到的 TS 装成 MP4、把分开下载的画面和声音合成一个文件、从视频里取出声音。
+ * 合并、换封装和提取 M4A 保持原始码流。用户选择 MP3 时才用 libmp3lame 转码。
  *
  * 系统的 MediaExtractor 每取一帧都要跨进程问一次，两小时 2.7 GB 的视频转一遍要六七分钟；FFmpeg 在自己的进程里读写，十几秒。
  *
@@ -28,6 +28,31 @@ object Ffmpeg {
         val codec = videoCodec(streams) ?: return false
         return run(listOf("-i", video.path, "-i", audio.path, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy") +
             container(codec, webm), out, isCancelled, Watch(duration(streams), video.length() + audio.length(), !webm, onProgress))
+    }
+
+    /** 只处理工作目录内的临时文件。已是 MP3 的音轨直接复制，裁片段时解码以对齐起止点。 */
+    fun mp3(input: File, out: File, isCancelled: () -> Boolean, onProgress: (Float) -> Unit = {},
+            section: Pair<Double, Double>? = null): Boolean {
+        if (isCancelled()) throw CancellationException("已取消")
+        val streams = probe(input) ?: return false
+        val codec = audioCodec(streams) ?: return false
+        if (section == null && nativeMp3(streams)) {
+            // 完整的 MP3 原文件不用重新封装，保留原有的封面、歌词和 ID3 信息。
+            out.outputStream().use { Storage.copy(input, it, isCancelled) }
+            onProgress(1f)
+            return out.length() > 0
+        }
+        val length = section?.let { (start, end) ->
+            if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start) return false
+            end - start
+        } ?: duration(streams)
+        val seek = if (section == null) emptyList() else listOf("-ss", section.first.toString())
+        val limit = if (section == null) emptyList() else listOf("-t", length.toString())
+        val encode = if (codec == "mp3" && section == null) listOf("-c:a", "copy")
+            else listOf("-c:a", "libmp3lame", "-q:a", "2")
+        return run(listOf("-xerror", "-abort_on", "empty_output") + seek + listOf("-i", input.path) + limit +
+            listOf("-vn", "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1") + encode + listOf("-f", "mp3"),
+            out, isCancelled, Watch(length, 0, false, onProgress))
     }
 
     /** 一个文件里的画面和声音原样装进 MP4（没有声音也行）。audioOnly：只要声音，装成 M4A */
@@ -85,6 +110,9 @@ object Ffmpeg {
 
     internal fun audioCodec(streams: String) = Regex("""Stream #0:\d+[^\n]*?: Audio: (\w+)""").find(streams)?.groupValues?.get(1)
 
+    internal fun nativeMp3(streams: String) = audioCodec(streams) == "mp3" &&
+        streams.lineSequence().firstOrNull { it.startsWith("Input #0, ") }?.startsWith("Input #0, mp3, ") == true
+
     /** FFmpeg 认出来的各条轨道（它打印的原话）；用不了 FFmpeg 或者它不认识这个文件是 null */
     private fun probe(file: File): String? {
         val bin = exe ?: return null
@@ -123,10 +151,10 @@ object Ffmpeg {
             if (isCancelled()) throw CancellationException("已取消")
             val ok = proc.exitValue() == 0 && out.length() > 0
             if (!ok) {
-                Log.w(TAG, "FFmpeg 没办成（${proc.exitValue()}），改用系统的办法：" + runCatching { log.readText().takeLast(600) }.getOrDefault(""))
+                Log.w(TAG, "FFmpeg 没办成（${proc.exitValue()}）：" + runCatching { log.readText().takeLast(600) }.getOrDefault(""))
                 out.delete()
             } else {
-                Log.i(TAG, "FFmpeg 换封装 ${out.length() shr 20} MB，用时 ${System.currentTimeMillis() - began} 毫秒")
+                Log.i(TAG, "FFmpeg 处理 ${out.length() shr 20} MB，用时 ${System.currentTimeMillis() - began} 毫秒")
             }
             return ok
         } finally {

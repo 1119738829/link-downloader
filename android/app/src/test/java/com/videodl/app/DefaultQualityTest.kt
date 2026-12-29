@@ -10,6 +10,22 @@ class DefaultQualityTest {
     private val audio = QualityOpt("仅音频", "音频", "audio", 0, 0, 1)
     private val videos = listOf(video(2160), video(1080), video(720), video(360))
 
+    @Test fun mp3IsAnOptInAudioPreference() {
+        val converted = audio.copy(tag = "MP3", convertMp3 = true)
+        val opts = videos + audio + converted
+        assertEquals(4, pickDefaultQuality(opts, 1080, true))
+        assertEquals(5, pickDefaultQuality(opts, 1080, true, mp3 = true))
+        val sample = converted.copy(tag = "试听 MP3")
+        assertEquals(1, pickAudio(listOf(sample, audio), true))
+        assertEquals(2, pickAudio(listOf(sample, audio, converted), true))
+        assertEquals(2, pickAudio(listOf(audio.copy(tag = "MP3"), audio, converted), true))
+        assertEquals(1, pickAudio(listOf(audio.copy(tag = "试听"), sample), true))
+        assertEquals(1, pickDefaultQuality(opts, 1080, false, mp3 = true))
+        assertEquals(1, pickDefaultQuality(videos, 1080, true, mp3 = true))
+        assertEquals(4, pickDefaultQuality(videos + audio, 1080, true, mp3 = true))
+        assertEquals(0, pickDefaultQuality(listOf(audio.copy(kind = "gallery")) + opts, 1080, true, mp3 = true))
+    }
+
     private fun pair() = qualityOptions(org.json.JSONObject("""{"options":[
         {"label":"画质甲","tag":"甲","kind":"video","choice":"normal","res":1080,"size":40000000},
         {"label":"画质乙","tag":"乙","kind":"video","choice":"source","res":1080,"size":243000000,"original":true}

@@ -52,6 +52,14 @@ class FfmpegProbeTest {
         assertNull(Ffmpeg.audioCodec(vp9))
     }
 
+    @Test
+    fun nativeMp3KeepsTagsOnlyForOriginalContainer() {
+        assertEquals(false, Ffmpeg.nativeMp3(mp3Ts))
+        assertEquals(false, Ffmpeg.nativeMp3(m4a))
+        assertEquals(true, Ffmpeg.nativeMp3(mp3Ts.replace("mpegts,", "mp3,")))
+        assertEquals(false, Ffmpeg.nativeMp3(mp3Ts.replace("mpegts,", "mp3,").replace("Audio: mp3", "Audio: mp2")))
+    }
+
     /** 没装上 FFmpeg（单元测试里就是这样）时什么都不做，交回给系统的办法 */
     @Test
     fun `falls back when the program is missing`() {

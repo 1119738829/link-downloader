@@ -288,6 +288,56 @@ class PhoneFinishTest(unittest.TestCase):
         self.assertIn('error', json.loads(result))
         self.assertEqual(os.listdir(self.tmp), [])
 
+    def test_cover_uses_bytes_not_mime_or_url(self):
+        def download(data, mime):
+            response = mock.MagicMock(headers={'Content-Type': mime})
+            response.read.return_value = data
+            response.__enter__.return_value = response
+            with mock.patch.object(core, 'new_ydl') as factory:
+                factory.return_value.__enter__.return_value.urlopen.return_value = response
+                return json.loads(self.extras.cover('test', self.tmp))
+
+        for head, ext in ((b'GIF89a', 'gif'), (b'\x89PNG\r\n\x1a\n', 'png'),
+                          (b'RIFF----WEBP', 'webp'), (b'\xff\xd8\xff', 'jpg'),
+                          (b'\0\0\0\x18ftypheic', 'heic'), (b'\0\0\0\x18ftypavif', 'avif')):
+            for mime in ('image/jpeg', 'image/png', 'application/octet-stream', ''):
+                data = head + bytes(31)
+                result = download(data, mime)
+                self.assertEqual(result['ext'], ext, (head, mime))
+                path = Path(result['path'])
+                self.assertEqual(path.suffix, '.' + ext)
+                self.assertEqual(path.read_bytes(), data)
+                path.unlink()
+        for bad in (b'<html>', b'', b'\0\0\0\x18ftypmp42'):
+            self.assertIn('error', download(bad, 'image/jpeg'))
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_filename_information_uses_actual_result(self):
+        self.info.update(channel='测试作者', upload_date='20261003')
+        video = Path(self.tmp) / 'finished.mp4'
+        video.write_bytes(b'video')
+        with mock.patch.object(self.extras.results, 'selection', return_value=(self.info, [self.opt], 0)), \
+                mock.patch.object(self.b, '_download_option', return_value=([str(video)], [])):
+            result = json.loads(self.b.download('test', 0, self.tmp, self.cb, False))
+        self.assertEqual((result['author'], result['workId'], result['published']), ('测试作者', 'demo', '20261003'))
+
+    def test_mp3_and_original_do_not_replace_each_other(self):
+        native = core.QualityOption('仅音频', '音频', 'a', 'audio', streams=[('a', 100)])
+        mp3 = core.QualityOption('转为 MP3', 'MP3', 'v', 'audio', streams=[('v', 100)], convert='mp3')
+        for opt in (native, mp3):
+            self.assertEqual(self.b._fallback_options([native, mp3], opt), [])
+        video = Path(self.tmp) / 'input.mp4'
+        video.write_bytes(b'test')
+        with mock.patch.object(self.extras.results, 'selection', return_value=(self.info, [mp3], 0)), \
+                mock.patch.object(self.b, '_download_option', return_value=([str(video)], [])), \
+                mock.patch.object(self.b._part_clip, '_clip_fragments', return_value=(str(video), 0.)):
+            result = json.loads(self.b.download('test', 0, self.tmp, self.cb, False))
+            clip = json.loads(self.b.clip_prepare('test', 0, 0, 5, self.tmp, self.cb))
+        self.assertTrue(result['convertMp3'] and clip['convertMp3'])
+        self.assertEqual((result['ext'], result['extractAudio'], clip['streams'][0]['kind']), ('mp4', False, 'audio'))
+        self.assertEqual(result['choice'], clip['choice'])
+        self.assertNotEqual(self.b._choice(native), clip['choice'])
+
     def test_incomplete_danmaku_is_not_an_attachment(self):
         from app import danmaku
         with open(os.path.join(self.tmp, 'dm.danmaku.xml.part'), 'wb') as f:
@@ -847,6 +897,46 @@ class VideoRestoreTest(unittest.TestCase):
             core.extract.return_value = dict(info, formats=[now])
             with self.subTest(site, now=now['format_id']), mock.patch.object(self.b, '_show_hdr', False):
                 self.assertEqual(self.restore(token).get('choice'), choice)
+
+    def test_mp3_without_mp3_stream(self):
+        for vcodec, acodec, ext in [('avc1', 'mp4a.40.2', 'mp4'), ('none', 'opus', 'webm'), ('none', 'aac', 'm4a')]:
+            f = dict(format_id='src', url='https://example.invalid/movie', vcodec=vcodec, acodec=acodec, ext=ext, filesize=100)
+            if vcodec != 'none':
+                f.update(height=720, width=1280)
+            info, opts = self.real_options(dict(self.i, extractor_key='Generic', formats=[f]))
+            self.assertEqual([r['convertMp3'] for r in self.b._option_rows(info, opts)], [False] * (len(opts) - 1) + [True])
+            self.assertEqual((opts[-1].convert, opts[-1].tag, opts[-1].kind), ('mp3', 'MP3', 'audio'))
+            self.assertEqual(opts[-1].streams, [('src', 100)])
+            self.assertIn('m4a' if vcodec != 'none' else '', [o.convert for o in opts[:-1] if o.kind == 'audio'])
+            self.assertNotEqual(self.b.results._choice(opts[-1]), self.b.results._choice(opts[-2]))
+        _, opts = self.real_options(dict(self.i, formats=[dict(f, vcodec='avc1', acodec='none', height=720, ext='mp4')]))
+        self.assertFalse(any(o.kind == 'audio' for o in opts))
+
+    def test_preview_is_not_a_full_song(self):
+        import bridge_resume
+        source = dict(format_id='audio', url='https://example.invalid/audio.m4a', vcodec='none', acodec='aac', ext='m4a')
+        info, opts = self.real_options(dict(self.i, formats=[source]))
+        sample = dict(info, formats=[dict(source, vd_preview='试听 30 秒')])
+        for opt in opts:
+            self.assertNotEqual(bridge_resume._signature(info, opt), bridge_resume._signature(sample, opt))
+
+    def test_mp3_restore_keeps_conversion(self):
+        """同一份源文件可提取 M4A 或转成 MP3，重启后仍选原来的存法。"""
+        self.enterContext(mock.patch.object(self.b, '_phone_options', self.real_options))
+        source = dict(format_id='src', url='https://example.invalid/video.mp4', vcodec='avc1', acodec='mp4a.40.2',
+                      ext='mp4', width=1280, height=720, filesize=100)
+        info, opts = self.real_options(dict(self.i, extractor_key='Generic', formats=[source]))
+        self.h.add_parse('video', self.video_key(info), 'Test', '', '', self.url)
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+        core.extract.return_value = info
+        tokens = set()
+        for convert in ('m4a', 'mp3'):
+            choice = self.b.results._choice(next(o for o in opts if o.convert == convert))
+            token = self.b.video_resume_token(key, choice)
+            self.assertEqual(self.restore(token).get('choice'), choice)
+            tokens.add(token)
+        self.assertEqual(len(tokens), 2)
 
     def test_only_the_sound(self):
         """提取声音的，挑的是列着的里面最小的那份视频：选的时候列没列 HDR，挑的不是同一份。开关后来改没改过，重开以后都照样接着下（不是抖音的也一样）"""

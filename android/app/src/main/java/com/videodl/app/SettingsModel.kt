@@ -27,6 +27,8 @@ internal fun savedKeep(value: Int) = value.takeIf { it in KEEP_PARSED } ?: USUAL
 internal class SettingsModel(private val vm: MainViewModel) {
     var wantSubs by mutableStateOf(true)
     var wantCover by mutableStateOf(false)
+    var preferMp3 by mutableStateOf(vm.prefs.getBoolean("prefer_mp3", false))
+        private set
     var wantAudioOnly by mutableStateOf(false)       // 仅音频：解析出来默认选声音
     var defaultRes by mutableIntStateOf(savedResolution(vm.prefs.getInt("default_resolution", 0)))
         private set
@@ -238,10 +240,27 @@ internal class SettingsModel(private val vm: MainViewModel) {
     fun toggleAudioOnly(on: Boolean) {
         wantAudioOnly = on
         vm.prefs.edit().putBoolean("audio_only", on).apply()
-        repicks.audioOnly(on, defaultRes, saveData)
+        repicks.audioOnly(on, defaultRes, saveData, preferMp3)
+    }
+
+    fun toggleMp3(on: Boolean) {
+        preferMp3 = on
+        vm.prefs.edit { putBoolean("prefer_mp3", on) }
+        if (wantAudioOnly) repicks.audioOnly(true, defaultRes, saveData, preferMp3)
     }
 
     // ------------------------------------------------------------ 保存位置（设置 → 下载）
+
+    fun loadNameRules(fresh: Boolean) {
+        val saved = vm.prefs.getString("filename_rules", null)
+        val rules = FileNaming.read(saved, fresh)
+        if (saved == null) changeNameRules(rules) else DownloadRepo.nameRules = rules
+    }
+
+    fun changeNameRules(rules: FileNaming) {
+        vm.prefs.edit { putString("filename_rules", rules.encoded) }
+        DownloadRepo.nameRules = rules
+    }
 
     var saveLocation by mutableStateOf(vm.prefs.getString("save_location", "download") ?: "download")
     var saveTreeLabel by mutableStateOf("")      // 自己选的文件夹（给用户看）；空 = 没选或者授权没了
@@ -258,7 +277,7 @@ internal class SettingsModel(private val vm: MainViewModel) {
     fun chooseSaveLocation(loc: String) {
         vm.prefs.edit().putString("save_location", loc).apply()
         refreshSaveLocation()
-        vm.toast("以后下载的视频存到「${Storage.describe(vm.getApplication())}」")
+        vm.toast("以后下载的视频存到${Storage.describe(vm.getApplication())}")
     }
 
     fun onSaveTreePicked(uri: Uri) {
@@ -298,7 +317,7 @@ internal class SettingsModel(private val vm: MainViewModel) {
 
     fun clearParsed() = vm.bridgeJob("没有清空成，请检查手机剩余空间后重试") {
         PyBridge.forgetParsed("")
-        withContext(Dispatchers.Main) { vm.toast("✓ 留着的解析结果清空了，再解析会重新去读。首页的卡片还在") }
+        withContext(Dispatchers.Main) { vm.toast("✓ 已清空普通解析缓存。收藏夹缓存和首页卡片保留") }
     }
 
     fun chooseConnections(n: Int) {

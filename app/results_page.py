@@ -9,6 +9,7 @@ import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication, QPainter
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
+from .favorites_ui import favorite_heading
 from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, human_check, icons, pacing, pan, ui
 from .core import direct_media
 from .episode_dialog import EpisodeDialog
@@ -431,8 +432,8 @@ class ResultsPage:
             self._update_parse_mode()
         res = Submission(total=len(urls) + len(shares) + len(tg_links))
         added = self._submit_urls(urls, renew=renew, notice=res) if urls else 0
-        n_pan = self._pan_submit_links(shares) if shares else 0
-        n_pan += self._tg_submit_links(tg_links) if tg_links else 0
+        n_pan = self._pan_submit_links(shares, renew=renew) if shares else 0
+        n_pan += self._tg_submit_links(tg_links, renew=renew) if tg_links else 0
         if n_pan and not added:
             self._go('parse')
             QTimer.singleShot(0, lambda: self.res_scroll.verticalScrollBar().setValue(0))
@@ -1075,7 +1076,7 @@ class ResultsPage:
         title = TitleLink(v.title, 'cardTitle')
         title.set_full_text(v.title, f'{v.title}\n{row.url}\n点一下看全文，标题、简介都能复制')
         title.clicked.connect(lambda: self._show_parsed(token))
-        col.addWidget(title, 0, Qt.AlignLeft)
+        favorite_heading(self, col, title, row.url if self._stays(row) else '', v.title, v.platform, v.uploader)
         line = ui.TagFlow()         # 窗口窄、标签多时换行
         line.addWidget(PlatformTag(v.platform))
         if row.cached:
@@ -1252,7 +1253,9 @@ class ResultsPage:
         name = lst.get('title') or row.url
         title = ElidedLabel(name, 'cardTitle')
         title.set_full_text(name, f'{name}\n{row.url}')
-        col.addWidget(title)
+        from .result_store import public
+        url = row.url if self._stays(row) and public(lst) is not None else ''
+        favorite_heading(self, col, title, url, name, platform, lst.get('uploader'))
         line = QHBoxLayout()
         line.setSpacing(6)
         if platform:

@@ -16,10 +16,11 @@ from PySide6.QtWidgets import (
 from .ui_kit import label as _label
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
-    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, KEEP_PARSED, MAX_PARSE_GAP, PENDING, ROOT, SUB_LANG_MODES,
+    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, KEEP_PARSED, MAX_PARSE_GAP, PENDING, ROOT, SUB_LANG_MODES,
     QUALITY_PREFERENCES, SUBFOLDER_MODES, has_legacy_data, import_legacy,
 )
 from .ai_assistant import Problem
+from .filename_dialog import FilenameDialog, filename_example
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
 
 PAGES = [('general', '常规', 'settings'), ('fonts', '字体', 'type'), ('download', '下载', 'download'), ('danmaku', '字幕与弹幕', 'subtitles'),
@@ -261,6 +262,8 @@ class SettingsPanel(ui.Overlay):
         elif key == 'ai':
             self.refresh_ai()
             self._ai_timer.start()
+        elif key == 'download':
+            self.name_example.set_status(filename_example(self.s.filename_template))
 
     def _section(self, lay, title, first=False):
         if not first:
@@ -343,8 +346,9 @@ class SettingsPanel(ui.Overlay):
         return sp
 
     def _clear_parsed(self):
-        self.win._forget_parsed()
-        self.win.notify('留着的解析结果清空了，再解析会重新去读。首页的卡片还在', 'ok')
+        self.win._parsed.clear(False)
+        self.win._clean_parsed()
+        self.win.notify('已清空普通解析缓存。收藏夹缓存和首页卡片保留', 'ok')
 
     def _gap_slider(self):
         """「批量解析间隔」：最左边是自动，往右 1～20 秒，每一秒都能选"""
@@ -518,6 +522,13 @@ class SettingsPanel(ui.Overlay):
 
     # ------------------------------------------------------------ 下载
     def _page_download(self, lay):
+        def edit_name():
+            dlg = FilenameDialog(self, self.s.filename_template)
+            if dlg.exec() == 'save' and dlg.template != self.s.filename_template:
+                self.s.filename_template = dlg.template
+                self.name_example.set_status(filename_example(dlg.template))
+                self.win.setting_changed('filename_template')
+
         self._section(lay, '保存', first=True)
         box = QHBoxLayout()
         box.setSpacing(6)
@@ -525,8 +536,8 @@ class SettingsPanel(ui.Overlay):
         box.addWidget(_btn('更改…', self._change_dir))
         self.dir_desc = self._row(lay, '保存位置', self.s.download_dir, box, tip=False)
         self._row(lay, '自动分文件夹', '', self._combo('subfolder', SUBFOLDER_MODES.items()))
-        self._row(lay, '文件名格式', '', self._combo('filename_template',
-                                                     [(k, v[0]) for k, v in FILENAME_TEMPLATES.items()]))
+        self.name_example = self._row(lay, '文件名格式', '', _btn('组合与排序…', edit_name),
+                                      status=filename_example(self.s.filename_template))
         self._section(lay, '速度')
         self._row(lay, '同时下载的任务数', '多个视频同时下载；网速一般时 2～3 个最合适', self._spin('max_concurrent', 1, 10))
         self._row(lay, '每个文件的连接数', '直链格式（B站、抖音、YouTube、快手等大部分视频）一个文件同时用几条连接下载：'

@@ -42,7 +42,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
         except Exception as e:  # noqa: BLE001
             return json.dumps({'error': core.friendly_error(e)[0]}, ensure_ascii=False)
-        return json.dumps({'files': files, 'numbers': numbers, 'gallery': True, 'subs': [], 'title': info.get('title') or info.get('id'),
+        return json.dumps({**results.file_info(info), 'files': files, 'numbers': numbers, 'gallery': True,
+                           'subs': [], 'title': info.get('title') or info.get('id'),
                            'tag': opt.tag, 'index': index, 'choice': _choice(opt), 'fallback': '', 'nodes': [],
                            'ext': os.path.splitext(files[0])[1].lstrip('.') or 'jpg',
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
@@ -158,16 +159,17 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             for f in files:
                 if f.lower().endswith('.mp4'):
                     extractors.fix_mp4_ctts(f)          # X 的文件有一处格式错误，安卓系统整个文件都不认
-        untagged = _tag_song(files[0], info, cand)
+        untagged = '' if cand.convert == 'mp3' else _tag_song(files[0], info, cand)
         # 只存声音的不下字幕；歌曲的歌词要（core.LYRICS）
         want = want_subs and (cand.kind == 'video' or core.LYRICS in (info.get('subtitles') or {}))
         subs = bridge._download_subs(info, cand, out_dir, callback, sum(os.path.getsize(f) for f in files)) if want else []
         ext = os.path.splitext(files[0].removesuffix('.part'))[1].lstrip('.') if len(files) == 1 else bridge._merged_ext(info, cand)
-        return json.dumps({'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
+        return json.dumps({**results.file_info(info), 'files': files, 'subs': subs, 'title': info.get('title') or info.get('id'),
                            'tag': cand.tag, 'index': options.index(cand), 'choice': _choice(cand),
                            'fallback': opt.tag if cand is not opt else '',
                            'note': '；'.join(filter(None, (frag.note(info.get('duration')), untagged, callback.extra_note))),
-                           'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a', 'cover': bool(bridge._cover_url(info)),
+                           'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a',
+                           'convertMp3': cand.convert == 'mp3', 'cover': bool(bridge._cover_url(info)),
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
 
@@ -191,7 +193,7 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
                 raise _Cancelled()
             if not client.uid or client.uid != info.get('vd_pixiv_uid'):
                 raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新解析作品')
-            result = dict(title=info.get('title') or info['id'], tag=opt.tag, index=index,
+            result = dict(results.file_info(info), title=info.get('title') or info['id'], tag=opt.tag, index=index,
                           choice=_choice(opt), fallback='', nodes=[], subs=[], cover=False)
             if opt.kind == 'text' and info.get('vd_novel'):
                 def say(done, total, more=''):          # 前两个数只用来画进度条：读到第几章，不是字节（DownloadRepo.kt）
@@ -246,6 +248,18 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
                 os.remove(tmp)
             except OSError:
                 pass
+
+
+def tag_mp3(key, path):
+    """转成 MP3 之后再写歌名和歌词，不去改用于续传的源文件。"""
+    from app import song_tags
+    info, _ = results.video(key)
+    if tags := song_tags.of(info):
+        try:
+            song_tags.write(path, tags)
+        except Exception:  # noqa: BLE001 - 标签失败不影响播放
+            return song_tags.FAILED
+    return ''
 
 
 def _tag_song(path, info, opt):
@@ -628,7 +642,8 @@ def _fallback_options(options, opt, limit=2):
     # 预览可能只是一段短片。正片和预览即使分辨率相同或都未知，也不能互换。
     if opt.preview:
         return []
-    options = [o for o in options if not o.preview]
+    # 选了 MP3 的不能悄悄变回原格式。反过来也不能自动换成有损转码。
+    options = [o for o in options if not o.preview and (o.convert == 'mp3') == (opt.convert == 'mp3')]
     same = [o for o in options if o is not opt and o.kind == opt.kind and o.res == opt.res]
     lower = sorted((o for o in options if o is not opt and o.kind == opt.kind and 0 < o.res < (opt.res or 1 << 30)),
                    key=lambda o: -o.res)

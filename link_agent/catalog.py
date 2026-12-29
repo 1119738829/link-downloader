@@ -82,7 +82,7 @@ def media_item(title, formats, cover=None, images=(), platform='网页', duratio
                     selected = [v]
                     a = v
                 has_audio = a['acodec'] != 'none'
-                label = option.label.removesuffix(' · 暂不支持提取此音轨') if option.res else '视频 · 分辨率未知'
+                label = option.label.removesuffix(' · 不支持直接提取 M4A') if option.res else '视频 · 分辨率未知'
                 ext = video_ext(v.get('vcodec'), a['acodec'])
                 # 窄菜单先展示档位和无声提示，完整尺寸及编码仍保留在同一选项中。
                 tag, _, details = label.removesuffix(' · 无音轨').partition(' · ')

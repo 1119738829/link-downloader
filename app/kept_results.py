@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 
 from . import core, explain, login_check, pacing
 from .config import DATA
+from .favorites import Favorites
 from .parse_cache import ParseCache
 from .result_store import ResultStore, clean, has_password, open_list, public, slim
 
@@ -60,6 +61,7 @@ class KeptResults:
         self._kept_heads = {}
         self._kept_last, self._kept_older = self._kept.ids(self._kept_heads)
         self._parsed = self.parser.cache = ParseCache(os.path.join(DATA, 'parsed.db'), lambda: self.settings.keep_parsed, lambda: core.login_marks(self.settings))
+        self.favorites = Favorites(os.path.join(DATA, 'favorites.db'), self._parsed)
         self.manager.reparsed = lambda url: self._drop_parsed([url])        # 下载时才发现地址过期，已经重新解析过了：留着的那一份也过期了
         self._kept_io.submit(self._parsed.load)
         self._clean_parsed()

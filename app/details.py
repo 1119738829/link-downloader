@@ -23,6 +23,24 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
 
 
+def publication_date(info):
+    """两端文件名里的发布日期，按「详细信息」的本地时间取日，只有上传日期时沿用网站给的日期。"""
+    for key in ('release_timestamp', 'timestamp'):
+        if ts := _num(info.get(key)):
+            try:
+                return datetime.date.fromtimestamp(ts).strftime('%Y%m%d')
+            except (ValueError, OverflowError, OSError):
+                pass
+    day = str(info.get('upload_date') or '')
+    if len(day) == 8 and day.isascii() and day.isdigit():
+        try:
+            datetime.date(int(day[:4]), int(day[4:6]), int(day[6:]))
+            return day
+        except ValueError:
+            pass
+    return ''
+
+
 def codec_name(raw, audio=False):
     """avc1.640028 / h264 → H.264。认不出来的原样返回；没有（none）返回空的。"""
     v = (raw or '').lower()

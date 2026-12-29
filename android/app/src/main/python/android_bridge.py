@@ -1,6 +1,6 @@
 """安卓端桥接层：复用电脑版的解析核心（app/core/ 等，打包时从电脑版源码同步过来）。
 
-手机上随包的 FFmpeg 只会换封装（不能转码、不联网）：音视频分离的格式（B站、YouTube 高清）由这里分别下载视频流和音频流，
+手机上随包的 FFmpeg 用于换封装和本机 MP3 转码（不联网）：音视频分离的格式（B站、YouTube 高清）由这里分别下载视频流和音频流，
 再交给 Kotlin 端合并成 MP4（见 Muxer.kt）。
 """
 import json
@@ -77,6 +77,7 @@ def init(files_dir, cache_dir, crypto=None):
             lambda blob: base64.b64decode(str(crypto.decrypt(base64.b64encode(blob).decode('ascii')))))
     from app import core
     from app.history import History
+    from app.favorites import Favorites
     from app.parse_cache import ParseCache
     from app.result_store import ResultStore
     _core = core
@@ -90,7 +91,12 @@ def init(files_dir, cache_dir, crypto=None):
     _kept = ResultStore(os.path.join(files_dir, 'results.db'))
     # 解析过的链接留着的那一份。这里不读：留多久还不知道，等 set_keep_parsed 说了再读，免得按别的时间先清掉一批
     _parsed = ParseCache(os.path.join(files_dir, 'parsed.db'), lambda: _keep_parsed or 0, lambda: _core.login_marks(_settings()))
+    Favorites(os.path.join(files_dir, 'favorites.db'), _parsed)
     _ready = True
+
+
+def favorites(request):
+    return json.dumps(_parsed.favorites.run(json.loads(request)), ensure_ascii=False)
 
 
 def preload():
@@ -272,6 +278,7 @@ no_link_reason = _part_parse.no_link_reason
 
 _halfway = _part_download._halfway
 download = _part_download.download
+tag_mp3 = _part_download.tag_mp3
 _Cancelled = _part_download._Cancelled
 _NET_WAIT = 180         # 连不上最多等几秒（隔 1、2、4、8、10、10… 秒试一次）。坐电梯、过隧道、切换 Wi-Fi 一般都够
 _try_later = _part_download._try_later

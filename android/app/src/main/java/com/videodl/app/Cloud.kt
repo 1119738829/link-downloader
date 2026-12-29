@@ -311,7 +311,7 @@ class CloudModel(private val app: Application) {
             if (output.identity.isEmpty()) continue
             val uri = Uri.parse(output.uri)
             val cache = output.identity.startsWith("sha256:")
-            val path = if (cache) cachePath(uri, title) else Storage.pathOf(app, uri)
+            val path = if (cache) cachePath(uri, title, output.format) else Storage.pathOf(app, uri)
             if (path == null) continue
             val identity = if (cache) {
                 val copy = File(path)
@@ -348,9 +348,10 @@ class CloudModel(private val app: Application) {
     }
 
     /** 上传用的本地路径和「传完留不留」。自选文件夹里的文件读不到路径：复制一份到缓存再传，传完删掉缓存（原文件留着） */
-    private suspend fun cachePath(uri: Uri, title: String): String? {
+    private suspend fun cachePath(uri: Uri, title: String, format: String): String? {
         CloudKeepAlive.beforeRead()
-        return Storage.cacheCopy(app, uri, Storage.nameOf(app, uri) ?: "$title.mp4", CloudKeepAlive::beforeRead)
+        val name = Storage.nameOf(app, uri)?.takeIf { it.isNotBlank() } ?: "$title.${format.ifBlank { "mp4" }}"
+        return Storage.cacheCopy(app, uri, name, CloudKeepAlive::beforeRead)
     }
 
     fun uploadBatch(b: PanBatch, manual: Boolean = true, owner: String = account, acknowledge: ((Boolean) -> Unit)? = null) {

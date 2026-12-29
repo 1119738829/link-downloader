@@ -180,6 +180,27 @@ class QueueOrderTest {
 }
 
 class CloudCopyTest {
+    @Test fun preserveLongNamesAndExtensionsDuringBackup() {
+        val cache = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val base = "a".repeat(80) + "_" + "b".repeat(50)
+            for (tail in listOf(".mp3", ".lrc", ".zh-Hans.srt", " [封面].webp", ".MP.jpg")) {
+                val name = base + tail
+                val copy = Storage.copyUpload(cache, "data".byteInputStream(), name)
+                assertEquals(name, copy.name)
+                assertTrue(Storage.dropUpload(cache, copy))
+            }
+            val long = "../" + "字😅".repeat(50) + ".mp3"
+            val copy = Storage.copyUpload(cache, "data".byteInputStream(), long)
+            assertTrue(copy.name.toByteArray().size <= 255)
+            assertTrue(copy.name.startsWith("字😅") && copy.name.endsWith(".mp3"))
+            assertFalse(copy.name.contains('?'))
+            assertTrue(Storage.dropUpload(cache, copy))
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
     @Test fun folderBackupRespectsTheNetworkBeforeReading() {
         val cache = kotlin.io.path.createTempDirectory().toFile()
         try {

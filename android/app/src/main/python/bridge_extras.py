@@ -34,7 +34,7 @@ def _completed(prefix):
 # ---------------------------------------------------------------- 封面
 
 def cover(key, out_dir, callback=None):
-    """下载封面原图到 out_dir。返回 {path, ext} 或 {error}（格式转换交给安卓端）。"""
+    """下载封面原图到 out_dir。扩展名取决于文件内容，和图集用同一套识别。"""
     info, _ = results.video(key)
     if not info:
         return json.dumps({'error': '请重新解析这个视频'}, ensure_ascii=False)
@@ -48,17 +48,19 @@ def cover(key, out_dir, callback=None):
         with core.new_ydl(opts) as ydl:
             with ydl.urlopen(Request(url, headers=bridge._headers(info))) as resp:
                 data = resp.read()
-                ctype = (resp.headers.get('Content-Type') or '').lower()
         if stopped():
             return json.dumps({'error': '已跳过封面'}, ensure_ascii=False)
     except Exception as e:  # noqa: BLE001
         return json.dumps({'error': f'下载封面失败：{core.friendly_error(e)[0]}'}, ensure_ascii=False)
-    ext = 'webp' if 'webp' in ctype else 'png' if 'png' in ctype else 'jpg'
+    ext = core.sniff_ext(data[:32])
+    if ext not in core.IMAGE_EXTS:
+        return json.dumps({'error': '没有收到能识别的封面图片'}, ensure_ascii=False)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f'cover.{ext}')
     with open(path, 'wb') as fp:
         fp.write(data)
-    return json.dumps({'path': path, 'ext': ext}, ensure_ascii=False)
+    return json.dumps({**results.file_info(info), 'path': path, 'ext': ext, 'title': info.get('title') or info.get('id')},
+                      ensure_ascii=False)
 
 
 # ---------------------------------------------------------------- 弹幕版

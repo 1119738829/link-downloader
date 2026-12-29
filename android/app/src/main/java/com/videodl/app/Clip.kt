@@ -18,7 +18,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 只下载视频里的一段（2-2）。手机上随包的 FFmpeg 只用来整段换封装，剪一段用系统的 MediaExtractor + MediaMuxer，不重新编码：
+ * 只下载视频里的一段（2-2）。优先用系统的 MediaExtractor + MediaMuxer 剪一段，不重新编码：
  * 画质不变、很快，但开头只能从关键帧开始，所以可能比选的时间早几秒。
  *
  * 不用把整个视频下完再剪：系统按时间找到那一段在文件里的位置，要哪一块才下哪一块（[RemoteFile]）；
@@ -86,6 +86,9 @@ object Clip {
         cb.prefix = "先下整个视频"
         val r = PyBridge.download(task.parseKey, task.option.choice, work.absolutePath, cb, false)
         if (r.has("error")) return r
+        r.put("tag", "${r.getString("tag")}] [片段 ${label(from)}-${label(to)}")
+        // 系统不支持这类音轨的定位或封装，交给后续 MP3 转换一起处理。
+        if (r.optBoolean("convertMp3")) return r.put("mp3Whole", true)
         val files = r.getJSONArray("files").let { a -> List(a.length()) { File(a.getString(it)) } }
         val ext = if (r.optBoolean("extractAudio")) "m4a" else r.optString("ext", "mp4").let { if (it in listOf("webm", "mp3", "m4a")) it else "mp4" }
         val kinds = if (files.size == 2) listOf("video", "audio")
@@ -99,7 +102,6 @@ object Clip {
         } catch (e: Exception) {
             throw IOException("这个视频没法只剪一段，请下载整个视频（${e.message ?: e.javaClass.simpleName}）", e)
         }
-        r.put("tag", "${r.getString("tag")}] [片段 ${label(from)}-${label(to)}")
         return result(r, out, got, from, r.optString("note"))
     }
 
@@ -173,6 +175,7 @@ object Clip {
         out.delete()
         val tracks = mutableListOf<Track>()
         var muxer: MediaMuxer? = null
+        var audioOut: java.io.OutputStream? = null
         var dolby: ClipDolby? = null
         try {
             var length = 0L
@@ -213,6 +216,9 @@ object Clip {
             tracks.retainAll(use)
             ready(length / 1e6)
             val raw = out.extension == "mp3"                // MP3 没有外壳：把每一帧原样接起来就是能放的文件
+            if (raw) check(tracks.singleOrNull()?.format?.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_MPEG) {
+                "声音格式与 MP3 不符"
+            }
             val mux = if (raw) null else MediaMuxer(out.path, if (out.extension == "webm") MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
                                                               else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = mux
@@ -222,6 +228,7 @@ object Clip {
             }
             mux?.start()
             val rawOut = if (raw) out.outputStream().buffered() else null
+            audioOut = rawOut
             val buffer = ByteBuffer.allocateDirect(maxSize)
             val info = MediaCodec.BufferInfo()
             fun write(t: Track, data: ByteBuffer, size: Int, time: Long, flags: Int) {
@@ -272,6 +279,7 @@ object Clip {
                 t.ex.advance()
             }
             rawOut?.close()
+            audioOut = null
             mux?.stop()
             mux?.release()
             muxer = null
@@ -284,6 +292,7 @@ object Clip {
             throw e
         } finally {
             tracks.forEach { it.ex.release() }
+            runCatching { audioOut?.close() }
             runCatching { muxer?.release() }
         }
     }

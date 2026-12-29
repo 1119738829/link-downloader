@@ -173,12 +173,29 @@ try:
 except OSError:
     pass
 
-FILENAME_TEMPLATES = {
-    'title_quality': ('标题 [清晰度]', '%(title).80s [{quality}].%(ext)s'),
-    'title': ('标题', '%(title).100s.%(ext)s'),
-    'title_id': ('标题 [视频ID]', '%(title).80s [%(id)s].%(ext)s'),
-    'uploader_title': ('作者 - 标题', '%(uploader).30s - %(title).80s.%(ext)s'),
+FILENAME_FIELDS = {
+    'title': '标题', 'author': '作者', 'id': '作品 ID',
+    'saved': '保存日期', 'published': '发布日期', 'quality': '清晰度',
 }
+FILENAME_TEMPLATES = {
+    'title': ('标题', ('title',)),
+    'title_quality': ('标题 [清晰度]', ('title', 'quality')),
+    'title_id': ('标题 [作品 ID]', ('title', 'id')),
+    'uploader_title': ('作者 - 标题', ('author', 'title')),
+}
+
+
+def filename_parts(template):
+    """保留旧预设和分隔符。自定义只存有序字段名，绝不把设置里的文字当成路径或 yt-dlp 模板。"""
+    if isinstance(template, str) and len(template) <= 80:
+        if template in FILENAME_TEMPLATES:
+            return FILENAME_TEMPLATES[template][1]
+        if template.startswith('custom:'):
+            keys = tuple(template[7:].split(','))
+            if len(keys) == len(set(keys)) and all(k in FILENAME_FIELDS for k in keys):
+                return keys
+    return ()
+
 
 QUALITY_PREFERENCES = {False: '原画优先', True: '省流优先'}
 CODEC_PREFERENCES = {
@@ -252,7 +269,7 @@ class Settings:
     keep_parsed: int = 1440       # 解析结果留多久，几分钟（KEEP_PARSED）。0 = 不留
     bili_vip: bool = False        # 上次查到的，登录的 B站 账号是不是大会员
     novel_epub: bool = False      # Pixiv 小说默认选 EPUB（带插图），不然选 TXT
-    filename_template: str = 'title_quality'
+    filename_template: str = 'title'
     codec_preference: str = 'compat'
     save_data: bool = False       # 同分辨率优先普通版，只有原画时不降档
     proxy: str = ''               # 空 = 跟随系统代理
@@ -316,7 +333,9 @@ class Settings:
     def load(cls):
         data = read_json(CONFIG_PATH, dict)
         s = cls()
-        choices = dict(filename_template=FILENAME_TEMPLATES, codec_preference=CODEC_PREFERENCES,
+        if data:       # 早期设置可能没写命名格式，沿用当时的默认值
+            s.filename_template = 'title_quality'
+        choices = dict(codec_preference=CODEC_PREFERENCES,
                        sub_langs=SUB_LANG_MODES, danmaku_area=DANMAKU_AREAS, subfolder=SUBFOLDER_MODES,
                        cookie_mode=COOKIE_MODES, core_channel=('stable', 'nightly'), theme=('system', 'light', 'dark'))
         broken = False
@@ -326,6 +345,7 @@ class Settings:
                 continue
             v = data[k]
             if (type(v) is not f.type or (k in choices and v not in choices[k])
+                    or (k == 'filename_template' and not filename_parts(v))
                     or (type(v) is int and abs(v) > 2**31 - 1) or (isinstance(v, str) and '\0' in v)):
                 broken = True
                 continue

@@ -211,6 +211,7 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
             Box(Modifier.fillMaxSize().background(P.bg)) {
                 when (page) {
                     "tasks" -> TasksScreen(vm) { page = "home" }
+                    "favorites" -> FavoritesScreen(vm, goHome)
                     "history" -> HistoryScreen(vm, { page = "home" }, goHome)
                     "search" -> SearchScreen(vm, { page = "home" }, openSection, goHome)
                     "settings" -> SettingsScreen(vm, chooseAvatar) { page = "home" }

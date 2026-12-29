@@ -33,10 +33,10 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
     TaskStatus.QUEUED -> "等待中" to P.text3
     TaskStatus.RUNNING -> ("${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.brand
     TaskStatus.MERGING -> ("合并音视频" + postText(task.postProgress, task.postLeft).ifEmpty { "…" }) to P.info
-    TaskStatus.CONVERTING -> ((if (task.stage in listOf("转成 GIF", "提取音轨")) task.stage else "转换为 MP4") +
+    TaskStatus.CONVERTING -> (task.conversionLabel +
         postText(task.postProgress, task.postLeft).ifEmpty { "…" }) to P.info
     TaskStatus.BURNING -> ("生成弹幕版 ${(task.progress * 100).toInt()}%" + if (task.stage.isNotEmpty()) " · ${task.stage}" else "") to P.accent
-    TaskStatus.SAVING -> "保存到下载文件夹…" to P.info
+    TaskStatus.SAVING -> "正在保存文件…" to P.info
     TaskStatus.FINISHING -> (if (task.canSkipExtras) "主文件已保存，正在处理附件…" else "正在收尾…") to P.info
     TaskStatus.DONE -> "已完成" to P.ok
     TaskStatus.CANCELLED -> "已取消" to P.text3
@@ -56,7 +56,7 @@ private fun TaskMessage(task: DownloadTask) {
     if (text.isNotEmpty()) Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = if (task.status == TaskStatus.DONE) P.warn else P.text2,
         maxLines = 12, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
     if (task.subHint && task.status == TaskStatus.DONE) Column(Modifier.padding(top = 6.dp)) {
-        Text("字幕存在「${Storage.describeExtra(LocalContext.current, Storage.SUBS_FOLDER)}」文件夹，名字和视频一样（.srt）。用 MX Player、VLC 打开视频，在播放器的字幕菜单里选这个文件就能显示。" +
+        Text("字幕存在「${Storage.describeExtra(LocalContext.current, task.subtitleFolder)}」文件夹，名字和视频一样（.srt）。用 MX Player、VLC 打开视频，在播放器的字幕菜单里选这个文件就能显示。" +
             "手机自带的播放器大多不能显示字幕。", fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
         Text("知道了，不再提示", fontSize = 13.sp, color = P.accent, modifier = Modifier.padding(top = 4.dp)
             .clip(RoundedCornerShape(6.dp)).clickable { task.subHint = false }.padding(vertical = 4.dp))

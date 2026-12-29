@@ -178,6 +178,7 @@ fun PanShareCard(s: PanShare, vm: MainViewModel) {
                     }
                 }
             }
+            FavoriteButton(s, vm.favorites)
         }
         if (s.state == "error") ErrorNote(s.error)
         if (s.isMagnet && !s.adding && !s.magnetSaving) MagnetRoutes(s, vm)

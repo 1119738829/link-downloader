@@ -16,6 +16,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -32,6 +35,8 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     @Volatile var option = item.options[optIndex]
         internal set
     internal var source = VideoJob.source(videoKey, option.choice)
+    internal var nameRules = FileNaming.OLD
+    internal var subtitleFolder = Storage.SUBS_FOLDER
     internal var job: VideoJob? = null // 仅由后台存盘队列更新
     internal var lastProgressSave = 0L
     internal var historyId = 0L
@@ -78,6 +83,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
         ?: option.size)
     var speed by mutableStateOf(0L)
     var stage by mutableStateOf("")
+    val conversionLabel get() = if (stage in listOf("转成 GIF", "提取音轨", "转成 MP3")) stage else "转换为 MP4"
     // 合并、转换干到哪了（0 到 1，还不知道是 0）、大约还要几秒（估不出来是 -1）
     var postProgress by mutableStateOf(0f)
     var postLeft by mutableStateOf(-1)
@@ -218,6 +224,48 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
 }
 
 /**
+ * 转码副本和 FFmpeg 的日志都不能混进续传目录。进程被杀后，原始音视频仍能按原有凭据核对，
+ * 副本由新进程清掉。清理和分配串行，启动清理排到较晚时也不会删掉已经开工的副本。
+ */
+internal class Mp3Temps(base: File) {
+    private val root = File(base, "mp3-temp")
+    private val active = mutableSetOf<File>()
+    private val name = "encoded.mp3"
+
+    private fun folder(dir: File) = Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    @Synchronized fun create(): File {
+        check(folder(root) || root.mkdir()) { "无法创建 MP3 临时目录" }
+        val work = File(root, UUID.randomUUID().toString())
+        check(work.mkdir()) { "无法创建 MP3 临时目录" }
+        active += work
+        return File(work, name)
+    }
+
+    @Synchronized fun finish(file: File) {
+        val work = file.parentFile ?: return
+        if (file.name == name && active.remove(work) && folder(root)) drop(work)
+    }
+
+    @Synchronized fun sweep() {
+        if (!folder(root)) return
+        for (work in root.listFiles().orEmpty()) {
+            if (work !in active && runCatching { UUID.fromString(work.name).toString() == work.name }.getOrDefault(false))
+                drop(work)
+        }
+    }
+
+    private fun drop(work: File) {
+        if (!folder(work)) return
+        for (child in listOf(name, "$name.fflog", "$name.ffprog")) {
+            val file = File(work, child)
+            if (Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) file.delete()
+        }
+        work.delete() // 只删空目录，不碰其他文件或链接
+    }
+}
+
+/**
  * 下载队列：独立于界面存在（界面关掉、切到后台也继续），由 DownloadService 保持前台运行并在通知栏显示进度。
  * 所有 Compose 状态只在主线程修改。
  */
@@ -233,6 +281,7 @@ object DownloadRepo {
     /** 界面上的开关（加入下载时读取） */
     @Volatile var wantSubs = true
     @Volatile var wantCover = false
+    internal var nameRules by mutableStateOf(FileNaming.OLD)
     @Volatile var cloudAccount = ""          // 加入下载时决定是否上传、传到哪个账号
     @Volatile var wantDanmaku = false
     @Volatile var danmakuFps = 60            // 弹幕版里弹幕的帧率：60 / 120（画面保持原来的帧率）
@@ -249,12 +298,14 @@ object DownloadRepo {
 
     private val disk = Dispatchers.IO.limitedParallelism(1)
     private lateinit var jobs: VideoJobs
+    private lateinit var mp3Temps: Mp3Temps
     private val restoreLock = Mutex()
     private var restored = false
 
     fun attach(ctx: Application) {
         app = ctx
         if (!::jobs.isInitialized) jobs = VideoJobs(app.noBackupFilesDir)
+        if (!::mp3Temps.isInitialized) mp3Temps = Mp3Temps(app.noBackupFilesDir)
     }
 
     /** 只加载本地队列。未完成的任务等用户手动继续，已完成的只展示仍存在的下载记录。 */
@@ -296,6 +347,7 @@ object DownloadRepo {
         }
         // 每个进程只清一次，和读写任务记录排在同一个队列里。还在列表里的任务引用的目录不动。
         scope.launch(disk) { runCatching { jobs.sweep() } }
+        scope.launch(disk) { runCatching { mp3Temps.sweep() } }
         scope.launch { runCatching { clearLegacyVideoCache(app.cacheDir) } }
     }
 
@@ -307,6 +359,7 @@ object DownloadRepo {
 
     fun enqueue(item: VideoItem, index: Int, section: Pair<Double, Double>? = null): Boolean {
         val task = DownloadTask(ids.getAndIncrement(), item, index, willBurn(item, index), wantCover, section)
+        task.nameRules = nameRules
         if (item.options.getOrNull(index)?.kind == "gallery") task.pick = item.pick?.sorted()
         if (tasks.any { it.duplicates(task) } || !PyBridge.retain(task.parseKey)) return false
         task.cloudAccount = cloudAccount
@@ -532,6 +585,7 @@ object DownloadRepo {
                 }
                 if (!claimed) return@withPermit
                 var keep = true                // 身份核对失败或下载失败，保留现有内容
+                var encodedMp3: File? = null
                 try {
                     if (cb.cancelled) throw CancellationException("已取消")
                     val work = prepare(task, cb)
@@ -573,8 +627,26 @@ object DownloadRepo {
                             ext = if (webm) "webm" else "mp4"
                         }
                     } else files[0]
-                    // HLS 下载得到的往往是 MPEG-TS（哪怕名字叫 .mp4）：重新封装成标准 MP4，相册缩略图、拖动进度都正常
-                    if (r.optBoolean("extractAudio")) {
+                    // 提取音频先读真实的源文件，普通 HLS 视频再按实际内容决定是否从 TS 换封装成 MP4。
+                    if (r.optBoolean("convertMp3")) {
+                        setStatus(task, TaskStatus.CONVERTING)
+                        withContext(Dispatchers.Main) { task.stage = "转成 MP3" }
+                        // 预剪成功的只转码一次，系统剪不了的由 FFmpeg 从整份源文件取指定时间段。
+                        val section = task.section.takeIf { r.optBoolean("mp3Whole") }
+                        val mp3 = mp3Temps.create().also { encodedMp3 = it }
+                        merge(stop, false) {
+                            check(Ffmpeg.mp3(output, mp3, stop, postProgress(task), section)) {
+                                "转成 MP3 失败，请检查声音是否可用和手机剩余空间，或选择其他音频格式"
+                            }
+                        }
+                        if (stop()) throw CancellationException("已取消")
+                        if (task.section == null) {
+                            mergeNote = runCatching { PyBridge.tagMp3(task.parseKey, mp3.path) }
+                                .getOrDefault("歌名和歌词没能写进文件里，不影响播放")
+                        }
+                        output = mp3
+                        ext = "mp3"
+                    } else if (r.optBoolean("extractAudio")) {
                         setStatus(task, TaskStatus.CONVERTING)
                         withContext(Dispatchers.Main) { task.stage = "提取音轨" }
                         val audio = File(work, "track.m4a")
@@ -614,26 +686,24 @@ object DownloadRepo {
                             mergeNote = "转成 GIF 失败，已存成 MP4 视频（${e.message ?: e.javaClass.simpleName}）"
                         }
                     }
-                    val base = Storage.safeName(r.getString("title")) + " [${r.getString("tag")}]"
                     val usedChoice = r.getString("choice")
                     val notes = listOfNotNull(
                         r.optString("fallback").takeIf { it.isNotEmpty() }?.let { "$it 下载失败，已自动改为 ${r.getString("tag")}" },
                         r.optString("note").takeIf { it.isNotEmpty() },         // 「服务器上缺了 2 小段视频（约 4 秒），已跳过」
                         mergeNote.takeIf { it.isNotEmpty() })
                     if (notes.isNotEmpty()) withContext(Dispatchers.Main) { task.note = notes.joinToString("；") }
-                    var name = "$base.$ext"
                     var danmakuXml: File? = null
 
                     // ---- 弹幕版：把弹幕画进视频；失败就保存原视频，不让用户白等
                     if (task.burn) {
                         setStatus(task, TaskStatus.BURNING)
+                        withContext(Dispatchers.Main) { task.burned = false }
                         try {
                             beforeNetwork(stop)
                             val burned = burnDanmaku(task, work, output, files[0].length(), r.optDouble("start", 0.0), r.optDouble("end", 0.0))
                             output = burned.first
                             danmakuXml = burned.second
                             ext = "mp4"
-                            name = "$base [弹幕版].mp4"
                             withContext(Dispatchers.Main) { task.burned = true }
                         } catch (e: CancellationException) {
                             throw e
@@ -649,9 +719,13 @@ object DownloadRepo {
                     val tree = Storage.tree(app)
                     beforeSaving(tree != null, stop)
                     setStatus(task, TaskStatus.SAVING)
-                    task.mime = Storage.mimeOf(ext)
+                    val groups = task.nameRules.folders(task.platform, r.optString("author"))
+                    val base = task.nameRules.base(r, task.option.kind, task.section, task.burned)
+                    val name = "$base.$ext"
+                    val target = Storage.mediaTarget(Storage.location(app), task.option.kind, ext, groups)
+                    task.mime = target.mime
                     if (tree != null) checkTreeRequest(task)
-                    val file = Storage.saveMedia(app, output, name, task.mime, tree, stop)
+                    val file = Storage.saveMedia(app, output, name, target, tree, stop)
                     val uri = file.uri
                     val subs = r.optJSONArray("subs")
                     val wantCover = task.saveCover && r.optBoolean("cover", true)       // 本来就没有封面的，不算「附件没存下来」
@@ -660,8 +734,7 @@ object DownloadRepo {
                         task.savedUri = uri
                         task.beginFinishing(expected > 0)
                     }
-                    val where = if (task.mime.startsWith("image/")) Storage.describePictures(app).let { if ('「' in it) it else "「$it」" }
-                                else "「${Storage.describe(app, task.mime.startsWith("video/"))}」"
+                    val where = target.describe(tree)
                     // 附件和它同名才配得上：同一个再下一次时系统会改名，用改过的
                     val savedBase = (Storage.nameOf(app, uri) ?: name).substringBeforeLast('.')
                     val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
@@ -675,13 +748,15 @@ object DownloadRepo {
                     // 原始弹幕存进「弹幕数据」文件夹（和电脑版一样，留给以后的播放器用）
                     danmakuXml?.takeUnless { stop() }?.let { xml ->
                         runCatching {
-                            val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml", Storage.DANMAKU_FOLDER, stop, allowWrite)
+                            val saved = Storage.saveExtra(app, xml, "$savedBase.xml", "text/xml",
+                                Storage.subpath(Storage.DANMAKU_FOLDER, groups), stop, allowWrite)
                             outputs += SavedOutput.capture(app, saved, "danmaku", "xml")
                         }
                     }
                     // 字幕放进「字幕」文件夹，文件名和视频同名（如 标题 [1080P].zh-CN.srt）：主文件夹里只有视频
                     var subCount = 0
                     var lyrics = false
+                    task.subtitleFolder = Storage.subpath(Storage.SUBS_FOLDER, groups)
                     for (i in 0 until (subs?.length() ?: 0)) {
                         if (stop()) break
                         runCatching {
@@ -689,7 +764,7 @@ object DownloadRepo {
                             val ext = sub.optString("ext", "srt")
                             val (subName, mime) = Storage.subtitleFile(savedBase, sub.getString("lang"), ext)
                             val saved = Storage.saveExtra(app, File(sub.getString("path")), subName, mime,
-                                Storage.SUBS_FOLDER, stop, allowWrite)
+                                task.subtitleFolder, stop, allowWrite)
                             outputs += SavedOutput.capture(app, saved, "subtitle", ext)
                             if (ext == "lrc") lyrics = true else subCount++
                         }
@@ -697,8 +772,8 @@ object DownloadRepo {
                     val cover = if (wantCover && beforeCover(stop) && withContext(Dispatchers.Main) {
                         // 下载封面需要网络，即使最终写的是本机相册。
                         allowWrite(true)
-                    }) saveCover(task.parseKey, Storage.safeName(r.getString("title")), work, cb, allowWrite) else null
-                    if (cover != null) outputs += SavedOutput.capture(app, cover, "cover", "jpg")
+                    }) saveCover(task.parseKey, work, task.nameRules, task.platform, cb, allowWrite, savedBase, groups) else null
+                    if (cover != null) outputs += SavedOutput.capture(app, cover.file, "cover", cover.format)
                     release()
                     withContext(Dispatchers.Main) { task.finishExtras(outputs.size - 1 < expected, skippedByNet) }
                     val coverOk = cover != null
@@ -722,7 +797,7 @@ object DownloadRepo {
                         val extras = listOfNotNull(
                             if (task.burned) "弹幕版" else null,
                             if (subCount > 0) "$subCount 个字幕" else null,
-                            if (lyrics) "歌词在里面的「${Storage.SUBS_FOLDER}」文件夹" else null,
+                            if (lyrics) "歌词在「${Storage.describeExtra(app, task.subtitleFolder)}」" else null,
                             if (coverOk) "封面" else null,
                         )
                         onMessage?.invoke("✓ 已保存到$where" +
@@ -757,6 +832,8 @@ object DownloadRepo {
                     setStatus(task, TaskStatus.FAILED, storageFull(e) ?: e.message ?: e.javaClass.simpleName)
                     Notifier.failed(app, task)
                 } finally {
+                    // 自选目录写入前可能被流量保护暂停。所有退出路径都只回收本轮的转码副本。
+                    encodedMp3?.let { runCatching { mp3Temps.finish(it) } }
                     // 暂停的留着，继续时接着下。合并、保存时出错的不留：万一是下坏了，重试要从头下
                     withContext(Dispatchers.Main) { checkpoint(task, clear = !keep).join() }
                 }
@@ -774,10 +851,11 @@ object DownloadRepo {
         // 标题一样的几篇（X 上没写字的都叫「某某 的图片」）各用各的名字：混在一个文件夹里分不开
         val pixiv = r.has("pixiv_id")
         val title = if (pixiv) Storage.pixivFolder(r.getString("title"), r.getString("pixiv_id"))
-                    else Storage.safeName(r.getString("title"), 40).let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
+                    else task.nameRules.base(r, "gallery").let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
         val multi = pixiv || files.size > 1 || r.optInt("count", files.size) > 1
-        val folder = if (multi) title else ""
+        val groups = task.nameRules.folders(task.platform, r.optString("author"))
+        val folder = if (multi) Storage.subpath(groups, title) else groups
         val outputs = mutableListOf<SavedOutput>()
         val numbers = r.getJSONArray("numbers")
         // 先选几页再补全作品时，核对历史记录和刚收到的原图，避免 003 (1).jpg 打乱阅读顺序。
@@ -816,10 +894,7 @@ object DownloadRepo {
         task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total, outputs) }.getOrDefault(0L)
         finishAttempt(task)
         val count = r.optInt("images", r.optInt("count", files.size))
-        val where = Storage.describePictures(app).let { w ->
-            if (w.startsWith("相册「")) w.dropLast(1) + (if (folder.isNotEmpty()) "/$folder" else "") + "」"
-            else "「$w" + (if (folder.isNotEmpty()) "/$folder" else "") + "」"
-        }
+        val where = Storage.describePictures(tree, folder)
         withContext(Dispatchers.Main) {
             task.savedUri = first
             task.savedWhere = where
@@ -893,11 +968,14 @@ object DownloadRepo {
     }
 
     /** 下载封面并存到相册；失败不影响视频。 */
-    fun saveCover(key: String, safeTitle: String, work: File, cb: DownloadCallback? = null,
-                  allowWrite: (Boolean) -> Boolean = { true }): Storage.Written? = runCatching {
+    internal fun saveCover(key: String, work: File, naming: FileNaming, platform: String, cb: DownloadCallback? = null,
+                           allowWrite: (Boolean) -> Boolean = { true }, savedBase: String? = null,
+                           groups: String? = null): Storage.Cover? = runCatching {
         val r = PyBridge.cover(key, File(work, "cover").absolutePath, cb)
         if (r.has("error")) error(r.getString("error"))
-        Storage.saveCover(app, File(r.getString("path")), "$safeTitle [封面]", allowWrite) { cb?.cancelled == true }
+        val base = savedBase ?: naming.base(r, "cover")
+        val folder = groups ?: naming.folders(platform, r.optString("author"))
+        Storage.saveCover(app, File(r.getString("path")), "$base [封面]", folder, allowWrite) { cb?.cancelled == true }
     }.getOrNull()
 
     /**

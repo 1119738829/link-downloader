@@ -68,7 +68,8 @@ def clip_prepare(key, index, start, end, out_dir, callback):
         f = fmts.get(opt.streams[0][0]) or {}
         ext = bridge._merged_ext(info, opt) if len(opt.streams) == 2 else \
             f.get('ext') if f.get('ext') in ('webm', 'mp3') else 'm4a' if opt.kind == 'audio' else 'mp4'
-        return json.dumps({'title': info.get('title') or info.get('id'), 'index': index, 'choice': _choice(opt), 'ext': ext,
+        return json.dumps({**results.file_info(info), 'title': info.get('title') or info.get('id'),
+                           'index': index, 'choice': _choice(opt), 'ext': ext, 'convertMp3': opt.convert == 'mp3',
                            'tag': f'{opt.tag}] [片段 {clip.label((start, end))}', 'note': frag.note(end - start),
                            'streams': streams, 'cover': bool(bridge._cover_url(info))}, ensure_ascii=False)
 

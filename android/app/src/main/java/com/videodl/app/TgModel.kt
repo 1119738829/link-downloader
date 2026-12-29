@@ -349,13 +349,13 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         if (PanEngine.alive) emptyList() else urls.filter { isTgUrl(it) }.map { JSONObject().put("url", it) }
 
     /** 返回开始打开的个数（上次没打开的又粘贴一次：再打开一次） */
-    fun addLinks(links: List<JSONObject>, batch: Int): Int {
+    fun addLinks(links: List<JSONObject>, batch: Int, renew: Boolean = false): Int {
         var n = 0
         var again = 0
         for (link in links) {
             val old = shares.firstOrNull { it.key == linkKey(link) }
             if (old != null) {
-                if (old.state == "error" || old.state == "login") { open(old); again++ }
+                if (old.state == "error" || old.state == "login" || renew && old.state == "list") { open(old); again++ }
                 continue
             }
             val s = TgShare(seq++, link, batch)

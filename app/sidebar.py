@@ -43,7 +43,7 @@ class SidebarMixin:
         self.side_top = top
         v.addLayout(top)
         v.addSpacing(10)
-        # 「解析新链接 / 搜索 / 下载 / 历史记录」和下面的分区、最近下载在同一个滚动区里，一起滚（和 Claude 侧边栏一样）
+        # 「解析新链接 / 搜索 / 下载 / 收藏夹 / 历史记录」和下面的分区、最近下载在同一个滚动区里，一起滚（和 Claude 侧边栏一样）
         side = clear_widget()
         sl = QVBoxLayout(side)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -62,10 +62,12 @@ class SidebarMixin:
         self.nav_search.clicked.connect(self._open_search)
         self.nav_tasks = NavItem('下载', 'download')
         self.nav_tasks.clicked.connect(lambda: self._go('tasks'))
+        self.nav_favorites = NavItem('收藏夹', 'star')
+        self.nav_favorites.clicked.connect(lambda: self._go('favorites'))
         self.nav_hist = NavItem('历史记录', 'clock')
         self.nav_hist.clicked.connect(lambda: self._show_section(None))
-        self.navs = {'parse': self.nav_new, 'tasks': self.nav_tasks, 'history': self.nav_hist}
-        for n in (self.nav_new, self.nav_search, self.nav_tasks, self.nav_hist):
+        self.navs = {'parse': self.nav_new, 'tasks': self.nav_tasks, 'favorites': self.nav_favorites, 'history': self.nav_hist}
+        for n in (self.nav_new, self.nav_search, self.nav_tasks, self.nav_favorites, self.nav_hist):
             nl.addWidget(n)
         # 分区 + 最近下载（侧边栏收起时整块藏起来）
         self.side_lists = clear_widget()

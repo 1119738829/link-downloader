@@ -428,13 +428,16 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
 
     // ---------------------------------------------------------------- 首页：分享卡片
     /** 加入识别到的分享（已经在列表里的不重复加，上次没打开的再打开一次），返回开始解析的个数 */
-    fun addShares(links: List<JSONObject>, batch: Int): Int {
+    fun addShares(links: List<JSONObject>, batch: Int, renew: Boolean = false): Int {
         var n = 0
         var again = 0
         for (link in links) {
             val old = shares.firstOrNull { it.key == linkKey(link) }
             if (old != null) {
-                if (old.state in setOf("error", "password")) { open(old, link.optString("pwd").ifEmpty { old.pwd }); again++ }
+                if (old.state in setOf("error", "password") || renew && old.state == "list") {
+                    open(old, link.optString("pwd").ifEmpty { old.pwd })
+                    again++
+                }
                 continue
             }
             val s = PanShare(seq.getAndIncrement(), link, batch, preferXunlei = xunleiMagnetFirst)

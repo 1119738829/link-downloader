@@ -61,6 +61,8 @@ from .sidebar_widgets import _NavFilter, AccountButton, _SideGrip
 from .update_mixin import UpdateMixin
 from .bili_mixin import BiliMixin
 from .history_page import HistoryPage
+from .favorites import Favorites
+from .favorites_ui import FavoritesPage
 from .sidebar import SidebarMixin
 from .results_page import ResultsPage, PRESETS, AUDIO_PRESETS, PRESET_BY_KEY
 from .kept_results import KeptResults, ParseCache, ResultStore
@@ -124,6 +126,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.nav_new: NavItem
         self.nav_search: NavItem
         self.nav_tasks: NavItem
+        self.nav_favorites: NavItem
         self.nav_hist: NavItem
         self.navs: dict
         self.side_lists: QWidget
@@ -154,6 +157,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.kept_btn: Chip
         self.kept_bar: QWidget
         self._kept: ResultStore
+        self.favorites: Favorites
         self._parsed: ParseCache
         self._kept_io: ThreadPoolExecutor
         self._kept_order: tuple | None
@@ -407,7 +411,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         right.addWidget(self.stack, 1)
         root.addLayout(right, 1)
         self.pages = {'parse': self._build_parse_page(), 'tasks': self._build_tasks_page(),
-                      'history': self._build_history_page(), 'log': self._build_log_page()}
+                      'favorites': FavoritesPage(self), 'history': self._build_history_page(), 'log': self._build_log_page()}
         for w in self.pages.values():
             self.stack.addWidget(w)
         self.setCentralWidget(central)
@@ -430,9 +434,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._refresh_sidebar()
         self._go('parse')
 
-    def _bg(self, work, done=None, what=''):
+    def _bg(self, work, done=None, what='', *, pool=None):
         """work() 放到后台线程里跑（查数据库、看文件还在不在、写历史——这些碰到慢盘会卡住界面），
-        跑完把结果交回界面线程：done(结果)。后台只有一条线程，先来的先做。"""
+        跑完把结果交回界面线程：done(结果)。同一个队列里先来的先做。"""
         if getattr(self, '_shutting_down', False):      # 退出时后台线程已经收了，侧边栏的定时刷新还会来一次
             return
 
@@ -444,7 +448,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                 return
             if done is not None:
                 self.bridge.ui_call.emit(lambda: done(res))
-        self._io.submit(run)
+        (pool or self._io).submit(run)
 
     SIDE_W, SIDE_MIN, SIDE_MAX = 260, 200, 520
 
@@ -457,6 +461,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.stack.setCurrentWidget(self.pages[page])
         for key, n in self.navs.items():
             n.setChecked(key == page)
+        if page == 'favorites':
+            self.pages[page].request('list')
         if page == 'history':
             self._refresh_history()
         self._flush_stale()
