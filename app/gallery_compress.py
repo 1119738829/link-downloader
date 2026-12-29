@@ -28,13 +28,21 @@ def _static_format(source, size):
             return fmt
         if fmt == 'png':
             stream.seek(8)
+            pixels = False
+            # eXIf 也可以在最后一段像素之后。读到文件末尾再判定能否安全转码。
             for _ in range(4096):
                 chunk = stream.read(8)
                 if len(chunk) != 8 or chunk[4:] in (b'acTL', b'eXIf'):
                     return ''
+                length = int.from_bytes(chunk[:4], 'big')
+                end = stream.tell() + length + 4
+                if end > size:
+                    return ''
                 if chunk[4:] == b'IDAT':
-                    return fmt
-                stream.seek(int.from_bytes(chunk[:4], 'big') + 4, os.SEEK_CUR)
+                    pixels = True
+                if chunk[4:] == b'IEND':
+                    return fmt if pixels and not length and end == size else ''
+                stream.seek(end)
     return ''
 
 

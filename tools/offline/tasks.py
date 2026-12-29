@@ -468,6 +468,18 @@ class GalleryCompressionTest(unittest.TestCase):
         self.assertEqual({r['quality'] for r in rows if r['exists']}, {'原图 · 2 张', '压缩图 · 2 张'})
         self.assertEqual(len({r['filepath'] for r in rows}), 2)
 
+    def test_png_orientation_after_pixels(self):
+        import struct
+        import zlib
+        # PNG 允许把方向信息放到像素之后，Qt 此时会忽略，不能把没转正的图存成 WebP。
+        exif = b'eXIf' + bytes.fromhex('49492a0008000000010012010300010000000600000000000000')
+        chunk = struct.pack('>I', len(exif) - 4) + exif + struct.pack('>I', zlib.crc32(exif))
+        self.assertEqual(self.png[-8:-4], b'IEND')
+        self.payload['oriented'] = self.png[:-12] + chunk + self.png[-12:]
+        path = self.check(self.start([dict(url='oriented', ext='png')]))
+        self.assertEqual(path.suffix, '.png')
+        self.assertEqual(path.read_bytes(), self.payload['oriented'])
+
     def test_skip_unsafe_or_smaller_originals(self):
         import struct
         import zlib
