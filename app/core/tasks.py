@@ -137,12 +137,16 @@ class DownloadTask:
         return bool(self.video.info.get('is_live'))
 
     @property
+    def compressed_gallery(self):
+        return self.option.kind == 'gallery' and self.option.format.endswith('+compressed')
+
+    @property
     def tag(self):
         """清晰度标签；片段任务带上起止时间（写进文件名、历史记录）。精确剪切的也写明：同一段已经有快速剪的，
         再下一份精确的是另一个文件，名字一样的话会被当成「已存在」，同时下还会互相覆盖"""
         if self.pick and self.option.kind == 'gallery' and self.video.info.get('extractor_key') == 'Pixiv':
             from ..history import pixiv_gallery_tag
-            return pixiv_gallery_tag(len(set(self.pick)), len(self.video.info['vd_gallery']))
+            return pixiv_gallery_tag(len(set(self.pick)), len(self.video.info['vd_gallery']), self.compressed_gallery)
         if not self.section:
             return self.option.tag
         return f'{self.option.tag}] [片段 {clip.label(self.section)}' + (' 精确' if self.precise else '')

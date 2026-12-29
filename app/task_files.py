@@ -85,7 +85,9 @@ def _stem(task, plan, live_start=''):
     keys = filename_parts(plan.template)
     title = _component(title, 100 if len(keys) == 1 else 80) or work or '作品'
     tag = task.option.tag
-    if plan.template != 'title_quality' and (task.option.kind != 'video' or tag in ('默认', '动图')):
+    if task.option.kind == 'gallery' and task.compressed_gallery:
+        tag = ''  # gallery_paths 已为各个命名预设加上「 [压缩图]」
+    elif plan.template != 'title_quality' and (task.option.kind != 'video' or tag in ('默认', '动图')):
         tag = ''  # 旧预设保留 [图文]、[TXT · 3 章] 等原有格式
     values = dict(title=title, author=_component(_author(task), 30), id=work, published=plan.published,
                   saved=plan.saved, quality=_component(tag, 30))

@@ -16,7 +16,8 @@ data class CoreInfo(val version: String, val bundled: String, val downloaded: St
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
                       val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false,
-                      val original: Boolean = false, val premium: Boolean = false, val convertMp3: Boolean = false) {
+                      val original: Boolean = false, val premium: Boolean = false, val convertMp3: Boolean = false,
+                      val compressed: Boolean = false) {
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }
@@ -303,7 +304,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
         val lives = images.count { it.live && it.i in p }
         return text.replace(Regex("^全部 \\d+ 张图片"), "所选 ${p.size} 张图片")
             .replace(Regex(" \\+ \\d+ 段实况视频"), if (lives > 0) " + $lives 段实况视频" else "（都没有实况视频）")
-            .replace(Regex(" · 其中 (\\d+) (张存成动态照片.*)")) { m ->
+            .replace(Regex(" · 其中 (\\d+) (张存成动态照片)")) { m ->
                 if (lives > 0) " · 其中 ${minOf(lives, m.groupValues[1].toInt())} ${m.groupValues[2]}" else "（都没有实况视频）"
             }
     }

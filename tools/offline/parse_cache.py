@@ -185,6 +185,23 @@ class ParseCacheTest(unittest.TestCase):
         self.now += 200
         self.assertEqual((cache.has(TUBE), cache.has(BILI)), (False, True))
 
+    def test_compressed_gallery_expires_separately_from_thumbnails(self):
+        cache = self.open()
+        note = 'https://www.xiaohongshu.com/explore/' + 'b' * 24
+        source = 'https://p.example/photo.jpg'
+        small = 'https://p.example/photo.webp?x-expires=' + str(int(self.now) + HOUR)
+        info = _info(note, 'XiaoHongShuNote', thumbnail=None, formats=[], vd_gallery=[
+            {'url': source, 'thumb': 'https://p.example/thumb.jpg',
+             'compressed': {'url': small, 'ext': 'webp', 'http_headers': {'Cookie': 'secret'}}}])
+        self.assertTrue(cache.put(note, [(info, '')]))
+        restored = self.again(cache)
+        saved = restored.get(note).videos[0][0]
+        self.assertNotIn('secret', json.dumps(saved))
+        self.assertEqual(core.gallery_files(saved, compressed=True)[0][1], [small])
+        self.assertEqual(core.gallery_files(saved)[0][1], [source])
+        self.now += HOUR + 1
+        self.assertFalse(restored.has(note))
+
     def test_pictures_run_out(self):
         """图片的地址过期了，卡片上是空白、选图片时也看不到：到那时候就重新解析。写着时间的照它，抖音、小红书没写的当成只管六小时"""
         cache, pics = self.open(), lambda tail: {'formats': [], 'vd_gallery': [{'url': 'https://p.example/1.jpg' + tail, 'thumb': 'https://p.example/1.webp' + tail}]}

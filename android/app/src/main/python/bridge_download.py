@@ -31,6 +31,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     if not info:
         return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
+    if opt.convert == 'photo_movie' and not info.get('vd_photo_movie'):
+        return json.dumps({'error': GONE}, ensure_ascii=False)
     os.makedirs(out_dir, exist_ok=True)
     if info.get('extractor_key') in ('Pixiv', 'PixivNovel'):
         return _pixiv_download(key, info, opt, index, out_dir, callback, pick)
@@ -43,7 +45,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         except Exception as e:  # noqa: BLE001
             return json.dumps({'error': core.friendly_error(e)[0]}, ensure_ascii=False)
         return json.dumps({**results.file_info(info), 'files': files, 'numbers': numbers, 'gallery': True,
-                           'subs': [], 'title': info.get('title') or info.get('id'),
+                           'subs': [], 'title': info.get('title') or info.get('id'), 'note': callback.extra_note,
                            'tag': opt.tag, 'index': index, 'choice': _choice(opt), 'fallback': '', 'nodes': [],
                            'ext': os.path.splitext(files[0])[1].lstrip('.') or 'jpg',
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
@@ -170,6 +172,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                            'note': '；'.join(filter(None, (frag.note(info.get('duration')), untagged, callback.extra_note))),
                            'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a',
                            'convertMp3': cand.convert == 'mp3', 'cover': bool(bridge._cover_url(info)),
+                           'photoMovie': cand.convert == 'photo_movie',
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
 
@@ -223,7 +226,7 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
                     raise pixiv.PixivError('勾选的页码有变化，请重新解析作品')
                 files, numbers = _download_gallery(info, opt, out_dir, callback, chosen, client.ydl, stopped)
                 result.update(files=files, numbers=numbers, gallery=True, pixiv_id=info['id'], count=count,
-                              tag=pixiv_gallery_tag(opt.tag, count, numbers), images=len(files),
+                              tag=pixiv_gallery_tag(opt.tag, count, numbers), images=len(files), note=callback.extra_note,
                               ext=os.path.splitext(files[0])[1].lstrip('.'))
             else:
                 raise pixiv.PixivError('Pixiv 作品格式有变化，请重新解析')
@@ -440,7 +443,11 @@ def _refresh_info(key, opt, callback, strict=False):
         new = _parse_again(old, callback, opt)
         if new.get('_type') == 'playlist' or new.get('is_live') or not (new.get('formats') or new.get('url')):         # 直播在手机上录不了
             return None
-        new, _ = bridge._phone_options(new)
+        new, choices = bridge._phone_options(new)
+        if getattr(opt, 'convert', '') == 'photo_movie':
+            # 图集也叫 gallery / music。只核对编号会把第一张图和另一篇的声音合在一起。
+            if old.get('id') != new.get('id') or not any(o.selection == opt.selection for o in choices):
+                return None
         core.same_song(old, new)
         with _merging:
             old, options = results.video(key)       # 等着解析的时候，同一张卡片的别的任务也许先换过了：接在现在这份后面
@@ -478,7 +485,12 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
     from yt_dlp.utils import sanitize_filename
     core = bridge._core
     should_stop = should_stop or callback.is_cancelled
-    jobs = core.gallery_files(info, opt.format in ('gallery+live', 'gallery+motion'), pick, bridge._codec_pref)
+    compressed = opt.format.endswith('+compressed')
+    mode = opt.format.removesuffix('+compressed')
+    # Pixiv 只允许经过账号、作品、页码校验的原图。要压缩的也先按原来的规则拿到图片。
+    use_small = compressed and pixiv_ydl is None
+    jobs = core.gallery_files(info, mode in ('gallery+live', 'gallery+motion'), pick, bridge._codec_pref,
+                              compressed=use_small)
     if not jobs:
         raise RuntimeError('这个图文里没有找到图片')
     if pixiv_ydl is not None:
@@ -488,9 +500,22 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
     short = sanitize_filename(title)[:40].strip(' .') or 'image'
     total = len(info.get('vd_gallery') or []) or len(jobs)
     width = max(2, len(str(total)))
-    paths = [os.path.join(out_dir, f'{short}.{ext}' if len(jobs) == 1 and total == 1 else f'{short}_{i:0{width}d}.{ext}')
-             for i, _u, _h, ext, _live in jobs]
+    # 只为平台有压缩版的图片记录原图备选。过期后逐项更新，已下好的仍按各自实际使用的来源处理。
+    originals = {}
+
+    def remember_originals(source, todo):
+        if not use_small:
+            return
+        raw = {j[0]: j for j in core.gallery_files(source, False, pick, bridge._codec_pref)}
+        for ix in todo:
+            number, urls, _, _, live = jobs[ix]
+            if not live and raw[number][1][0] != urls[0]:
+                originals[ix] = raw[number]
+            else:
+                originals.pop(ix, None)
+
     n = len(jobs)
+    remember_originals(info, range(n))
     lock = threading.Lock()
     got = {'bytes': 0, 'done': 0, 'last': 0.0}
     results = [None] * n
@@ -512,8 +537,11 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
     with (nullcontext(pixiv_ydl) if pixiv_ydl is not None else core.new_ydl(
             dict(core.base_options(bridge._settings(), core._Logger()), vd_cancel_http=callback.is_cancelled))) as ydl:
         def one(i):
-            _idx, urls, headers, _ext, _live = jobs[i]
-            _size, final = core.fetch_file(ydl, urls, headers, paths[i], on_bytes, should_stop)
+            idx, urls, headers, ext, live = jobs[i]
+            if ext not in (core.VIDEO_EXTS if live else core.IMAGE_EXTS):
+                ext = 'mp4' if live else 'jpg'
+            name = f'{short}.{ext}' if n == 1 and total == 1 else f'{short}_{idx:0{width}d}.{ext}'
+            _size, final = core.fetch_file(ydl, urls, headers, os.path.join(out_dir, name), on_bytes, should_stop)
             with lock:
                 got['done'] += 1
                 results[i] = final
@@ -536,19 +564,46 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
         left = rest(range(n))
         if renew and info.get('webpage_url') and not should_stop() and any(_EXPIRED_RE.search(str(e)) for _, e in left):
             callback.say('下载地址过期，重新解析')
-            for (i, _), job in zip(left, core.renewed_files(info, renew(), [jobs[i] for i, _ in left], bridge._codec_pref)):
+            fresh = renew()
+            for (i, _), job in zip(left, core.renewed_files(info, fresh, [jobs[i] for i, _ in left], bridge._codec_pref,
+                                                          compressed=use_small)):
                 jobs[i] = job
+            remember_originals(fresh, [i for i, _ in left])
             left = rest([i for i, _ in left])
+        if originals and left and not should_stop():
+            # 平台的压缩版取不到，改用同页原图在手机上压缩。原图请求不沿用压缩版的请求头。
+            retry = [i for i, e in left if i in originals and not isinstance(e, PermissionError)]
+            for i in retry:
+                jobs[i] = originals.pop(i)
+            if retry:
+                left = [(i, e) for i, e in left if i not in retry] + rest(retry)
         errors = [e for _, e in left]
     if should_stop() or (not errors and None in results):
         raise _Cancelled()
     if errors:
         raise errors[0]
-    if opt.format == 'gallery+motion':
+    local = {j[0] for i, j in enumerate(jobs) if compressed and not j[4] and i not in originals}
+    if mode == 'gallery+motion':
         numbers = []
-        results = _join_motion(jobs, results, numbers)
+        results = _join_motion(jobs, results, numbers, local, should_stop)
     else:
         numbers = [job[0] for job in jobs]
+    if local:
+        # 合成成功的动态照片必须保持 JPEG + 视频结构。其余静态图片才转成 WebP。
+        for i, (path, number) in enumerate(zip(results, numbers)):
+            if should_stop():
+                raise _Cancelled()
+            if number in local and not path.endswith('.MP.jpg') and os.path.splitext(path)[1][1:] in core.IMAGE_EXTS:
+                callback.on_progress(got['bytes'], got['bytes'], 0, f'压缩图片 {i + 1}/{len(results)}')
+                results[i] = _compact_image(path)
+                if results[i] != path:
+                    local.discard(number)
+                    # 已经完成压缩并检查大小，只留一份任务文件。图集页数多时也不会让缓存翻倍。
+                    os.remove(path)
+        if local:
+            callback.extra_note = f'{len(local)} 张图片保留原图，压缩后没有更小或无法安全转换'
+    if should_stop():
+        raise _Cancelled()
     return results, numbers
 
 
@@ -561,35 +616,58 @@ def _phone_brand():
         return ''
 
 
-def _as_jpeg(path):
-    """动态照片里的照片必须是 JPEG。网站给的是 WebP / HEIC，或者 JPEG 的地址刚好没连上、用了备用的 WebP 地址（抖音，2026-12 在一加上碰到过）：
-    用系统自带的解码另存一份 JPEG。返回 JPEG 的路径；转不了就原样返回"""
+def _encode_image(src, dest, jpeg, compact):
+    """安卓的 ImageDecoder 负责处理 EXIF 方向，缩放时直接解码到目标尺寸。"""
     try:
-        with open(path, 'rb') as f:
-            if f.read(3) == b'\xff\xd8\xff':
-                return path
-        from android.graphics import BitmapFactory
         from java import jclass
-        from java.io import FileOutputStream
-    except (OSError, ImportError):      # 读不了；在电脑上跑测试
-        return path
-    dest = path + '.jpg'
+        return jclass('com.videodl.app.GalleryImages').encode(src, dest, jpeg, compact)
+    except Exception:  # noqa: BLE001 - 旧系统解码器、Java 桥接不可用或桌面离线测试
+        return False
+
+
+def _compact_image(path, *, jpeg=False, compact=True):
+    """只替换本次在私有目录里生成的副本。压缩不划算、解不了或写一半失败都用原图。"""
+    import tempfile
+    ext = 'jpg' if jpeg else 'webp'
+    folder = os.path.join(os.path.dirname(path), 'encoded')
+    tmp = None
     try:
-        bmp = BitmapFactory.decodeFile(path)
-        if bmp is not None:
-            out = FileOutputStream(dest)
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as out:
+            tmp = out.name
+        if not _encode_image(path, tmp, jpeg, compact):
+            return path
+        with open(tmp, 'rb') as f:
+            if bridge._core.sniff_ext(f.read(32)) != ext:
+                return path
+        if compact and os.path.getsize(tmp) >= os.path.getsize(path):
+            return path
+        if os.path.islink(folder):
+            return path
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, os.path.splitext(os.path.basename(path))[0] + '.' + ext)
+        os.replace(tmp, dest)
+        tmp = None
+        return dest
+    except OSError:       # 手机空间不足等写入问题
+        return path
+    finally:
+        if tmp:
             try:
-                done = bmp.compress(jclass('android.graphics.Bitmap$CompressFormat').JPEG, 95, out)
-            finally:
-                out.close()
-                bmp.recycle()
-            if done:
-                return dest
-    except Exception as e:  # noqa: BLE001 - 图太大、系统解不开
-        print(f'图片没有转成 JPEG：{e}')
-    if os.path.exists(dest):
-        os.remove(dest)
-    return path
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _as_jpeg(path, compact=False):
+    """动态照片只认 JPEG。合成不了时调用方会把原照片与视频分开保存。"""
+    if not compact:
+        try:
+            with open(path, 'rb') as f:
+                if f.read(3) == b'\xff\xd8\xff':
+                    return path
+        except OSError:
+            return path
+    return _compact_image(path, jpeg=True, compact=compact)
 
 
 def _aes_cbc(data, key, iv):
@@ -609,17 +687,19 @@ def _aes_cbc(data, key, iv):
     return b''.join(bytes(cipher.update(bytes(data[i:i + step]))) for i in range(0, len(data), step))
 
 
-def _join_motion(jobs, files, numbers=None):
+def _join_motion(jobs, files, numbers=None, compact=None, stopped=None):
     """实况图的照片和视频合成动态照片（motion_photo.py）。实在合不成的还是两个文件，都留着"""
     from app import motion_photo
     photo, out = {}, []
     for job, path in zip(jobs, files):
+        if stopped and stopped():
+            raise _Cancelled()
         if not job[4]:
             photo[job[0]] = len(out)
         elif job[0] in photo:
             k = photo[job[0]]
             dest = os.path.splitext(out[k])[0] + motion_photo.SUFFIX
-            jpg = bridge._as_jpeg(out[k])
+            jpg = bridge._as_jpeg(out[k], compact=True) if compact and job[0] in compact else bridge._as_jpeg(out[k])
             try:
                 motion_photo.join(jpg, path, dest, style=motion_photo.style_for(_phone_brand()))
             except (ValueError, OSError) as e:
@@ -627,6 +707,8 @@ def _join_motion(jobs, files, numbers=None):
                 if jpg != out[k]:
                     os.remove(jpg)
             else:
+                if compact and jpg != out[k]:
+                    compact.discard(job[0])
                 for p in {jpg, out[k], path}:
                     os.remove(p)
                 out[k] = dest
@@ -689,6 +771,8 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True, known=
     def stage_of(fid):
         ids = [f for f, _ in streams]
         idx = ids.index(fid) + 1 if fid in ids else 1
+        if opt.convert == 'photo_movie':
+            return '下载照片' if idx == 1 else '下载配乐'
         return f'{"视频" if idx == 1 else "音频"} {idx}/{len(streams)}' if len(streams) > 1 else ''
 
     def hook(d):

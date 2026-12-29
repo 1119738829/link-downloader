@@ -2,7 +2,7 @@ package com.videodl.app
 
 /** 一次只选当前列表里已经解析完、并且现在就选着视频的卡片。 */
 internal val VideoItem.canSetQuality: Boolean get() =
-    state == "ok" && options.firstOrNull()?.kind == "video" &&
+    state == "ok" && gallery.isEmpty() && options.firstOrNull()?.kind == "video" &&
         options.getOrNull(selected)?.let { it.kind == "video" && !it.preview } == true
 
 internal data class QualityPick(val item: VideoItem, val options: List<QualityOpt>, val before: Int, val index: Int) {

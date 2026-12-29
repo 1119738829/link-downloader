@@ -475,6 +475,10 @@ class VideoRestoreTest(unittest.TestCase):
         # 手机上只差大小写的是同一个文件夹；标题前 40 个字一样的，截短以后也重名
         self.assertEqual([save('u1', 'Tom'), save('u2', 'TOM')], ['Tom', 'TOM (2)'])
         self.assertEqual([save(f'l{i}', '长' * 50 + str(i), '长' * 40) for i in (1, 2)], ['长' * 40, '长' * 40 + ' (2)'])
+        # 压缩版和原图都按最终名字登记。另一篇的标题恰好自带 [压缩图] 也要分开。
+        self.assertEqual([save('g1', '旅行'), save('g1', '旅行', '旅行 [压缩图]'),
+                          save('g2', '旅行 [压缩图]'), save('g1', '旅行', '旅行 [压缩图]')],
+                         ['旅行', '旅行 [压缩图]', '旅行 [压缩图] (2)', '旅行 [压缩图]'])
 
     def test_says_which_one(self):
         """重新解析时说明原来选的是哪一档：抖音只写在作品网页里的那几档，说了要它才会再去拿。以前的版本存下来的记录里没有这一项，照样能接着下"""
@@ -976,6 +980,166 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertEqual([human_check.asked(x, self.i['webpage_url']) for x in (*said, self.restore(token)['error'])], ['douyin.com'] * 2 + [''])
         core.extract.side_effect = DownloadError('ERROR: [douyin:share] 812: ' + explain.PAID)          # 限时免费过了：再检查网络、重试多少次也一样
         self.assertIn('抖音的付费内容', self.restore(token)['error'])
+
+    def test_gallery_sizes_are_distinct_on_phone(self):
+        items = [{'url': 'photo.jpg', 'live': {'url': 'video.mp4'}}, {'url': 'page.jpg'}]
+        info, opts = self.real_options({'id': 'g', 'vd_gallery': items})
+        rows = self.b._option_rows(info, opts)
+        self.assertEqual(opts[0].format, 'gallery+live')
+        self.assertEqual(len({row['choice'] for row in rows}), 6)
+        for suffix in ('', '+compressed'):
+            got = [(row['save'], row['compressed']) for o, row in zip(opts, rows)
+                   if o.format.endswith('+compressed') == bool(suffix)]
+            self.assertEqual(got, [(s, bool(suffix)) for s in ('图片 + 视频', '动态照片', '只要图片')])
+            motion = next(o for o in opts if o.format == 'gallery+motion' + suffix)
+            self.assertEqual('压缩图' in motion.tag, bool(suffix))
+            self.assertIn('动态照片', motion.label)
+        from bridge_history import pixiv_gallery_tag
+        partial = pixiv_gallery_tag('压缩图 · 12 张', 12, [3, 3, 7])
+        self.assertIn('压缩图', partial)
+        self.assertIn('2/12', partial)
+
+    def test_compressed_gallery_refreshes_each_source_and_preserves_live_and_page_numbers(self):
+        import bridge_download
+        seen = []
+        def fetch(_ydl, urls, headers, path, _bytes, _stop):
+            seen.append((urls[0], headers))
+            if urls[0] in ('small-old', 'expired', 'bad'):
+                raise OSError('HTTP Error 403: Forbidden')
+            Path(path).write_bytes(urls[0].encode() * 80)
+            return os.stat(path).st_size, path
+
+        def encode(src, dest, jpeg, compact):
+            self.assertFalse(jpeg)
+            self.assertTrue(compact)
+            Path(dest).write_bytes(b'RIFF....WEBP' + Path(src).read_bytes()[:5])
+            return True
+
+        def post(refreshed):
+            return {'title': '图文', 'webpage_url': 'https://example.invalid/g', 'vd_gallery': [
+                {'url': 'skipped'},
+                {'url': 'photo2', 'compressed': {'url': 'small-new' if refreshed else 'small-old',
+                                                'ext': 'png', 'http_headers': {'X-Variant': 'small'}}},
+                {'url': 'photo3', 'live': {'url': 'movie'}},
+                {'url': 'photo4', 'compressed': {'url': 'bad' if refreshed else 'expired'}},
+            ]}
+
+        info = post(False)
+        opt = core.QualityOption('压缩图', '图文 · 压缩图', 'gallery+live+compressed', 'gallery')
+        renew = mock.Mock(return_value=post(True))
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(bridge_download, '_encode_image', encode):
+            paths, numbers = self.b._download_gallery(info, opt, self.d, self.cb, (2, 3, 4), renew=renew)
+        renew.assert_called_once()
+        self.assertEqual(numbers, [2, 3, 3, 4])
+        self.assertEqual([os.path.basename(f) for f in paths], ['图文_02.png', '图文_03.webp', '图文_03.mp4', '图文_04.webp'])
+        self.assertIn(('small-new', {'X-Variant': 'small'}), seen)
+        self.assertEqual([s for s, _ in seen].count('movie'), 1)
+        self.assertFalse({'skipped', 'photo2'} & {s for s, _ in seen})
+        self.assertTrue(Path(paths[0]).read_bytes().startswith(b'small-new'))
+
+    def test_local_gallery_compression_never_replaces_original_on_failure_or_growth(self):
+        import bridge_download
+        source = Path(self.d) / '图文_01.webp'
+        original = b'RIFF....WEBP' + b'x' * 100
+        source.write_bytes(original)
+        for body, ok in ((b'RIFF....WEBP', False), (b'', True), (b'no image', True),
+                         (original, True), (original * 2, True), (b'RIFF....WEBPsmall', True)):
+            def encode(src, dest, jpeg, compact):
+                Path(dest).write_bytes(body)
+                return ok
+            with mock.patch.object(bridge_download, '_encode_image', encode):
+                path = bridge_download._compact_image(str(source))
+            saved = body == b'RIFF....WEBPsmall'
+            self.assertEqual(path != str(source), saved)
+            self.assertEqual(Path(path).read_bytes(), body if saved else original)
+            self.assertEqual(source.read_bytes(), original)
+            if not saved:
+                self.assertEqual(list(Path(self.d).iterdir()), [source])
+        self.assertEqual([p.name for p in Path(self.d).rglob('*') if p.is_file()], [source.name] * 2)
+
+    def test_gallery_paused_and_retried_by_choice_never_switches_between_sizes(self):
+        import bridge_download
+        info, opts = self.real_options({'id': 'g', 'title': '图文', 'vd_gallery': [
+            {'url': 'photo1', 'compressed': {'url': 'small1'}},
+            {'url': 'photo2', 'thumb': 'tiny2'}, {'url': 'photo3', 'thumb': 'tiny3'}]})
+        key = self.b.results.remember((info, list(reversed(opts))))
+        self.addCleanup(self.b.release_result, key)
+        original, small = [self.b.results._choice(o) for o in opts]
+        seen, encodes = [], []
+
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            seen.append(urls[0])
+            Path(path).write_bytes(urls[0].encode() * 100)
+            return os.stat(path).st_size, path
+
+        def encode(src, dest, jpeg, compact):
+            encodes.append(Path(src).name)
+            if len(encodes) == 1:
+                self.cb.is_cancelled.return_value = True
+            Path(dest).write_bytes(b'RIFF....WEBPcompact')
+            return True
+
+        def save(choice, folder):
+            return json.loads(self.b.download(key, choice, os.path.join(self.d, folder), self.cb, pick='1,2,3'))
+
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(bridge_download, '_encode_image', encode):
+            self.assertTrue(save(small, 'small')['cancelled'])
+            self.assertEqual(encodes, ['图文_02.jpg'])
+            self.cb.is_cancelled.return_value = False
+            seen.clear()
+            regular = save(original, 'normal')
+            self.assertEqual(sorted(seen), ['photo1', 'photo2', 'photo3'])
+            self.assertEqual(regular['choice'], original)
+            self.assertEqual([Path(f).suffix for f in regular['files']], ['.jpg'] * 3)
+            self.assertEqual(len(encodes), 1)
+            seen.clear()
+            resumed = save(small, 'small')
+            self.assertEqual(sorted(seen), ['photo2', 'photo3', 'small1'])
+            self.assertEqual(resumed['choice'], small)
+            self.assertEqual([Path(f).suffix for f in resumed['files']], ['.jpg', '.webp', '.webp'])
+            self.assertEqual(Path(regular['files'][0]).read_bytes(), b'photo1' * 100)
+            self.assertFalse(resumed.get('note'))
+            self.assertFalse(list((Path(self.d) / 'small').glob('*_02.jpg')))
+
+    def test_kept_originals_are_distinguished_from_server_supplied_small_photos(self):
+        import bridge_download
+        info, opts = self.real_options({'id': 'g', 'title': '图文', 'vd_gallery': [
+            {'url': 'one.gif', 'ext': 'gif'}, {'url': 'two.jpg', 'compressed': {'url': 'small.jpg'}}]})
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            Path(path).write_bytes(urls[0].encode())
+            return os.stat(path).st_size, path
+
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(bridge_download, '_encode_image', return_value=False):
+            result = json.loads(self.b.download(key, self.b.results._choice(opts[1]), self.d, self.cb))
+        self.assertEqual([Path(f).read_bytes() for f in result['files']], [b'one.gif', b'small.jpg'])
+        self.assertIn('1 张图片保留原图', result['note'])
+
+    def test_compressed_motion_keeps_moving_photos_and_static_fallback(self):
+        import bridge_download
+        from app import motion_photo
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            Path(path).write_bytes(urls[0].encode() * 100)
+            return os.stat(path).st_size, path
+
+        def encode(src, dest, jpeg, compact):
+            self.assertTrue(compact)
+            Path(dest).write_bytes(b'\xff\xd8\xffcompact' if jpeg else b'RIFF....WEBPcompact')
+            return True
+
+        def join(jpg, video, dest, style):
+            Path(dest).write_bytes(Path(jpg).read_bytes() + Path(video).read_bytes())
+
+        opt = core.QualityOption('动态照片', '图文 · 压缩图', 'gallery+motion+compressed', 'gallery')
+        info = {'title': '图文', 'vd_gallery': [{'url': 'photo', 'live': {'url': 'video'}}, {'url': 'page'}]}
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(bridge_download, '_encode_image', encode), \
+                mock.patch.object(motion_photo, 'join', join):
+            paths, numbers = self.b._download_gallery(info, opt, self.d, self.cb)
+        self.assertEqual(numbers, [1, 2])
+        self.assertEqual([Path(p).name for p in paths], ['图文_01.MP.jpg', '图文_02.webp'])
+        self.assertEqual(Path(paths[0]).read_bytes(), b'\xff\xd8\xffcompact' + b'video' * 100)
 
     def test_pictures_expired(self):
         """图片地址过期了：和视频一样重新解析一次，用新地址接着下没下好的。原来只说失败，点「重试」还是拿旧地址去下"""

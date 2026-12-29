@@ -109,7 +109,8 @@ internal fun qualityOptions(r: JSONObject): List<QualityOpt> {
         val o = arr.getJSONObject(it)
         QualityOpt(o.getString("label"), o.getString("tag"), o.getString("kind"), o.optLong("size"),
             o.optInt("res"), o.optInt("streams", 1), o.optString("save"), o.getString("choice"), o.optBoolean("direct"),
-            o.optBoolean("preview"), o.optBoolean("original"), o.optBoolean("premium"), o.optBoolean("convertMp3"))
+            o.optBoolean("preview"), o.optBoolean("original"), o.optBoolean("premium"), o.optBoolean("convertMp3"),
+            o.optBoolean("compressed"))
     }
 }
 

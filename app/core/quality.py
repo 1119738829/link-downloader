@@ -13,7 +13,7 @@ class QualityOption:
     res: int = 0           # 短边像素，用于排序和「全部设为」
     size: int = 0          # 预估字节数
     streams: list = field(default_factory=list)   # [(format_id, 预估大小)]
-    convert: str = ''      # 下载后转换成：mp3 / flac / m4a（音频）、gif（X 的动图）
+    convert: str = ''      # 下载后转换成：mp3 / flac / m4a（音频）、gif（X 的动图）、photo_movie（快手配乐照片）
     limit: int = 0         # 存成 GIF 时压到多少字节以内，0 = 不压
     variant: str = ''      # 网站明确标注的 source / preview，不改真实分辨率和格式编号
     original: bool = False  # 网站已确认的原画
@@ -283,6 +283,8 @@ def novel_summary(info):
 def gallery_summary(info):
     """卡片 / 解析记录上的一句话：「17 张图片」「4 张图片 · 2 段实况」"""
     imgs = (info or {}).get('vd_gallery') or []
+    if info.get('vd_photo_movie'):
+        return '单张图片 · 可合成配乐视频'
     lives = sum(1 for i in imgs if i.get('live'))
     return f'{len(imgs)} 张图片' + (f' · {lives} 段实况' if lives else '')
 
@@ -425,20 +427,30 @@ def gallery_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     imgs = info.get('vd_gallery') or []
     n = len(imgs)
     exts = [(i.get('ext') or 'jpg').upper() for i in imgs]
-    ext = max(set(exts), key=exts.count) if exts else 'JPG'
+    # 小红书的直出原图没有后缀，实际格式收到文件才知道。混合图集也不把其中一种写成全部。
+    ext = exts[0] if exts and len(set(exts)) == 1 and info.get('extractor_key') != 'XiaoHongShuNote' else ''
     big = max(imgs, key=lambda i: (i.get('width') or 0) * (i.get('height') or 0)) if imgs else {}
     dim = f'{big["width"]}×{big["height"]}' if big.get('width') and big.get('height') else ''
     lives = sum(1 for i in imgs if i.get('live'))
     pics = f'全部 {n} 张图片' if n > 1 else '图片'
     opts = []
+    rest = [f for f in info.get('formats') or [] if f.get('format_id') != 'gallery']
+    if (info.get('vd_photo_movie') and n == 1 and any(f.get('format_id') == 'music' and f.get('url') for f in rest)):
+        opts.append(QualityOption(label='配乐视频 · 照片和声音合成 MP4', tag='配乐视频', format='gallery+music',
+                                  kind='video', convert='photo_movie', streams=[('gallery', 0), ('music', 0)]))
     if lives:
-        opts.append(QualityOption(label=' · '.join(x for x in (f'{pics} + {lives} 段实况视频', ext) if x),
+        opts.append(QualityOption(label=' · '.join(x for x in (f'{pics} + {lives} 段实况视频', '原图', ext) if x),
                                   tag=GALLERY_TAG, format='gallery+live', kind='gallery', streams=[('gallery', 0)]))
     tag = f'原图 · {n} 张' if info.get('extractor_key') == 'Pixiv' else GALLERY_TAG
-    opts.append(QualityOption(label=' · '.join(x for x in (pics + ('（不要实况视频）' if lives else ''), ext,
+    opts.append(QualityOption(label=' · '.join(x for x in (pics + ('（不要实况视频）' if lives else ''), '原图', ext,
                                                           (f'最大 {dim}' if n > 1 else dim) if dim else '') if x),
                               tag=tag, format='gallery', kind='gallery', streams=[('gallery', 0)]))
-    rest = [f for f in info.get('formats') or [] if f.get('format_id') != 'gallery']
+    compact = f'压缩图 · {n} 张' if info.get('extractor_key') == 'Pixiv' else '图文 · 压缩图'
+    if lives:
+        opts.append(QualityOption(label=f'{pics} + {lives} 段实况视频 · 压缩图', tag=compact,
+                                  format='gallery+live+compressed', kind='gallery', streams=[('gallery', 0)]))
+    opts.append(QualityOption(label=pics + ('（不要实况视频）' if lives else '') + ' · 压缩图', tag=compact,
+                              format='gallery+compressed', kind='gallery', streams=[('gallery', 0)]))
     if rest:
         more = build_options({**info, 'formats': rest, 'vd_gallery': None}, codec_pref, merge_audio, hdr)
         opts += [o for o in more if o.kind == 'audio']

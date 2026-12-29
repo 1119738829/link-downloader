@@ -49,7 +49,8 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     val duration = item.duration
     var imageCount = item.images.size
         internal set
-    var tag by mutableStateOf(if (platform == "Pixiv" && option.kind == "gallery" && item.pick != null) "选页"
+    var tag by mutableStateOf(if (platform == "Pixiv" && option.kind == "gallery" && item.pick != null)
+                  (if (option.compressed) "压缩图选页" else "选页")
               else option.tag + (section?.let { " · 片段 ${Clip.clock(it.first)}～${Clip.clock(it.second)}" } ?: ""))
         private set
     var savedTag = tag                              // 实际下载的格式（自动换格式重试时会变）
@@ -586,6 +587,7 @@ object DownloadRepo {
                 if (!claimed) return@withPermit
                 var keep = true                // 身份核对失败或下载失败，保留现有内容
                 var encodedMp3: File? = null
+                var photoMovie: File? = null
                 try {
                     if (cb.cancelled) throw CancellationException("已取消")
                     val work = prepare(task, cb)
@@ -612,7 +614,20 @@ object DownloadRepo {
                     }
                     var ext = r.optString("ext", "mp4")
                     var mergeNote = ""
-                    var output = if (files.size == 2) {
+                    var output = if (r.optBoolean("photoMovie")) {
+                        check(files.size == 2) { "没有拿到完整的照片和配乐，请重新解析" }
+                        setStatus(task, TaskStatus.CONVERTING)
+                        withContext(Dispatchers.Main) { task.stage = "合成配乐视频" }
+                        val movie = File.createTempFile("photo-", ".mp4", work).also { photoMovie = it }
+                        val moreNetwork = Storage.location(app) == "tree"
+                        merge(stop, moreNetwork) {
+                            PhotoMovie.make(files[0], files[1], movie, stop, postProgress(task))
+                        }
+                        if (moreNetwork) withContext(Dispatchers.Main) { allowVideoRequest(task) }
+                        if (stop()) throw CancellationException("已取消")
+                        ext = "mp4"
+                        movie
+                    } else if (files.size == 2) {
                         setStatus(task, TaskStatus.MERGING)
                         val webm = ext == "webm"          // YouTube 2K/4K 的 VP9 只能合并成 WebM
                         File(work, if (webm) "merged.webm" else "merged.mp4").also {
@@ -833,6 +848,7 @@ object DownloadRepo {
                     Notifier.failed(app, task)
                 } finally {
                     // 自选目录写入前可能被流量保护暂停。所有退出路径都只回收本轮的转码副本。
+                    photoMovie?.let { runCatching { it.delete() } }
                     encodedMp3?.let { runCatching { mp3Temps.finish(it) } }
                     // 暂停的留着，继续时接着下。合并、保存时出错的不留：万一是下坏了，重试要从头下
                     withContext(Dispatchers.Main) { checkpoint(task, clear = !keep).join() }
@@ -850,8 +866,9 @@ object DownloadRepo {
         setStatus(task, TaskStatus.SAVING)
         // 标题一样的几篇（X 上没写字的都叫「某某 的图片」）各用各的名字：混在一个文件夹里分不开
         val pixiv = r.has("pixiv_id")
-        val title = if (pixiv) Storage.pixivFolder(r.getString("title"), r.getString("pixiv_id"))
-                    else task.nameRules.base(r, "gallery").let { runCatching { PyBridge.galleryName(task.parseKey, it) }.getOrDefault(it) }
+        val base = if (pixiv) Storage.pixivFolder(r.getString("title"), r.getString("pixiv_id")) else task.nameRules.base(r, "gallery")
+        val requested = galleryTitle(base, task.option)
+        val title = if (pixiv) requested else runCatching { PyBridge.galleryName(task.parseKey, requested) }.getOrDefault(requested)
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
         val multi = pixiv || files.size > 1 || r.optInt("count", files.size) > 1
         val groups = task.nameRules.folders(task.platform, r.optString("author"))
@@ -899,6 +916,7 @@ object DownloadRepo {
             task.savedUri = first
             task.savedWhere = where
             task.savedAs(r)
+            task.note = r.optString("note")
             task.done = total
             task.total = total
             task.progress = 1f

@@ -293,6 +293,11 @@ class LoginWebView(context: Context, home: String? = null, allowed: (String) -> 
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            // 第二根手指放下时，先退回下拉进度。整次缩放交给 WebView，外层不能半路接走。
+            pullBy(pull.cancel())
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
         val handled = super.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -311,7 +316,7 @@ class LoginWebView(context: Context, home: String? = null, allowed: (String) -> 
                 if (pull.acted) load.acted()
                 if (pull.end()) onLetGo()
             }
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> pullBy(pull.cancel())
+            MotionEvent.ACTION_CANCEL -> pullBy(pull.cancel())
         }
         return handled
     }
@@ -329,6 +334,42 @@ class LoginWebView(context: Context, home: String? = null, allowed: (String) -> 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
         super.onCreateInputConnection(outAttrs).also { if (it != null) load.acted() }
 }
+
+/**
+ * 桌面 UA 不会取消网站的 width=device-width、initial-scale=1 和禁止缩放（小红书只看见半个二维码）。
+ * 给顶层文档一个桌面布局宽度，不写死初始倍数，让 WebView 的概览模式按实际窗口宽度适配。
+ * 登录弹窗和跳转后的新文档也走这里，不碰页面中嵌入的验证码。只在网站变更 viewport 时写回，
+ * 不监听 resize，不因手势、键盘开合或登录框变动把人刚放大的页面缩回去。
+ */
+internal const val DESKTOP_VIEWPORT = """(() => {
+    if (window !== window.top || !/^https?:$/.test(location.protocol)) return;
+    const key = Symbol.for('videoDL.desktopViewport');
+    if (document[key]) return;
+    document[key] = true;
+    const content = 'width=1280, maximum-scale=5, user-scalable=yes';
+    let head;
+    const observer = new MutationObserver(update);
+    function update() {
+        if (!document.head) return;
+        if (head !== document.head) {
+            head = document.head;
+            observer.disconnect();
+            observer.observe(document.documentElement, {childList: true});
+            observer.observe(head, {childList: true, subtree: true, attributeFilter: ['name', 'content']});
+        }
+        const tags = head.querySelectorAll('meta[name="viewport" i]');
+        if (!tags.length) {
+            const tag = document.createElement('meta');
+            tag.name = 'viewport';
+            tag.content = content;
+            head.appendChild(tag);
+        } else {
+            for (const tag of tags) if (tag.content !== content) tag.content = content;
+        }
+    }
+    if (document.head) update();
+    else observer.observe(document, {childList: true, subtree: true});
+})()"""
 
 /**
  * 手指底下能滚的都在最顶上，可是有一层写着「拉到头了不要往外传」（overscroll-behavior，X 的登录弹窗）：内核不会来叫 overScrollBy，只好问网页。

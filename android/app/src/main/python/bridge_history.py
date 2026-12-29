@@ -10,7 +10,10 @@ import parse_results as results
 def pixiv_gallery_tag(tag, count, numbers):
     """只有每一页都交付了才记作整部。部分选页不参与后续整部的去重。"""
     pages = {n for n in numbers if isinstance(n, int) and 1 <= n <= count}
-    return tag if len(pages) == count else f'选页 · {len(pages)}/{count} 张'
+    if len(pages) == count:
+        return tag
+    label = '压缩图选页' if tag.startswith('压缩图') else '选页'
+    return f'{label} · {len(pages)}/{count} 张'
 
 
 def history_add(key, index, uri, size, suffix='', outputs=''):

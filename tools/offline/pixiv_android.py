@@ -313,6 +313,37 @@ class PixivAndroidTest(unittest.TestCase):
             self.assertEqual(self.history.add_record.call_args.args[5], expected)
         self.assertEqual(parsed['options'][0]['tag'], '原图 · 59 张')
 
+    def test_compressed_gallery_still_checks_originals_and_records_selected_pages(self):
+        import bridge_download
+        from yt_dlp.networking import Response
+        parsed = self.artwork(3)
+        original, small = parsed['options']
+        self.assertFalse(original['compressed'])
+        self.assertTrue(small['compressed'])
+        self.assertEqual(small['tag'], '压缩图 · 3 张')
+        pages = self.results.video(parsed['key'])[0]['vd_gallery']
+        pages[1]['compressed'] = {'url': 'https://invalid.invalid/untrusted.webp'}
+        def fetch(req):
+            self.assertEqual(req.url, pages[1]['url'])
+            self.assertEqual(req.headers['Referer'], 'https://www.pixiv.net/')
+            return Response(io.BytesIO(b'\xff\xd8\xff\xe0' + b'image' * 50), req.url, {'Content-Type': 'image/jpeg'})
+        def encode(src, dest, jpeg, compact):
+            self.assertTrue(compact and not jpeg)
+            Path(dest).write_bytes(b'RIFF....WEBPcompact')
+            return True
+        self.client.ydl.urlopen.side_effect = fetch
+        with mock.patch.object(bridge_download, '_encode_image', encode):
+            result = self.download(parsed, '2', option=1)
+        self.assertEqual(result['numbers'], [2])
+        self.assertEqual(result['tag'], '压缩图选页 · 1/3 张')
+        self.assertEqual(Path(result['files'][0]).suffix, '.webp')
+        files = [{'role': 'image', 'number': 2, 'uri': 'file:///002.webp'}]
+        self.b.history_add(parsed['key'], small['choice'], files[0]['uri'], 123, '', json.dumps(files))
+        self.assertEqual(self.history.add_record.call_args.args[5], result['tag'])
+        self.client.uid = 'another'
+        self.assertIn('error', self.download(parsed, '2', option=1))
+        self.client.ydl.urlopen.assert_called_once()
+
     def test_page_mismatch_and_non_image_replies_are_never_published(self):
         parsed = self.artwork(2)
         for pick in ('0', '3', '1,1', 'bad'):

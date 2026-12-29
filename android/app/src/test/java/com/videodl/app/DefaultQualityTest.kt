@@ -116,6 +116,8 @@ class DefaultQualityTest {
         val sound = item(3, pair() + audio).apply { choose(2) }
         val picture = item(4, listOf(video(720).copy(kind = "gallery"), video(1080)))
         val pending = item(5, pair()).apply { state = "parsing" }
+        val photoMovie = item(6, listOf(video(0), video(0).copy(kind = "gallery"))).apply { gallery = "单张图片 · 可合成配乐视频" }
+        assertFalse(photoMovie.canSetQuality)
         val list = listOf(a, b, sound, picture, pending)
         val plan = qualityBatch(list, 1080, true)
         assertEquals(2, plan.picks.size)

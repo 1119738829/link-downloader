@@ -9,7 +9,8 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -36,7 +37,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,6 +49,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** 错误卡片只响应长按。详情中点按打开、长按复制，两个动作不会一起触发。 */
+internal fun Modifier.originalLink(ctx: Context, url: String, openOnTap: Boolean): Modifier {
+    if (url.isBlank()) return this
+    val copy: () -> Unit = {
+        val copied = runCatching {
+            ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", url))
+        }.isSuccess
+        // 应用内提示会被详情底栏挡住。Android 13 起系统自带复制提示。
+        if (!copied || android.os.Build.VERSION.SDK_INT < 33)
+            android.widget.Toast.makeText(ctx, if (copied) "已复制链接" else "复制失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    if (openOnTap) return combinedClickable(onClickLabel = "打开原链接", onClick = { openWeb(ctx, url) },
+        onLongClickLabel = "复制原链接", onLongClick = copy)
+    return semantics { onLongClick("复制原链接") { copy(); true } }
+        .pointerInput(ctx, url) { detectTapGestures(onLongPress = { copy() }) }
+}
 
 /** 视频的「详细信息」（app/details.py）：下载好的是下载时记下来的 + 从文件里读出来的，还没下载的是这次解析到的 */
 object VideoDetails {
@@ -153,10 +174,11 @@ private fun DetailsSheet(id: Any, title: String, close: () -> Unit, tip: (List<V
                 Spacer(Modifier.height(14.dp))
                 if (rows == null) Text("正在读取…", fontSize = 14.sp, color = P.text3)
                 rows?.forEach { row ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
+                    val action = if (row.kind == "url") Modifier.originalLink(ctx, row.value, openOnTap = true) else Modifier
+                    Row(Modifier.fillMaxWidth().then(action).padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
                         Text(row.name, fontSize = 13.sp, lineHeight = 21.sp, color = P.text3, modifier = Modifier.width(96.dp))
                         if (row.kind == "url") Text(row.value, fontSize = 15.sp, lineHeight = 21.sp, color = P.accent,
-                            modifier = Modifier.weight(1f).clickable { openWeb(ctx, row.value) })
+                            modifier = Modifier.weight(1f))
                         else SelectionContainer(Modifier.weight(1f)) {
                             Text(row.value, fontSize = if (row.kind == "long") 14.sp else 15.sp, lineHeight = 21.sp, color = if (row.kind == "long") P.text2 else P.text)
                         }

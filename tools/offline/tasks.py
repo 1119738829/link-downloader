@@ -295,6 +295,215 @@ class TaskStoreTest(unittest.TestCase):
 
 
 @needs('yt_dlp')
+@needs('PySide6')
+class GalleryCompressionTest(unittest.TestCase):
+    """桌面图集保存链。用真实图片和本地替身验证压缩、选页、重试、历史与实际文件。"""
+
+    def setUp(self):
+        from pathlib import Path
+        from PySide6.QtGui import QImage
+        from app.history import History
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=_TMP)))
+        self.history = History(':memory:')
+        self.addCleanup(self.history.conn.close)
+        self.manager = core.DownloadManager(core_settings, lambda _: None, lambda *_: None)
+        self.manager.placed, self.manager.places = self.history.placed, self.history.places
+        self.dest = self.root / '相册'
+        self.dest.mkdir()
+        self.asked = []
+        self.real_fetch = core.fetch_file
+        self.enterContext(mock.patch.object(core, 'fetch_file', self.fetch))
+        # PNG + 透明度，保留半透明像素。带噪点的图片压成 WebP 后会比原图小。
+        image = QImage(1800, 128, QImage.Format_RGBA8888)
+        image.bits()[:] = os.urandom(image.sizeInBytes())
+        image.bits()[:4 * 1800 * 12] = bytes(4 * 1800 * 12)
+        self.assertTrue(image.save(str(self.root / 'test.png')))
+        self.png = (self.root / 'test.png').read_bytes()
+        self.payload = {'original': self.png, 'small': b'site-image', 'movie': b'movie'}
+        self.original = dict(url='original', ext='png')
+        self.remote = dict(self.original, compressed=dict(url='small', ext='jpg', alt_urls=['mirror'],
+                           http_headers={'Referer': 'origin', 'Cookie': 'secret'}))
+
+    def fetch(self, _ydl, urls, headers, path, on_bytes, stopped):
+        from pathlib import Path
+        self.asked.append((urls, headers))
+        value = self.payload[urls[0]]
+        if isinstance(value, Exception):
+            raise value
+        Path(path).write_bytes(value)
+        on_bytes(len(value))
+        return len(value), path
+
+    def start(self, images, fmt='gallery+compressed', pick=None, **extra):
+        info = dict(id='83', title='天空', webpage_url='https://example.invalid/post', vd_gallery=images, **extra)
+        options = core.gallery_options(info)
+        option = next(o for o in options if o.format == fmt)
+        video = core.ParsedVideo('post', info, info['title'], '图文', 0, '', options)
+        task = core.DownloadTask(video, option, str(self.dest))
+        task.pick = pick
+        self.manager.add(task)
+        self.assertTrue(task._settled.wait(15))
+        return task
+
+    def check(self, task, state=core.DONE):
+        from pathlib import Path
+        self.assertEqual(task.status, state, task.error + task.error_raw)
+        if state == core.DONE:
+            self.assertEqual(task.total, sum(Path(o['path']).stat().st_size for o in task.outputs))
+        return Path(task.filepath)
+
+    def test_original_and_compressed_with_live(self):
+        from PySide6.QtGui import QImage
+        images = [self.remote, self.original, dict(self.original, live={'url': 'movie', 'ext': 'mp4'})]
+        before = self.check(self.start(images, 'gallery+live'))
+        self.assertEqual((before / '天空_03.png').read_bytes(), self.png)
+        self.asked.clear()
+        task = self.start(images, 'gallery+live+compressed', (1, 3))
+        folder = self.check(task)
+        self.assertNotEqual(before, folder)
+        self.assertEqual(folder.name.count('压缩图'), 1)
+        self.assertIn((['small', 'mirror'], self.remote['compressed']['http_headers']), self.asked)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ['天空_01.jpg', '天空_03.mp4', '天空_03.webp'])
+        self.assertEqual((folder / '天空_01.jpg').read_bytes(), b'site-image')
+        self.assertEqual((folder / '天空_03.mp4').read_bytes(), b'movie')
+        smaller = folder / '天空_03.webp'
+        self.assertLess(smaller.stat().st_size, len(self.png))
+        out = QImage(str(smaller))
+        self.assertEqual((out.width(), out.pixelColor(2, 2).alpha()), (1600, 0))
+        self.assertEqual((before / '天空_03.png').read_bytes(), self.png)
+        self.asked.clear()
+        self.check(self.start(images, 'gallery+compressed', (1, 3)), core.EXISTS)
+        self.assertFalse(self.asked)
+
+    def test_renew_small_and_fallback(self):
+        self.payload.update(small=OSError('HTTP Error 403: Forbidden'), fresh=b'new-site-image')
+        new = dict(self.remote, compressed={'url': 'fresh', 'ext': 'jpg'})
+        with mock.patch.object(self.manager, '_reparse', return_value={'vd_gallery': [new]}):
+            path = self.check(self.start([self.remote]))
+        self.assertEqual(path.read_bytes(), b'new-site-image')
+        self.assertEqual([u[0] for u, _ in self.asked], ['small', 'fresh'])
+        self.payload['fresh'] = OSError('HTTP Error 404: Not Found')
+        with mock.patch.object(self.manager, '_reparse', return_value={'vd_gallery': [new]}):
+            path = self.check(self.start([self.remote], extractor_key='Other'))
+        self.assertEqual(path.suffix, '.webp')
+        self.assertEqual([u[0] for u, _ in self.asked[2:]], ['small', 'fresh', 'original'])
+
+    def test_http_sources_and_real_extensions(self):
+        """实际 HTTP、文件头纠正和本机压缩。服务端小图成功时不额外请求那张的原图。"""
+        from .support import _Server
+        sent = []
+
+        def serve(handler, _n):
+            sent.append((handler.path, handler.headers.get('Referer')))
+            if handler.path == '/denied':
+                handler.send_error(403)
+                return
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'image/png')
+            handler.send_header('Content-Length', str(len(self.png)))
+            handler.end_headers()
+            handler.wfile.write(self.png)
+
+        server = _Server(serve)
+        self.addCleanup(server.close)
+        url = f'http://127.0.0.1:{server.port}'
+        remote = dict(url=url + '/denied', alt_urls=[url + '/small'], ext='jpg', http_headers={'Referer': url + '/album'})
+        images = [dict(url=url + '/unused', compressed=remote), dict(url=url + '/original', ext='jpg')]
+        with mock.patch.object(core, 'fetch_file', self.real_fetch):
+            folder = self.check(self.start(images))
+        self.assertEqual((folder / '天空_01.png').read_bytes(), self.png)
+        smaller = folder / '天空_02.webp'
+        self.assertLess(smaller.stat().st_size, len(self.png))
+        self.assertEqual(len(list(folder.iterdir())), 2)
+        self.assertCountEqual([path for path, _ in sent], ['/denied', '/small', '/original'])
+        self.assertIn(('/small', url + '/album'), sent)
+
+    def test_cancel_during_encode_keeps_original(self):
+        from app import gallery_compress
+        original = self.check(self.start([self.original], 'gallery'))
+        encode = gallery_compress._smaller
+
+        def stop(*args):
+            self.manager.cancel(next(t for t in self.manager.tasks if t.compressed_gallery))
+            return encode(*args)
+
+        with mock.patch.object(gallery_compress, '_smaller', stop):
+            canceled = self.start([self.original])
+        self.assertEqual(canceled.status, core.CANCELED)
+        self.assertEqual(list(self.dest.iterdir()), [original])
+        self.assertEqual(original.read_bytes(), self.png)
+
+    def test_resume_restores_variant_and_headers(self):
+        self.payload['bad'] = self.payload['backup'] = OSError('暂时无法下载')
+        task = self.start([self.original, dict(self.remote, url='backup', compressed=dict(self.remote['compressed'], url='bad'))],
+                          vd_photo_movie=True)
+        self.assertEqual(task.status, core.FAILED)
+        with mock.patch.object(task_store, 'PATH', str(self.root / 'tasks.json')):
+            task_store.save([task])
+            resumed, = task_store.load()
+        self.assertTrue(resumed.video.info['vd_photo_movie'])
+        source = resumed.video.info['vd_gallery'][1]['compressed']
+        self.assertEqual(source['http_headers'], {'Referer': 'origin'})
+        self.assertEqual(source['alt_urls'], ['mirror'])
+        self.assertEqual(resumed.option.format, 'gallery+compressed')
+        self.manager.tasks[:] = [resumed]
+        self.payload['bad'] = self.png
+        self.asked.clear()
+        self.manager.resume(resumed)
+        self.assertTrue(resumed._settled.wait(15))
+        self.assertEqual(resumed.status, core.DONE, resumed.error)
+        self.assertEqual(self.asked, [(['bad', 'mirror'], {'Referer': 'origin'})])
+        self.assertFalse(any('.part' in p.name or '.vd-' in p.name for p in self.dest.rglob('*')))
+
+    def test_pixiv_pick_and_history(self):
+        images = [self.original, self.original]
+        with mock.patch('app.pixiv.checked_pages', side_effect=lambda _, _info, jobs: jobs):
+            for fmt in ('gallery', 'gallery+compressed'):
+                for page in (1, 2):
+                    task = self.start(images, fmt, (page,), extractor_key='Pixiv')
+                    self.check(task)
+                    self.history.add(task)
+                    self.assertEqual('压缩图' in task.tag, fmt.endswith('+compressed'))
+        rows = self.history.lookup(task.video.info)
+        self.assertEqual({r['quality'] for r in rows if r['exists']}, {'原图 · 2 张', '压缩图 · 2 张'})
+        self.assertEqual(len({r['filepath'] for r in rows}), 2)
+
+    def test_skip_unsafe_or_smaller_originals(self):
+        import struct
+        import zlib
+        from PySide6.QtGui import QImage
+        tiny = QImage(1, 1, QImage.Format_RGB32)
+        tiny.fill(0)
+        tiny.save(str(self.root / 'tiny.webp'), 'WEBP', 1)
+        tiny_webp = (self.root / 'tiny.webp').read_bytes()
+        data = b'acTL' + struct.pack('>II', 2, 0)
+        apng = self.png[:33] + struct.pack('>I', 8) + data + struct.pack('>I', zlib.crc32(data)) + self.png[33:]
+        ihdr = b'IHDR' + struct.pack('>II', 9000, 4000) + self.png[24:29]
+        large = self.png[:12] + ihdr + struct.pack('>I', zlib.crc32(ihdr)) + self.png[33:]
+        for n, (ext, original) in enumerate([('png', apng), ('gif', b'GIF89a' + bytes(2000)), ('webp', tiny_webp),
+                                             ('webp', b'RIFF0000WEBPVP8X' + bytes(4) + b'\x02' + bytes(100)),
+                                             ('png', b'not-a-decodable-image'), ('png', large)]):
+            self.payload[str(n)] = original
+            task = self.start([dict(url=str(n), ext=ext)], extractor_key=f'Example{n}')
+            path = self.check(task)
+            self.assertEqual((path.suffix, path.read_bytes()), ('.' + ext, original))
+            self.assertIn('保留原图', task.note)
+
+    def test_exif_orientation(self):
+        from PySide6.QtGui import QImage
+        img = QImage(str(self.root / 'test.png'))
+        img.save(str(self.root / 'rotated.jpg'), 'JPEG', 98)
+        jpg = (self.root / 'rotated.jpg').read_bytes()
+        # TIFF Orientation = 6（顺时针 90°）。
+        header = bytes.fromhex('ffe1002245786966000049492a0008000000010012010300010000000600000000000000')
+        self.payload['rotated'] = jpg[:2] + header + jpg[2:]
+        path = self.check(self.start([dict(url='rotated', ext='jpg')]))
+        self.assertEqual(path.suffix, '.webp')
+        out = QImage(str(path))
+        self.assertGreater(out.height(), out.width())
+
+
+@needs('yt_dlp')
 class GalleryCancelTest(unittest.TestCase):
     """图文的图直接存进用户的文件夹：取消时只能删这个任务自己新下的"""
 
@@ -985,6 +1194,48 @@ class PictureInUseTest(unittest.TestCase):
         t0 = time.monotonic()
         self.assertEqual(self.fetch(99, lambda: True), (1, '_Stopped'))         # 等的时候点了取消，马上停
         self.assertLess(time.monotonic() - t0, 2)
+
+    def test_fallback_from_missing_or_invalid_jpeg(self):
+        """快手高清地址不一定有效。拒绝访问、丢失、伪装为图片的错误页都要继续试 WebP。"""
+        from pathlib import Path
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
+        good = b'RIFF' + bytes([12, 0, 0, 0]) + b'WEBPVP8 ' + bytes(4)
+        job, = core.gallery_files({'vd_gallery': [dict(url='https://p.example/atlas/p.jpg',
+                                   alt_urls=['https://p.example/atlas/p.webp'])]})
+        for status, mime, body in ((404, 'text/html', b'not found'), (403, 'text/html', b'forbidden'),
+                                   (200, 'text/html', b'<html>missing</html>'),
+                                   (200, 'image/jpeg', b'\xef\xbb\xbf \n<!doctype html>' + b'fail' * 300),
+                                   (200, 'application/octet-stream', b'{"message":"expired"}')):
+            with self.subTest(status=status, mime=mime), tempfile.TemporaryDirectory(dir=_TMP) as root:
+                bad = Response(io.BytesIO(body), job[1][0], {'Content-Type': mime}, status)
+                backup = Response(io.BytesIO(good), job[1][1], {'Content-Type': 'image/webp'})
+                ydl = mock.Mock(vd_gallery_files=True)
+                ydl.urlopen.side_effect = [HTTPError(bad) if status != 200 else bad, backup]
+                target = Path(root) / '相册_01.jpg'
+                seen = []
+                size, actual = core.fetch_file(ydl, job[1], job[2], str(target), on_bytes=seen.append)
+                self.assertTrue(bad.closed and backup.closed)
+                self.assertEqual([call.args[0].url for call in ydl.urlopen.call_args_list], job[1])
+                self.assertEqual((size, sum(seen), actual), (len(good), len(good), str(target.with_suffix('.webp'))))
+                self.assertEqual(list(Path(root).iterdir()), [Path(actual)])
+                self.assertEqual(Path(actual).read_bytes(), good)
+
+    def test_error_disguised_as_picture_keeps_existing_file(self):
+        from pathlib import Path
+        from yt_dlp.networking import Response
+        url = 'https://p.example/atlas/p.jpg'
+        with tempfile.TemporaryDirectory(dir=_TMP) as folder:
+            path = Path(folder) / 'photo.jpg'
+            path.write_bytes(b'previous')
+            ydl = mock.Mock(vd_gallery_files=True)
+            ydl.urlopen.return_value = Response(io.BytesIO(b'<html>expired'), url, {'Content-Type': 'image/jpeg'})
+            seen = []
+            with self.assertRaisesRegex(fastdl.DownloadFailed, core.DownloadManager._EXPIRED_RE):
+                core.fetch_file(ydl, [url], {}, str(path), on_bytes=seen.append)
+            self.assertEqual(sum(seen), 0)
+            self.assertEqual(path.read_bytes(), b'previous')
+            self.assertEqual(list(Path(folder).iterdir()), [path])
 
 
 @needs('yt_dlp')

@@ -27,10 +27,10 @@ _MEDIA = set("""
     language language_preference quality preference source_preference abr vbr tbr asr fps audio_channels
     width height resolution vcodec acodec dynamic_range aspect_ratio container has_drm is_from_start
     downloader_options hls_media_playlist_data extra_param_to_segment_url extra_param_to_key_url
-    is_dash_periods needs_testing name data h264 alt_urls live vd_kind vd_source_id
+    is_dash_periods needs_testing name data h264 alt_urls live compressed vd_kind vd_source_id
 """.split())
 _INFO = _MEDIA | set(core._IDENTITY_KEYS) | set("""
-    _type ie_key thumbnail thumbnails subtitles automatic_captions vd_gallery vd_gif vd_no_login
+    _type ie_key thumbnail thumbnails subtitles automatic_captions vd_gallery vd_gif vd_no_login vd_photo_movie
     is_live was_live live_status timestamp release_timestamp upload_date description tags
     channel_url uploader_url view_count like_count playlist playlist_id playlist_index playlist_title
     season_number episode_number track artist album chapter_number section_start section_end

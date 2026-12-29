@@ -6,10 +6,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -93,8 +95,13 @@ fun GalleryPicker(item: VideoItem, vm: MainViewModel) {
     val imgs = item.images
     var chosen by remember(item) { mutableStateOf(item.pick ?: imgs.map { it.i }.toSet()) }
     var preview by rememberSaveable { mutableStateOf<Int?>(null) }
-    val saves = remember(item) { item.options.withIndex().filter { it.value.save.isNotEmpty() } }       // 有实况图时有几种存法
-    var save by remember(item) { mutableStateOf(saves.firstOrNull { it.index == item.selected }?.index ?: saves.firstOrNull()?.index ?: 0) }
+    val options = item.options
+    val saves = remember(options) { options.withIndex().filter { it.value.kind == "gallery" && it.value.save.isNotEmpty() } }
+    var save by remember(item, options) {
+        mutableIntStateOf(galleryChoice(options, item.selected, options.getOrNull(item.selected)?.compressed == true))
+    }
+    val compressed = options.getOrNull(save)?.compressed == true
+    val modes = saves.filter { it.value.compressed == compressed }
     val close = { vm.galleryItem = null }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = P.bg) {
@@ -132,21 +139,32 @@ fun GalleryPicker(item: VideoItem, vm: MainViewModel) {
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                     if (saves.size > 1) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("存成", fontSize = 13.sp, color = P.text2)
-                            Spacer(Modifier.width(8.dp))
-                            Choice(saves.map { it.index to it.value.save }, save) { save = it }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (saves.size > modes.size) Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("图片质量", fontSize = 13.sp, color = P.text2)
+                                Spacer(Modifier.width(8.dp))
+                                Choice(listOf(false to "原图", true to "压缩图"), compressed) {
+                                    save = galleryChoice(options, save, it)
+                                }
+                            }
+                            if (modes.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text("存成", fontSize = 13.sp, color = P.text2)
+                                Spacer(Modifier.width(8.dp))
+                                Choice(modes.map { it.index to it.value.save }, save) { save = it }
+                            }
                         }
-                        if (saves.any { it.index == save && it.value.save == "动态照片" })
+                        if (options.getOrNull(save)?.save == "动态照片")
                             Text("照片和视频合成一张，在相册里长按会动；你的相册长按不动，就改用「图片 + 视频」", fontSize = 12.sp, color = P.text3,
                                 lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
                         Spacer(Modifier.height(8.dp))
                     }
-                    Text("单击勾选，长按看大图。只下勾选的几张，文件名保留原来的序号，以后补下别的不会重名",
+                    Text(if (compressed) "单击勾选，长按看大图。没有压缩版时在手机上压缩，原图更省空间或不适合压缩时保留原图"
+                        else "单击勾选，长按看大图。只下勾选的几张，文件名保留原来的序号，以后补下别的不会重名",
                         fontSize = 12.sp, color = P.text3, lineHeight = 17.sp)
                     Spacer(Modifier.height(8.dp))
                     PrimaryButton(if (chosen.isEmpty()) "先勾选图片" else "下载选中的 ${chosen.size} 张", Modifier.fillMaxWidth(),
-                        icon = LineIcons.Download, enabled = chosen.isNotEmpty()) {
+                        icon = LineIcons.Download, enabled = chosen.isNotEmpty() && modes.any { it.index == save }) {
                         item.pick = if (chosen.size == imgs.size) null else chosen
                         item.choose(save)               // 卡片上选的是「仅音频」时，在这里也是下图片
                         vm.galleryItem = null

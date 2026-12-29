@@ -78,7 +78,7 @@ def _phone_options(info, hdr=None, codec=None):
     # 1080p 及以下已有 H.264，只在这一档没有别的选择、或者编码偏好该选 VP9 时才列
     vp9_formats = _only_audio([f for f in formats if f.get(bridge._CONTAINER) == 'webm' or f.get('vcodec') == 'none'], _is_opus)
     vp9 = [o for o in core.build_options({**info, 'formats': vp9_formats}, codec, hdr=hdr)
-           if o.kind == 'video' and len(o.streams) == 2]
+           if o.kind == 'video' and not o.convert and len(o.streams) == 2]
     fmts = {f.get('format_id'): f for f in formats}
     for o in vp9:
         same = [i for i, x in enumerate(options) if x.kind == 'video' and x.tag == o.tag
@@ -108,13 +108,17 @@ def _phone_options(info, hdr=None, codec=None):
         rate = (v.get('tbr') or v.get('vbr') or 0) + (best_opus.get('abr') or best_opus.get('tbr') or 0)
         o.label = ' · '.join(parts[:2] + ([core.fmt_rate(rate)] if rate else [])
                              + [core.fmt_size(o.size) if o.size else '大小未知', 'WebM'])
-    if options and options[0].format == 'gallery+live':     # 实况图：手机相册认得「动态照片」，多给一种存法
-        imgs = info['vd_gallery']
-        n = sum(1 for i in imgs if i.get('live'))
-        if n:
-            label = f'全部 {len(imgs)} 张图片 · 其中 {n} 张存成动态照片（相册里长按会动）' if len(imgs) > 1 else '存成动态照片（相册里长按会动）'
-            options.insert(1, core.QualityOption(label=label, tag=core.GALLERY_TAG, format='gallery+motion', kind='gallery',
-                                                 streams=[('gallery', 0)]))
+    # 实况图：在每种图片质量的「图片 + 视频」后面增加同一质量的动态照片。
+    imgs = info.get('vd_gallery') or []
+    n = sum(1 for i in imgs if i.get('live'))
+    if n:
+        label = f'全部 {len(imgs)} 张图片 · 其中 {n} 张存成动态照片' if len(imgs) > 1 else '存成动态照片'
+        for i in reversed(range(len(options))):
+            o = options[i]
+            if o.kind == 'gallery' and o.format in ('gallery+live', 'gallery+live+compressed'):
+                size = '压缩图' if o.format.endswith('+compressed') else '原图'
+                options.insert(i + 1, core.QualityOption(label=f'{label} · {size}', tag=o.tag,
+                               format=o.format.replace('+live', '+motion'), kind='gallery', streams=[('gallery', 0)]))
     # 无损音轨：这里不转存 .flac，原样保存（MP4 容器里的 FLAC，存成 .m4a，播放器都能放）
     for o in options:
         if o.convert == 'mp3':
@@ -139,13 +143,15 @@ def _option_rows(info, options):
     return [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
              'original': o.original, 'premium': o.premium, 'convertMp3': o.convert == 'mp3',
              'preview': o.preview, 'streams': len(o.streams), 'direct': direct_media.candidate(info, o),
-             'save': _GALLERY_SAVE.get(o.format, '')} for o in options]
+             'compressed': o.kind == 'gallery' and o.format.endswith('+compressed'),
+             'save': _GALLERY_SAVE.get(o.format.removesuffix('+compressed'), '') if o.kind == 'gallery' else ''}
+            for o in options]
 
 
 def _usable(info, opt):
     """手机端能处理的选项：允许本机提取声音、转 MP3 和生成 GIF，双流需要能合并。"""
     if opt.convert:
-        return opt.convert in ('gif', 'm4a', 'mp3')
+        return opt.convert in ('gif', 'm4a', 'mp3', 'photo_movie')
     if len(opt.streams) < 2:
         return bool(opt.streams)
     fmts = {f.get('format_id'): f for f in info.get('formats') or []}

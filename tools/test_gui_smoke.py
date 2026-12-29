@@ -4041,6 +4041,53 @@ class CardTest(kit.Smoke):
         kit.spin(least=4)
         self.assertIn('失败：保存位置打不开', WIN.task_views[task.id].status.text())
 
+    def test_gallery_compression_pick(self):
+        """默认取原图和实况。选择压缩后改选页、重画和加入下载，保留两项选择。"""
+        images = [dict(p, live={'url': 'https://a/live.mp4'}) for p in kit.PICTURES[:3]]
+        with mock.patch.dict(kit.INFOS, photos=dict(kit.INFOS['gallery'], vd_gallery=images)):
+            row, = kit.parse('photos')
+        self.assertEqual(row.combo.currentData().format, 'gallery+live')
+        for fmt in ('gallery+live+compressed', 'gallery', 'gallery+compressed'):
+            index = next(i for i in range(row.combo.count()) if row.combo.itemData(i).format == fmt)
+            row.combo.setCurrentIndex(index)
+            row.combo.activated.emit(index)
+            row.pick = (1, 3)
+            WIN._render_result(row)
+            self.assertEqual(row.combo.currentData().format, fmt)
+            self.assertIn('所选 2 张图片', row.combo.currentText())
+            self.assertEqual('2 段实况视频' in row.combo.currentText(), '+live' in fmt)
+            self.assertTrue(WIN._download_row(row.token))
+            task = next(t for t in WIN.manager.tasks if t.option.format == fmt)
+            self.assertEqual(task.pick, (1, 3))
+            self.assertFalse(WIN._download_row(row.token))
+
+    def test_gallery_photo_movie_presets(self):
+        """配乐照片默认合成视频，改分辨率保留手挑的压缩图，仅音频预设仍然选音轨。"""
+        self.addCleanup(WIN._set_preset, WIN.settings.preset)
+        photo = dict(kit.INFOS['gallery'], extractor_key='KuaishouShare', vd_photo_movie=True,
+                     vd_gallery=kit.PICTURES[:1], formats=[
+                         dict(kit.PICTURES[0], format_id='gallery'),
+                         dict(format_id='music', url='https://a/clip.m4a', ext='m4a', vcodec='none', acodec='mp4a.40.2')])
+        with mock.patch.dict(kit.INFOS, photo=photo):
+            row, = kit.parse('photo')
+        self.assertEqual(row.combo.currentData().convert, 'photo_movie')
+        self.assertIn('MP4', row.combo.currentText())
+        self.assertFalse(WIN._can_set_quality(row))
+        self.assertTrue(WIN._download_row(row.token))
+        self.assertEqual(WIN.manager.tasks[0].option.convert, 'photo_movie')
+        compact = next(i for i in range(row.combo.count()) if row.combo.itemData(i).format == 'gallery+compressed')
+        row.combo.setCurrentIndex(compact)
+        row.combo.activated.emit(compact)
+        WIN._set_preset('720')
+        self.assertEqual(row.combo.currentData().format, 'gallery+compressed')
+        self.assertTrue(WIN._download_row(row.token))
+        WIN._set_preset('audio')
+        self.assertEqual(row.combo.currentData().kind, 'audio')
+        WIN._set_preset('mp3')
+        self.assertEqual(row.combo.currentData().convert, 'mp3')
+        WIN._set_preset('best')
+        self.assertEqual(row.combo.currentData().convert, 'photo_movie')
+
     def test_gallery_again_after_removing(self):
         """图文有一张没下成，从列表移除以后再点「下载」：回到原来的文件夹，只补那一张。原来另开一个「(2)」整个重下"""
         asked = []

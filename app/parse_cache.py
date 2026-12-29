@@ -110,6 +110,7 @@ def _until(info, now):
     if now - (info.get('timestamp') or 0) < DAY:            # 刚发布的，更清楚的几档网站常常过几个小时才转好
         yield now + HOUR
     pictures = [info.get('thumbnail'), *(i.get(k) for i in info.get('vd_gallery') or () for k in ('url', 'thumb'))]
+    pictures.extend((i.get('compressed') or {}).get('url') for i in info.get('vd_gallery') or ())
     ends = [end for end in map(_ends, pictures) if end]
     yield from ends                                         # 过期了卡片上的图就是空白，选图片时也看不到
     site = pacing.site(info.get('webpage_url') or '')

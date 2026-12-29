@@ -73,7 +73,9 @@ def video_key(info):
     return key
 
 
-def pixiv_gallery_tag(count, total):
+def pixiv_gallery_tag(count, total, compressed=False):
+    if compressed:
+        return f'压缩图 · {total} 张' if count == total else f'压缩图 · {count}/{total} 张'
     return f'原图 · {total} 张' if count == total else f'选页 · {count}/{total} 张'
 
 
@@ -191,6 +193,8 @@ class History:
         if count and v.info.get('extractor_key') == 'Pixiv':
             meta['pixiv_pages'] = list(task.pick or range(1, count + 1))
             meta['pixiv_total'] = count
+            if task.compressed_gallery:
+                meta['pixiv_compressed'] = True
         return self.add_record(video_key(v.info), v.title, v.platform, v.uploader, v.info.get('webpage_url') or v.url,
                                task.tag, task.filepath, size, count=count, meta=meta)
 
@@ -214,7 +218,7 @@ class History:
         meta['outputs'] = [outputs[i] for i in sorted(outputs)]
         meta['pixiv_pages'] = sorted(picked)
         size = sum(outputs[i]['stamp'][2] if i in outputs else pages.get(i, 0) for i in picked)
-        return pixiv_gallery_tag(len(picked), total), len(picked), size
+        return pixiv_gallery_tag(len(picked), total, meta.get('pixiv_compressed')), len(picked), size
 
     def add_record(self, vkey, title, platform, uploader, url, quality, filepath, size, kind=VIDEO, count=0, meta=None):
         """写一条下载记录，返回记录 ID（手机版的 filepath 是系统分配的 content:// 地址）。meta：详细信息（details.collect）。
@@ -360,9 +364,10 @@ class History:
                 meta = metas[r['id']]
                 wanted = meta.get('pixiv_pages') or range(1, total + 1)
                 present = set(wanted).intersection(_pixiv_pages(r['filepath'], total))
-                r['exists'] = bool(present) and r['quality'] == pixiv_gallery_tag(len(present), total)
+                tag = pixiv_gallery_tag(len(present), total, meta.get('pixiv_compressed'))
+                r['exists'] = bool(present) and r['quality'] == tag
                 if present and not r['exists'] and len(present) < total:
-                    r['partial'] = pixiv_gallery_tag(len(present), total)
+                    r['partial'] = tag
         elif info.get('extractor_key') == 'PixivNovel' and (info.get('vd_novel') or {}).get('kind') == 'series':
             # 连载增加章节后仍可在历史中打开旧版，不能据此跳过新版。
             from .core import novel_tag

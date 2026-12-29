@@ -66,22 +66,32 @@ def image_ext(url, default='jpg'):
     return 'jpg' if ext == 'jpeg' else ext
 
 
+def _picture_urls(urls):
+    """同一清晰度有好几个地址时，优先直接提供的 JPEG，保留其它格式和备用节点。"""
+    return sorted(dict.fromkeys(u for u in urls if url_or_none(u)), key=lambda u: image_ext(u) != 'jpg')
+
+
 def gallery_info(info, images, music=None):
     """把图片列表做成「图文」结果。
     images：[{'url', 'ext', 'width', 'height', 'alt_urls'?: [备用地址], 'http_headers'?, 'live'?: {'url', 'ext'},
-              'thumb'?: 小图地址（选图片的网格里用；没有就用 webp 版本或原图）}]
+              'compressed'?: {url, ext, alt_urls}, 'thumb'?: 网格预览用的小图地址}]
     music：背景音乐（yt-dlp 格式 dict，可选）"""
     images = [dict(img) for img in images if img.get('url')]
     if not images:
         raise ExtractorError('图文作品中没有找到图片', expected=True)
     for img in images:
         img.setdefault('ext', image_ext(img['url']))
-        if not img.get('thumb'):        # 同一张图的 webp 版本一般小一半（抖音、TikTok）
-            img['thumb'] = next((u for u in [img['url'], *(img.get('alt_urls') or [])] if image_ext(u) == 'webp'),
-                                img['url'])
+        if not img.get('compressed') and img['ext'] in ('jpg', 'jpeg', 'png'):
+            webp = [u for u in img.get('alt_urls') or [] if image_ext(u) == 'webp' and u != img['url']]
+            if webp:
+                img['compressed'] = {'url': webp[0], 'alt_urls': webp[1:], 'ext': 'webp'}
+        if not img.get('thumb'):
+            img['thumb'] = (img.get('compressed') or {}).get('url') or img['url']
     first = images[0]
     placeholder = {'format_id': GALLERY_FORMAT, 'url': first['url'], 'ext': first['ext'], 'format_note': '图文',
                    'width': first.get('width'), 'height': first.get('height')}
+    if info.get('vd_photo_movie') and first.get('alt_urls'):
+        placeholder['url_candidates'] = [first['url'], *first['alt_urls']]
     if first.get('http_headers'):
         placeholder['http_headers'] = first['http_headers']
     out = dict(info)
@@ -440,7 +450,7 @@ def _keep_douyin_item(a):
             'mix_info': {**only(mix, 'mix_id', 'mix_name'), 'statis': only(mix.get('statis'), 'current_episode', 'updated_to_episode')},
             'playlet_info': {**only(drama, 'total_episode'), 'statis': only(drama.get('statis'), 'current_episode')},
             'music': only(a.get('music'), 'title', 'duration', 'play_url'),
-            'images': [{**only(i, 'uri', 'url_list', 'width', 'height'),
+            'images': [{**only(i, 'uri', 'url_list', 'download_url_list', 'origin_url_list', 'width', 'height'),
                         'video': {'play_addr': only((i.get('video') or {}).get('play_addr'), 'url_list')}}
                        for i in a.get('images') or [] if isinstance(i, dict)],
             'video': {**only(video, 'width', 'height', 'duration'),
@@ -655,11 +665,13 @@ class DouyinShareIE(InfoExtractor):
     def _image(self, img):
         """图文里的一张图：url_list 里有 webp 和 jpeg 几个版本（同样的分辨率），用 jpeg（兼容性好），其余做备用。
         实况图（Live Photo）另外带一段短视频。"""
-        urls = [u for u in img.get('url_list') or [] if url_or_none(u)]
+        urls = []
+        for field in ('origin_url_list', 'download_url_list', 'url_list'):
+            group = _picture_urls(reversed(img.get(field) or []))
+            urls.extend(u for u in group if u not in urls and (field == 'url_list' or 'watermark' not in u.lower()))
         if not urls:
             return None
-        jpeg = [u for u in urls if image_ext(u) == 'jpg']
-        main = (jpeg or urls)[-1]
+        main = urls[0]
         out = {'url': main, 'ext': image_ext(main), 'alt_urls': [u for u in urls if u != main],
                'width': int_or_none(img.get('width')), 'height': int_or_none(img.get('height')),
                'http_headers': self._HEADERS}
@@ -1263,7 +1275,8 @@ class KuaishouShareIE(InfoExtractor):
             'view_count': int_or_none(photo.get('viewCount')),
             'webpage_url': f'https://www.kuaishou.com/short-video/{photo_id}',
         }
-        if photo.get('photoType') not in (None, 'VIDEO'):
+        # singlePicture 在多图帖里同样为真。先认图集列表；单图作品若另有真正的视频，优先保留视频。
+        if self._atlas_data(photo).get('list') and photo.get('photoType') not in (None, 'VIDEO', 'SINGLE_PICTURE'):
             return self._atlas(photo, meta)
         formats = []
         for rep in traverse_obj(photo, ('manifest', 'adaptationSet', ..., 'representation', ...)):
@@ -1292,7 +1305,7 @@ class KuaishouShareIE(InfoExtractor):
                                 'height': int_or_none(photo.get('height')), 'acodec': 'aac',
                                 'http_headers': self._MOBILE_HEADERS})
         if not formats:
-            if self._atlas_data(photo):
+            if self._atlas_data(photo) or photo.get('photoType') not in (None, 'VIDEO') or self._single_data(photo):
                 return self._atlas(photo, meta)
             raise ExtractorError('没有找到视频地址', expected=True)
         return {
@@ -1306,34 +1319,70 @@ class KuaishouShareIE(InfoExtractor):
     def _atlas_data(photo):
         return traverse_obj(photo, (('ext_params', 'extParams', None), 'atlas', {dict}), get_all=False) or {}
 
+    @staticmethod
+    def _single_data(photo):
+        return traverse_obj(photo, (('ext_params', 'extParams', None), 'single', {dict}), get_all=False) or {}
+
+    @staticmethod
+    def _nodes(data, music=False):
+        nodes = data.get('musicCdnList' if music else 'cdnList') or []
+        raw = None if music else data.get('cdn')
+        hosts = [raw] if isinstance(raw, str) else list(raw or [])
+        hosts.extend(n.get('cdn') if isinstance(n, dict) else n for n in (nodes if isinstance(nodes, list) else [nodes]))
+        return list(dict.fromkeys(c.strip('/') for c in hosts if isinstance(c, str) and re.fullmatch(r'[\w.-]+', c.strip('/'))))
+
+    @staticmethod
+    def _urls(path, hosts):
+        if not isinstance(path, str) or not path:
+            return []
+        if path.startswith('//'):
+            path = 'https:' + path
+        if url_or_none(path):
+            return [path]
+        return [f'https://{c}/{path.lstrip("/")}' for c in hosts]
+
     def _atlas(self, photo, meta):
-        """快手图集：图片地址 = https://<CDN 域名><路径>（atlas.cdn / cdnList 给域名，atlas.list 给每张图的路径），
-        atlas.music 是背景音乐的路径。"""
-        atlas = self._atlas_data(photo)
-        cdns = [c for c in traverse_obj(atlas, (('cdn', ('cdnList', ..., 'cdn')), ...)) if isinstance(c, str)]
-        cdns = list(dict.fromkeys(c.strip('/') for c in cdns if c)) or ['p2.a.yximgs.com']
+        """图集的每张图有独立的地址。单张配乐照片没有 atlas.list，照片在 coverUrls，作品实际配乐在 single.music。"""
+        atlas, single = self._atlas_data(photo), self._single_data(photo)
+        alone = photo.get('photoType') == 'SINGLE_PICTURE' or (bool(single) and not atlas)
+        source = single if alone else atlas
+        cdns = self._nodes(source) or ['p2.a.yximgs.com']
         sizes = atlas.get('size') or []
+        covers = traverse_obj(photo, ('coverUrls', ..., 'url', {url_or_none})) or []
         images = []
-        for i, path in enumerate(atlas.get('list') or []):
-            if not isinstance(path, str) or not path:
+        if alone and covers:
+            dims = photo.get('ext_params') or photo.get('extParams') or {}
+            images.append({'url': covers[0], 'alt_urls': covers[1:], 'ext': image_ext(covers[0]),
+                           'width': int_or_none(photo.get('width') or dims.get('w')),
+                           'height': int_or_none(photo.get('height') or dims.get('h')),
+                           'http_headers': self._MOBILE_HEADERS})
+        paths = [] if images else atlas.get('list') or []
+        for i, path in enumerate(paths):
+            urls = self._urls(path, cdns)
+            if not urls:
                 continue
-            urls = [path] if path.startswith('http') else [f'https://{c}/{path.lstrip("/")}' for c in cdns]
+            # 快手公开图集同一编号提供两份不同的文件，JPEG 优先。签名地址、封面和其它目录保持原样。
+            if re.fullmatch(r'https?://[\w.-]+\.(?:yximgs|kwimgs)\.com/ufile/atlas/[\w-]+_\d+\.webp', urls[0], re.I):
+                urls = [u[:-5] + '.jpg' for u in urls] + urls
             size = sizes[i] if i < len(sizes) and isinstance(sizes[i], dict) else {}
             images.append({'url': urls[0], 'alt_urls': urls[1:], 'ext': image_ext(urls[0]),
                            'width': int_or_none(size.get('w')), 'height': int_or_none(size.get('h')),
                            'http_headers': self._MOBILE_HEADERS})
         if not images:
             raise ExtractorError('快手图集里没有找到图片', expected=True)
-        music = atlas.get('music')
+
+        # photo.music 是曲库信息，时长、起点都可能不同。只用帖子自己给出的声音。
+        audio = self._urls(source.get('music'), self._nodes(source, music=True) or cdns)
         music_fmt = None
-        if isinstance(music, str) and music:
-            murl = music if music.startswith('http') else f'https://{cdns[0]}/{music.lstrip("/")}'
-            ext = determine_ext(murl, 'm4a')
-            music_fmt = {'format_id': 'music', 'url': murl, 'ext': ext, 'vcodec': 'none',
+        if audio:
+            ext = determine_ext(audio[0], 'm4a')
+            music_fmt = {'format_id': 'music', 'url': audio[0], 'url_candidates': audio, 'ext': ext, 'vcodec': 'none',
                          'acodec': 'mp3' if ext == 'mp3' else 'aac', 'format_note': '背景音乐',
                          'http_headers': self._MOBILE_HEADERS}
-        return gallery_info({**meta, 'thumbnail': traverse_obj(photo, ('coverUrls', 0, 'url', {url_or_none}))},
-                            images, music_fmt)
+            if alone and len(images) == 1 and ext == 'm4a':
+                meta['vd_photo_movie'] = True
+                meta['duration'] = (int_or_none(photo.get('duration')) or 0) / 1000 or None
+        return gallery_info({**meta, 'thumbnail': next(iter(covers), None)}, images, music_fmt)
 
 
 def _tiktok_images(aweme):
@@ -1343,10 +1392,13 @@ def _tiktok_images(aweme):
     for path, key in ((('imagePost', 'images'), ('imageURL', 'urlList')),
                       (('image_post_info', 'images'), ('display_image', 'url_list'))):
         for img in traverse_obj(aweme, (*path, ..., {dict})) or []:
-            urls = [u for u in traverse_obj(img, (*key, ...)) or [] if url_or_none(u)]
+            keys = ('originImage', 'downloadURL', 'imageURL') if key[0] == 'imageURL' else ('origin_image', 'download_image', 'display_image')
+            urls = []
+            for field in keys:
+                group = _picture_urls(traverse_obj(img, (field, key[1], ...)) or [])
+                urls.extend(u for u in group if u not in urls and (field == key[0] or 'watermark' not in u.lower()))
             if not urls:
                 continue
-            urls.sort(key=lambda u: image_ext(u) != 'jpg')
             out.append({'url': urls[0], 'alt_urls': urls[1:], 'ext': image_ext(urls[0]),
                         'width': int_or_none(img.get('imageWidth') or traverse_obj(img, ('display_image', 'width'))),
                         'height': int_or_none(img.get('imageHeight') or traverse_obj(img, ('display_image', 'height')))})
@@ -1453,14 +1505,15 @@ class XiaoHongShuNoteIE(InfoExtractor):
             if not shown:
                 continue
             token = '/'.join(shown.split('?')[0].split('/')[5:]).split('!')[0]
-            # 原图常常是 HEIC / PNG：要服务器转成原分辨率的 JPEG（imageView2/format/jpg，实测 4936×6581 原样给），
-            # 哪儿都能打开；转不了再要原文件，最后才是网页上的压缩图
-            urls = ([f'https://sns-img-bd.xhscdn.com/{token}?imageView2/format/jpg',
-                     f'https://ci.xiaohongshu.com/{token}?imageView2/format/jpg',
-                     f'https://sns-img-bd.xhscdn.com/{token}'] if token else []) + [shown]
+            # 先取未转码的图片（可能是 HEIC、PNG），备用全分辨率 JPEG，最后用网页上的显示图。
+            urls = ([f'https://sns-img-bd.xhscdn.com/{token}',
+                     f'https://sns-img-bd.xhscdn.com/{token}?imageView2/format/jpg',
+                     f'https://ci.xiaohongshu.com/{token}?imageView2/format/jpg'] if token else []) + [shown]
             out = {'url': urls[0], 'alt_urls': urls[1:], 'ext': 'jpg' if token else image_ext(shown, 'webp'),
                    'width': int_or_none(img.get('width')), 'height': int_or_none(img.get('height')),
                    'http_headers': self._HEADERS, 'thumb': url_or_none(img.get('urlPre')) or shown}
+            if token:
+                out['compressed'] = {'url': shown, 'ext': image_ext(shown, 'webp')}
             live = traverse_obj(img, ('stream', ('h264', 'h265'), ..., ('masterUrl', ('backupUrls', ...)),
                                       {url_or_none}), get_all=False)
             if img.get('livePhoto') and live:

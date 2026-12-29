@@ -1140,9 +1140,12 @@ class ResultsPage:
         gallery, novel, live = core.is_gallery(v.info), core.is_novel(v.info), bool(v.info.get('is_live'))
         if gallery:
             t = label('插画·漫画' if v.platform == 'Pixiv' else '图文', 'tagInfo')
-            t.setToolTip('每个作品单独建文件夹，选页下载也保留原页码' if v.platform == 'Pixiv' else
-                         '图片帖：下载时所有图片存进一个以标题命名的文件夹' +
-                         ('（实况图的视频和图片同名，放在一起）' if '实况' in core.gallery_summary(v.info) else ''))
+            if v.platform == 'Pixiv':
+                t.setToolTip('每个作品单独建文件夹，选页下载也保留原页码')
+            elif v.info.get('vd_photo_movie'):
+                t.setToolTip('将照片和原配乐合成 MP4，也可以单独保存原图、压缩图或配乐')
+            else:
+                t.setToolTip('可以选择原图或压缩图。多张图片存进一个文件夹，实况视频和对应图片同名')
             line.addWidget(t)
         elif novel:
             from .pixiv_novel import series_url
@@ -1604,14 +1607,14 @@ class ResultsPage:
     @staticmethod
     def _video_choice(video, picked):
         return bool(picked and video and video.options and video.options[0].kind == 'video' and any(
-            o.selection == picked and o.kind == 'video' and not o.preview for o in video.options))
+            o.selection == picked and o.kind == 'video' and o.convert != 'photo_movie' and not o.preview for o in video.options))
 
     @staticmethod
     def _can_set_quality(row):
         if row.state != 'ok' or not row.video.options or row.video.options[0].kind != 'video' or row.combo is None:
             return False
         opt = row.combo.currentData()
-        return opt is not None and opt.kind == 'video' and not opt.preview
+        return opt is not None and opt.kind == 'video' and opt.convert != 'photo_movie' and not opt.preview
 
     def _batch_quality(self):
         def ready():

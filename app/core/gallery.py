@@ -1,4 +1,5 @@
 """图文资源与文件下载。"""
+import contextlib
 import os
 import re
 import time
@@ -27,7 +28,7 @@ def picked_label(label, info, pick):
     return re.sub(r' \+ \d+ 段实况视频', f' + {lives} 段实况视频' if lives else '（都没有实况视频）', label)
 
 
-def gallery_files(info, with_live=True, pick=None, codec_pref='compat'):
+def gallery_files(info, with_live=True, pick=None, codec_pref='compat', compressed=False):
     """图文要下载的文件：[(第几张, [地址, 备用地址…], 请求头, 扩展名, 是不是实况视频)]。
     pick：只要这几张（第几张，从 1 起）；None = 全部。codec_pref：实况有 H.264 版本时，看重兼容就用它，否则用原片"""
     out = []
@@ -36,7 +37,10 @@ def gallery_files(info, with_live=True, pick=None, codec_pref='compat'):
         if pick is not None and i not in pick:
             continue
         headers = img.get('http_headers') or info.get('http_headers') or {}
-        out.append((i, [img['url'], *(img.get('alt_urls') or [])], headers, img.get('ext') or 'jpg', False))
+        # 没有单独的压缩地址时仍下原图，两个客户端各自用本地图片库压缩。缩略图永远不作为下载源。
+        src = (img.get('compressed') if compressed else None) or img
+        out.append((i, [src['url'], *(src.get('alt_urls') or [])], src.get('http_headers') or headers,
+                    src.get('ext') or 'jpg', False))
         live = img.get('live') or {}
         if with_live and live.get('url'):
             urls = [live['url'], *(live.get('alt_urls') or [])]
@@ -55,12 +59,12 @@ def keep_lives(old, new):
                 now['live'] = was['live']
 
 
-def renewed_files(old, new, jobs, codec_pref='compat'):
+def renewed_files(old, new, jobs, codec_pref='compat', compressed=False):
     """图片的地址过期了（抖音、小红书的只管几个小时），重新解析了一次：jobs 里没下成的这几个换上新地址，按第几张、是不是实况视频对。
     张数变了，分不清哪张是哪张：抛错"""
     if len(new.get('vd_gallery') or ()) != len(old['vd_gallery']):
         raise core.yt().DownloadError('这篇图文改过了，图片的张数和原来不一样：请重新解析一次再下载')
-    fresh = {(j[0], j[4]): j for j in gallery_files(new, True, None, codec_pref)}
+    fresh = {(j[0], j[4]): j for j in gallery_files(new, True, None, codec_pref, compressed)}
     return [fresh.get((j[0], j[4]), j) for j in jobs]
 
 
@@ -72,6 +76,8 @@ def gallery_paths(ydl, info, title, outtmpl, jobs):
     from yt_dlp.utils import sanitize_filename
     base = ydl.prepare_filename({**info, 'ext': 'jpg'}, outtmpl=outtmpl)
     base = base[:-4] if base.lower().endswith('.jpg') else os.path.splitext(base)[0]
+    suffix = ' [压缩图]' if info.get('_vd_compressed') else ''
+    base += suffix
     count = len((info or {}).get('vd_gallery') or []) or len(jobs)
     if info.get('extractor_key') == 'Pixiv':
         # 单张、选页、整本都用同一作品目录。相同标题的作品按编号区分。
@@ -79,7 +85,7 @@ def gallery_paths(ydl, info, title, outtmpl, jobs):
         if not re.fullmatch('[1-9][0-9]{0,19}', work):
             raise ValueError('Pixiv 作品编号无效，请重新解析')
         name = sanitize_filename(title or info.get('title') or 'Pixiv')[:90].strip(' .') or 'Pixiv'
-        folder = os.path.join(os.path.dirname(base), f'{name} [Pixiv {work}]')
+        folder = os.path.join(os.path.dirname(base), f'{name} [Pixiv {work}]{suffix}')
         width = max(3, len(str(count)))
         return [os.path.join(folder, f'{i:0{width}d}.{ext}') for i, _u, _h, ext, _live in jobs], folder
     if len(jobs) == 1 and count == 1:
@@ -148,6 +154,7 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
     扩展名和文件真实格式不符时按真实格式改名。on_bytes(增加的字节数)：失败时会把这个地址已经报过的字节数减回去。
     返回 (文件大小, 最终路径)。"""
     from yt_dlp.networking import Request
+    from yt_dlp.networking.exceptions import HTTPError
     tmp = dest + '.part'
     if getattr(ydl, 'vd_gallery_files', False) is True:
         import uuid
@@ -158,6 +165,9 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
     if pixiv_image:
         from .. import pixiv
     for url in urls:
+        if isinstance(last, HTTPError):  # 换地址时关掉上一个错误响应。最终抛出的仍交给调用方读取。
+            with contextlib.suppress(OSError):
+                last.close()
         n = 0
         try:
             resp = ydl.urlopen(Request(url, headers=clean))
@@ -191,6 +201,9 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
             if pixiv_image and should_stop and should_stop():
                 raise core._Stopped()
             cur = os.path.splitext(dest)[1].lstrip('.').lower().replace('jpeg', 'jpg')
+            if cur in IMAGE_EXTS and real not in IMAGE_EXTS:
+                # 一些 CDN 会把失效的错误页标成 image/jpeg 并返回 200。继续找下一份，不能覆盖已有原图。
+                raise fastdl.DownloadFailed(fastdl.PAGE_TEXT)
             if real and real != cur:
                 dest = f'{os.path.splitext(dest)[0]}.{real}'
             _put(tmp, dest, should_stop)

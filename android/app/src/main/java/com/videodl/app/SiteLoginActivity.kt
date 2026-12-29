@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withResumed
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -351,6 +353,12 @@ class SiteLoginActivity : ComponentActivity() {
     }
 
     private inner class LoginClient(private val popup: Popup? = null) : InAppClient() {
+        override fun onPageCommitVisible(view: WebView, url: String?) {
+            super.onPageCommitVisible(view, url)
+            // 旧版内核没有文档启动脚本；有些内核移交 window.open 的窗口时也不会执行它。
+            if (look == null && url != null && isWebPage(url)) view.evaluateJavascript(DESKTOP_VIEWPORT, null)
+        }
+
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             super.onPageStarted(view, url, favicon)
             dismissCamera(view)
@@ -381,8 +389,13 @@ class SiteLoginActivity : ComponentActivity() {
         settings.loadWithOverviewMode = true
         if (site.desktop) {
             settings.userAgentString = desktopAgent(context)
+            settings.setSupportZoom(true)
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
+            // 只改登录窗口。人机验证必须和触发它的原网页保持一致。
+            if (look == null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(this, DESKTOP_VIEWPORT, setOf("*"))
+            }
         }
         settings.javaScriptCanOpenWindowsAutomatically = true
         settings.setSupportMultipleWindows(true)

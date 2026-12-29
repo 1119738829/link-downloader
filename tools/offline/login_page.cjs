@@ -42,3 +42,68 @@ const inside = top => { inner.scrollTop = top; return vm.runInNewContext(`(${scr
     getComputedStyle: n => ({touchAction:n.touch, overscrollBehaviorY:n.chain})}); };
 assert.equal(inside(0), true);
 assert.equal(inside(9), false);
+
+// 直接执行与 WebView 相同的脚本。模拟 DocumentStart、页面重写 viewport 和旧内核的提交回调。
+const desktop = kotlin.match(/DESKTOP_VIEWPORT = """([\s\S]*?)"""/)[1];
+function loginPage({frame = false, protocol = 'https:', head = null} = {}) {
+    const window = {};
+    window.top = frame ? {} : window;
+    const document = {head, documentElement: {}, createElement: tag => ({tag})};
+    const watchers = [];
+    class MutationObserver {
+        constructor(update) { watchers.push(this); this.update = update; this.targets = new Map(); }
+        observe(node, opts) { this.targets.set(node, opts); }
+        disconnect() { this.targets.clear(); }
+    }
+    const load = () => vm.runInNewContext(desktop, {window, document, location: {protocol}, MutationObserver});
+    load();
+    return {document, load, watchers, change() { watchers.forEach(w => w.update()); }};
+}
+const makeHead = (...tags) => ({
+    tags,
+    appendChild(tag) { this.tags.push(tag); },
+    querySelectorAll(name) {
+        assert.equal(name, 'meta[name="viewport" i]');
+        return this.tags.filter(tag => tag.name.toLowerCase() === 'viewport');
+    },
+});
+const mobile = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no';
+const checkDesktop = tag => {
+    assert.match(tag.content, /width=1[0-9]{3}/);
+    assert.match(tag.content, /user-scalable=yes/);
+    assert.match(tag.content, /maximum-scale=[5-9]/);
+    assert.doesNotMatch(tag.content, /initial-scale|minimum-scale|device-width/);
+};
+const first = loginPage();
+assert.equal(first.watchers.length, 1);
+assert.ok(first.watchers[0].targets.get(first.document).subtree);
+const title = {name: 'description', content: 'other'};
+first.document.head = makeHead(title);
+first.change();
+assert.equal(first.document.head.tags.length, 2);
+checkDesktop(first.document.head.tags[1]);
+assert.equal(title.content, 'other');
+assert.ok(!first.watchers[0].targets.has(first.document), '不持续监听整个网页的动态内容');
+assert.ok(first.watchers[0].targets.get(first.document.head).attributeFilter.includes('content'));
+const late = {name: 'Viewport', content: mobile};
+first.document.head.appendChild(late);
+first.change();
+checkDesktop(late);
+const rule = late.content;
+late.content = mobile;
+first.change();
+assert.equal(late.content, rule);
+Object.defineProperty(late, 'content', {get: () => rule, set() { assert.fail('不应反复写入相同值'); }});
+first.change();
+first.load();
+assert.equal(first.watchers.length, 1, '启动和提交不能重复安装观察器');
+first.document.head = makeHead({name: 'viewport', content: mobile});
+first.change();
+checkDesktop(first.document.head.tags[0]);
+const popup = loginPage({head: makeHead({name: 'viewport', content: mobile})});
+checkDesktop(popup.document.head.tags[0]);
+for (const opts of [{frame: true}, {protocol: 'about:'}, {protocol: 'file:'}]) {
+    const skipped = loginPage({...opts, head: makeHead({name: 'viewport', content: mobile})});
+    assert.equal(skipped.watchers.length, 0);
+    assert.equal(skipped.document.head.tags[0].content, mobile);
+}

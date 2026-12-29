@@ -84,8 +84,13 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
+                val titleAction = when (item.state) {
+                    "ok" -> Modifier.clickable { vm.detailsItem = item }
+                    "error" -> Modifier.originalLink(ctx, item.url, openOnTap = false)
+                    else -> Modifier
+                }
                 Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = item.state == "ok") { vm.detailsItem = item },
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).then(titleAction),
                     fontWeight = if (item.state == "ok" || item.state == "list") FontWeight.SemiBold else FontWeight.Normal,
                     color = if (item.state == "ok" || item.state == "list") P.text else P.text3)
                 Spacer(Modifier.height(5.dp))
@@ -181,7 +186,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.thumbnail.isNotEmpty() && item.gallery.isEmpty() && !item.isText)
                     RoundIcon(LineIcons.Image, { vm.coverItem = item }, size = 38.dp, iconSize = 19.dp)
-                if (item.options.getOrNull(item.selected)?.kind.let { it == "video" || it == "audio" })
+                if (item.options.getOrNull(item.selected)?.kind.let { (it == "video" && item.gallery.isEmpty()) || it == "audio" })
                     RoundIcon(LineIcons.Scissors, { vm.clipItem = item }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))

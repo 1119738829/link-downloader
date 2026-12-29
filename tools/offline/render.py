@@ -17,6 +17,187 @@ from . import _TMP
 
 
 @needs('yt_dlp')
+class GallerySourcesTest(unittest.TestCase):
+    def ks(self, data):
+        ie = core.yt().extractors.KuaishouShareIE
+        page = 'window.INIT_STATE=' + json.dumps({'a': {'photo': {'photoId': '3xtest', **data}}}) + ';'
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_download_webpage', return_value=page):
+            return ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+
+    def test_two_sources_and_refresh(self):
+        def post(host):
+            return self.ks({'photoType': 'HORIZONTAL_ATLAS', 'singlePicture': True, 'ext_params': {'atlas': {
+                'cdn': [host], 'cdnList': [{'cdn': host}, {'cdn': 'backup.example'}],
+                'list': ['/ufile/atlas/u_0.webp', '/ufile/atlas/u_1.webp?token=x', '/other/a.png'],
+                'size': [{'w': 888, 'h': 1920}], 'musicCdnList': [{'cdn': 'audio.example'}], 'music': '/track.m4a'}}})
+        info = post('p2.a.yximgs.com')
+        one = info['vd_gallery'][0]
+        self.assertEqual((one['ext'], one['width'], one['height']), ('jpg', 888, 1920))
+        self.assertEqual(one['thumb'], 'https://p2.a.yximgs.com/ufile/atlas/u_0.webp')
+        jobs = core.gallery_files(info)
+        self.assertEqual(jobs[0][1], ['https://' + h + '/ufile/atlas/u_0.' + ext for ext in ('jpg', 'webp')
+                                     for h in ('p2.a.yximgs.com', 'backup.example')])
+        self.assertTrue(all(u.endswith('.webp?token=x') for u in jobs[1][1]))   # 不猜带签名的地址
+        self.assertEqual(jobs[2][3], 'png')
+        compressed = core.gallery_files(info, pick=[1], compressed=True)
+        self.assertEqual(compressed[0][1], jobs[0][1][2:])
+        self.assertEqual(compressed[0][3], 'webp')
+        self.assertTrue(core.renewed_files(info, post('p3.a.yximgs.com'), compressed, compressed=True)[0][1][0]
+                        .endswith('p3.a.yximgs.com/ufile/atlas/u_0.webp'))
+        self.assertEqual(next(f['url'] for f in info['formats'] if f['format_id'] == 'music'), 'https://audio.example/track.m4a')
+
+    def test_atlas_absolute_and_presigned(self):
+        cdn = 'https://p1.a.yximgs.com/ufile/atlas/'
+        paths = [cdn + 'z_0.webp', '//p1.a.yximgs.com/ufile/atlas/z_1.webp?signature=keep',
+                 'https://other.example/ufile/atlas/z_2.webp', '/ufile/atlas/y_3.webp']
+        info = self.ks({'photoType': 'HORIZONTAL_ATLAS', 'extParams': {'atlas': {'cdn': 'p1.a.yximgs.com', 'list': paths}}})
+        self.assertEqual([j[1] for j in core.gallery_files(info)],
+                         [[cdn + 'z_0.jpg', paths[0]], ['https:' + paths[1]], [paths[2]], [cdn + 'y_3.jpg', cdn + 'y_3.webp']])
+
+    def test_xhs_source_and_display(self):
+        ie = core.yt().extractors.XiaoHongShuNoteIE
+        nid = 'abcd' * 6
+        shown = 'https://sns-webpic-qc.xhscdn.com/1/2/file!nd'
+        link = 'https://www.xiaohongshu.com/explore/' + nid
+        img = {'urlDefault': shown, 'urlPre': 'https://preview.example/file', 'width': 1296, 'height': 2304}
+        page = 'window.__INITIAL_STATE__=' + json.dumps({'note': {'noteDetailMap': {nid: {'note': {
+            'type': 'normal', 'title': '风景', 'imageList': [img]}}}}}) + ';'
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_download_webpage_handle', return_value=(page, types.SimpleNamespace(url=link))):
+            info = ydl.extract_info(link, download=False)
+        self.assertEqual(core.gallery_files(info)[0][1][0], 'https://sns-img-bd.xhscdn.com/file')
+        self.assertEqual(core.gallery_files(info, compressed=True)[0][1], [shown])
+        self.assertEqual(core.gallery_items(info)[0]['thumb'], img['urlPre'])
+        self.assertNotIn('JPG', core.build_options(info)[0].label)  # 原文件也可能是 HEIC 或 PNG
+
+    def test_single(self):
+        photo = {'photoType': 'SINGLE_PICTURE', 'coverUrls': [{'url': 'https://p.example/post.jpg'},
+                                                             {'url': 'https://b.example/post.jpg'}],
+                 'music': {'url': 'https://audio.example/whole.m4a', 'duration': 120},
+                 'ext_params': {'w': 827, 'h': 840, 'single': {
+                     'music': '/clip.m4a', 'musicCdnList': [{'cdn': 'a.example'}, {'cdn': 'b.example'}]}}}
+        info = self.ks(photo)
+        self.assertEqual(core.gallery_files(info)[0][1], [i['url'] for i in photo['coverUrls']])
+        opts = core.build_options(info)
+        self.assertEqual((opts[0].kind, opts[0].convert, opts[0].streams), ('video', 'photo_movie', [('gallery', 0), ('music', 0)]))
+        self.assertEqual([o.format for o in opts if o.kind == 'gallery'], ['gallery', 'gallery+compressed'])
+        self.assertIn('audio', {o.kind for o in opts})
+        self.assertNotEqual(info.get('duration'), 120)
+        self.assertEqual(next(f['url'] for f in info['formats'] if f['format_id'] == 'music'), 'https://a.example/clip.m4a')
+        photo['ext_params']['single'] = {}
+        self.assertEqual([o.kind for o in core.build_options(self.ks(photo))], ['gallery', 'gallery'])
+        photo['mainMvUrls'] = [{'url': 'https://p.example/v.mp4'}]
+        self.assertEqual(self.ks(photo)['formats'][0]['url'], 'https://p.example/v.mp4')
+
+    def movie(self):
+        return self.ks({'photoType': 'SINGLE_PICTURE', 'coverUrls': [{'url': 'https://p.example/img.jpg'}],
+                        'ext_params': {'single': {'music': 'https://a.example/clip.m4a'}}})
+
+    def test_phone_movie(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        with mock.patch.object(b, '_core', core), tempfile.TemporaryDirectory(dir=_TMP) as temp:
+            info, options = b._phone_options(self.movie())
+            self.assertEqual([o.convert for o in options if o.kind == 'video'], ['photo_movie'])
+            key = b.results.remember((info, options))
+            self.addCleanup(b.release_result, key)
+            cb = mock.Mock()
+            cb.is_cancelled.return_value = False
+            with mock.patch.object(b, '_download_option', return_value=(['still.jpg', 'sound.m4a'], [])) as run:
+                result = json.loads(b.download(key, b.results._choice(options[0]), temp, cb, False))
+            self.assertEqual(run.call_args.args[1].streams, [('gallery', 0), ('music', 0)])
+            self.assertEqual((result['photoMovie'], result['files'], result['ext']), (True, ['still.jpg', 'sound.m4a'], 'mp4'))
+
+    def test_refresh_cannot_mix_album_with_movie(self):
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        import bridge_download
+        with mock.patch.object(b, '_core', core):
+            info, options = b._phone_options(self.movie())
+            key = b.results.remember((info, options))
+            self.addCleanup(b.release_result, key)
+            for changed in (dict(vd_photo_movie=False), dict(id='3xother'), dict(vd_gallery=info['vd_gallery'] * 2)):
+                with mock.patch.object(bridge_download, '_parse_again', return_value={**info, **changed}):
+                    self.assertIsNone(b._refresh_info(key, options[0], mock.Mock()))
+                    self.assertIs(b.results.video(key)[0], info)
+
+    @needs_program('ffmpeg')
+    def test_windows_movie(self):
+        from .support import core_settings
+        from pathlib import Path
+        from app import task_store
+        info = self.movie()
+        opt = core.build_options(info)[0]
+        self.assertTrue(task_store.slim_info(info, opt)['vd_photo_movie'])
+        ff = PROGRAMS['ffmpeg']
+        def ffmpeg(*args):
+            subprocess.run([ff, '-v', 'error', '-nostdin', '-xerror', *args], check=True)
+        with tempfile.TemporaryDirectory(dir=_TMP) as folder:
+            audio, still = Path(folder, 'tone.m4a'), Path(folder, 'photo.jpg')
+            ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=330:duration=2.45', '-c:a', 'aac', audio)
+            ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=317x471', '-frames:v', '1', '-update', '1', still)
+            manager = core.DownloadManager(core_settings, lambda t: None, lambda *_: None)
+            dest = Path(folder, 'out')
+            dest.mkdir()
+            def go(mode):
+                task = core.DownloadTask(core.ParsedVideo(info['webpage_url'], info, '静图', '快手', 0, '', [opt]), opt, str(dest))
+                def fetch(ydl, urls, headers, path, on_bytes, should_stop):
+                    src = still if urls[0].endswith('.jpg') else audio
+                    if mode == 'cancel' and src == audio:
+                        task._stop = 'cancel'
+                        raise core._Stopped()
+                    Path(path).write_bytes(src.read_bytes() if mode != 'bad' or src == still else b'no sound')
+                    on_bytes(os.path.getsize(path))
+                    return os.path.getsize(path), path
+                with mock.patch.object(core, 'fetch_file', fetch), mock.patch('app.core.manager.ffmpeg_executable', return_value=ff):
+                    manager.add(task)
+                    self.assertTrue(task._settled.wait(12))
+                return task
+            task = go('ok')
+            self.assertEqual(task.status, core.DONE, task.error)
+            before = Path(task.filepath).read_bytes()
+            streams = json.loads(subprocess.check_output([os.path.join(os.path.dirname(ff), 'ffprobe' + os.path.splitext(ff)[1]), '-v', 'error', '-show_streams', '-of', 'json', task.filepath]))['streams']
+            self.assertEqual([f['codec_name'] for f in streams], ['h264', 'aac'])
+            for f in streams:
+                self.assertAlmostEqual(float(f['duration']), 2.45, delta=.15)
+            ffmpeg('-i', task.filepath, '-f', 'null', '-')
+            self.assertEqual(go('cancel').status, core.CANCELED)
+            self.assertEqual(go('bad').status, core.FAILED)
+            self.assertEqual(list(dest.iterdir()), [Path(task.filepath)])
+            self.assertNotEqual(go('ok').filepath, task.filepath)
+            self.assertEqual(Path(task.filepath).read_bytes(), before)
+
+    def test_no_fake_single_from_album_cover(self):
+        with self.assertRaisesRegex(core.yt().DownloadError, '没有找到图片'):
+            self.ks({'photoType': 'HORIZONTAL_ATLAS', 'singlePicture': True, 'coverUrls': [{'url': 'https://e.example/x.jpg'}]})
+
+    def test_live_pick(self):
+        ex = core.yt().extractors
+        first = ex.DouyinShareIE()._image({'url_list': ['https://e.example/x.webp', 'https://e.example/a.jpg'],
+                                          'download_url_list': ['https://e.example/full.jpg'],
+                                          'video': {'play_addr': {'url_list': ['https://e.example/live.mp4']}}})
+        post = ex.gallery_info({'id': '1', 'title': '画报'}, [first, {'url': 'https://e.example/b.png'}])
+        self.assertEqual(core.gallery_files(post)[0][1][0], 'https://e.example/full.jpg')
+        self.assertEqual([o.format for o in core.build_options(post)],
+                         ['gallery+live', 'gallery', 'gallery+live+compressed', 'gallery+compressed'])
+        jobs = core.gallery_files(post, True, (1,), compressed=True)
+        self.assertEqual([(j[1][0], j[4]) for j in jobs], [('https://e.example/x.webp', False), ('https://e.example/live.mp4', True)])
+        with core.new_ydl({'quiet': True}) as ydl:
+            for key in ('Pixiv', 'Other'):
+                paths, target = core.gallery_paths(ydl, {**post, 'extractor_key': key, '_vd_compressed': True}, post['title'],
+                                                   os.path.join(_TMP, '%(title)s.%(ext)s'), jobs)
+                self.assertTrue(target.endswith(' [压缩图]'))
+                self.assertEqual(os.path.splitext(paths[0])[0], os.path.splitext(paths[1])[0])
+
+    def test_tiktok_prefers_source(self):
+        img = {'imageURL': {'urlList': ['https://e.example/show.webp']},
+               'downloadURL': {'urlList': ['https://e.example/original.jpeg']}}
+        first, = core.yt().extractors._tiktok_images({'imagePost': {'images': [img]}})
+        self.assertEqual(first['url'], 'https://e.example/original.jpeg')
+
+
+@needs('yt_dlp')
 class XGifTest(unittest.TestCase):
     """X 的动图（2-10）：默认存成 GIF；普通视频不能出现任何 GIF 选项；修好让安卓不认文件的那处错误"""
 
@@ -220,7 +401,7 @@ class BiliOpusTest(unittest.TestCase):
         self.assertEqual(r['vd_gallery'][0]['http_headers']['Referer'], 'https://www.bilibili.com/')
         self.assertEqual((r['id'], r['title'], r['uploader'], r['uploader_id'], r['timestamp'], r['like_count'], r['description'], r['webpage_url']),
                          ('900000000000000004', '标题', '甲', '123', 1716177905, 364, '第一段', 'https://www.bilibili.com/opus/900000000000000004'))
-        self.assertEqual([(o.kind, o.label) for o in core.build_options(r)][:1], [('gallery', '全部 3 张图片 + 1 段实况视频 · PNG')])
+        self.assertEqual([(o.kind, o.label) for o in core.build_options(r)][:1], [('gallery', '全部 3 张图片 + 1 段实况视频 · 原图 · PNG')])
         self.assertEqual(core.platform_name({'extractor_key': 'BilibiliOpus'}), 'B站')
 
     def test_other_addresses(self):
@@ -643,11 +824,11 @@ class GalleryPickTest(unittest.TestCase):
         """选了 2 张，清晰度框就不能还写「全部 12 张图片」"""
         info = self._info(12, live=(3, 4))
         live, only = (o.label for o in core.gallery_options(info)[:2])
-        self.assertEqual(live, '全部 12 张图片 + 2 段实况视频 · JPG')
+        self.assertEqual(live, '全部 12 张图片 + 2 段实况视频 · 原图 · JPG')
         self.assertEqual(core.picked_label(live, info, None), live)
-        self.assertEqual(core.picked_label(live, info, (2, 3)), '所选 2 张图片 + 1 段实况视频 · JPG')
-        self.assertEqual(core.picked_label(live, info, (1, 2)), '所选 2 张图片（都没有实况视频） · JPG')
-        self.assertEqual(core.picked_label(only, info, (2, 3)), '所选 2 张图片（不要实况视频） · JPG')
+        self.assertEqual(core.picked_label(live, info, (2, 3)), '所选 2 张图片 + 1 段实况视频 · 原图 · JPG')
+        self.assertEqual(core.picked_label(live, info, (1, 2)), '所选 2 张图片（都没有实况视频） · 原图 · JPG')
+        self.assertEqual(core.picked_label(only, info, (2, 3)), '所选 2 张图片（不要实况视频） · 原图 · JPG')
 
     @needs('yt_dlp')
     def test_paths_keep_numbers_and_folder(self):
