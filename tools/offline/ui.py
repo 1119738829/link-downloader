@@ -995,6 +995,8 @@ class HelpGuideTest(unittest.TestCase):
 
     def test_history_and_recent_cleanup_choices(self):
         doc = help_guide.markdown()
+        self.assertFalse('「回到上次」' in doc)
+        self.assertTrue('「回到上次的 N 个解析结果」' in doc)
         for tip in ('清空解析记录', '有效缓存', '长按「最近下载」', '只删除记录', '连同本机文件一起删除', '共用', '空文件夹'):
             self.assertTrue(tip in doc, tip)
 

@@ -4,9 +4,9 @@
 
 Link Downloader is a free, open-source app for Windows and Android. Paste a share link to see the available video qualities, images or files, then choose what to save. You can also import a QR code from a screenshot or open a torrent file.
 
-The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.9](#whats-new-in-299) or read the [full release notes in Chinese](../发布说明/2.9.9-preview.1.md).
+The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.9](#whats-new-in-299) or read the [full release notes in Chinese](../发布说明/2.9.9-preview.2.md).
 
-**Trying 2.9.9?** Select `v2.9.9-preview.1` on the [GitHub releases page](https://github.com/MoyerZhang-Claude/link-downloader/releases). This is a preview. Stable users will not receive it automatically.
+**Trying 2.9.9?** Select `v2.9.9-preview.2` on the [GitHub releases page](https://github.com/MoyerZhang-Claude/link-downloader/releases). This is a preview. Stable users will not receive it automatically.
 
 The preview shares settings and sign-ins with the stable release. Back up important data before upgrading. On Android, you cannot install 2.9.8 directly over the preview.
 
@@ -63,6 +63,11 @@ Paste a Pixiv link on Windows or Android. Follow the sign-in prompt, finish veri
 **Novels.** A work link saves one story or one chapter. For a full series, select **解析整本** (Load full series) on a chapter card or paste the series link. On the series card select **下载**. The app combines the published chapters in reading order into one file, with the tags and description when available. Pick the format on the card: **TXT** is plain UTF-8 text with markers or links where the illustrations go, and **EPUB（带插图）** is an e-book with a cover, a table of contents and the illustrations in place. To make EPUB the default, turn on **Pixiv 小说默认存成 EPUB** in Settings. Only free, public text is supported. Chapters your account cannot open (private, friends-only or hidden R-18 works) are skipped. The card shows how many, and the saved book marks where they belong. A lost connection, an expired sign-in or a changed chapter list stops the download without saving an incomplete book.
 
 ## What's new in 2.9.9
+
+- **Batch quality.** Select **批量画质** beside **全部下载** (Download all). Choose a resolution limit, check the counts and estimated size, then select **应用** (Apply). This changes only the video cards currently shown. You can still adjust individual cards. Your defaults stay the same.
+- **Original or data saver.** Under **设置 → 下载 → 画质偏好**, choose **原画优先** (Prefer original, the default) or **省流优先** (Prefer the regular version). The app picks the highest available resolution within the limit first. If 1080p is only available as an original, Data saver keeps that 1080p version. A warning shows how many videos have no version within the limit.
+- **History and cache.** Clearing the parse history keeps valid cached results. Reopening the app counts each restorable result once. When you submit a mix of new and cached links, the status shows the two counts separately.
+- **Recent downloads on Android.** Tap **最近下载** to view records or long-press it to select several. Delete selected records or all records. **只删除记录** (Remove records only) is the default. **连同本机文件一起删除** also removes verified local files and empty Pixiv comic folders. Files shared with other records and cloud copies stay in place.
 
 - **Verification pages.** When Douyin or Kuaishou asks for a human check, select **去验证** (Verify) and complete it yourself on the site's own page. The app then carries on with the links, downloads or comments that were waiting. It never completes the check for you, and the result only lasts until you close the app.
 - **Large batches.** Links from the same site now wait in line and open at an uneven pace, so Douyin is less likely to block you. If it does ask for a check, the rest of the batch pauses instead of failing one by one. You can stop and continue at any time with **暂停解析** (Pause) and **继续解析** (Resume), or drag the **批量解析间隔** (Batch interval) slider in Settings to anything from 1 to 20 seconds. If a site blocks you, the card explains how to get a new IP address: restart the phone when on mobile data, or the router when on Wi-Fi.
