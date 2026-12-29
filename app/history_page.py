@@ -454,11 +454,9 @@ class HistoryPage:
             self.hist_submitting = False
             self.hist_pick.setEnabled(True)
             self.hist_clear_btn.setEnabled(True)
-            added, total = res or (0, 0)
-            if total and not added:
+            if res and res.total and not res.added:
                 self._show_results()
-            self.notify(f'选中 {len(picked)} 条，开始解析 {added} 条，重复或已有 {len(picked) - len(urls) + total - added} 条，'
-                        f'未识别 {max(0, len(urls) - total)} 条', 'info' if total else 'error')
+            self._notify_submitted(res, len(picked), len(urls))
 
         self._submit_text('\n'.join(urls), finished, preserve=True)
 
@@ -657,9 +655,9 @@ class HistoryPage:
             return
 
         def submitted(res):
-            if res and res[0]:
-                self.notify('已加入解析列表')
-            elif res and res[1]:
+            if res and res.added:
+                self._notify_submitted(res)
+            elif res and res.total:
                 self._show_results()
                 share = self._pan_last_hit          # 网盘、Telegram 的分享：打开过的只是跳过去看，没打开成的才又打开一次
                 card = share or next((r.card for r in self.rows.values() if r.url == url), None)

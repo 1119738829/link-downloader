@@ -300,7 +300,6 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         try:
             self.history = History()
             self.manager.places, self.manager.placed = self.history.places, self.history.placed
-            self.history.dropped = self._drop_parsed
         except Exception as e:  # noqa: BLE001 - 历史库打不开时不影响下载
             self.history = None
             log.warning('打开下载历史失败: %s', e)
@@ -607,6 +606,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
     # ------------------------------------------------------------ 外观
     def notify(self, text, kind='info'):
+        self._latest_submission = None
         self._place_toast()
         self.toast.show_message(text, kind)
 

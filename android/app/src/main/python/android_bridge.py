@@ -90,7 +90,6 @@ def init(files_dir, cache_dir, crypto=None):
     _kept = ResultStore(os.path.join(files_dir, 'results.db'))
     # 解析过的链接留着的那一份。这里不读：留多久还不知道，等 set_keep_parsed 说了再读，免得按别的时间先清掉一批
     _parsed = ParseCache(os.path.join(files_dir, 'parsed.db'), lambda: _keep_parsed or 0, lambda: _core.login_marks(_settings()))
-    _history.dropped = drop_parsed
     _ready = True
 
 

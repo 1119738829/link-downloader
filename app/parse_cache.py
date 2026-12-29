@@ -276,7 +276,7 @@ class ParseCache(Store):
         self._toss([r.link for r in list(self._rows.values()) if not site or key in r.logins()])
 
     def drop(self, *urls):
-        """这几个链接、作品的不要了：网站说作品已经没有了，或者用户从历史记录里删了它"""
+        """这几个链接、作品的旧结果不能再用。删历史不影响这里。"""
         gone = set(map(link_key, urls))
         self._toss([r.link for r in list(self._rows.values()) if not gone.isdisjoint((r.link, *r.pages.split('\n')))])
 

@@ -239,12 +239,34 @@ class ResultStore(Store):
             self._left = 0
         return gone or []
 
-    def ids(self):
-        """(上次摆着的, 上次就没摆出来的)，都是从上到下的编号"""
+    def ids(self, cards=None):
+        """按实际会打开的卡片分两组。只读卡片头，不解压正文。
+
+        同一次的多张可能是同一条推文里的不同视频，整组保留。跨两次才去重：
+        优先最近一次，除非它失败或尚未解析，而前一次有可用结果。
+        """
         rows = [] if self._empty() else self._run(
-            lambda db: db.execute('SELECT id, place FROM cards ORDER BY place<0, abs(place), rowid').fetchall(), [])
-        self._known.update(cid for cid, _ in rows)
-        return [cid for cid, n in rows if n >= 0], [cid for cid, n in rows if n < 0]
+            lambda db: db.execute('SELECT id, place, head FROM cards ORDER BY place<0, abs(place), rowid').fetchall(), [])
+        self._known.update(cid for cid, _, _ in rows)
+        groups = [], []
+        preferred = {}
+        for cid, place, text in rows:
+            head = self._head(text)
+            if not head or not head['url']:
+                continue
+            url, ready = head['url'], head.get('state') in ('ok', 'list')
+            part = int(place < 0)
+            groups[part].append((cid, url, ready))
+            if url not in preferred or ready and not preferred[url][1]:
+                preferred[url] = part, ready
+        result = [], []
+        for part, group in enumerate(groups):
+            for cid, url, ready in group:
+                if preferred[url][0] == part:
+                    result[part].append(cid)
+                    if cards is not None:
+                        cards[cid] = (url, ready)
+        return result
 
     def one(self, cid):
         """(head, body)，没有这一张、坏了是 None。解析出来的东西读不出来的，body 是空的（链接还在，再解析一次就行）"""

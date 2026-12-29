@@ -109,7 +109,6 @@ class History:
         self.conn.execute('CREATE INDEX IF NOT EXISTS idx_vkey ON downloads(vkey)')
         # 电脑版的图文存在哪：有几张没下成、从列表里移除的不在下载记录里，再下时也要认得是哪个文件夹。手机版只记名字（own_name）
         self.conn.execute('CREATE TABLE IF NOT EXISTS places (path TEXT PRIMARY KEY, vkey TEXT, ts REAL)')
-        self.dropped = lambda urls: None    # 解析记录删掉了哪些链接：留着的解析结果也不要了（parse_cache.py）
         self._migrate()
         self.conn.commit()
 
@@ -422,21 +421,19 @@ class History:
         """只删除确认时选中且仍在当前范围的记录，保留文件和其他清晰度的归属信息。"""
         clause, args = self._scope(mode, VIDEO if mode == 'downloads' else kind, section, search)
         ids = list(dict.fromkeys(int(i) for i in row_ids))
-        removed, urls = [], []
+        removed = []
         with self._lock, self.conn:
             for offset in range(0, len(ids), 500):
                 block = ids[offset:offset + 500]
                 match = clause + (' AND ' if clause else ' WHERE ') + 'id IN (' + ','.join('?' * len(block)) + ')'
-                cols = 'id, vkey' if mode == 'downloads' else 'id, url'
+                cols = 'id, vkey' if mode == 'downloads' else 'id'
                 rows = self.conn.execute(f'SELECT {cols} FROM {mode}' + match, [*args, *block]).fetchall()
                 self.conn.execute(f'DELETE FROM {mode}' + match, [*args, *block])
                 removed.extend(r[0] for r in rows)
-                urls += [r[1] for r in rows] if mode == 'parses' else []
                 if mode == 'downloads' and rows:
                     marks = ','.join('?' * len(rows))
                     self.conn.execute(f'DELETE FROM places WHERE vkey IN ({marks}) AND NOT EXISTS '
                                       '(SELECT 1 FROM downloads WHERE vkey=places.vkey)', [r[1] for r in rows])
-        self.dropped(urls)
         return removed
 
     def recent(self, search='', limit=500, section=None, kind=None):
@@ -618,11 +615,9 @@ class History:
                 self.conn.commit()
 
     def _drop_parses(self, where='', args=()):
-        with self._lock:
-            urls = [r[0] for r in self.conn.execute('SELECT url FROM parses' + where, args)]
+        """只删历史。有效的解析缓存保留到过期或用户在设置中主动清空。"""
+        with self._lock, self.conn:
             self.conn.execute('DELETE FROM parses' + where, args)
-            self.conn.commit()
-        self.dropped(urls)
 
     def delete_parse(self, row_id):
         self._drop_parses(' WHERE id=?', (int(row_id),))

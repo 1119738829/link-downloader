@@ -71,7 +71,7 @@ object PyBridge {
     fun forgetParsed(site: String) { module.callAttr("forget_parsed", site) }
 
     // 解析结果留在手机上（KeptResults.kt）
-    fun keptIds() = JSONArray(module.callAttr("kept_ids").toString())
+    fun keptIds() = JSONArray(module.callAttr("kept_ids", true).toString())
     fun keepOrder(ids: String, rest: String): Boolean = module.callAttr("keep_order", ids, rest).toBoolean()
     fun keepResult(sid: String, head: String, whole: Boolean, key: String, sheet: String): Boolean =
         module.callAttr("keep_result", sid, head, whole, key, sheet).toBoolean()

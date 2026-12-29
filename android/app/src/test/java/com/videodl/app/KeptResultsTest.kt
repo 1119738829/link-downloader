@@ -19,7 +19,10 @@ class KeptResultsTest {
         val cards = HashMap<String, JSONObject>()
         val log = ArrayList<String>()
         var full = false                            // 盘满了，什么都写不进去
-        override fun ids() = place
+        private fun refs(ids: List<String>) = ids.mapNotNull { sid ->
+            cards[sid]?.getJSONObject("head")?.let { KeptRef(sid, it.getString("url"), it.getString("state") in setOf("ok", "list")) }
+        }
+        override fun ids() = refs(place.first) to refs(place.second)
         override fun order(ids: List<String>, rest: List<String>): Boolean {
             if (full) return false
             place = ids to rest
@@ -118,7 +121,7 @@ class KeptResultsTest {
         assertEquals(listOf(true, false), two.items.take(2).map { it.held })
         assertEquals(listOf(0, null, null, 720, null, 0), two.items.map { it.autoRes })
         assertEquals(listOf("排好 6 0"), shelf.said())              // 只是摆出来，不用再存一遍
-        assertEquals(emptyList<String>(), two.said)
+        assertEquals(listOf("已恢复 6 个解析结果"), two.said)       // 有没解析完的，别说是六条缓存
     }
 
     @Test fun onlyChangesAreWritten() = lives { shelf, start ->
@@ -218,13 +221,25 @@ class KeptResultsTest {
         val two = start()
         two.add("a", key = "新的"); two.add("a", key = "新的二")
         two.sync()
+        assertEquals("底部只会接上 only", 1, two.kept.count)
         assertEquals(2 to 2, shelf.place.let { (a, b) -> a.size to b.size })
         val three = start()
+        assertEquals("首页不重复算旧的 a，保留新 a 的两张", 3, three.kept.count)
         three.open()
         assertEquals(listOf("a", "a", "only"), three.urls)
         assertEquals(two.items.map { it.sid }, three.items.take(2).map { it.sid })
         three.sync()
         assertEquals(3, shelf.cards.size)
+    }
+
+    @Test fun sameTwoLinksDoNotBecomeFour() = lives { _, start ->
+        repeat(2) { start().run { add("douyin"); add("pixiv"); sync() } }
+        val next = start()
+        assertEquals(2, next.kept.count)
+        next.open()
+        assertEquals(listOf("pixiv", "douyin"), next.urls)
+        assertEquals(listOf("已从缓存恢复 2 条"), next.said)
+        assertEquals(0, next.kept.count)
     }
 
     /** 重开以后先粘贴了同一个链接，它还在解析就点了「回到上次的」：上次的先垫在下面，这次没成还能用，也不多一张 */

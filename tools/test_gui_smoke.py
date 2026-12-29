@@ -879,7 +879,7 @@ class PageTest(kit.Smoke):
             WIN.hist_send.click()
             self.assertEqual(send.call_count, 1)
             self.assertEqual(send.call_args.args[0].splitlines(), [r.rec['url'] for r in rows])
-            send.call_args.args[1]((0, 2))
+            send.call_args.args[1](types.SimpleNamespace(added=0, total=2, waiting=set(), cached=0))
         WIN._go('history')
         kit.settle()
         WIN.hist_pick.click()
@@ -919,7 +919,7 @@ class PageTest(kit.Smoke):
         with mock.patch.object(WIN, '_submit_text') as send:
             WIN.hist_send.click()
             self.assertEqual(send.call_args.args[0], old.here['url'])
-            send.call_args.args[1]((0, 0))
+            send.call_args.args[1](types.SimpleNamespace(added=0, total=0))
         WIN._set_library_view('list')
         kit.settle()
         WIN.hist_pick.click()
@@ -5207,7 +5207,7 @@ class QuitTest(kit.Smoke):
         self.assertEqual(chip(), '回到上次的 4 个解析结果')
         with kit.expect('解析失败'):
             kit.parse('gallery', 'gone1')
-        self.assertEqual(more(), '还有上次的 2 个解析结果')       # 再上一次的不要了，不然越攒越多
+        self.assertEqual(more(), '还有上次的 1 个解析结果')       # gone1 已有，底下只会接上 video
         WIN._clear_results()
         kit.spin()
         self.assertEqual((WIN.parse_stack.currentIndex(), chip()), (0, '回到上次的 2 个解析结果'))           # 清空的是看得见的
@@ -5482,8 +5482,11 @@ class QuitTest(kit.Smoke):
                 calls[0].ok(video)
             kit.spin(lambda: len(WIN.rows) == 2, why='两个视频')
         self.restart()
-        self.assertEqual(WIN._kept_n, 3)
-        self.open_all()
+        self.assertEqual(WIN._kept_n, 2)
+        self.assertEqual(WIN.back_chip.text(), '回到上次的 2 个解析结果')
+        with mock.patch.object(WIN, 'notify') as said:
+            self.open_all()
+            self.assertIn('已从缓存恢复 2 条', [call.args[0] for call in said.call_args_list])
         self.assertEqual((self.names(), WIN._kept_n), (['video', 'video'], 0))
 
     def test_days_later(self):
@@ -5699,7 +5702,7 @@ class QuitTest(kit.Smoke):
                 db.execute('UPDATE cards SET head=? WHERE id=?', (head, cid))
         db.close()
         self.reopen()
-        self.assertEqual(WIN._kept_n, 4)
+        self.assertEqual(WIN._kept_n, 3)        # 头部损坏的那张不会打开，首页也不多算
         self.open_all()
         self.assertEqual(self.names(), ['video', 'less', 'douyin'])
         kit.parse('gallery')
@@ -5791,6 +5794,22 @@ class ParsedAgainTest(kit.Smoke):
     @staticmethod
     def chip(row):
         return next((b for b in row.card.body.findChildren(ui.Chip) if b.text() == '缓存 · 重新解析'), None)
+
+    def test_clear_history_and_report_actual_hits(self):
+        """清除历史后再粘贴，按实际命中的链接数提示。查过索引但读不出也要算作重新解析。"""
+        kit.parse('video')
+        WIN.history.clear_parses()
+
+        def paste(*names):
+            text = '\n'.join('https://example.com/' + key for key in names)
+            with mock.patch.object(WIN, 'notify') as say:
+                asked = self.again(how=lambda: WIN._submit_text(text, WIN._notify_submitted))
+            return asked, [call.args[0] for call in say.call_args_list if '缓存' in call.args[0] or '开始解析' in call.args[0]]
+
+        self.assertEqual(paste('video'), ([], ['已从缓存恢复 1 条']))
+        self.assertEqual(paste('video', 'gallery'), (['gallery'], ['缓存恢复 1 条，正在解析 1 条']))
+        with mock.patch.object(WIN._parsed, 'get', return_value=None):
+            self.assertEqual(paste('video'), (['video'], ['开始解析 1 个链接']))
 
     def test_same_link_again(self):
         """清空以后又贴同一个链接：和刚才一模一样，只多一个「缓存 · 重新解析」，不联网。点它真的重新读；没读成的，原来的还在"""
@@ -5910,7 +5929,7 @@ class ParsedAgainTest(kit.Smoke):
         self.assertEqual((self.rows()[0].state, self.rows()[0].video.title), ('ok', '第01集 新的标题'))
 
     def test_from_history(self):
-        """历史记录里点一下用留着的；写着「重新解析」的（菜单、按钮）真的去读，已经在列表里的也再读一次。删掉记录，留着的跟着没有"""
+        """历史里点一下用缓存；菜单「重新解析」真的去读。删掉记录，仍能用有效缓存。"""
         kit.seed()
         WIN.history.clear_parses()
         url = kit.VIDEO['webpage_url']
@@ -5940,7 +5959,9 @@ class ParsedAgainTest(kit.Smoke):
         for how, want in ((lambda: QTest.mouseClick(line(), Qt.LeftButton), 0), (lambda: line().ops.findChildren(gui.IconButton)[0].click(), 1), (menu, 1)):
             self.assertEqual(len(self.again(how=how)), want)
         WIN.history.delete_parse(rec['id'])
-        self.assertEqual(len(self.again(how=lambda: WIN._submit_urls([url]))), 1)
+        self.assertEqual(WIN.history.parse_count(), 0)
+        self.assertEqual(self.again(how=lambda: WIN._submit_urls([url])), [])
+        self.assertEqual(WIN.history.parse_count(), 1)
 
     def test_shares_are_only_shown(self):
         """网盘、Telegram 的分享已经在列表里，点「重新解析」是跳过去看，没有重新读：不能说正在重新解析"""

@@ -632,9 +632,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     fresh = false
                 }
                 val batch = ++batchNo          // 一次粘贴的算同一批
-                val nv = if (urls.isNotEmpty()) submitUrls(urls, quiet = true, batch = batch, renew = renew) else 0
                 val np = pan.addShares(shares, batch) + tg.addLinks(tgLinks, batch)
                 val total = urls.size + shares.size + tgLinks.size
+                fun report(nv: Int, cached: Int) {
+                    toast(submissionMessage(nv + np, cached, selected - unique + total - nv - np,
+                        (unique - total).coerceAtLeast(0), selected > 0))
+                }
+                if (urls.isNotEmpty()) submitUrls(urls, batch = batch, renew = renew, report = ::report) else report(0, 0)
                 showBatch(batch) { c ->
                     when (c) {
                         is VideoItem -> c.url in urls
@@ -642,9 +646,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         is TgShare -> tgLinks.any { TgModel.linkKey(it) == c.key }
                     }
                 }
-                toast(if (selected > 0) "选中 $selected 条，开始解析 ${nv + np} 条，重复或已有 ${selected - unique + total - nv - np} 条，未识别 ${(unique - total).coerceAtLeast(0)} 条"
-                      else if (nv + np == 0) "这些链接已经在列表里了"
-                      else "开始解析 ${nv + np} 个链接" + if (total > nv + np) "（${total - nv - np} 个已在列表中）" else "")
             }
         }
     }
@@ -668,7 +669,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *  [renew]：用户点的是「重新解析」，不用以前留着的结果，已经在列表里的也再读一次 */
     fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
                    batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = "", note: String = "",
-                   renew: Boolean = false): Int {
+                   renew: Boolean = false, report: ((Int, Int) -> Unit)? = null): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
             clearVideos()
             pan.clear()
@@ -676,7 +677,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             fresh = false
         }
         val known = items.map { it.url }.toSet()
-        val fresh = urls.filter { it !in known }
+        val fresh = urls.distinct().filter { it !in known }
         // 上次没解析成功的又粘贴一次（登录好了、开了代理再分享过来）：重新解析，不是只说一句「已经在列表里了」。
         // 主页和列表也是：从头再读，看看有没有新的
         val asked = urls.toSet()
@@ -699,15 +700,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 items.add(i, it)
             }
         }
-        parseAll(again + added, again, if (renew || privatePick.isNotEmpty()) emptyList() else added)
+        val n = submittedUrls(fresh, (again + anew).map { it.url })
+        val seq = toastSeq
+        val reuse = if (renew || privatePick.isNotEmpty()) emptyList() else added
+        fun announce(hits: Int) {
+            if (quiet || seq != toastSeq || batch != batchNo) return
+            if (report != null) report(n, hits)
+            else if (n > 0 && autoRes != null) toast("已加入 $n 个作品，解析完自动下载$note")
+            else toast(submissionMessage(n, hits) + note)
+        }
+        if (reuse.isEmpty()) announce(0)
+        parseAll(again + added, again, reuse, if (reuse.isEmpty()) null else ::announce)
         if (anew.isNotEmpty()) lookAgain(anew, keep = true)
         showBatch(batch) { it is VideoItem && it.url in asked }
-        val n = submittedUrls(fresh, (again + anew).map { it.url })
-        if (!quiet) toast(when {
-            n == 0 -> "这些链接已经在列表里了"
-            autoRes != null -> "已加入 $n 个作品，解析完自动下载$note"
-            else -> "开始解析 $n 个链接$note"
-        })
         return n
     }
 
@@ -717,7 +722,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines）。[again]：里面用户自己要再试一次的，不是新加的。
      *  [reuse]：这几个以前解析过、结果还留着的话，直接拿来用，不去问网站，也不排队（X-204） */
-    fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList(), reuse: List<VideoItem> = emptyList()) {
+    fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList(), reuse: List<VideoItem> = emptyList(),
+                 onCache: ((Int) -> Unit)? = null) {
         val at = stops.again(again)
         val going = stops.going(list)
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
@@ -731,6 +737,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 stops.again(again, at)                  // 重开以后才摆出来的，这时候才知道是哪个网站的
                 stops.begin(list, going, at)
                 for (i in kept) runs[i].let { (item, generation) -> if (generation == item.generation) item.begun = true }        // 马上就好，不算排着队的
+                if (kept.isEmpty()) onCache?.invoke(0)
             }
             suspend fun ask(i: Int) {
                 val (item, generation, privatePick) = runs[i]
@@ -745,24 +752,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (kept.isNotEmpty()) launch {
-                var asked = false
-                for (i in kept) if (!recall(runs[i].first, runs[i].second, plan[i].kept == 2)) {
-                    ask(i)
-                    asked = true
+                // 索引里有不等于能用。过期或读取失败的照常解析，不算进命中数。
+                var hits = 0
+                var changed = false
+                for (i in kept) when (recall(runs[i].first, runs[i].second, plan[i].kept == 2)) {
+                    true -> hits++
+                    false -> ask(i)
+                    null -> changed = true
                 }
-                if (asked) withContext(Dispatchers.Main) { DownloadService.keepRunning(getApplication()) }
+                withContext(Dispatchers.Main) {
+                    if (!changed) onCache?.invoke(hits)
+                    if (hits < kept.size) DownloadService.keepRunning(getApplication())
+                }
             }
             rest.forEach { ask(it) }
             withContext(Dispatchers.Main) { DownloadService.keepRunning(getApplication()) }      // 排着队的，锁屏、切走以后也接着来
         }
     }
 
-    /** 用以前留着的结果。返回 false：正好没有了、读不出来，要照常去解析 */
-    private suspend fun recall(item: VideoItem, generation: Int, fresh: Boolean): Boolean {
+    /** true 已读出，false 转到正常解析，null 表示用户已移除或重试，不再报这一批的数。 */
+    private suspend fun recall(item: VideoItem, generation: Int, fresh: Boolean): Boolean? {
         val r = bridgeResult { PyBridge.recall(item.url, !item.fromCollection, fresh, item.playlet) }.getOrNull()
         try {
             return withContext(Dispatchers.Main) {
-                if (item !in items || generation != item.generation) return@withContext true        // 卡片移除了、又重新解析了
+                if (item !in items || generation != item.generation) return@withContext null
                 if (r == null) item.begun = false else applyParse(item, r)
                 r != null
             }

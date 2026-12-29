@@ -5,12 +5,15 @@ import json
 import parse_results as results
 
 
-def kept_ids():
+def kept_ids(details=False):
     """[[上次摆着的], [上次就没摆出来的]]，都是从上到下的编号。界面打开时叫一次：上次用是很久以前了，就只留标题和链接"""
     bridge._kept.back()
-    last, older = bridge._kept.ids()
+    cards = {}
+    last, older = bridge._kept.ids(cards)
     gone = bridge._kept.expire(last + older, bridge._keep_parsed or 0)
     bridge._kept.touch()                # 打开看过了也算用到
+    if details:
+        return json.dumps([[[sid, *cards[sid]] for sid in ids if sid not in gone] for ids in (last, older)])
     return json.dumps([[sid for sid in ids if sid not in gone] for ids in (last, older)])
 
 
@@ -119,7 +122,7 @@ def _recalled(url, probe, fresh, playlet):
 
 
 def drop_parsed(urls):
-    """这几个链接留着的不要了：从解析记录里删掉了，作品没有了，下载时发现地址过期"""
+    """作品没有了或下载时发现地址过期，不再复用这些链接。"""
     if bridge._parsed is not None:
         bridge._parsed.drop(*urls)
         bridge._parsed.sweep()

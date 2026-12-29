@@ -1,6 +1,6 @@
 """解析输入、排队、选集、结果卡片、封面、清晰度与下载操作。"""
 import datetime
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 import os
 import re
 import threading
@@ -33,6 +33,25 @@ PRESETS = [('pick', '逐个选择', None, '每个视频默认最高画质，可�
            ('mp3', '全部转为 MP3', 'mp3', '只列出音频，默认选转为 MP3')]
 AUDIO_PRESETS = ('audio', 'mp3')
 PRESET_BY_KEY = {k: (name, val, tip) for k, name, val, tip in PRESETS}
+
+
+@dataclass
+class Submission:
+    """一批输入。收下链接就能清输入框，读完缓存再报数，多个视频也只算一条链接。"""
+    added: int = 0
+    total: int = 0
+    waiting: set = field(default_factory=set)
+    cached: int = 0
+    report: object = None
+
+    def finish(self, token, hit):
+        if token not in self.waiting:
+            return
+        self.waiting.remove(token)
+        self.cached += int(hit)
+        if not self.waiting and self.report:
+            report, self.report = self.report, None
+            report()
 
 
 class _Greeting(QLabel):
@@ -390,13 +409,13 @@ class ResultsPage:
         self.tg_detect(text, lambda links: got('tg', links))
 
     def _submit_detected(self, text, shares, tg_links, error, *, preserve=False, renew=False):
-        """返回 (新增数, 识别数)，没有链接返回 None。"""
+        """返回这批输入的统计，没有链接返回 None。"""
         self._pan_last_hit = None
         urls = [u for u in core.extract_urls(pan.without_magnets(text)) if not pan.is_pan_url(u) and not is_tg_url(u)]
         if not urls and not shares and not tg_links:
             if error:
                 self.notify(f'没法解析这个链接：{error}', 'error')
-                return 0, 0
+                return Submission()
             return None
         if self.fresh:
             # 点过「解析新链接」：这是新的一批，清掉之前的解析结果（正在进行的下载不受影响）
@@ -404,21 +423,43 @@ class ResultsPage:
                 self._clear_results()
             self.fresh = False
             self._update_parse_mode()
-        added = self._submit_urls(urls, renew=renew) if urls else 0
+        res = Submission(total=len(urls) + len(shares) + len(tg_links))
+        added = self._submit_urls(urls, renew=renew, notice=res) if urls else 0
         n_pan = self._pan_submit_links(shares) if shares else 0
         n_pan += self._tg_submit_links(tg_links) if tg_links else 0
         if n_pan and not added:
             self._go('parse')
             QTimer.singleShot(0, lambda: self.res_scroll.verticalScrollBar().setValue(0))
-        return added + n_pan, len(urls) + len(shares) + len(tg_links)
+        res.added = added + n_pan
+        return res
 
-    def _notify_submitted(self, res):
-        added, total = res
-        if not total:
+    def _notify_submitted(self, res, picked=0, unique=0):
+        if not res or not res.total:
+            if picked:
+                self.notify(f'选中 {picked} 条，未能识别或解析，请检查链接和解析组件', 'error')
             return
-        skipped = total - added
-        self.notify(f'开始解析 {added} 个链接' + (f'（{skipped} 个已在列表中）' if skipped else '') if added
-                    else '这些链接已经在列表里了')
+        self._latest_submission = res
+
+        def tell():
+            if self._latest_submission is not res:       # 读缓存时又提交了新的一批，或已经报过错
+                return
+            skipped = picked - unique + res.total - res.added
+            parts = []
+            if res.cached:
+                parts.append(f'缓存恢复 {res.cached} 条，正在解析 {res.added - res.cached} 条' if res.cached < res.added
+                             else f'已从缓存恢复 {res.cached} 条')
+            elif res.added:
+                parts.append(f'开始解析 {res.added} 个链接')
+            if skipped and (res.added or picked):
+                parts.append(f'重复或已有 {skipped} 条' if picked else f'已有 {skipped} 条')
+            if unique > res.total:
+                parts.append(f'未识别 {unique - res.total} 条')
+            self.notify('，'.join(parts) or '这些链接已经在列表里了')
+
+        if res.waiting:
+            res.report = tell
+        else:
+            tell()
 
     def _paste_and_parse(self):
         clip = QGuiApplication.clipboard()
@@ -505,7 +546,7 @@ class ResultsPage:
         """本地的 .torrent 文件交给网盘引擎（引擎认「一整行是种子文件路径」）"""
 
         def submitted(res):
-            if res is None or not res[1]:
+            if res is None or not res.total:
                 self.notify('没能打开种子文件' + ('' if self.pan.alive else f'：{self.pan.error or "解析组件还没启动好"}'),
                             'error')
                 return
@@ -520,13 +561,14 @@ class ResultsPage:
             if res is None:
                 self.notify(core.no_link_reason(text) or '没有识别到链接', 'error')
                 return
-            if res[1] and self.composer.text() == text:
+            if res.total and self.composer.text() == text:
                 self.composer.clear()
             self._notify_submitted(res)
 
         self._submit_text(text, submitted)
 
-    def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False, playlets=None, private_urls=None, renew=False):
+    def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False, playlets=None, private_urls=None, renew=False,
+                     notice=None):
         """renew：用户点的是「重新解析」，不用以前留着的结果，已经在列表里的也再读一次"""
         private_urls = private_urls or {}
         if self.fresh and urls:
@@ -562,7 +604,7 @@ class ResultsPage:
             tokens.append(token)
         self._fresh(*{pacing.site(self.rows[t].url) for t in again})        # 和点「重试」一样
         core.try_now([self.rows[t].url for t in again])
-        self._start_many(tokens, [t for t in tokens if t not in again and not renew and not self.rows[t].private_pick])
+        self._start_many(tokens, [t for t in tokens if t not in again and not renew and not self.rows[t].private_pick], notice)
         if tokens:
             self._go('parse')
             card = self.rows[tokens[0]].card if len(again) == len(tokens) else None
@@ -620,7 +662,7 @@ class ResultsPage:
         if self._render_queue:
             self._render_timer.start(0)
 
-    def _start_many(self, tokens, reuse=()):
+    def _start_many(self, tokens, reuse=(), notice=None):
         """一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 pacing.py）。
         reuse：这几个以前解析过、结果还留着的话，直接拿来用，不去问网站，也不排队（X-204）"""
         going = {pacing.site(r.url) for t, r in self.rows.items() if t not in tokens and r.state == 'parsing' and not r.held}
@@ -636,8 +678,10 @@ class ResultsPage:
             if self._parsed.has(row.url, not row.from_collection, fresh):
                 kept[token] = fresh
         lines.update(plan([t for t in tokens if t not in kept]))        # 正好读不出来的，照一起加进来这么多个去排
+        if notice:
+            notice.waiting.update(kept)
         for token in tokens:
-            self._start_parse(token, lines[token], kept.get(token))
+            self._start_parse(token, lines[token], kept.get(token), notice)
 
     def _look_again(self, *tokens):
         """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇；重试的是要验证的那一张，因为它停住的也一起接着来。
@@ -654,7 +698,7 @@ class ResultsPage:
                 row.before = row.video if row.state == 'ok' else None
         self._start_many(tokens)
 
-    def _start_parse(self, token, line=None, fresh=None):
+    def _start_parse(self, token, line=None, fresh=None, notice=None):
         """fresh：不是 None 的，用以前留着的结果，True 是视频地址也得没过期"""
         row = self.rows[token]
         row.recall = fresh is not None
@@ -673,7 +717,18 @@ class ResultsPage:
             return lambda _url, *args: self.bridge.ui_call.emit(lambda: wanted() and how(token, *args))
 
         if row.recall:
-            self.parser.recall(row.url, back(self._on_parsed), lambda: self.bridge.ui_call.emit(lambda: wanted() and self._start_parse(token, line)),
+            def restored(t, video):
+                self._on_parsed(t, video)
+                if notice:
+                    notice.finish(t, wanted() and row.state == 'ok' and bool(row.cached))
+
+            def missing():
+                if not wanted():
+                    return
+                self._start_parse(token, line)
+                if notice:
+                    notice.finish(token, False)
+            self.parser.recall(row.url, back(restored), lambda: self.bridge.ui_call.emit(missing),
                                probe=not row.from_collection, wanted=wanted, fresh=fresh)
             return
 

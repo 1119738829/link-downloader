@@ -80,6 +80,25 @@ class ResultStoreTest(unittest.TestCase):
         store.arrange([], ['b'])
         self.assertEqual(self.again(store).ids(), ([], ['b']))
 
+    def test_only_count_cards_that_will_open(self):
+        """重贴同一批再重启，头两次都保存了它们。同一条推文的两段视频都要。"""
+        store = self.store()
+        cards = [('d', 'douyin'), ('p', 'pixiv'), ('x1', 'post'), ('x2', 'post')]
+        for prefix in ('last-', 'old-'):
+            for cid, url in cards:
+                store.put(prefix + cid, {'url': url, 'state': 'ok'}, {'info': _video()})
+        store.put('unique', {'url': 'other', 'state': 'ok'}, {})
+        store.arrange(['last-' + cid for cid, _ in cards], ['old-' + cid for cid, _ in cards] + ['unique'])
+        self.assertEqual(self.again(store).ids(), (['last-d', 'last-p', 'last-x1', 'last-x2'], ['unique']))
+
+    def test_better_previous_copy(self):
+        """最新一次是失败卡片，之前成功了。保留能用的那组，不能多算，也不能把能用的丢掉。"""
+        store = self.store()
+        for cid in ('a', 'b', 'c'):
+            store.put(cid, {'url': 'page', 'state': 'error' if cid == 'a' else 'ok'}, {'info': _video()})
+        store.arrange(['a'], ['b', 'c'])
+        self.assertEqual(self.again(store).ids(), ([], ['b', 'c']))
+
     def test_old_ones_keep_only_the_link(self):
         """上次关掉软件是很久以前了：还没摆出来的只剩标题和链接，和还没解析的一样。设置里选得再短也留一天；没解析成的、已经摆着的不动"""
         def closed(days):                   # 几天以前关掉的，这时候再打开
@@ -249,7 +268,7 @@ class ResultStoreTest(unittest.TestCase):
             db.execute("UPDATE cards SET head='{' WHERE id='c1'")
         db.close()
         store = self.store()
-        self.assertEqual((store.ids()[0], store.one('c1'), store.one('c2')), (['c0', 'c1', 'c2'], None, ({'url': '2'}, {})))
+        self.assertEqual((store.ids()[0], store.one('c1'), store.one('c2')), (['c0', 'c2'], None, ({'url': '2'}, {})))
         self.assertEqual(store.drop(lambda head: head['url'] == '0'), ['c0', 'c1'])
 
 

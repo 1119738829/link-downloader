@@ -1752,7 +1752,9 @@ class PanClientTest(Case):
         replies['tgDetect']([{'url': 'https://t.me/demo/4'}], '')
         win._tg_submit_links.assert_not_called()
         replies['detect']({'shares': [{'id': 'test'}]}, '')
-        win._notify_submitted.assert_called_once_with((0, 2))
+        win._notify_submitted.assert_called_once()
+        stats = win._notify_submitted.call_args.args[0]
+        self.assertEqual((stats.added, stats.total), (0, 2))
         edit.clear.assert_not_called()
 
     def test_engine_retry_notice(self):

@@ -18,10 +18,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal data class KeptRef(val sid: String, val url: String, val ready: Boolean)
+
 /** 存放解析结果的地方。真的在 Python 那边（bridge_results.py → app/result_store.py），单元测试里换成假的 */
 internal interface ResultShelf {
     /** (上次摆着的, 上次就没摆出来的)，都是从上到下 */
-    fun ids(): Pair<List<String>, List<String>>
+    fun ids(): Pair<List<KeptRef>, List<KeptRef>>
     /** 只留这些，按这个先后。返回写进去了没有，[keep] 也一样 */
     fun order(ids: List<String>, rest: List<String>): Boolean
     /** 存一张。whole：解析出来的东西也变了，不只是改了选择 */
@@ -35,7 +37,10 @@ internal interface ResultShelf {
 
 private object PyShelf : ResultShelf {
     private fun names(a: JSONArray) = List(a.length()) { a.getString(it) }
-    override fun ids() = PyBridge.keptIds().let { names(it.getJSONArray(0)) to names(it.getJSONArray(1)) }
+    private fun refs(a: JSONArray) = List(a.length()) { n ->
+        a.getJSONArray(n).let { KeptRef(it.getString(0), it.getString(1), it.getBoolean(2)) }
+    }
+    override fun ids() = PyBridge.keptIds().let { refs(it.getJSONArray(0)) to refs(it.getJSONArray(1)) }
     override fun order(ids: List<String>, rest: List<String>) = PyBridge.keepOrder(JSONArray(ids).toString(), JSONArray(rest).toString())
     override fun keep(sid: String, head: String, whole: Boolean, key: String, sheet: String) = PyBridge.keepResult(sid, head, whole, key, sheet)
     override fun open(sid: String) = PyBridge.keptOpen(sid)
@@ -78,8 +83,17 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     /** 还没摆出来的：上次摆着的、上次就没摆出来的 */
     private var last by mutableStateOf(listOf<String>())
     private var older by mutableStateOf(listOf<String>())
-    /** 上次留下来、可以摆出来的有几个。正在摆的时候是 0：不用再点了 */
-    val count get() = if (opening) 0 else last.size + older.size
+    private var refs = emptyMap<String, KeptRef>()
+    /** 按摆卡片时的规则计数。正在摆的时候是 0。移走眼前的卡片后，上次的仍能找回来。 */
+    val count: Int get() {
+        if (opening || last.isEmpty() && older.isEmpty()) return 0
+        val before = items.associateBy { it.url }
+        fun available(ref: KeptRef) = before[ref.url]?.let { it.canRestore(ref.ready) } ?: true
+        return last.count { available(refs.getValue(it)) } + older.count { available(refs.getValue(it)) }
+    }
+
+    private fun VideoItem.canRestore(ready: Boolean) = ready && !keepOld && sheet == null &&
+        (state == "error" || state == "paused" || state == "parsing")
 
     private var opening by mutableStateOf(false)
     private var job: Job? = null
@@ -95,9 +109,11 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     /** 数一数上次留下来几个，软件准备好之前叫一次。[ok]：解析组件起来了没有 */
     suspend fun load(ok: Boolean) {
         if (ok) withContext(io) { bridgeResult { shelf.ids() }.getOrNull() }?.let { (a, b) ->
-            last = a
-            older = b
-            order = emptyList<String>() to a + b
+            refs = (a + b).associateBy { it.sid }
+            last = a.map { it.sid }
+            val recent = a.mapTo(HashSet()) { it.url }
+            older = b.filterNot { it.url in recent }.map { it.sid }
+            order = emptyList<String>() to (last + older)
         }
         counted.complete(ok)
     }
@@ -195,7 +211,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
         if (opening) return
         opening = true
         job = scope.launch {
-            if (counted.await()) show(if (older) listOf(last, this@KeptResults.older) else listOf(last))
+            if (counted.await()) show(if (older) listOf(last, this@KeptResults.older) else listOf(last), older)
             opening = false
             sync()
             while (after.isNotEmpty()) after.removeAt(0)()
@@ -205,10 +221,10 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     /** 要管到所有卡片的事：正往外摆的，等都摆好了再做，不然后面才摆出来的轮不上 */
     fun whenShown(work: () -> Unit) { if (opening) after += work else work() }
 
-    private suspend fun show(parts: List<List<String>>) {
+    private suspend fun show(parts: List<List<String>>, announce: Boolean) {
         if (parts.all { it.isEmpty() }) return
         var read = 0
-        var shown = 0
+        val shown = HashSet<String>()
         for (part in parts) {               // 上次、上上次都有同一个链接的，用上次的。同一次里的都要：一条推文里有好几个视频
             val mine = HashSet<String>()
             for (sid in part) {
@@ -225,9 +241,15 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
                     got?.optJSONObject("result")?.let(PyBridge::releaseParsed)
                 }
             }
-            shown += mine.size
+            shown.addAll(mine)
         }
-        if (shown == 0) say(if (read > 0) "上次的都已经在列表里了" else "上次的解析结果读不出来了，要重新解析")
+        if (shown.isEmpty()) say(if (read > 0) "上次的都已经在列表里了" else "上次的解析结果读不出来了，要重新解析")
+        else if (announce) {
+            // 只用作重新解析失败时的备用结果，还没有展示，不抢当前批次的提示。
+            val restored = items.filter { it.sid in shown && !it.keepOld }
+            if (restored.isNotEmpty()) say(if (restored.all { it.state == "ok" || it.state == "list" })
+                "已从缓存恢复 ${restored.size} 条" else "已恢复 ${restored.size} 个解析结果")
+        }
     }
 
     /** 摆一张。这次又解析过的不重复摆：没解析成的换成上次成了的，正在解析的先用上次的垫着 */
@@ -238,7 +260,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
         // 没存上、换了版本读不出来的：还没解析
         val state = head.getString("state").let { if (it == "error" || it != "wait" && result != null) it else "paused" }
         items.firstOrNull { it.url == url && it.sid !in mine }?.let {
-            if (state != "ok" && state != "list" || it.keepOld || it.sheet != null || it.state !in setOf("error", "paused", "parsing")) return false
+            if (!it.canRestore(state == "ok" || state == "list")) return false
             if (it.state != "parsing") return@let remove(it)
             it.sid = sid
             if (it.autoRes == null) it.picked = head.optString("picked")        // 这次又从选集里指定了清晰度的，照这次的来

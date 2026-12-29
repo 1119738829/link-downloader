@@ -748,13 +748,19 @@ class PhoneTest(unittest.TestCase):
                 self.assertEqual(self.cache.has(DOUYIN), stays)
 
     def test_deleted_from_history(self):
-        """从解析记录里删掉的，留着的也不要；B站 会员变了，只有它的不要；点「清空」全不要"""
-        self.b._history.dropped = self.b.drop_parsed
-        works = {n: f'https://www.douyin.com/video/{n}' for n in (1, 2)}
+        """单删、勾选、全部清空都只动历史。再贴时仍可直接读，换登录和设置里的清空照旧生效。"""
+        works = {n: f'https://www.douyin.com/video/{n}' for n in (1, 2, 3)}
         for n, url in works.items():
             self.parse(_work(n), url)
-        self.b.parse_delete(next(r['id'] for r in self.b._history.parses() if r['url'] == works[1]))
-        self.assertEqual([self.cache.has(url) for url in works.values()], [False, True])
+        ids = {r['url']: r['id'] for r in self.b._history.parses()}
+        self.b.parse_delete(ids[works[1]])
+        self.b.history_delete_selected('parses', 'video', -1, '', json.dumps([ids[works[2]]]))
+        self.b.parse_clear()
+        self.assertEqual(self.b._history.parse_count(), 0)
+        self.assertEqual([self.cache.has(url) for url in works.values()], [True] * 3)
+        for url in works.values():
+            self.assertGreater(self.recall(url)['cached'], 0)
+        self.assertEqual(self.b._history.parse_count(), 3)
         self.cache.put(BILI, [(_info(BILI, 'BiliBili'), '')])
         self.b.forget_parsed('bilibili.com')
         self.assertEqual((self.cache.has(BILI), self.cache.has(works[2])), (False, True))
@@ -762,6 +768,27 @@ class PhoneTest(unittest.TestCase):
         self.assertEqual((self.cache.count(), self.open().count()), (0, 0))
         with mock.patch.object(self.b, '_parsed', None):            # 正在打开软件，还没准备好
             self.b.drop_parsed([DOUYIN])
+
+    def test_two_works_survive_clear_and_restart(self):
+        """抖音短链和 Pixiv 分享链接。清空、关闭再打开，两条都不请求网站，登录变更只清受影响的。"""
+        short, pix = 'https://v.douyin.com/example/', 'https://www.pixiv.net/artworks/12345'
+        self.parse(_work(), short)
+        gallery = _work(12345, extractor_key='Pixiv', webpage_url=pix,
+                        vd_gallery=[{'url': 'https://i.invalid/001.jpg'}, {'url': 'https://i.invalid/002.jpg'}])
+        with mock.patch('app.pixiv.PixivClient'), mock.patch('app.pixiv.resolve', return_value=gallery):
+            self.assertNotIn('error', self.parse(gallery, pix))
+        self.assertEqual(self.b._history.parse_count(), 2)
+        self.b.parse_clear()
+        self.cache.close()
+        self.cache = self.b._parsed = self.open()
+        self.cache.load()
+        self.assertEqual(self.b._history.parse_count(), 0)
+        for link in (short, pix):
+            self.assertGreater(self.recall(link)['cached'], 0)
+        self.assertEqual(self.b._history.parse_count(), 2)
+        self.b.forget_parsed('pixiv.net')
+        self.assertIsNone(self.recall(pix))
+        self.assertIsNotNone(self.recall(short))
 
     def test_how_long(self):
         """刚打开时先告诉它留多久，这才去看上次留下了哪些：选了 7 天的，不能先照 1 天清掉一批。改短了马上清；「不留」是都不留；不认得的当成默认"""
@@ -970,17 +997,16 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(count(), (4, 4))
 
     def test_deleted_from_history(self):
-        """从解析记录里删掉的，留着的解析结果也跟着不要：一条、勾选的、整个清空都一样。删下载记录不算"""
+        """删解析记录不触发缓存失效，包括单删、多选和全部清空。"""
         from app.history import History
-        history, gone = History(os.path.join(tempfile.mkdtemp(dir=_TMP), 'history.db')), []
+        history = History(os.path.join(tempfile.mkdtemp(dir=_TMP), 'history.db'))
         self.addCleanup(history.conn.close)
-        history.dropped = gone.extend
         for n in range(1, 6):
             history.add_parse('video', f'k{n}', f'标题 {n}', '抖音', '', f'https://www.douyin.com/video/{n}', '')
         rows = {r['url'][-1]: r['id'] for r in history.parses()}
         history.delete_parse(rows['1'])
-        self.assertEqual(gone, ['https://www.douyin.com/video/1'])
+        self.assertEqual(history.parse_count(), 4)
         history.delete_selected('parses', 'video', None, '', [rows['2'], rows['3']])
-        self.assertEqual(sorted(u[-1] for u in gone), ['1', '2', '3'])
+        self.assertEqual(history.parse_count(), 2)
         history.clear_parses()
-        self.assertEqual(sorted(u[-1] for u in gone), ['1', '2', '3', '4', '5'])
+        self.assertEqual(history.parse_count(), 0)

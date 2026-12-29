@@ -57,7 +57,8 @@ class KeptResults:
         self._busy_run, self._passed = Counter(), {}    # {网站: 连着几个说太频繁}；{网站: 用户什么时候做完验证、说要接着来的}
         self._stopped, self._stop_note = {}, ''         # {(网站, 是不是要人机验证): 停住的那一次}，后停住的在后面；提示条上怎么说的
         self._one = None                # 提示条上要说的那一张解析好的（_One）
-        self._kept_last, self._kept_older = self._kept.ids()        # 还没摆出来的：上次摆着的、上次就没摆出来的
+        self._kept_heads = {}
+        self._kept_last, self._kept_older = self._kept.ids(self._kept_heads)
         self._parsed = self.parser.cache = ParseCache(os.path.join(DATA, 'parsed.db'), lambda: self.settings.keep_parsed, lambda: core.login_marks(self.settings))
         self.manager.reparsed = lambda url: self._drop_parsed([url])        # 下载时才发现地址过期，已经重新解析过了：留着的那一份也过期了
         self._kept_io.submit(self._parsed.load)
@@ -66,7 +67,18 @@ class KeptResults:
     @property
     def _kept_n(self):
         """上次留下来、还没摆出来的有几个"""
-        return len(self._kept_last) + len(self._kept_older)
+        if not self.rows or not (self._kept_last or self._kept_older):
+            return len(self._kept_last) + len(self._kept_older)
+        # 已在列表里的不再计入底下的「还有上次的」。移除当前卡片后，仍可找回上次的。
+        before = {r.url: r for r in self.rows.values()}
+        return sum(self._can_place(before.get(url), ready)
+                   for sid in self._kept_last + self._kept_older
+                   for url, ready in [self._kept_heads[sid]])
+
+    @staticmethod
+    def _can_place(row, ready):
+        return row is None or bool(ready and not row.before and not row.collection and
+                                   (row.held or row.state in ('parsing', 'error')))
 
     def _kept_less(self, gone):
         """上次留下来、还没摆出来的，存着的里面去掉了这几张"""
@@ -92,7 +104,7 @@ class KeptResults:
         self._clean_parsed()
 
     def _drop_parsed(self, urls):
-        """解析记录里删掉的，留着的结果也不要了"""
+        """作品已失效或下载时重新解析过，不再使用旧地址。"""
         self._parsed.drop(*urls)
         self._clean_parsed()
 
@@ -356,18 +368,23 @@ class KeptResults:
             self.bridge.ui_call.emit(lambda: self._kept_opening is run and not self._kept_done and show(cards))
 
         def show(cards):
-            self._kept_opening, self.fresh, shown = [], False, 0
+            self._kept_opening, self.fresh, shown = [], False, set()
             for part in parts:                  # 上次、上上次都有同一个链接的，用上次的。同一次里的都要：一条推文里有好几个视频
                 before = {row.url: row for row in self.rows.values()}
                 for card in cards:
-                    if card[0] in part:
-                        shown += self._place_kept(before, *card)
+                    if card[0] in part and self._place_kept(before, *card):
+                        shown.add(card[0])
             self._kept_last, self._kept_older = [], [sid for sid in self._kept_older if sid not in parts[1]]
             if cards:
                 self._kept_order = ()           # 摆出来以后全去掉了，存着的也要跟着去掉
             self._stop_again()
             if not shown:
                 self.notify('上次的都已经在列表里了' if cards else '上次的解析结果读不出来了，要重新解析', 'info' if cards else 'error')
+            elif older and not self._stopped:
+                restored = [r for r in self.rows.values() if r.sid in shown and not r.before]
+                if restored:
+                    n = len(restored)
+                    self.notify(f'已从缓存恢复 {n} 条' if all(r.state in ('ok', 'list') for r in restored) else f'已恢复 {n} 个解析结果')
             self._update_parse_mode()
             self._update_res_label()
             self._go('parse')
@@ -384,7 +401,7 @@ class KeptResults:
         """摆一张。before：{链接: 已经有的卡片}。这次又解析过的不重复摆：没解析成的换成上次成了的，正在解析的先用上次的垫着。返回摆了没有"""
         if row := before.get(head['url']):
             wait = row.state == 'parsing' and not row.held
-            if head['state'] not in ('ok', 'list') or row.before or row.collection or not (wait or row.held or row.state == 'error'):
+            if not self._can_place(row, head['state'] in ('ok', 'list')):
                 return False
             if wait:
                 row.sid, row.kept, row.before, row.collection, row.cached = sid, (head, video, col), video, col, head['cached']
@@ -432,7 +449,7 @@ class KeptResults:
         """换了 Pixiv 账号：上次留下来、还没摆出来的也去掉，和摆着的一样，keep_login 时留着等登录的。again：正在摆出来的，摆好了再去一遍"""
         if self._kept_opening:
             self._kept_opening.append(again)
-        elif self._kept_n:
+        elif self._kept_last or self._kept_older:
             def old(head):
                 return login_check.key_of(head['url']) == 'pixiv.net' and not (
                     keep_login and head.get('state') == 'error' and (head.get('why') or {}).get('act') in (explain.LOGIN, explain.AGAIN))
