@@ -616,7 +616,7 @@
       "lib/arm64-v8a/libchaquopy_java.so": "a83bc40fd9f23d922b831e31794de7266372a769ef61652c9c10104d7fd7dab1",
       "lib/arm64-v8a/libcrypto_chaquopy.so": "766c1744b32da624ca78d3996806b43631f28222576ba80bb5688e5c3041f0be",
       "lib/arm64-v8a/libcrypto_python.so": "e13734377377603cda9c2ea6d6171fc4d639d8a0768050a8a22cdaa3b40f0ece",
-      "lib/arm64-v8a/libffmpeg.so": "0f7bad557bfe70350cf2e2dd81e18452f1587028448dc9cd1581f66e1dd6e95b",
+      "lib/arm64-v8a/libffmpeg.so": "dba5afb1168593a5000fce49b4fc5c4f1f4b2a4382e865e50fa7d3f3b387175e",
       "lib/arm64-v8a/libpython3.13.so": "70531b7f6f987229e49a9971c1db6540b837e8acb6a39e64b4f3b0dc3af1e112",
       "lib/arm64-v8a/libpython3.so": "da139e5ee55dccb861e227896483a691f5b285ec65074e26393553bd07782188",
       "lib/arm64-v8a/libsqlite3_chaquopy.so": "1e348dceef9c46754e6be14f2a58e6d34441afb03974b36fa0710f8ee50ebf2d",

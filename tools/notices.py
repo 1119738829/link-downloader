@@ -54,6 +54,14 @@ def check_texts(folder):
 def check_sources(root=ROOT):
     data = check_texts(root / 'notices')
     compare('构建依赖', data['inputs'].items(), dict(inputs(root)).items())
+    # FFmpeg 随源码提供，打包前即可核对。APK 生成后仍按实际装入的全部原生文件再查一次。
+    name = 'arm64-v8a/libffmpeg.so'
+    ffmpeg = digest((root / 'android/app/src/main/jniLibs' / name).read_bytes())
+    if data['android']['nativeSha256'].get('lib/' + name) != ffmpeg:
+        raise ValueError('安卓 FFmpeg 与随包清单不符，请复查许可与构建记录')
+    for path in ('notices/android.txt', 'tools/android_ffmpeg/build-info.txt'):
+        if ffmpeg not in (root / path).read_text(encoding='utf-8'):
+            raise ValueError(f'安卓 FFmpeg 摘要与 {path} 不符')
     for platform in ('windows', 'android'):
         text = '\n'.join((root / 'notices' / (name + '.txt')).read_text(encoding='utf-8')
                          for name in ('common', platform))
