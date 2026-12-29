@@ -707,7 +707,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (quiet || seq != toastSeq || batch != batchNo) return
             if (report != null) report(n, hits)
             else if (n > 0 && autoRes != null) toast("已加入 $n 个作品，解析完自动下载$note")
-            else toast(submissionMessage(n, hits) + note)
+            else toast("${submissionMessage(n, hits)}$note")
         }
         if (reuse.isEmpty()) announce(0)
         parseAll(again + added, again, reuse, if (reuse.isEmpty()) null else ::announce)

@@ -69,6 +69,7 @@ internal class DrawerGroups(initial: Set<String>, private val save: (Set<String>
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Drawer(vm: MainViewModel, page: String, onNavigate: (String) -> Unit, onNew: () -> Unit,
                    onSection: (Long) -> Unit, goHome: () -> Unit) {
@@ -123,8 +124,18 @@ internal fun Drawer(vm: MainViewModel, page: String, onNavigate: (String) -> Uni
                     }
                 }
                 item {
-                    Text("最近下载", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = P.text3,
-                        modifier = Modifier.padding(start = 10.dp, top = 18.dp, bottom = 6.dp))
+                    fun recent(pick: Boolean) {
+                        vm.historyModel.showRecent(pick)
+                        onNavigate("history")
+                    }
+                    Row(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .combinedClickable(role = Role.Button, onClickLabel = "查看全部下载记录", onLongClickLabel = "多选下载记录",
+                            onClick = { recent(false) }, onLongClick = { recent(true) })
+                        .heightIn(min = 48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("最近下载", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = P.text3,
+                            modifier = Modifier.weight(1f))
+                        LIcon(LineIcons.ChevronRight, P.text3, 19.dp)
+                    }
                     if (vm.recent.isEmpty() && LocalShowTips.current) Text("下载好的视频会出现在这里", fontSize = 14.sp, color = P.text4,
                         modifier = Modifier.padding(10.dp))
                 }

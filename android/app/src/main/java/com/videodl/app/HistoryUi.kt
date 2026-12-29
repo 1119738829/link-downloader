@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -64,6 +66,7 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
     val kind = if (downloads) "" else section?.kind ?: vm.historyKind
     val c = vm.counts
     val model = vm.historyModel
+    val recent = model.recentPage && downloads
     val picker = model.picker
     val selection = picker.selected
     val picking = selection != null
@@ -72,7 +75,8 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
     val leave = { if (picking) picker.cancel() else back() }
     androidx.activity.compose.BackHandler(enabled = picking, onBack = leave)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-        TopBar(if (picking) "已选 ${selection.size} 条" else section?.name ?: if (downloads) "已下载的视频" else "历史记录", leave) {
+        val title = if (recent) "最近下载" else section?.name ?: if (downloads) "已下载的视频" else "历史记录"
+        TopBar(if (picking) "已选 ${selection.size} 条" else title, leave) {
             if (picking) {
                 TextButton(onClick = picker::cancel) { Text("取消") }
             } else if (section != null) RoundIcon(LineIcons.Edit, { vm.sectionEditor = SectionEdit(section, null, section.kind) }, size = 44.dp, iconSize = 21.dp)
@@ -91,14 +95,14 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
         }
         val chips = rememberLazyListState()
         val before = with(LocalDensity.current) { 56.dp.roundToPx() }
-        LaunchedEffect(picked, group) {            // 选中的那个在屏幕外、被边缘切掉一半：滚进来
+        if (!recent) LaunchedEffect(picked, group) { // 选中的那个在屏幕外、被边缘切掉一半：滚进来
             withFrameNanos { }
             val area = chips.layoutInfo
             val at = area.visibleItemsInfo.firstOrNull { it.index == picked }
             if (at == null || at.offset < 0 || at.offset + at.size > area.viewportEndOffset - area.afterContentPadding)
                 chips.animateScrollToItem(picked, -before)
         }
-        LazyRow(state = chips, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!recent) LazyRow(state = chips, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { FilterChipRow(LineIcons.List, "全部 ${c.optInt("all")}", !downloads && kind.isEmpty() && section == null) { vm.filterKind("") } }
             item { FilterChipRow(LineIcons.Film, "视频 ${c.optInt("video")}", !downloads && kind == "video") { vm.filterKind("video") } }
             item { FilterChipRow(LineIcons.Folder, "网盘 ${c.optInt("pan")}", !downloads && kind == "pan" && section == null) { vm.filterKind("pan") } }
@@ -117,7 +121,7 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
                     TextButton(enabled = canAct, onClick = model::toggleAll) {
                         Text(if (picker.allSelected) "取消全选" else "全选")
                     }
-                    TextButton(enabled = canAct, onClick = model::submitSelection) {
+                    if (!recent) TextButton(enabled = canAct, onClick = model::submitSelection) {
                         Text(if (n == 0) "全部解析" else "解析（$n）")
                     }
                     TextButton(enabled = canAct, onClick = { model.requestDeletion() },
@@ -134,20 +138,23 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
             item {
                 Text(when {
                     picking && visibleCount >= HISTORY_PAGE_SIZE -> "列表只显示前 $HISTORY_PAGE_SIZE 条，全选和全部操作包括其余符合条件的记录。"
+                    recent && picking -> if (selection.isEmpty()) "勾选要删除的记录，或点「全部删除」。"
+                        else "点「删除」后可选择是否保留本机文件。"
                     picking -> "勾选要操作的记录。切换分类、分区或搜索会清空选择。"
                     visibleCount >= HISTORY_PAGE_SIZE -> "当前最多显示 $HISTORY_PAGE_SIZE 条，多选时可以全选所有符合条件的记录。"
                     vm.historySearch.isNotEmpty() -> "找到 $visibleCount 条记录"
                     section?.kind == "video" -> "这个分区有 ${section.count} 个下载好的视频" + if (section.builtin) "（${section.name} 的视频下载后自动放进来）" else ""
                     section != null -> "这个分区有 ${section.count} 个网盘分享，点一下就解析" + if (section.builtin) "（解析过的${section.name}分享自动放进来）" else ""
+                    recent -> "共 ${vm.history.size} 条下载记录"
                     downloads -> "共 ${vm.history.size} 个下载好的视频"
                     else -> "共 ${vm.parses.size} 条${mapOf("video" to "视频", "pan" to "网盘分享")[kind] ?: ""}解析记录，点一下就解析"
                 }, fontSize = 12.sp, color = P.text3, modifier = Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp))
             }
             if (downloads) {
                 if (vm.history.isEmpty()) item {
-                    EmptyState(if (vm.historySearch.isNotEmpty()) "没有找到记录" else if (section != null) "这个分区还没有视频" else "还没有下载好的视频",
+                    EmptyState(if (vm.historySearch.isNotEmpty()) "没有找到记录" else if (recent) "还没有下载记录" else if (section != null) "这个分区还没有视频" else "还没有下载好的视频",
                         if (vm.historySearch.isNotEmpty()) "换个关键词试试" else if (section != null) "长按任意视频，选「移至分区」就能放进来"
-                        else "视频下载完成后会记录在这里，方便再次打开")
+                        else "下载完成后会记录在这里，方便再次打开")
                 }
                 items(vm.history, key = { "h${it.id}" }) { h -> HistoryRow(h, vm, goHome) }
             } else {
@@ -160,9 +167,37 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
         }
     }
     picker.deletion?.let { plan ->
-        VdAlert(title = plan.title, text = plan.description(section?.name),
+        if (plan.scope.downloads) DownloadDeleteDialog(plan, section?.name, { model.deleteSelection(plan) }, picker::dismissDelete)
+        else VdAlert(title = plan.title, text = plan.description(section?.name),
             confirm = "删除记录", danger = true, onConfirm = { model.deleteSelection(plan) }, onDismiss = picker::dismissDelete)
     }
+}
+
+/** 单条、选中和全部共用同一个确认框。每次打开都默认只删记录。 */
+@Composable
+internal fun DownloadDeleteDialog(plan: HistoryDeletion, section: String?, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
+        title = { Text(plan.title, color = P.text, fontSize = 18.sp) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                Text(plan.description(section), color = P.text2, fontSize = 14.sp, lineHeight = 21.sp)
+                Spacer(Modifier.height(8.dp))
+                for (both in listOf(false, true)) {
+                    val selected = plan.deleteFiles == both
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .selectable(selected, role = Role.RadioButton) { plan.chooseFiles(both) }
+                        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected, onClick = null, colors = RadioButtonDefaults.colors(selectedColor = if (both) P.err else P.accent))
+                        Spacer(Modifier.width(10.dp))
+                        Text(if (both) "连同本机文件一起删除" else "只删除记录", color = if (both && selected) P.err else P.text, fontSize = 15.sp)
+                    }
+                }
+                Text(if (plan.deleteFiles) "本机文件删除后无法恢复。漫画会一并清理空文件夹。共用文件、其他文件和网盘文件会保留。"
+                    else "已下载的文件会保留。", color = if (plan.deleteFiles) P.err else P.text3, fontSize = 13.sp, lineHeight = 20.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(if (plan.deleteFiles) "删除记录和文件" else "删除记录", color = P.err) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = P.text2) } })
 }
 
 /** 两种列表共用同一套多选交互。勾选时整行都是复选框，不打开文件或菜单。 */

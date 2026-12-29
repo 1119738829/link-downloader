@@ -49,6 +49,11 @@ internal class HistoryModel(private val vm: MainViewModel) {
     private var version = 0L
     private var downloadVersion = 0L
     val picker = HistoryPicker()
+    var recentPage by mutableStateOf(false)
+        private set
+    private var selectRecent = false
+    var singleDeletion by mutableStateOf<HistoryDeletion?>(null)
+        private set
     var deleting by mutableStateOf(false)
         private set
 
@@ -110,19 +115,31 @@ internal class HistoryModel(private val vm: MainViewModel) {
     }
 
     fun deleteSelection(plan: HistoryDeletion) {
-        if (deleting || !picker.confirm(plan, currentScope()) || shown != plan.scope) return
+        if (deleting) return
+        if (singleDeletion === plan) singleDeletion = null
+        else if (!picker.confirm(plan, currentScope()) || shown != plan.scope) return
         deleting = true
         vm.viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) {
-                bridgeResult { PyBridge.historyDeleteSelected(plan) }.getOrNull()
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    bridgeResult {
+                        if (plan.deleteFiles) deleteDownloadedFiles(vm.getApplication(), plan)
+                        else RemovalSummary(PyBridge.historyDeleteSelected(plan), 0, 0)
+                    }.getOrNull()
+                }
+                if (result == null) vm.toast(if (plan.deleteFiles) "删除未完成，请检查文件和记录" else "删除记录失败，请稍后重试")
+                else {
+                    if (plan.scope.downloads) downloadsRemoved(result.records)
+                    vm.toast(when {
+                        plan.deleteFiles -> result.message(plan.ids.size)
+                        plan.scope.downloads -> "已删除 ${result.records.size} 条下载记录，文件已保留"
+                        else -> "已删除 ${result.records.size} 条解析记录，缓存已保留"
+                    })
+                }
+            } finally {
+                deleting = false
+                afterChange()
             }
-            deleting = false
-            if (removed == null) vm.toast("删除记录失败，请稍后重试")
-            else {
-                if (plan.scope.downloads) downloadsRemoved(removed)
-                vm.toast("已删除 ${removed.size} 条${plan.scope.label}，已下载的文件会保留")
-            }
-            afterChange()
         }
     }
 
@@ -156,6 +173,8 @@ internal class HistoryModel(private val vm: MainViewModel) {
                     history.clear()
                     history.addAll(list)
                     shown = scope
+                    if (recentPage && selectRecent && scope.query.isEmpty() && list.isNotEmpty()) picker.start()
+                    selectRecent = false
                     updatePicker()
                 }
                 if (generation != version) return@withContext
@@ -211,6 +230,7 @@ internal class HistoryModel(private val vm: MainViewModel) {
 
     /** 打开某个分区（-1 = 全部解析记录）：视频分区看下载好的视频，网盘分区看网盘分享的解析记录 */
     fun showSection(id: Long) {
+        recentPage = false
         val kind = sections.firstOrNull { it.id == id }?.kind
         historySection = id
         historyMode = if (kind == "video") "downloads" else "parses"
@@ -221,13 +241,27 @@ internal class HistoryModel(private val vm: MainViewModel) {
 
     /** 解析记录：全部 / 视频 / 网盘 */
     fun filterKind(kind: String) {
+        recentPage = false
         historyMode = "parses"; historyKind = kind; historySection = -1
         loadHistory()
     }
 
     fun showDownloads() {
+        recentPage = false
         historyMode = "downloads"; historyKind = ""; historySection = -1
         loadHistory()
+    }
+
+    /** 侧栏只有最新 40 条。进入管理页后查询全部，不能沿用上次历史页的筛选。导航会触发 loadHistory。 */
+    fun showRecent(pick: Boolean) {
+        picker.cancel()
+        shown = null
+        historySearch = ""
+        historyMode = "downloads"
+        historyKind = ""
+        historySection = -1
+        recentPage = true
+        selectRecent = pick
     }
 
     private fun downloadsRemoved(ids: Set<Long>) {
@@ -236,11 +270,11 @@ internal class HistoryModel(private val vm: MainViewModel) {
     }
 
     fun deleteHistory(rec: HistoryRecord) {
-        vm.bridgeJob {
-            PyBridge.historyDelete(rec.id)
-            withContext(Dispatchers.Main) { downloadsRemoved(setOf(rec.id)); afterChange() }
-        }
+        if (deleting || singleDeletion != null) return
+        singleDeletion = HistoryDeletion(HistoryScope("downloads", -1L, "", ""), setOf(rec.id))
     }
+
+    fun dismissSingle() { singleDeletion = null }
 
     /** 重命名：只改 App 里显示的名字，不动文件；留空 = 恢复原标题 */
     fun renameRecord(rec: HistoryRecord, title: String) {

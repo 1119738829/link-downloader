@@ -412,8 +412,9 @@ class HistoryPage:
         which = '下载记录' if mode == 'downloads' else '解析记录'
         where = f'「{name}」' + (f'中搜索「{search}」的结果' if search else '')
         title = '删除' if selected else '删除全部'
+        kept = '已下载的文件' if mode == 'downloads' else '已下载的文件和有效缓存'
         if not ui.confirm(self, f'{title} {len(ids)} 条{which}？',
-                          f'只删除{where}中的这些记录，已下载的文件会保留。删除后无法恢复记录。',
+                          f'只删除{where}中的这些记录，{kept}会保留。删除后无法恢复记录。',
                           ok='删除', danger=True):
             return
         if self.page != 'history' or scope != self._history_scope() or self.hist_picking != picking:

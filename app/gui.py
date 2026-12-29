@@ -164,6 +164,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._parse_gate: threading.Lock
         self._kept_last: list
         self._kept_older: list
+        self._kept_heads: dict
         self._asked: int
         self._busy_run: dict
         self._passed: dict
@@ -255,6 +256,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._direct_request = 0    # 只接受最近一次复制直链的核验结果
         self._comment_dialogs = []  # 开着的、转到后台还在抓的「抓取评论」窗口
         self._next_token = 1
+        self._latest_submission = None
         self.task_views = {}        # task.id -> TaskView（下载页）
         self.task_lines = {}        # task.id -> TaskView（解析结果卡片里）
         self.task_row = {}          # task.id -> 解析结果 token

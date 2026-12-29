@@ -417,6 +417,39 @@ class History:
             return self.conn.execute(f"SELECT id, COALESCE(url,'') FROM {mode}" + clause +
                                      ' ORDER BY ts DESC, id DESC', args).fetchall()
 
+    def download_files(self, section, search, row_ids):
+        """手机确认「连文件一起删」后才取清单。没选中的记录可能也用到了同一页。
+
+        不按标题、文件夹或搜索结果猜文件名。编号不会复用，确认后新增的记录只参与保护。
+        """
+        ids = dict.fromkeys(int(i) for i in row_ids)
+        clause, args = self._scope('downloads', VIDEO, section, search)
+        with self._lock:
+            selected = {i for i, in self.conn.execute('SELECT id FROM downloads' + clause, args) if i in ids}
+            if not selected:
+                return {'rows': [], 'shared': []}
+            copies = self.conn.execute("SELECT id, vkey, filepath, meta FROM downloads WHERE COALESCE(kind,'video')='video'").fetchall()
+        rows, other, stamps = {}, set(), set()
+        for rid, key, path, raw in copies:
+            outputs = details.loads(raw).get('outputs')
+            if not isinstance(outputs, list) or not all(isinstance(f, dict) and isinstance(f.get('uri'), str) for f in outputs):
+                outputs = []
+            if rid in selected:
+                album = re.fullmatch(r'Pixiv:([1-9][0-9]{0,19})', key)
+                files = outputs if outputs and outputs[0]['uri'] == path else []
+                rows[rid] = {'id': rid, 'album': album[1] if album else '', 'files': files}
+            else:
+                other.add(path)
+                for f in outputs:
+                    other.add(f['uri'])
+                    # 真实路径的身份含设备和文件编号。只有内容摘要时，两份相同的副本不能算同一个文件。
+                    stamp = f.get('identity')
+                    if isinstance(stamp, str) and stamp.startswith('['):
+                        stamps.add(stamp)
+        shared = {f['uri'] for row in rows.values() for f in row['files']
+                  if f['uri'] in other or str(f.get('identity')) in stamps}
+        return {'rows': [rows[i] for i in ids if i in rows], 'shared': sorted(shared)}
+
     def delete_selected(self, mode, kind, section, search, row_ids):
         """只删除确认时选中且仍在当前范围的记录，保留文件和其他清晰度的归属信息。"""
         clause, args = self._scope(mode, VIDEO if mode == 'downloads' else kind, section, search)

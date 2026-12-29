@@ -38,16 +38,21 @@ internal class HistoryRequest(val scope: HistoryScope, private val selected: Set
 /** 弹窗显示的是这次确认的条数。随后新增的记录不会被删除，移出范围的由数据库再过滤。 */
 internal class HistoryDeletion(val scope: HistoryScope, val ids: Set<Long>, val all: Boolean = false) {
     val title get() = "删除${if (all) "全部" else ""} ${ids.size} 条${scope.label}？"
+    var deleteFiles by mutableStateOf(false)
+        private set
+
+    fun chooseFiles(yes: Boolean) { deleteFiles = scope.downloads && yes }
 
     fun description(sectionName: String?): String {
         val where = when {
             scope.section >= 0 -> sectionName?.let { "「$it」分区" } ?: "当前分区"
-            scope.downloads -> "「已下载的视频」"
+            scope.downloads -> "「最近下载」"
             scope.kind == "pan" -> "「网盘」"
             scope.kind == "video" -> "「视频」"
             else -> "「全部」"
         } + if (scope.query.isNotEmpty()) "中搜索「${scope.query}」的结果" else ""
-        return "只删除${where}里的这 ${ids.size} 条${scope.label}。已下载的文件会保留，删除的记录无法恢复。"
+        if (!scope.downloads) return "只删除${where}里的这 ${ids.size} 条解析记录。已下载的文件和有效缓存会保留。"
+        return "将从${where}移除这 ${ids.size} 条记录，其他分区和下载页也会同步更新。"
     }
 
     fun removed(result: JSONArray): Set<Long> = buildSet {

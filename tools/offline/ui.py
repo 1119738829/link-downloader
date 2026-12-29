@@ -987,6 +987,11 @@ class HelpGuideTest(unittest.TestCase):
         self.assertEqual(gen_help.read_doc(), help_guide.markdown(),
                          '使用文档/新手帮助.md 不是最新的：运行 .venv\\Scripts\\python.exe tools\\gen_help.py')
 
+    def test_history_and_recent_cleanup_choices(self):
+        doc = help_guide.markdown()
+        for tip in ('清空解析记录', '有效缓存', '长按「最近下载」', '只删除记录', '连同本机文件一起删除', '共用', '空文件夹'):
+            self.assertTrue(tip in doc, tip)
+
     def test_doc_contents_links(self):
         """开头的目录：每一条都能跳到下面的标题，没有两个标题撞在一起"""
         titles = [e['t'] for e in (*help_guide.USAGE, *help_guide.FAQ)] + ['用法', '常见问题', '新手帮助']

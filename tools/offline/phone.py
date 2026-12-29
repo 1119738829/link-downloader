@@ -2163,6 +2163,85 @@ class HistoryBatchTest(unittest.TestCase):
         self.h = History(':memory:')
         self.addCleanup(self.h.conn.close)
 
+    @staticmethod
+    def output(number, mark='same'):
+        return {'uri': f'content://media/external/images/media/{number}', 'identity': f'[{number},"{mark}"]',
+                'role': 'image', 'format': 'jpg', 'number': number}
+
+    def gallery(self, quality, numbers, **kwargs):
+        files = [self.output(i) for i in numbers]
+        return self.h.add_record('Pixiv:1234', '画册', 'Pixiv', '', 'art', quality, files[0]['uri'], 8,
+                                 meta={'outputs': files, 'description': '说明不应传给删除操作'}, count=len(files), **kwargs)
+
+    def test_recent_selection_protects_other_copies(self):
+        """选页和整本共用同一张图片。只删选页时保留它，两个都选才删除。"""
+        one = self.gallery('选页', [2])
+        full = self.gallery('整本', [1, 2, 3])
+        self.h.add_parse('video', 'key', '画册', 'Pixiv', '', 'art')
+        data = self.h.download_files(None, '', [one, one, 999])
+        self.assertEqual(data, {'rows': [{'id': one, 'album': '1234', 'files': [self.output(2)]}],
+                                'shared': [self.output(2)['uri']]})
+        data = self.h.download_files(None, '', [one, full])
+        self.assertEqual(data['shared'], [])
+        self.assertEqual({r['id'] for r in data['rows']}, {one, full})
+        self.assertEqual(self.h.parse_count(), 1)
+        self.assertEqual(len(self.h.recent()), 2)
+
+    def test_recent_selection_rechecks_scope_and_ownership(self):
+        """确认后移出分区的、后来才到的、网盘记录和无法确认归属的成品都不碰。"""
+        h = self.h
+        section = h.create_section('漫画')
+        first = self.gallery('一', [1])
+        # 同一作品的其他清晰度会一起移动，这里是另一本。
+        moved = h.add_record('Pixiv:5678', '画册二', 'Pixiv', '', 'second', '二', self.output(2)['uri'], 8,
+                             meta={'outputs': [self.output(2)]})
+        h.move([first, moved], section)
+        snapshot = [first, moved]
+        h.move([moved], None)
+        later = self.gallery('新增', [3, 1])
+        h.move([later], section)
+        pan = self.gallery('网盘', [4], kind='pan')
+        plan = h.download_files(section, '画册', snapshot + [pan])
+        self.assertEqual([r['id'] for r in plan['rows']], [first])
+        self.assertEqual(plan['shared'], [self.output(1)['uri']])
+        self.assertEqual(h.download_files(section, '别的', snapshot)['rows'], [])
+        self.assertEqual(h.download_files(None, '', [pan])['rows'], [])
+        self.assertEqual(h.download_files(None, '', [])['rows'], [])
+        old = h.add_record('a', '很早以前', 'X', '', 'a', 'mp4', 'old', 1)
+        broken = h.add_record('b', '不匹配', 'X', '', 'b', 'mp4', 'different', 2, meta={'outputs': [self.output(1)]})
+        bad = h.download_files(None, '', [old, broken])
+        self.assertEqual({r['id']: r['files'] for r in bad['rows']}, {old: [], broken: []})
+
+    def test_recent_over_a_page_and_same_file_under_other_uri(self):
+        ids = []
+        for n in range(1, 550):
+            ids.append(self.gallery(f'条目{n}', [n]))
+        other = dict(self.output(35), uri='content://media/external/file/35')
+        self.h.add_record('other', '另一条记录', 'X', '', '', 'other', other['uri'], 2, meta={'outputs': [other]})
+        plan = self.h.download_files(None, '', ids)
+        self.assertEqual([r['id'] for r in plan['rows']], ids)
+        self.assertEqual(plan['shared'], [self.output(35)['uri']])
+
+    def test_remove_only_empty_pixiv_folder(self):
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge as bridge
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=_TMP)))
+        book = root / '画集 [Pixiv 1234]'
+        book.mkdir()
+        extra = book / '自己放的文件.txt'
+        extra.write_text('留着', 'utf-8')
+        self.assertFalse(bridge.remove_empty_album(str(book), '1234'))
+        self.assertEqual(extra.read_text('utf-8'), '留着')
+        extra.unlink()
+        self.assertFalse(bridge.remove_empty_album(str(book), '2'))
+        self.assertFalse(bridge.remove_empty_album(str(root), '1234'))
+        self.assertTrue(book.is_dir())
+        self.assertTrue(bridge.remove_empty_album(str(book), '1234'))
+        self.assertFalse(book.exists())
+        book.write_text('换成同名文件', 'utf-8')
+        self.assertFalse(bridge.remove_empty_album(str(book), '1234'))
+        self.assertTrue(book.is_file())
+
     def test_all_results_and_selection_snapshot(self):
         h = self.h
         section = h.create_section('样本', kind='pan')

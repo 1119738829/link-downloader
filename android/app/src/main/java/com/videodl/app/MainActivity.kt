@@ -241,6 +241,12 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         if (vm.showQrScanner) QrScanner(vm)
         vm.diagText?.let { VdAlert("弹幕版详情", it, "知道了", onConfirm = { vm.diagText = null }, onDismiss = { vm.diagText = null }) }
         vm.renaming?.let { RenameDialog(it, vm) }
+        vm.historyModel.singleDeletion?.let { plan ->
+            DownloadDeleteDialog(plan, null, onConfirm = {
+                if (drawer.isOpen) scope.launch { drawer.close() }
+                vm.historyModel.deleteSelection(plan)
+            }, onDismiss = vm.historyModel::dismissSingle)
+        }
         vm.detailsOf?.let { DetailsSheet(it, vm) }
         vm.detailsItem?.let { DetailsSheet(it, vm) }
         vm.moving?.let { MoveDialog(it, vm) }

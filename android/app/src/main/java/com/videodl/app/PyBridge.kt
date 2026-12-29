@@ -192,9 +192,18 @@ object PyBridge {
     internal fun historyTargets(scope: HistoryScope): JSONArray =
         JSONArray(module.callAttr("history_targets", scope.mode, scope.kind, scope.section, scope.query).toString())
 
-    internal fun historyDeleteSelected(plan: HistoryDeletion): Set<Long> {
+    internal fun historyFilePlan(plan: HistoryDeletion): JSONObject {
+        require(plan.scope.downloads && plan.deleteFiles)
+        return JSONObject(module.callAttr("history_file_plan", plan.scope.section, plan.scope.query, JSONArray(plan.ids).toString()).toString())
+    }
+
+    fun removeEmptyAlbum(folder: String, work: String) = module.callAttr("remove_empty_album", folder, work).toBoolean()
+
+    internal fun historyDeleteSelected(plan: HistoryDeletion, selected: Set<Long> = plan.ids): Set<Long> {
         val scope = plan.scope
-        val ids = JSONArray(plan.ids).toString()
+        if (selected.isEmpty()) return emptySet()
+        require(plan.ids.containsAll(selected))
+        val ids = JSONArray(selected).toString()
         val result = module.callAttr("history_delete_selected", scope.mode, scope.kind, scope.section, scope.query, ids)
         return plan.removed(JSONArray(result.toString()))
     }

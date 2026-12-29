@@ -552,7 +552,8 @@ object DownloadRepo {
                     val stop = { cb.cancelled }
                     if (stop()) throw CancellationException("已取消")
                     if (r.optBoolean("gallery")) {
-                        saveGallery(task, r, files, stop)
+                        if (task.priorPixivGalleries.isEmpty()) saveGallery(task, r, files, stop)
+                        else galleryReuse.withLock { saveGallery(task, r, files, stop) }
                         return@withPermit
                     }
                     var ext = r.optString("ext", "mp4")

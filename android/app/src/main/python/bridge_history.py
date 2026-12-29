@@ -1,5 +1,7 @@
 """下载历史、解析记录与分区。"""
 import json
+import os
+import re
 import parse_results as results
 
 
@@ -56,7 +58,7 @@ def output_identity(path):
 
 
 def history_outputs(row_id):
-    """只在手动上传一条记录时读成品清单。旧版只认识主文件的 URI。"""
+    """手动上传或补齐漫画时取成品清单。旧版只认识主文件的 URI。"""
     meta = bridge._history.details([row_id]).get(int(row_id), {})
     return json.dumps(meta.get('outputs'), ensure_ascii=False)
 
@@ -96,12 +98,34 @@ def history_targets(mode, kind, section, search):
     return json.dumps(bridge._history.targets(mode, kind, sec, search), ensure_ascii=False)
 
 
-def history_delete_selected(mode, kind, section, search, ids_json):
-    sec = None if int(section) < 0 else int(section)
+def _selected(ids_json):
     ids = json.loads(ids_json)
     if not isinstance(ids, list) or any(type(i) is not int for i in ids):
         raise ValueError('记录编号无效')
-    return json.dumps(bridge._history.delete_selected(mode, kind, sec, search, ids))
+    return ids
+
+
+def history_delete_selected(mode, kind, section, search, ids_json):
+    sec = None if int(section) < 0 else int(section)
+    return json.dumps(bridge._history.delete_selected(mode, kind, sec, search, _selected(ids_json)))
+
+
+def history_file_plan(section, search, ids_json):
+    sec = None if int(section) < 0 else int(section)
+    return json.dumps(bridge._history.download_files(sec, search, _selected(ids_json)), ensure_ascii=False)
+
+
+def remove_empty_album(folder, work):
+    """只用 rmdir 删除已核对作品号的空文件夹。多出任何文件、文件夹换成同名文件均不会删除。"""
+    if not re.fullmatch(r'[1-9][0-9]{0,19}', work) or not os.path.basename(folder).endswith(f' [Pixiv {work}]'):
+        return False
+    try:
+        if not os.path.isabs(folder) or os.path.realpath(folder) != os.path.abspath(folder):
+            return False
+        os.rmdir(folder)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def history_sections():

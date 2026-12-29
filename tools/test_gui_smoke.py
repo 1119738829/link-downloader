@@ -975,12 +975,16 @@ class PageTest(kit.Smoke):
         WIN._filter_kind('pan')
         kit.settle()
 
+        said = []
+
         def save_share(d):
+            said.append(' '.join(x.text() for x in d.findChildren(QLabel)))
             h.add_parse('pan', 'new', '新解析', '测试', '', 'new')
             kit.agree(d)
 
         kit.step(WIN._clear_history, (ui.Dialog, save_share))
         kit.settle()
+        self.assertIn('缓存', said[0])
         self.assertEqual([r['url'] for r in h.parses(kind='pan')], ['new'])
         self.assertEqual(h.parse_count('video'), 1)
 
