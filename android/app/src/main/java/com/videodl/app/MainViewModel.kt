@@ -144,6 +144,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     val defaultRes get() = settingsModel.defaultRes
     fun chooseDefaultRes(value: Int) = settingsModel.chooseDefaultRes(value)
+    val saveData get() = settingsModel.saveData
+    fun chooseSaveData(on: Boolean) = settingsModel.chooseSaveData(on)
     var wantDanmaku by settingsModel::wantDanmaku
     var danmakuFps by settingsModel::danmakuFps
         private set
@@ -1005,7 +1007,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun defaultQuality(item: VideoItem, opts: List<QualityOpt>) = pickDefaultQuality(opts, defaultRes, wantAudioOnly, item.autoRes, novelEpub)
+    private fun defaultQuality(item: VideoItem, opts: List<QualityOpt>) =
+        pickDefaultQuality(opts, defaultRes, wantAudioOnly, item.autoRes, novelEpub, saveData)
 
     private fun releaseCard(item: VideoItem) {
         PyBridge.release(item.key)

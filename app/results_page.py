@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QSt
 from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, human_check, icons, pacing, pan, ui
 from .core import direct_media
 from .episode_dialog import EpisodeDialog
+from .quality_dialog import choose_quality
 from .history import VIDEO, video_key
 from .section_dialog import SectionDialog
 from .theme import c
@@ -139,6 +140,11 @@ class ResultsPage:
         clear_btn = IconButton('trash', '清空解析结果', size=30, icon_size=17)
         clear_btn.clicked.connect(self._clear_results)
         hh.addWidget(clear_btn)
+        self.batch_quality_btn = button('批量画质', self._batch_quality, tip='预览各档数量，只调整当前视频，不改默认设置')
+        self.batch_quality_btn.setProperty('compact', True)
+        self.batch_quality_btn.setFixedHeight(30)
+        self.batch_quality_btn.hide()
+        hh.addWidget(self.batch_quality_btn)
         all_btn = button('全部下载', self._download_all, 'primary', '按每张卡片的选择全部下载（视频按选好的清晰度，网盘按勾选的文件）', 'download')
         all_btn.setProperty('compact', True)      # 标题栏只有 36px 高：用矮一点的按钮
         all_btn.setFixedHeight(30)
@@ -661,6 +667,8 @@ class ResultsPage:
             n += 1
         if self._render_queue:
             self._render_timer.start(0)
+        elif n:
+            self._update_res_label()
 
     def _start_many(self, tokens, reuse=(), notice=None):
         """一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 pacing.py）。
@@ -1500,6 +1508,8 @@ class ResultsPage:
         self.hold_btn.setText('暂停解析' if queued else f'继续解析 {held} 个')
         set_btn_icon(self.hold_btn, 'pause' if queued else 'play', 'text2')
         self.hold_btn.setVisible(queued or held > 0)
+        self.batch_quality_btn.setVisible(len(self.rows) > 1 and any(self._can_set_quality(r) for r in self.rows.values()))
+        self.batch_quality_btn.setEnabled(not self._render_queue)
         self.download_all_btn.setEnabled(bool(ok) or any(
             shiboken6.isValid(card) and card.can_download for card in self.pan_cards.values()) or any(
             shiboken6.isValid(card) and card.ready_for_batch for card in self.tg_cards.values()))
@@ -1584,14 +1594,42 @@ class ResultsPage:
                 idx = next((i for i, o in enumerate(opts) if o.kind == 'audio' and o.tag == '音频'), None)
             if idx is None:
                 idx = next((i for i, o in enumerate(opts) if o.kind == 'audio'), 0)
-        elif isinstance(preset, int):
-            videos = [(i, o) for i, o in enumerate(opts) if o.kind == 'video' and not o.preview]
-            fit = [(i, o) for i, o in videos if o.res and o.res <= preset]
-            if fit:
-                idx = fit[0][0]
-            elif videos:            # 都比它高：最后一行，最低那一档里最普通、最小的
-                idx = videos[-1][0]
+        else:
+            idx = core.pick_by_preference(opts, preset if isinstance(preset, int) else 0, self.settings.save_data)
         combo.setCurrentIndex(idx)
+
+    @staticmethod
+    def _video_choice(video, picked):
+        return bool(picked and video and video.options and video.options[0].kind == 'video' and any(
+            o.selection == picked and o.kind == 'video' and not o.preview for o in video.options))
+
+    @staticmethod
+    def _can_set_quality(row):
+        if row.state != 'ok' or not row.video.options or row.video.options[0].kind != 'video' or row.combo is None:
+            return False
+        opt = row.combo.currentData()
+        return opt is not None and opt.kind == 'video' and not opt.preview
+
+    def _batch_quality(self):
+        def ready():
+            return [(r.token, r.combo, r.combo.currentIndex()) for r in self.rows.values() if self._can_set_quality(r)]
+
+        cards = ready()
+        if not cards:
+            return
+        options = [[o for i in range(combo.count()) if (o := combo.itemData(i)) is not None] for _, combo, _ in cards]
+        caps = [value for _, _, value, _ in PRESETS if isinstance(value, int)]
+        choices = choose_quality(self.central, options, caps, self._preset_value(), self.settings.save_data)
+        if choices is None:
+            return
+        if self._render_queue or ready() != cards:
+            self.notify('视频列表有变化，请重新选择批量画质')
+            return
+        for (token, combo, _), i in zip(cards, choices):
+            combo.setCurrentIndex(i)
+            self.rows[token].picked = combo.currentData().selection
+        self._update_res_label()
+        self.notify(f'已为 {len(cards)} 个视频选择画质')
 
     def _ruled_by(self, picked, video):
         """自己挑的这一种归哪个设置管：'text' 小说存成哪一种，'video' 清晰度。图片怎么存、X 的动图存成什么，清晰度管不着（换成「仅音频」的除外），是空的"""

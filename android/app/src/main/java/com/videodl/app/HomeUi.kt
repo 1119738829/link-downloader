@@ -313,8 +313,54 @@ private fun PauseRow(vm: MainViewModel) {
 }
 
 @Composable
+private fun BatchQualityDialog(vm: MainViewModel, close: () -> Unit) {
+    var cap by rememberSaveable { mutableIntStateOf(vm.defaultRes) }
+    var save by rememberSaveable { mutableStateOf(vm.saveData) }
+    var open by remember { mutableStateOf(false) }
+    val plan = qualityBatch(vm.items, cap, save)
+    AlertDialog(onDismissRequest = close, containerColor = P.surface, shape = RoundedCornerShape(22.dp),
+        title = { Text("批量画质", color = P.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().clickable { open = true }, verticalAlignment = Alignment.CenterVertically) {
+                    Text("分辨率上限", Modifier.weight(1f), fontSize = 15.sp, color = P.text)
+                    DropChoice(VIDEO_RESOLUTIONS + (0 to "不限"), cap, open, { open = false }) { cap = it }
+                }
+                Choice(QUALITY_PREFERENCES, save) { save = it }
+                Text(if (save) "在上限内选最高一档。同档有两版时选普通版，只有原画就保留原画，不降档。"
+                     else "在上限内选最高一档。同档有两版时选原画或高码率版。",
+                     fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
+                Column(Modifier.fillMaxWidth().background(P.subtle, RoundedCornerShape(14.dp)).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val size = when {
+                        plan.bytes == 0L -> ""
+                        plan.unknown > 0 -> " · 已知约 " + fmtSize(plan.bytes)
+                        else -> " · 约 " + fmtSize(plan.bytes)
+                    }
+                    Text("${plan.picks.size} 个视频$size", fontSize = 15.sp, color = P.text, fontWeight = FontWeight.SemiBold)
+                    plan.breakdown.forEach { Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = P.text2) }
+                    if (plan.unknown > 0) Text("${plan.unknown} 个大小未知", fontSize = 13.sp, color = P.text2)
+                    if (plan.above > 0) Text("${plan.above} 个超过上限，已选网站提供的最低档", fontSize = 13.sp, color = P.accent)
+                }
+                Text("只改当前视频，不改默认设置。应用后还可以逐个调整。", fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
+            }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("取消", color = P.text2) } },
+        confirmButton = {
+            PrimaryButton("应用", enabled = plan.picks.isNotEmpty()) {
+                if (plan.applyTo(vm.items)) {
+                    close()
+                    vm.toast("已为 ${plan.picks.size} 个视频选择画质")
+                } else vm.toast("视频列表有变化，请重新确认")
+            }
+        })
+}
+
+@Composable
 private fun ResultList(vm: MainViewModel) {
     val cards = vm.cards
+    var choosingQuality by rememberSaveable { mutableStateOf(false) }
+    if (choosingQuality) BatchQualityDialog(vm) { choosingQuality = false }
     val doors = rememberCardDoors(vm)
     val list = rememberLazyListState()
     // 加了链接就滚过去：页面停在下面时（一张 Telegram 卡片就可能有几十屏高），新卡片加在屏幕外面，看着像没反应
@@ -330,6 +376,7 @@ private fun ResultList(vm: MainViewModel) {
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
+            val batch = vm.items.size > 1 && vm.items.any { it.canSetQuality }
             Column { Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
                 val ok = vm.items.count { it.state == "ok" }
                 val shares = vm.pan.shares
@@ -361,9 +408,16 @@ private fun ResultList(vm: MainViewModel) {
                 // 剩最后一个也要在：一屏放不下几张卡片，没有它就得一张张翻着找。只有一张卡片时，卡片上自己就有
                 if (failed + unseen > 0 && cards.size > 1) RoundIcon(LineIcons.Refresh, { vm.retryFailed() }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.Trash, { vm.clearItems() }, size = 38.dp, iconSize = 19.dp)
-                Spacer(Modifier.width(4.dp))
-                PrimaryButton("全部下载", icon = LineIcons.Download, enabled = ok > 0 || shares.any { it.readyForBatch } ||
-                    channels.any { it.readyForBatch }) { vm.downloadAll() }
+                if (!batch) {
+                    Spacer(Modifier.width(4.dp))
+                    PrimaryButton("全部下载", icon = LineIcons.Download, enabled = ok > 0 || shares.any { it.readyForBatch } ||
+                        channels.any { it.readyForBatch }) { vm.downloadAll() }
+                }
+            }
+            if (batch) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                OutlineButton("批量画质", icon = LineIcons.Film) { choosingQuality = true }
+                PrimaryButton("全部下载", icon = LineIcons.Download) { vm.downloadAll() }
             }
             PauseRow(vm) }
         }

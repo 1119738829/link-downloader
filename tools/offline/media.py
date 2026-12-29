@@ -118,13 +118,14 @@ class IwaraQualityTest(unittest.TestCase):
     @needs('PySide6')
     def test_presets(self):
         from app.results_page import ResultsPage
+        settings = types.SimpleNamespace(save_data=False)
         for info, preset, want in [(self.info(), 'best', 'Source'), (self.info(), 540, '540'), (self.info(), 480, '360'),
                                    (self.info('Source', '540', 'preview'), 360, '540'),
                                    (self.info('Source', 'preview'), 720, 'Source')]:
             opts = core.build_options(info)
             picked = []
             combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
-            ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: preset), types.SimpleNamespace(combo=combo))
+            ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: preset, settings=settings), types.SimpleNamespace(combo=combo))
             self.assertEqual(opts[picked[0]].format, want, preset)
         # 都比要的高：最低那一档里最普通的那一行（菜单里的最后一行），不是最大的原画、60 帧、HDR
         one = {'url': 'https://example.invalid/v', 'ext': 'mp4', 'vcodec': 'h264', 'acodec': 'aac', 'width': 1920, 'height': 1080, 'filesize': 300}
@@ -132,12 +133,12 @@ class IwaraQualityTest(unittest.TestCase):
                                                                               {**one, 'format_id': '2160p-h265', 'width': 3840, 'height': 2160, 'vcodec': 'h265'}]})
         self.assertEqual([o.format for o in opts if o.kind == 'video'], ['2160p-h265', 'original', '1080p60-h264'])
         combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
-        ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: 720), types.SimpleNamespace(combo=combo))
+        ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: 720, settings=settings), types.SimpleNamespace(combo=combo))
         self.assertEqual(opts[picked[-1]].format, '1080p60-h264')
         opts = core.build_options({'extractor_key': 'Youtube', 'formats': [{**one, 'format_id': 'plain', 'fps': 30}, {**one, 'format_id': 'fast', 'fps': 60},
                                                                           {**one, 'format_id': 'hdr', 'fps': 60, 'dynamic_range': 'HDR10'}]})
         self.assertEqual([o.format for o in opts if o.kind == 'video'], ['hdr', 'fast', 'plain'])
-        ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: 480), types.SimpleNamespace(combo=combo))
+        ResultsPage._apply_preset(types.SimpleNamespace(_preset_value=lambda: 480, settings=settings), types.SimpleNamespace(combo=combo))
         self.assertEqual(opts[picked[-1]].format, 'plain')
 
     def test_audio(self):
@@ -239,6 +240,90 @@ class IwaraQualityTest(unittest.TestCase):
             self.assertEqual([o.format for o in opts if o.kind == 'video'], ['hd', 'Source'])
 
 
+class QualityPreferenceTest(unittest.TestCase):
+    """默认和批量都用实际信息，不能从显示文字或列表顺序猜码率。"""
+
+    @staticmethod
+    def info(res=1080):
+        one = dict(url='https://example.invalid/test', ext='mp4', vcodec='h264', acodec='aac', width=res, height=res * 16 // 9)
+        return {'extractor_key': 'DouyinShare', 'formats': [
+            dict(one, format_id='normal', tbr=2900, filesize=40_000_000),
+            dict(one, format_id='original', format_note='原画', tbr=17600, filesize=243_000_000)]}
+
+    @staticmethod
+    def v(res, size, original=False, **kw):
+        return core.QualityOption('不靠字样辨别', '原画', str(size), 'video', res=res, size=size, original=original, **kw)
+
+    def test_high_and_normal_are_separate_on_both_platforms(self):
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import bridge_formats as phone
+        self.enterContext(mock.patch.multiple(phone.bridge, _core=core, _show_hdr=True))
+        for res in (2160, 1440, 1080, 720):
+            info = self.info(res)
+            for codec in ('compat', 'quality', 'best', 'h265'):
+                data, mobile = phone._phone_options(info, codec=codec)
+                for opts in (core.build_options(info, codec), mobile):
+                    videos = [o for o in opts if o.kind == 'video']
+                    self.assertEqual([(res, True), (res, False)], [(o.res, o.original) for o in videos])
+                    for save, fid in ((False, 'original'), (True, 'normal')):
+                        for cap in (0, res, res * 2):
+                            self.assertEqual(fid, opts[core.pick_by_preference(opts, cap, save)].format)
+                rows = [r for r in phone._option_rows(data, mobile) if r['kind'] == 'video']
+                self.assertEqual([True, False], [r['original'] for r in rows])
+                self.assertNotEqual(rows[0]['choice'], rows[1]['choice'])
+
+    def test_save_data_never_reduces_resolution_or_changes_unmarked_order(self):
+        v, pick = self.v, core.pick_by_preference
+        mixed = [v(2160, 800, True), v(1080, 90, True), v(1080, 220, True),
+                 v(720, 48), v(720, 21), v(360, 4), v(1080, 2, variant='preview')]
+        for save in (True, False):
+            for cap, wanted in ((0, 0), (2160, 0), (1440, 1), (1080, 1), (720, 3), (480, 5), (240, 5)):
+                self.assertEqual(wanted, pick(mixed, cap, save), (cap, save))
+            self.assertEqual(0, pick([v(1080, 70, True), v(720, 14)], 0, save))
+            self.assertEqual(0, pick([v(1080, 0), v(1080, 22)], 1080, save))
+            self.assertEqual(0, pick([v(1080, 70, True), v(720, 14, True)], 1080, save))
+            self.assertEqual(0, pick([v(0, 200, True, variant='source'), v(720, 20)], 0, save))
+        group = [v(1080, 20), v(1080, 12, True), v(1080, 80, True), v(1080, 5)]
+        self.assertEqual(1, pick(group, 1080, False))
+        self.assertEqual(0, pick(group, 1080, True))
+
+    def test_structured_high_bitrate_and_unconfirmed(self):
+        info = self.info()
+        info['formats'][1]['vd_unconfirmed'] = 'timeout'
+        self.assertFalse(any(o.original for o in core.build_options(info)))
+        info = self.info()
+        info['extractor_key'] = 'BiliBili'
+        for f, qn in zip(info['formats'], (80, 112)):
+            f.update(quality=qn, format='1080P', format_note=None)
+        opts = [o for o in core.build_options(info) if o.kind == 'video']
+        self.assertEqual([(False, True), (False, False)], [(o.original, o.premium) for o in opts])
+        self.assertEqual(1, core.pick_by_preference(opts, 1080, True))
+        self.assertEqual(0, core.pick_by_preference(opts, 1080, False))
+        info = self.info()
+        info['extractor_key'] = 'Youtube'
+        info['formats'][1].update(format_note='1080p Premium', source_preference=99)
+        opts = [o for o in core.build_options(info) if o.kind == 'video']
+        self.assertEqual([True, False], [o.premium for o in opts])
+        self.assertEqual(1, core.pick_by_preference(opts, 1080, True))
+
+    def test_default_and_individual_mode_with_estimated_rates(self):
+        from app.results_page import ResultsPage
+        info = self.info()
+        info['duration'] = 179.6
+        for f, mb in zip(info['formats'], (44.7, 377.2)):
+            f.update(filesize=int(mb * 1048576), tbr=None)
+        opts = core.build_options(info)
+        self.assertIn('2.1 Mbps', opts[1].label)
+        self.assertIn('17.6 Mbps', opts[0].label)
+        for preset in (None, 'best', 1080, 2160):
+            picked = []
+            combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
+            for save in (True, False):
+                win = types.SimpleNamespace(_preset_value=lambda: preset, settings=types.SimpleNamespace(save_data=save))
+                ResultsPage._apply_preset(win, types.SimpleNamespace(combo=combo))
+            self.assertEqual([1, 0], picked, preset)
+
+
 class CodecPreferenceTest(unittest.TestCase):
     """同一清晰度有几种编码时选哪个：兼容 / 体积 / 画质 / 指定编码，电脑版和手机版一致（2-8）"""
 
@@ -302,8 +387,14 @@ class CodecPreferenceTest(unittest.TestCase):
                                'vp9': ['v2160', 'a2160', 'v1080', 'h1080', 'v720', 'h720'],
                                '不认识的': ['a2160', 'v2160', 'h1080', 'h720']}.items():
                 b.set_codec_pref(pref)
-                options = b._phone_options(self.info())[1]
+                info, options = b._phone_options(self.info())
                 self.assertEqual(self.picks(options), want, pref)
+                from bridge_formats import _option_rows
+                rows = _option_rows(info, options)
+                for res in (2160, 1080, 720):
+                    choices = [r for r in rows if r['kind'] == 'video' and r['res'] == res]
+                    for save in (False, True):
+                        self.assertEqual(choices[0]['label'], options[core.pick_by_preference(options, res, save)].label)
                 for o in options:                   # VP9 配 Opus 存成 WebM，其余配 AAC
                     if o.kind == 'video':
                         self.assertEqual(o.streams[1][0], 'opus' if 'VP9' in o.label else 'm4a', o.label)

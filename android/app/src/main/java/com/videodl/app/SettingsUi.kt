@@ -48,6 +48,10 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         subtitleIsTip = !vm.wantAudioOnly, onClick = { choosingRes = true }) {
         DropChoice(VIDEO_RESOLUTIONS, vm.defaultRes, choosingRes, { choosingRes = false }) { vm.chooseDefaultRes(it) }
     }
+    SettingsRow(LineIcons.Monitor, "画质偏好",
+        "同一分辨率有两版时，省流优先选普通版。只有原画就保留原画，不降档。对当前和以后解析的视频生效。", subtitleIsTip = true) {
+        Choice(QUALITY_PREFERENCES, vm.saveData, vm::chooseSaveData)
+    }
     SettingsRow(LineIcons.Monitor, "编码偏好", when (vm.codecPref) {
             "quality" -> "同一清晰度优先选 AV1 / H.265：画质差不多，文件小一半左右；很老的手机、电视可能放不了"
             "best" -> "同一清晰度选码率最高的版本，不管是什么编码：文件最大，画质最稳妥"
@@ -129,7 +133,7 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
 
 /** 设置右边的下拉：写着现在选的哪一个，点这一行就打开 */
 @Composable
-private fun DropChoice(options: Map<Int, String>, now: Int, open: Boolean, close: () -> Unit, width: Dp = 0.dp, choose: (Int) -> Unit) {
+internal fun DropChoice(options: Map<Int, String>, now: Int, open: Boolean, close: () -> Unit, width: Dp = 0.dp, choose: (Int) -> Unit) {
     Box {
         Row(Modifier.widthIn(min = width).background(P.subtle, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

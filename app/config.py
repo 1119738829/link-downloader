@@ -180,6 +180,7 @@ FILENAME_TEMPLATES = {
     'uploader_title': ('作者 - 标题', '%(uploader).30s - %(title).80s.%(ext)s'),
 }
 
+QUALITY_PREFERENCES = {False: '原画优先', True: '省流优先'}
 CODEC_PREFERENCES = {
     'compat': '兼容优先（H.264，任何播放器都能放）',
     'quality': '体积优先（AV1/VP9/H.265，同画质文件更小）',
@@ -253,6 +254,7 @@ class Settings:
     novel_epub: bool = False      # Pixiv 小说默认选 EPUB（带插图），不然选 TXT
     filename_template: str = 'title_quality'
     codec_preference: str = 'compat'
+    save_data: bool = False       # 同分辨率优先普通版，只有原画时不降档
     proxy: str = ''               # 空 = 跟随系统代理
     login_browser: str = ''       # 登录网站用哪个浏览器：空 = 自动（Edge 优先）/ Edge / Chrome / Brave（app/browser.py）
     cookie_mode: str = 'none'

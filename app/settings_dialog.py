@@ -17,7 +17,7 @@ from .ui_kit import label as _label
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
     BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, FILENAME_TEMPLATES, KEEP_PARSED, MAX_PARSE_GAP, PENDING, ROOT, SUB_LANG_MODES,
-    SUBFOLDER_MODES, has_legacy_data, import_legacy,
+    QUALITY_PREFERENCES, SUBFOLDER_MODES, has_legacy_data, import_legacy,
 )
 from .ai_assistant import Problem
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
@@ -543,6 +543,8 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '解析结果留多久', '这段时间里再解析同一个链接，直接用上次的结果，不用再等，到时间自动清掉。'
                   '想看有没有变化（更高的清晰度、新的评论数），点卡片上的「重新解析」。\n关掉软件时列表里还有的，下次在首页能找回来；隔得太久（至少一天）的只留下标题和链接', box)
         self._section(lay, '格式与封面')
+        self._row(lay, '画质偏好', '同一分辨率有两版时，省流优先选普通版。只有原画就保留原画，不降档。对当前和以后解析的视频生效。',
+                  self._combo('save_data', QUALITY_PREFERENCES.items(), 150))
         self._row(lay, '编码偏好', '同一清晰度有多种编码时优先选哪种（YouTube、B站常见）。编码、码率、大小都写在清晰度选项里。\n'
                   '· 画质优先：只比码率，选最高的，不管是什么编码\n'
                   '· 指定某种编码：这个清晰度有它就选它，没有的按「兼容优先」选',

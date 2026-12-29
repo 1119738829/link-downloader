@@ -987,6 +987,12 @@ class HelpGuideTest(unittest.TestCase):
         self.assertEqual(gen_help.read_doc(), help_guide.markdown(),
                          '使用文档/新手帮助.md 不是最新的：运行 .venv\\Scripts\\python.exe tools\\gen_help.py')
 
+    def test_batch_quality(self):
+        doc = help_guide.markdown()
+        for text in ('批量画质', '原画优先', '省流优先', '分辨率上限', '不改默认', '只有原画', '不会为了省流', '解析完自动下载'):
+            self.assertTrue(text in doc, text)
+        self.assertFalse('逐档往下找普通版' in doc)
+
     def test_history_and_recent_cleanup_choices(self):
         doc = help_guide.markdown()
         for tip in ('清空解析记录', '有效缓存', '长按「最近下载」', '只删除记录', '连同本机文件一起删除', '共用', '空文件夹'):

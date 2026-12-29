@@ -937,6 +937,14 @@ class SharedRulesTest(unittest.TestCase):
         self.assertEqual([('0', '最高'), *((value, name) for _, name, value in rows)], phone)
         self.assertEqual([key for key, *_ in rows], [value for *_, value in rows])
 
+    def test_quality_preference(self):
+        from app.config import Settings, QUALITY_PREFERENCES
+        self.assertFalse(Settings().save_data)
+        self.assertIn('getBoolean("save_data", false)', read(KOTLIN, 'SettingsModel.kt'))
+        self.assertIn('putBoolean("save_data",', read(KOTLIN, 'SettingsModel.kt'))
+        choices = one(r'^internal val QUALITY_PREFERENCES = listOf\((.*)\)$', read(KOTLIN, 'Models.kt'), 'QUALITY_PREFERENCES')
+        self.assertEqual(list(QUALITY_PREFERENCES.items()), [(v == 'true', label) for v, label in re.findall(r'(true|false) to "([^"]+)"', choices)])
+
     def test_parse_gap(self):
         """「批量解析间隔」的滑块：两端最多都是这么多秒"""
         from app.config import MAX_PARSE_GAP

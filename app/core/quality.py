@@ -16,6 +16,8 @@ class QualityOption:
     convert: str = ''      # 下载后转换成：mp3 / flac / m4a（音频）、gif（X 的动图）
     limit: int = 0         # 存成 GIF 时压到多少字节以内，0 = 不压
     variant: str = ''      # 网站明确标注的 source / preview，不改真实分辨率和格式编号
+    original: bool = False  # 网站已确认的原画
+    premium: bool = False   # 网站单列的高码率版，不等于作者上传的原件
 
     @property
     def preview(self):
@@ -34,6 +36,27 @@ class QualityOption:
 def _video_order(res, variant):
     # Iwara 无尺寸的原画在数字档前，预览在所有正片后。已知尺寸按像素排，同档原画优先。
     return (-1 if variant == 'preview' else int(variant == 'source' and not res), res, variant == 'source')
+
+
+def pick_by_preference(options, cap=0, save_data=False):
+    """按分辨率上限和画质偏好选视频。返回菜单下标，和安卓 pickByRes 一致。"""
+    if not options or options[0].kind != 'video':
+        return 0
+    videos = [i for i, o in enumerate(options) if o.kind == 'video' and not o.preview]
+    if not videos:
+        return 0
+    first = options[videos[0]]
+    if not cap and not first.res:    # 无尺寸的 Source、直播的最高档
+        return videos[0]
+    fit = [i for i in videos if options[i].res > 0 and (not cap or options[i].res <= cap)]
+    if not fit:
+        # 没有符合的档位，沿用最低一档里最普通的那一行，不能选成预览片。
+        known = [i for i in videos if options[i].res > 0]
+        return min(reversed(known), key=lambda i: options[i].res) if known else videos[-1 if cap else 0]
+    # 先定分辨率，省流不降档。同类的先后顺序已经按编码、帧率等设置排好了。
+    res = max(options[i].res for i in fit)
+    tier = [i for i in fit if options[i].res == res]
+    return next((i for i in tier if (options[i].original or options[i].premium) == (not save_data)), tier[0])
 
 
 _STD_RES = (144, 240, 360, 480, 540, 576, 720, 1080, 1440, 2160, 4320)
@@ -486,6 +509,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         isinstance(f.get('quality'), int) and f.get('format') and _is_video(f) for f in formats)
     # Iwara 提供档名而不一定提供分辨率。只认该站的明确编号，不能把其他站的 source 或直播原画抬到 4K 前。
     iwara = not info.get('is_live') and (info.get('extractor_key') or info.get('extractor') or '').lower() == 'iwara'
+    youtube = (info.get('extractor_key') or info.get('extractor') or '').lower() == 'youtube'
 
     combined = []
     groups = {}
@@ -506,6 +530,9 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
             combined.append(f)
         # 抖音的「原画」是作者上传的原始文件，常常比同分辨率的网页版大十倍：单独列一行，两种都能选
         note = '原画' if f.get('format_note') == '原画' else ''
+        # YouTube 的内核给 Premium 单独加 100 分。这一行也要保留，不能和普通版一起按编码淘汰。
+        if youtube and (f.get('source_preference') or 0) >= 90 and 'Premium' in (f.get('format_note') or ''):
+            note = '高码率'
         level = fps_tag
         if not res and isinstance(f.get('quality'), int) and f.get('format_note'):
             # 只给档位名、不给分辨率的（B站直播：超清 / 蓝光 / 原画…）：一个档位一行，从高到低
@@ -518,12 +545,16 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     def video_key(item):
         (res, level, dr, note, variant), _ = item
         # 有原画的，同一档里它排最前（默认选的就是第一行）。抖音的原画常常不知道是几帧，不能让压过的 60 帧排到前面
-        return _video_order(res, variant), bool(res and note == '原画'), level, bool(dr), note, variant
+        return _video_order(res, variant), bool(res and note in ('原画', '高码率')), level, bool(dr), note, variant
 
     for (_, fps_tag, dr, _note, variant), f in sorted(groups.items(), key=video_key, reverse=True):
         fam = codec_family(f.get('vcodec'))
         res = short_side(f)
         note = f.get('format_note') if f.get('format_note') in ('原画',) else ''
+        original = (note == '原画' or variant == 'source') and not f.get('vd_unconfirmed')
+        premium = (tiered and f.get('quality') == 112) or _note == '高码率'
+        if premium and not tiered:
+            note = '高码率'
         note_raw = f.get('format_note') or ''
         fid_txt = f.get('format_id') or ''
         if not fid_txt or fid_txt.isdigit() or fid_txt.startswith(('hls', 'dash', 'http')):
@@ -569,7 +600,8 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         if not _has_audio(f) and not best_audio:
             parts.append('无音轨')
         options.append(QualityOption(label=' · '.join(parts), tag=tag.replace(' ', ''), format=selector,
-                                     kind='video', res=res, size=total, streams=streams, variant=variant))
+                                     kind='video', res=res, size=total, streams=streams, variant=variant,
+                                     original=original, premium=premium))
 
     # 仅音频：每条音轨都列出来（编码 · 码率 · 大小），无损 / 杜比放最前；同编码同码率的只留一个
     def audio_label(a, sz, ext=None):

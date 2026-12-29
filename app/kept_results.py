@@ -266,6 +266,8 @@ class KeptResults:
 
     def _mine(self, head, video):
         """上次自己挑的是哪一种。后来换过「清晰度」、小说存成哪一种的，和已经摆着的一样，照新换的选"""
+        if 'quality' in self._repicked and self._video_choice(video, head['picked']):
+            return None
         return None if self._ruled_by(head['picked'], video) in self._repicked else head['picked']
 
     @staticmethod

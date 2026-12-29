@@ -30,6 +30,8 @@ internal class SettingsModel(private val vm: MainViewModel) {
     var wantAudioOnly by mutableStateOf(false)       // 仅音频：解析出来默认选声音
     var defaultRes by mutableIntStateOf(savedResolution(vm.prefs.getInt("default_resolution", 0)))
         private set
+    var saveData by mutableStateOf(vm.prefs.getBoolean("save_data", false))
+        private set
     var wantDanmaku by mutableStateOf(false)
     var danmakuFps by mutableStateOf(60)
     var danmakuArea by mutableStateOf(75)            // 弹幕显示范围：画面高度的百分之几
@@ -214,7 +216,14 @@ internal class SettingsModel(private val vm: MainViewModel) {
         if (res == defaultRes) return
         defaultRes = res
         vm.prefs.edit { putInt("default_resolution", res) }
-        repicks.resolution(res)
+        repicks.resolution(res, saveData)
+    }
+
+    fun chooseSaveData(on: Boolean) {
+        if (on == saveData) return
+        saveData = on
+        vm.prefs.edit { putBoolean("save_data", on) }
+        repicks.resolution(defaultRes, on)
     }
 
     var novelEpub by mutableStateOf(vm.prefs.getBoolean("novel_epub", false))        // Pixiv 小说默认选 EPUB，不然选 TXT
@@ -229,7 +238,7 @@ internal class SettingsModel(private val vm: MainViewModel) {
     fun toggleAudioOnly(on: Boolean) {
         wantAudioOnly = on
         vm.prefs.edit().putBoolean("audio_only", on).apply()
-        repicks.audioOnly(on, defaultRes)
+        repicks.audioOnly(on, defaultRes, saveData)
     }
 
     // ------------------------------------------------------------ 保存位置（设置 → 下载）

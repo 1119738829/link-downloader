@@ -15,7 +15,8 @@ data class CoreInfo(val version: String, val bundled: String, val downloaded: St
 
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
-                      val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false) {
+                      val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false,
+                      val original: Boolean = false, val premium: Boolean = false) {
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }
@@ -32,24 +33,37 @@ internal fun pickAudio(opts: List<QualityOpt>): Int {
 
 /** 普通解析和选集共用的画质档位，和电脑版输入框下的预设一致。 */
 internal val VIDEO_RESOLUTIONS = mapOf(0 to "最高", 2160 to "2160p", 1440 to "1440p", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
+internal val QUALITY_PREFERENCES = listOf(false to "原画优先", true to "省流优先")
 internal fun savedResolution(value: Int) = value.takeIf { it in VIDEO_RESOLUTIONS } ?: 0
 
-/** 0 = 最高。优先选不超过该档位的最高画质，都超过时取最后一行：最低那一档里最普通、最小的。 */
-internal fun pickByRes(opts: List<QualityOpt>, res: Int): Int {
-    if (res <= 0 || opts.firstOrNull()?.kind in listOf("image", "gallery")) return 0
-    val videos = opts.withIndex().filter { it.value.kind == "video" && !it.value.preview }
-    return videos.firstOrNull { it.value.res in 1..res }?.index ?: videos.lastOrNull()?.index ?: 0
+/** 和电脑版 pick_by_preference 一致。0 表示不限，不自动选短预览。 */
+internal fun pickByRes(opts: List<QualityOpt>, res: Int, saveData: Boolean = false): Int {
+    if (opts.firstOrNull()?.kind != "video") return 0
+    val videos = opts.indices.filter { opts[it].let { o -> o.kind == "video" && !o.preview } }
+    val first = videos.firstOrNull() ?: return 0
+    if (res <= 0 && opts[first].res == 0) return first
+    val known = videos.filter { opts[it].res > 0 }
+    val fit = known.filter { res <= 0 || opts[it].res <= res }
+    if (fit.isEmpty()) {
+        // 全部高于上限时沿用最低一档的最后一行。没有尺寸的直播保留网站的排序。
+        return known.asReversed().minByOrNull { opts[it].res } ?: if (res > 0) videos.last() else first
+    }
+    // 先定分辨率，再在同档找原画或普通版。相同类型沿用编码偏好和菜单的顺序。
+    val highest = fit.maxOf { opts[it].res }
+    val tier = fit.filter { opts[it].res == highest }
+    return tier.firstOrNull { (opts[it].original || opts[it].premium) == !saveData } ?: tier.first()
 }
 
 /** 选集自动下载按这次在面板上选的档位。普通解析先看「仅音频」，没有声音可选时仍按默认清晰度。小说看设置里默认存成哪一种。 */
-internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boolean, autoRes: Int? = null, epub: Boolean = false): Int {
+internal fun pickDefaultQuality(opts: List<QualityOpt>, res: Int, audioOnly: Boolean, autoRes: Int? = null, epub: Boolean = false,
+                                saveData: Boolean = false): Int {
     if (opts.firstOrNull()?.kind == "text") return if (epub) opts.lastIndex else 0
-    if (autoRes != null) return pickByRes(opts, autoRes)
+    if (autoRes != null) return pickByRes(opts, autoRes, saveData)
     if (audioOnly) {
         val index = pickAudio(opts)
         if (opts.getOrNull(index)?.kind == "audio") return index
     }
-    return pickByRes(opts, res)
+    return pickByRes(opts, res, saveData)
 }
 
 /** 换了默认清晰度、「仅音频」、小说存成哪一种：已经在 [items] 里的跟着换，自己挑过的不再算。
@@ -66,14 +80,14 @@ internal class Repicks(private val items: List<VideoItem>) {
     fun follow(item: VideoItem) = changes.values.forEach { it(item) }
 
     /** 只管视频：选着音频的、图文、动图不动 */
-    fun resolution(res: Int) = change("清晰度") {
-        if (it.options.firstOrNull()?.kind == "video" && it.options.getOrNull(it.selected)?.kind == "video") it.settle(pickByRes(it.options, res))
+    fun resolution(res: Int, saveData: Boolean = false) = change("清晰度") {
+        if (it.options.firstOrNull()?.kind == "video" && it.options.getOrNull(it.selected)?.kind == "video") it.settle(pickByRes(it.options, res, saveData))
     }
 
     /** 打开时选声音，关闭时选着声音的回到默认画质，手动挑过的视频不动 */
-    fun audioOnly(on: Boolean, res: Int) = change("仅音频") {
+    fun audioOnly(on: Boolean, res: Int, saveData: Boolean = false) = change("仅音频") {
         val index = if (on) pickAudio(it.options) else it.selected
-        if (it.options.getOrNull(index)?.kind == "audio") it.settle(if (on) index else pickByRes(it.options, res))
+        if (it.options.getOrNull(index)?.kind == "audio") it.settle(if (on) index else pickByRes(it.options, res, saveData))
     }
 
     fun novels(epub: Boolean) = change("小说") { if (it.isText) it.settle(pickDefaultQuality(it.options, 0, false, epub = epub)) }

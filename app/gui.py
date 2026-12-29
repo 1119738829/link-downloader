@@ -143,6 +143,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.parse_status: QLabel
         self.retry_btn: QPushButton
         self.hold_btn: QPushButton
+        self.batch_quality_btn: QPushButton
         self.download_all_btn: QPushButton
         self.parse_head: QWidget
         self.parse_stack: QStackedWidget
@@ -1238,6 +1239,15 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             core.page_fetch = _page_fetch if s.douyin_live else None
             if s.douyin_live:                   # 关着的时候解析的，没去找 1440p、4K 和实况图
                 self._forget_parsed('douyin.com')
+        elif key == 'save_data':
+            self._repicked.add('quality')
+            for row in self.rows.values():
+                video = row.video or row.before
+                if self._video_choice(video, row.picked):
+                    row.picked = None
+                if row.state == 'ok' and self._can_set_quality(row):
+                    self._apply_preset(row)
+            self._update_res_label()
         elif key == 'novel_epub':
             self._repicked.add('text')
             for row in self.rows.values():

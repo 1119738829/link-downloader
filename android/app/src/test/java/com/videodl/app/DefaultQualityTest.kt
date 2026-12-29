@@ -10,6 +10,62 @@ class DefaultQualityTest {
     private val audio = QualityOpt("仅音频", "音频", "audio", 0, 0, 1)
     private val videos = listOf(video(2160), video(1080), video(720), video(360))
 
+    private fun pair() = qualityOptions(org.json.JSONObject("""{"options":[
+        {"label":"画质甲","tag":"甲","kind":"video","choice":"normal","res":1080,"size":40000000},
+        {"label":"画质乙","tag":"乙","kind":"video","choice":"source","res":1080,"size":243000000,"original":true}
+    ]}"""))
+
+    @Test fun originalDoesNotRequireTheFirstRowOrAReadableLabel() {
+        assertEquals(1, pickDefaultQuality(pair(), 1080, false))
+        assertEquals(1, pickDefaultQuality(pair(), 0, false))
+    }
+
+    @Test fun structuredDataSurvivesAndChangingDefaultsUsesTheSameRule() {
+        val opts = pair().reversed() + audio
+        assertTrue(opts.first().original)
+        assertEquals(1, pickDefaultQuality(opts, 1080, false, saveData = true))
+        assertEquals(2, pickDefaultQuality(opts, 1080, true, saveData = true))
+        assertEquals(1, pickDefaultQuality(opts, 720, true, autoRes = 1080, saveData = true))
+        val item = VideoItem(1, "link", 1).apply { options = opts; choose(0) }
+        val changes = Repicks(listOf(item))
+        changes.resolution(1080, true)
+        assertEquals(1, item.selected)
+        assertEquals("", item.picked)
+        item.choose(2)
+        changes.resolution(1080, false)
+        assertEquals(2, item.selected)
+        changes.audioOnly(false, 1080, true)
+        assertEquals(1, item.selected)
+    }
+
+    @Test fun savingDataDoesNotOverrideCodecOrderForIdenticalTiers() {
+        val options = listOf(video(2160).copy(size = 90), video(2160).copy(size = 150))
+        for (save in listOf(false, true)) {
+            assertEquals(0, pickByRes(options, 0, save))
+            assertEquals(0, pickByRes(options.reversed(), 2160, save))
+        }
+    }
+
+    @Test fun neverDescendForSavingDataEvenForHighestOrAutomaticEpisodeDownloads() {
+        fun opt(res: Int, size: Long, raw: Boolean = false) = video(res).copy(original = raw, size = size)
+        val mixed = listOf(opt(2160, 800, true), opt(1080, 90, true), opt(1080, 220, true),
+            opt(720, 48), opt(720, 21), opt(360, 4), opt(1080, 2).copy(preview = true))
+        for (save in listOf(true, false)) {
+            for ((cap, wanted) in mapOf(0 to 0, 2160 to 0, 1440 to 1, 1080 to 1, 720 to 3, 480 to 5, 240 to 5)) {
+                assertEquals(wanted, pickByRes(mixed, cap, save))
+                assertEquals(wanted, pickDefaultQuality(mixed + audio, 360, true, autoRes = cap, saveData = save))
+            }
+            assertEquals(0, pickByRes(listOf(opt(1080, 0), opt(1080, 22)), 1080, save))
+            assertEquals(0, pickByRes(listOf(opt(1080, 82, true), opt(720, 14, true)), 1080, save))
+            assertEquals(0, pickByRes(listOf(opt(0, 200, true), opt(720, 20)), 0, save))
+        }
+        val group = listOf(opt(1080, 20), opt(1080, 12, true), opt(1080, 80, true), opt(1080, 5))
+        assertEquals(1, pickByRes(group, 1080, false))
+        assertEquals(0, pickByRes(group, 1080, true))
+        assertEquals(1, pickByRes(listOf(opt(1080, 4).copy(premium = true), opt(1080, 10)), 0, true))
+        assertEquals(0, pickByRes(listOf(opt(1080, 4).copy(premium = true), opt(1080, 10)), 0, false))
+    }
+
     @Test fun aResolutionNeverTurnsAnImagePostIntoAVideo() {
         for (kind in listOf("image", "gallery")) {
             val post = listOf(QualityOpt("图片", "图片", kind, 0, 0, 1), video(720), audio)
@@ -35,6 +91,56 @@ class DefaultQualityTest {
     @Test fun parseGapKeepsEverySecond() {
         assertEquals((0..20).toList(), (0..20).map(::savedGap))
         assertEquals(listOf(0, 20), listOf(-3, 60).map(::savedGap))
+    }
+
+    @Test fun batchPreviewIsReadOnlyAndConfirmationChangesJustTheListedVideos() {
+        fun item(id: Long, opts: List<QualityOpt>) = VideoItem(id, "url$id", 1).apply { state = "ok"; options = opts }
+        val a = item(1, pair().reversed())
+        val b = item(2, listOf(video(2160), pair()[1], video(720).copy(choice = "low")))
+        val sound = item(3, pair() + audio).apply { choose(2) }
+        val picture = item(4, listOf(video(720).copy(kind = "gallery"), video(1080)))
+        val pending = item(5, pair()).apply { state = "parsing" }
+        val list = listOf(a, b, sound, picture, pending)
+        val plan = qualityBatch(list, 1080, true)
+        assertEquals(2, plan.picks.size)
+        assertEquals(283_000_000L, plan.bytes)
+        assertEquals(0, plan.unknown)
+        assertEquals(0, plan.above)
+        assertEquals(2, qualityBatch(list, 360, true).above)
+        assertEquals(listOf("1080p   原画 1 个 · 普通 1 个"), plan.breakdown)
+        assertEquals(listOf(0, 0, 2, 0, 0), list.map { it.selected })
+        assertFalse(plan.applyTo(list - b))
+        assertEquals(0, a.selected)
+        pending.state = "ok"
+        assertFalse(plan.applyTo(list))
+        assertEquals(0, a.selected)
+        pending.state = "parsing"
+        assertTrue(plan.applyTo(list))
+        assertEquals(listOf(1, 1, 2, 0, 0), list.map { it.selected })
+        assertEquals(listOf("normal", "source"), listOf(a.picked, b.picked))
+        a.choose(0)
+        assertEquals("source", a.picked)
+        assertEquals(0, pickDefaultQuality(a.options, 1080, false))
+    }
+
+    @Test fun sixtyEightVideosHaveNoDoubleCountingOrHiddenOvershoot() {
+        val items = (1L..68L).map { id -> VideoItem(id, "test", 2).apply {
+            state = "ok"
+            options = when ((id % 4).toInt()) {
+                0 -> pair()
+                1 -> listOf(video(720))
+                2 -> listOf(video(1440), video(2160))
+                else -> listOf(video(1080).copy(original = true), video(720))
+            }
+        } }
+        val plan = qualityBatch(items, 1080, true)
+        assertEquals(68, plan.picks.size)
+        assertEquals(17, plan.above)
+        assertEquals(51, plan.unknown)
+        assertEquals(3, plan.breakdown.size)
+        assertTrue(plan.applyTo(items))
+        val resolutions = items.groupingBy { it.options[it.selected].res }.eachCount()
+        assertEquals(mapOf(720 to 17, 1080 to 34, 1440 to 17), resolutions)
     }
 
     @Test fun explicitEpisodeChoiceThenAudioThenPreferredResolution() {

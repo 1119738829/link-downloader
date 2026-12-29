@@ -1781,6 +1781,83 @@ class CardTest(kit.Smoke):
             self.assertEqual(row.combo.currentData().kind, 'audio', preset)
         WIN._set_preset('best')
 
+    def test_quality_preference_and_batch(self):
+        """先预览再确认，只有这批视频变化。取消、单选、改默认和窗口打开时又进了新结果。"""
+        self.addCleanup(WIN._set_preset, WIN.settings.preset)
+        WIN._set_preset('1080')
+        a, b, sound, gallery = kit.parse('douyin', 'page', 'video', 'gallery')
+
+        def quality(fid, res, size, original=False):
+            return core.QualityOption(fid, fid, fid, 'video', res, size, original=original)
+
+        a.video.options = [quality('raw', 1080, 243000000, True), quality('ordinary', 1080, 40000000)]
+        b.video.options = [quality('4k', 2160, 600000000), quality('hd', 1080, 220000000, True), quality('low', 720, 0)]
+        for r in (a, b):
+            WIN._render_result(r)
+        ai = next(i for i in range(sound.combo.count()) if sound.combo.itemData(i).kind == 'audio')
+        sound.combo.setCurrentIndex(ai)
+        sound.combo.activated.emit(ai)
+        WIN._do_update_res_label()
+        self.assertTrue(WIN.batch_quality_btn.isVisible())
+        initial = sound.picked, gallery.combo.currentData().selection, len(WIN.manager.tasks)
+
+        def verify(first, second):
+            self.assertEqual([first, second], [r.combo.currentData().format for r in (a, b)])
+            self.assertEqual(initial, (sound.picked, gallery.combo.currentData().selection, len(WIN.manager.tasks)))
+            self.assertEqual('audio', sound.combo.currentData().kind)
+            self.assertEqual('1080', WIN.settings.preset)
+
+        def choose(d, accept=False):
+            cap, preference = d.findChildren(QComboBox)
+            self.assertEqual(1080, cap.currentData())
+            self.assertFalse(preference.currentData())
+            preference.setCurrentIndex(1)
+
+            def text():
+                return ' '.join(x.text() for x in d.findChildren(QLabel))
+            self.assertIn('1080p', text())
+            self.assertIn('原画 1 个', text())
+            self.assertIn('普通 1 个', text())
+            self.assertNotIn('720p', text())
+            self.assertNotIn('2160p', text())
+            cap.setCurrentIndex(cap.findData(360))
+            self.assertIn('2 个超过上限', text())
+            self.assertIn('1 个大小未知', text())
+            cap.setCurrentIndex(cap.findData(1080))
+            verify('raw', 'hd')
+            if accept:
+                kit.agree(d)
+
+        with mock.patch.object(WIN.settings, 'save_data', False):
+            WIN._repicked.clear()
+            verify('raw', 'hd')
+            kit.step(WIN.batch_quality_btn.click, (ui.Dialog, choose))
+            verify('raw', 'hd')
+            kit.step(WIN.batch_quality_btn.click, (ui.Dialog, lambda d: choose(d, True)))
+            verify('ordinary', 'hd')
+            self.assertFalse(WIN.settings.save_data)
+            self.assertEqual(('ordinary', 'hd'), (a.picked, b.picked))
+            WIN._render_result(a)
+            verify('ordinary', 'hd')
+            a.combo.setCurrentIndex(0)
+            a.combo.activated.emit(0)
+            verify('raw', 'hd')
+            WIN.settings.save_data = True
+            WIN.setting_changed('save_data')
+            verify('ordinary', 'hd')
+            self.assertIsNone(WIN._mine({'picked': 'raw'}, a.video))
+            self.assertEqual(sound.picked, WIN._mine({'picked': sound.picked}, sound.video))
+            WIN.settings.save_data = False
+            WIN.setting_changed('save_data')
+            verify('raw', 'hd')
+
+            def stale(d):
+                choose(d)
+                WIN._render_result(b)
+                kit.agree(d)
+            kit.step(WIN.batch_quality_btn.click, (ui.Dialog, stale))
+            verify('raw', 'hd')
+
     def test_failed_cards(self):
         with mock.patch.object(gui.MainWindow, '_update_core_and_retry', lambda self: None):            # 真的会去跑 pip
             for act in ('', explain.PROXY, explain.LOGIN, explain.AGAIN, explain.MAYBE, explain.VERIFY):
@@ -2082,6 +2159,20 @@ class CardTest(kit.Smoke):
                 self.assertEqual(any(getattr(row.combo.itemData(i), 'kind', '') == 'video' for i in range(row.combo.count())), key == 'best')            # 只要声音的，菜单里不列视频
                 self.assertTrue(WIN._download_row(row.token))
                 self.assertEqual([(t.option.convert, t.option.kind) for t in WIN.manager.tasks], [(want, 'audio' if want else 'video')])
+
+    def test_episode_auto_download_uses_same_resolution_preference(self):
+        raw = {**kit._format(1080), 'format_id': 'original', 'format_note': '原画', 'filesize': 395571115}
+        regular = {**kit._format(1080), 'format_id': 'normal', 'filesize': 46871347}
+        for preset in ('best', '1080'):
+            for save, versions, want in ((True, [raw], 'original'), (True, [raw, regular], 'normal'),
+                                         (False, [raw, regular], 'original'), (False, [regular], 'normal')):
+                with self.subTest(preset=preset, save=save, want=want), mock.patch.multiple(WIN.settings, preset=preset, save_data=save):
+                    kit.reset()
+                    info = {**kit.INFOS['douyin'], 'formats': [*versions, kit._format(720)]}
+                    with mock.patch.dict(kit.INFOS, douyin=info):
+                        WIN._submit_urls(['https://example.com/douyin'], from_collection=True, auto_download=True)
+                        kit.parsed()
+                    self.assertEqual([want], [t.option.format for t in WIN.manager.tasks])
 
     def test_quality_not_seen(self):
         """抖音的原片更清楚、这次没查到：说清楚，能再查；要自动下载的先不下，查到了接着下；再查没成就留着原来的"""

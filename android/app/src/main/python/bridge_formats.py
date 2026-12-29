@@ -81,7 +81,8 @@ def _phone_options(info, hdr=None, codec=None):
            if o.kind == 'video' and len(o.streams) == 2]
     fmts = {f.get('format_id'): f for f in formats}
     for o in vp9:
-        same = [i for i, x in enumerate(options) if x.kind == 'video' and x.tag == o.tag]
+        same = [i for i, x in enumerate(options) if x.kind == 'video' and x.tag == o.tag
+                and (x.original, x.premium) == (o.original, o.premium)]
         if same:
             if _vp9_first(fmts.get(options[same[0]].streams[0][0]) or {}, fmts.get(o.streams[0][0]) or {}, codec):
                 options.insert(same[0], o)
@@ -131,6 +132,7 @@ def _option_rows(info, options):
     from app.core import direct_media
     from parse_results import _choice
     return [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
+             'original': o.original, 'premium': o.premium,
              'preview': o.preview, 'streams': len(o.streams), 'direct': direct_media.candidate(info, o),
              'save': _GALLERY_SAVE.get(o.format, '')} for o in options]
 
