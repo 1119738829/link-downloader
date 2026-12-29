@@ -242,9 +242,10 @@ class ResultStore(Store):
     def ids(self, cards=None):
         """按实际会打开的卡片分两组。只读卡片头，不解压正文。
 
-        同一次的多张可能是同一条推文里的不同视频，整组保留。跨两次才去重：
-        优先最近一次，除非它失败或尚未解析，而前一次有可用结果。
+        同一链接拆出的多张可能是同一条推文里的不同视频，整组保留。按解析缓存
+        的规则忽略分享来源。优先最近一次，除非它失败或尚未解析，而前一次有可用结果。
         """
+        from .parse_cache import link_key
         rows = [] if self._empty() else self._run(
             lambda db: db.execute('SELECT id, place, head FROM cards ORDER BY place<0, abs(place), rowid').fetchall(), [])
         self._known.update(cid for cid, _, _ in rows)
@@ -256,13 +257,14 @@ class ResultStore(Store):
                 continue
             url, ready = head['url'], head.get('state') in ('ok', 'list')
             part = int(place < 0)
-            groups[part].append((cid, url, ready))
-            if url not in preferred or ready and not preferred[url][1]:
-                preferred[url] = part, ready
+            key = link_key(url)
+            groups[part].append((cid, url, ready, key))
+            if key not in preferred or ready and not preferred[key][2]:
+                preferred[key] = part, url, ready
         result = [], []
         for part, group in enumerate(groups):
-            for cid, url, ready in group:
-                if preferred[url][0] == part:
+            for cid, url, ready, key in group:
+                if preferred[key][:2] == (part, url):
                     result[part].append(cid)
                     if cards is not None:
                         cards[cid] = (url, ready)

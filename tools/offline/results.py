@@ -99,6 +99,21 @@ class ResultStoreTest(unittest.TestCase):
         store.arrange(['a'], ['b', 'c'])
         self.assertEqual(self.again(store).ids(), ([], ['b', 'c']))
 
+    def test_sharing_parameters_do_not_duplicate_results(self):
+        """分享来源不同，缓存认成同一链接时只还原一组。分 P、网页实际参数仍要分清。"""
+        store = self.store()
+        dy = 'https://v.douyin.com/sample-one/'
+        pix = 'https://www.pixiv.net/artworks/123456'
+        bili = 'https://www.bilibili.com/video/BVexample'
+        site = 'https://example.invalid/file?id='
+        for prefix, suffix, part in (('new', '?utm_source=app', '1'), ('old', '', '2')):
+            for name, url in [('d', dy + suffix), ('p', pix + suffix), ('b', bili + '?p=' + part), ('w', site + part)]:
+                store.put(prefix + name, {'url': url, 'state': 'ok'}, {'info': _video()})
+        store.arrange(['newd', 'newp', 'newb', 'neww'], ['oldd', 'oldp', 'oldb', 'oldw'])
+        heads = {}
+        self.assertEqual(self.again(store).ids(heads), (['newd', 'newp', 'newb', 'neww'], ['oldb', 'oldw']))
+        self.assertEqual(heads['newd'], (dy + '?utm_source=app', True))
+
     def test_old_ones_keep_only_the_link(self):
         """上次关掉软件是很久以前了：还没摆出来的只剩标题和链接，和还没解析的一样。设置里选得再短也留一天；没解析成的、已经摆着的不动"""
         def closed(days):                   # 几天以前关掉的，这时候再打开
