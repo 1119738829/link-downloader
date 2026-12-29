@@ -168,8 +168,11 @@ internal fun HistoryScreen(vm: MainViewModel, back: () -> Unit, goHome: () -> Un
     }
     picker.deletion?.let { plan ->
         if (plan.scope.downloads) DownloadDeleteDialog(plan, section?.name, { model.deleteSelection(plan) }, picker::dismissDelete)
-        else VdAlert(title = plan.title, text = plan.description(section?.name),
-            confirm = "删除记录", danger = true, onConfirm = { model.deleteSelection(plan) }, onDismiss = picker::dismissDelete)
+        else {
+            val unfinished = DownloadRepo.tasks.any { it.unfinished || it.status == TaskStatus.FAILED }
+            VdAlert(title = plan.title, text = plan.description(section?.name, unfinished),
+                confirm = "删除记录", danger = true, onConfirm = { model.deleteSelection(plan) }, onDismiss = picker::dismissDelete)
+        }
     }
 }
 

@@ -43,7 +43,7 @@ internal class HistoryDeletion(val scope: HistoryScope, val ids: Set<Long>, val 
 
     fun chooseFiles(yes: Boolean) { deleteFiles = scope.downloads && yes }
 
-    fun description(sectionName: String?): String {
+    fun description(sectionName: String?, unfinishedVideos: Boolean = false): String {
         val where = when {
             scope.section >= 0 -> sectionName?.let { "「$it」分区" } ?: "当前分区"
             scope.downloads -> "「最近下载」"
@@ -51,7 +51,11 @@ internal class HistoryDeletion(val scope: HistoryScope, val ids: Set<Long>, val 
             scope.kind == "video" -> "「视频」"
             else -> "「全部」"
         } + if (scope.query.isNotEmpty()) "中搜索「${scope.query}」的结果" else ""
-        if (!scope.downloads) return "只删除${where}里的这 ${ids.size} 条解析记录。已下载的文件和有效缓存会保留。"
+        if (!scope.downloads) {
+            val warning = if (unfinishedVideos && scope.kind != "pan")
+                "\n\n还有视频没下完。删除对应的解析记录后，重开软件可能无法续传。" else ""
+            return "只删除${where}里的这 ${ids.size} 条解析记录。已下载的文件和有效缓存会保留。$warning"
+        }
         return "将从${where}移除这 ${ids.size} 条记录，其他分区和下载页也会同步更新。"
     }
 

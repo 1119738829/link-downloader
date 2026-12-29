@@ -15,6 +15,38 @@ class RecentDeletionTest {
     private fun manifest(vararg rows: JSONObject, shared: List<String> = emptyList()) =
         JSONObject().put("rows", JSONArray(rows.toList())).put("shared", JSONArray(shared))
 
+    @Test fun deletionAcceptsTheExactDigestProducedByStorage() {
+        val data = ByteArray(140000) { (it % 251).toByte() }
+        val out = java.io.ByteArrayOutputStream()
+        val stamp = Storage.writeAndHash(out) { it.write(data) }
+        assertTrue(stamp.startsWith("sha256:"))
+        var reads = 0
+        val input = out.toByteArray().inputStream()
+        assertTrue(matchesSavedDigest(stamp, { input }) { reads++ })
+        assertTrue(reads > 1)
+        data[77000] = 0
+        assertFalse(matchesSavedDigest(stamp, { data.inputStream() }) {})
+        assertFalse(matchesSavedDigest(stamp, { null }) {})
+        for (bad in listOf("", stamp.takeLast(64), stamp.dropLast(1), "other:$stamp", "sha256:" + "z".repeat(64))) {
+            assertFalse(matchesSavedDigest(bad, { error("不能读取身份不明的文件") }) {})
+        }
+        val result = runCatching {
+            matchesSavedDigest(stamp, { out.toByteArray().inputStream() }) { throw kotlinx.coroutines.CancellationException() }
+        }
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
+    @Test fun explainResumeRiskOnlyWhenClearingRelevantHistory() {
+        fun description(mode: String, kind: String, unfinished: Boolean) =
+            HistoryDeletion(scope.copy(mode = mode, kind = kind), setOf(1L)).description(null, unfinished)
+        for (kind in listOf("", "video")) {
+            assertTrue("无法续传" in description("parses", kind, true))
+            assertFalse("无法续传" in description("parses", kind, false))
+        }
+        assertFalse("无法续传" in description("parses", "pan", true))
+        assertFalse("无法续传" in description("downloads", "", true))
+    }
+
     @Test fun recordOnlyByDefaultAndCancelledConfirmationCannotBeReused() {
         val picker = HistoryPicker()
         picker.start()

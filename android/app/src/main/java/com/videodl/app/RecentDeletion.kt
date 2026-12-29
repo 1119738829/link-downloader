@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.io.File
+import java.io.InputStream
 import java.net.URLDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -35,6 +36,15 @@ internal fun isLocalOutput(uri: String): Boolean {
 }
 
 internal enum class LocalRemoval { DELETED, MISSING, KEEP }
+
+// Storage.writeAndHash 和 Storage.digest 写下的都是完整的 sha256: 前缀和 64 位十六进制数。
+private val storedDigest = Regex("sha256:[0-9a-f]{64}")
+
+internal fun matchesSavedDigest(identity: String, open: () -> InputStream?, checkActive: () -> Unit): Boolean {
+    if (!storedDigest.matches(identity)) return false
+    checkActive()
+    return open()?.use { Storage.digest(it, checkActive) } == identity
+}
 
 internal data class RemovalSummary(val records: Set<Long>, val deleted: Int, val shared: Int, val foldersLeft: Int = 0) {
     fun message(requested: Int): String = buildList {
@@ -97,13 +107,9 @@ private suspend fun removeLocal(ctx: Context, file: SavedOutput, album: String,
     } ?: return LocalRemoval.KEEP
     val path = Storage.pathOf(ctx, uri)
     val scope = currentCoroutineContext()
-    val same = when {
-        file.identity.startsWith("[") -> path != null && PyBridge.outputIdentity(path) == file.identity
-        file.identity.length == 64 -> resolver.openInputStream(uri)?.use { input ->
-            Storage.digest(input) { scope.ensureActive() }
-        } == file.identity
-        else -> false
-    }
+    val same = if (file.identity.startsWith("[")) {
+        path != null && PyBridge.outputIdentity(path) == file.identity
+    } else matchesSavedDigest(file.identity, { resolver.openInputStream(uri) }) { scope.ensureActive() }
     if (!same) return LocalRemoval.KEEP
     scope.ensureActive()
     val removed = if (media) resolver.delete(uri, null, null) == 1 else DocumentsContract.deleteDocument(resolver, uri)
