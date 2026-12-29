@@ -1825,19 +1825,31 @@ class CardTest(kit.Smoke):
             cap, preference = d.findChildren(QComboBox)
             self.assertEqual(1080, cap.currentData())
             self.assertFalse(preference.currentData())
+
+            def check_layout():
+                kit.spin()
+                for lab in d.findChildren(QLabel):
+                    if lab.isVisible() and lab.wordWrap():
+                        need = lab.heightForWidth(lab.width())
+                        self.assertGreaterEqual(lab.height(), need, ('批量画质说明被截断', lab.text(), lab.width()))
+
             preference.setCurrentIndex(1)
+            check_layout()
 
             def text():
                 return ' '.join(x.text() for x in d.findChildren(QLabel))
+            self.assertIn('只有原画也不降档', text())
             self.assertIn('1080p', text())
             self.assertIn('原画 1 个', text())
             self.assertIn('普通 1 个', text())
             self.assertNotIn('720p', text())
             self.assertNotIn('2160p', text())
             cap.setCurrentIndex(cap.findData(360))
+            check_layout()
             self.assertIn('2 个超过上限', text())
             self.assertIn('1 个大小未知', text())
             cap.setCurrentIndex(cap.findData(1080))
+            check_layout()
             verify('raw', 'hd')
             if accept:
                 kit.agree(d)

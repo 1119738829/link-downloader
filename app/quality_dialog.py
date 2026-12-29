@@ -60,7 +60,7 @@ def choose_quality(host, options, caps, initial, save_data):
 
     def preview():
         limit, save = cap.currentData(), preference.currentData()
-        hint.setText('在上限内选最高一档。同档有两版时选普通版，只有原画就保留原画，不降档。' if save else
+        hint.setText('在上限内选最高一档。同档优先普通版，只有原画也不降档。' if save else
                      '在上限内选最高一档。同档有两版时选原画或高码率版。')
         choices[:] = [core.pick_by_preference(opts, limit, save) for opts in options]
         heading, lines = _summary([opts[i] for opts, i in zip(options, choices)], limit)
@@ -70,6 +70,7 @@ def choose_quality(host, options, caps, initial, save_data):
         details.setMinimumHeight(height)
         area.setFixedHeight(min(130, height + 6))
         if dlg.isVisible():
+            dlg.panel.layout().activate()  # 说明或超限提示换行后，先让内层布局重新量高度。
             dlg._layout()
 
     cap.currentIndexChanged.connect(preview)
