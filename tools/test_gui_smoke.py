@@ -1781,6 +1781,20 @@ class CardTest(kit.Smoke):
             self.assertEqual(row.combo.currentData().kind, 'audio', preset)
         WIN._set_preset('best')
 
+    def test_quality_preference_on_single_card(self):
+        """未指定、最高、指定上限三种情况，逐个核对真实下拉框选中的版本。"""
+        row, = kit.parse('douyin')
+        row.video.options = [
+            core.QualityOption('原画 1080p', '1080p', 'raw', 'video', 1080, 377200000, original=True),
+            core.QualityOption('1080p', '1080p', 'ordinary', 'video', 1080, 44700000)]
+        WIN._render_result(row)
+        for preset in (None, 'best', 1080, 2160):
+            with mock.patch.object(WIN, '_preset_value', return_value=preset):
+                for save, want in ((True, 'ordinary'), (False, 'raw')):
+                    with self.subTest(preset=preset, save=save), mock.patch.object(WIN.settings, 'save_data', save):
+                        WIN._apply_preset(row)
+                        self.assertEqual(row.combo.currentData().format, want)
+
     def test_quality_preference_and_batch(self):
         """先预览再确认，只有这批视频变化。取消、单选、改默认和窗口打开时又进了新结果。"""
         self.addCleanup(WIN._set_preset, WIN.settings.preset)

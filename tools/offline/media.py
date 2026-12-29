@@ -306,8 +306,7 @@ class QualityPreferenceTest(unittest.TestCase):
         self.assertEqual([True, False], [o.premium for o in opts])
         self.assertEqual(1, core.pick_by_preference(opts, 1080, True))
 
-    def test_default_and_individual_mode_with_estimated_rates(self):
-        from app.results_page import ResultsPage
+    def test_preference_with_estimated_rates(self):
         info = self.info()
         info['duration'] = 179.6
         for f, mb in zip(info['formats'], (44.7, 377.2)):
@@ -315,13 +314,8 @@ class QualityPreferenceTest(unittest.TestCase):
         opts = core.build_options(info)
         self.assertIn('2.1 Mbps', opts[1].label)
         self.assertIn('17.6 Mbps', opts[0].label)
-        for preset in (None, 'best', 1080, 2160):
-            picked = []
-            combo = types.SimpleNamespace(count=lambda: len(opts), itemData=opts.__getitem__, setCurrentIndex=picked.append)
-            for save in (True, False):
-                win = types.SimpleNamespace(_preset_value=lambda: preset, settings=types.SimpleNamespace(save_data=save))
-                ResultsPage._apply_preset(win, types.SimpleNamespace(combo=combo))
-            self.assertEqual([1, 0], picked, preset)
+        for cap in (0, 1080, 2160):
+            self.assertEqual([1, 0], [core.pick_by_preference(opts, cap, save) for save in (True, False)], cap)
 
 
 class CodecPreferenceTest(unittest.TestCase):
