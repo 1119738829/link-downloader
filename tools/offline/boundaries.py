@@ -3,7 +3,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import queue
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,8 +17,298 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app import bili_lists, config, gdrive, task_store
-from testkit import BRIDGE, needs
+from testkit import BRIDGE, ROOT, needs
 from . import _TMP
+
+
+class LegacyStartupTest(unittest.TestCase):
+    """启动和导入都在临时目录。不打开真实窗口、浏览器或旧版安装目录。"""
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=_TMP)))
+        self.data = self.home / 'VideoDownloader'
+        self.pending = self.data / 'import_pending'
+        self.current = self.data / 'config.json'
+        self.legacy = self.home / '旧版'
+        self.legacy.mkdir()
+        self.before = b'{"theme":"light"}'
+        self.after = b'{"theme":"dark"}'
+
+    def child(self, code, *, expected=0):
+        p = subprocess.run([sys.executable, '-X', 'utf8', '-c', code], cwd=ROOT,
+                           env=dict(os.environ, APPDATA=str(self.home)), timeout=30, capture_output=True)
+        self.assertEqual(p.returncode, expected, p.stderr[-1200:])
+        return p.stdout.decode('utf-8').strip()
+
+    def launch(self, args=(), pre='', *, expected=0):
+        return self.child(f"""
+import os, runpy, sys
+from types import SimpleNamespace
+sys.frozen = True
+sys.executable = {str(self.legacy / 'test.exe')!r}
+sys.argv = ['main.py', *{args!r}]
+def run(instance, **kwargs):
+    from app.config import Settings
+    print(Settings.load().theme)
+sys.modules['app.gui'] = SimpleNamespace(run=run)
+sys.modules['app.browser'] = SimpleNamespace(available=lambda: False, shutdown=lambda: None)
+sys.modules['app.core'] = SimpleNamespace(preload=lambda: None, Parser=lambda *args: None, _js_runtimes=lambda: [])
+from app import core_update
+core_update.current_version = lambda: 'test'
+{pre}
+runpy.run_path('main.py', run_name='__main__')
+""", expected=expected)
+
+    def stage(self):
+        self.pending.mkdir(parents=True)
+        self.current.write_bytes(self.before)
+        (self.pending / 'config.json').write_bytes(self.after)
+
+    @staticmethod
+    def old_db(db):
+        db.execute('''create table downloads (
+            id integer primary key, vkey text not null, title text, platform text, uploader text,
+            url text, quality text, filepath text, size integer, ts real)''')
+
+    def test_import_is_read_only_and_primary_migrates_once(self):
+        (self.legacy / 'config.json').write_bytes(self.after)
+        self.child(f"import sys; sys.frozen=True; sys.executable={str(self.legacy / 'test.exe')!r}; "
+                   "from app.single_instance import default_name; default_name()")
+        self.assertFalse(self.data.exists())
+        self.assertEqual(self.launch(), 'dark')
+        self.assertEqual((self.legacy / 'config.json').read_bytes(), self.after)
+        self.current.write_bytes(self.before)
+        self.assertEqual(self.launch(), 'light')
+
+    def test_selftest_keeps_pending_settings_and_kernel(self):
+        self.stage()
+        self.current.write_bytes(b'{"proxy":"http://example.invalid"}')
+        original = self.current.read_bytes()
+        mark = self.data / 'core_update.reset'
+        mark.touch()
+        report = self.home / 'report.txt'
+        self.launch(('--selftest', str(report)))
+        self.assertIn('yt-dlp: test', report.read_text('utf-8'))
+        self.assertEqual(self.current.read_bytes(), original)
+        self.assertEqual((self.pending / 'config.json').read_bytes(), self.after)
+        self.assertTrue(mark.exists())
+
+    def test_selftest_with_url_does_not_consume_plain_login_files(self):
+        self.stage()
+        report = self.home / 'report.txt'
+        cookies = [self.legacy / 'cookies' / 'bilibili.txt', self.data / 'cookies' / 'example.txt',
+                   self.data / 'bilibili.txt', self.pending / 'cookies' / 'pending.txt']
+        sample = b'# Netscape HTTP Cookie File\n.test.invalid\tTRUE\t/\tFALSE\t0\tnone\tfake\n'
+        for path in cookies:
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(sample)
+        self.launch(('--selftest', str(report), 'https://example.invalid/a.mp4'), pre="""
+del sys.modules['app.core']
+from app import core
+def submit(url, ok, err, expand):
+    core.folder_cookies()
+    err(url, 'offline', '')
+core.Parser = lambda *args: SimpleNamespace(submit=submit)
+core.preload = lambda: None
+core._js_runtimes = lambda: []
+""")
+        self.assertIn('offline', report.read_text('utf-8'))
+        for path in cookies:
+            self.assertTrue(path.exists(), path.name)
+            self.assertEqual(path.read_bytes(), sample)
+        self.assertFalse((self.data / 'bilibili.bin').exists())
+        self.assertFalse((self.data / 'cookies' / 'example.bin').exists())
+
+    def test_read_only_backup_is_writable_after_import(self):
+        self.stage()
+        history = self.pending / 'history.db'
+        with contextlib.closing(sqlite3.connect(history)) as db:
+            self.old_db(db)
+        for path in (history, self.pending / 'config.json'):
+            path.chmod(0o444)
+        self.assertEqual(self.launch(), 'dark')
+        for name in ('history.db', 'config.json'):
+            self.assertTrue((self.data / name).stat().st_mode & 0o200, name)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 单实例锁')
+    def test_activate_does_not_import_until_primary_restarts(self):
+        from app.single_instance import SingleInstance, name_for
+        self.stage()
+        mark = self.data / 'core_update.reset'
+        mark.touch()
+        first = SingleInstance(name_for(str(self.data)))
+        try:
+            self.assertTrue(first.primary)
+            self.assertEqual(self.launch(), '')
+            self.assertTrue(first.activation_requested())
+            self.assertEqual(self.current.read_bytes(), self.before)
+            self.assertEqual((self.pending / 'config.json').read_bytes(), self.after)
+            self.assertTrue(mark.exists())
+        finally:
+            first.close()
+        self.assertEqual(self.launch(), 'dark')
+        self.assertFalse(self.pending.exists())
+        self.assertFalse(mark.exists())
+
+    def test_failed_switch_restores_all_and_next_start_can_retry(self):
+        self.stage()
+        for folder, n in ((self.data, 1), (self.pending, 2)):
+            db = sqlite3.connect(folder / 'history.db')
+            with contextlib.closing(db), db:
+                self.old_db(db)
+                db.execute("insert into downloads (vkey, size) values ('example', ?)", (n,))
+            (folder / 'cookies').mkdir()
+            (folder / 'cookies' / f'{n}.bin').write_bytes(bytes([n]))
+        neighbor = self.data / 'mine.txt'
+        neighbor.write_bytes(b'untouched')
+        def saved():
+            with contextlib.closing(sqlite3.connect(self.data / 'history.db')) as db:
+                return db.execute('select size from downloads').fetchone()[0]
+        self.assertEqual(self.launch(pre="""
+import shutil
+failed = False
+def block(fn):
+    def call(src, dst, *args, **kwargs):
+        global failed
+        if not failed and os.path.abspath(dst) == os.path.join(os.environ['APPDATA'], 'VideoDownloader', 'history.db'):
+            failed = True
+            raise PermissionError('history.db')
+        return fn(src, dst, *args, **kwargs)
+    return call
+os.replace, os.rename, shutil.copy2 = map(block, (os.replace, os.rename, shutil.copy2))
+"""), 'light')
+        self.assertEqual(saved(), 1)
+        self.assertEqual((self.pending / 'config.json').read_bytes(), self.after)
+        self.assertEqual(self.launch(), 'dark')
+        self.assertEqual(saved(), 2)
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(neighbor.read_bytes(), b'untouched')
+        self.assertEqual({f.name for f in (self.data / 'cookies').iterdir()}, {'1.bin', '2.bin'})
+
+    def test_replacing_pending_is_a_fresh_snapshot(self):
+        from app.legacy_data import stage_import
+        self.stage()
+        (self.pending / 'tasks.json').write_bytes(b'[]')
+        (self.legacy / 'config.json').write_bytes(b'{')
+        with patch.object(config, 'PENDING', str(self.pending)), patch.object(config, 'DATA', str(self.data)):
+            with self.assertRaises(OSError):
+                stage_import(self.legacy)
+            self.assertEqual((self.pending / 'config.json').read_bytes(), self.after)
+            (self.legacy / 'config.json').write_bytes(b'{}')
+            stage_import(self.legacy)
+        self.assertEqual(list(self.pending.iterdir()), [self.pending / 'config.json'])
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertEqual(self.launch(), 'system')
+        self.assertFalse((self.data / 'tasks.json').exists())
+
+    def test_interrupted_install_and_wal_recovery(self):
+        self.stage()
+        db = sqlite3.connect(self.pending / 'history.db')
+        with contextlib.closing(db):
+            self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+            self.old_db(db)
+            db.execute("insert into downloads (id, vkey) values (123, 'example')")
+            db.commit()
+            self.assertGreater((self.pending / 'history.db-wal').stat().st_size, 0)
+            self.launch(pre="""
+original = os.rename
+def interrupted(src, dst):
+    original(src, dst)
+    if os.path.abspath(dst) == os.path.join(os.environ['APPDATA'], 'VideoDownloader', 'config.json'):
+        os._exit(43)
+os.rename = interrupted
+""", expected=43)
+            self.assertEqual(self.current.read_bytes(), self.after)
+            # 模拟突然关机留下未合并的副本。
+            files = {p.name: p.read_bytes() for p in self.pending.glob('history.db*')}
+        for name, value in files.items():
+            (self.pending / name).write_bytes(value)
+        (self.pending / 'config.json').write_bytes(b'{')
+        self.assertEqual(self.launch(), 'light')
+        self.assertEqual(self.current.read_bytes(), self.before)
+        (self.pending / 'config.json').write_bytes(self.after)
+        self.assertEqual(self.launch(), 'dark')
+        self.assertFalse(self.pending.exists())
+        with contextlib.closing(sqlite3.connect(self.data / 'history.db')) as db:
+            self.assertEqual(db.execute('select id from downloads').fetchall(), [(123,)])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 不允许重命名打开的数据库')
+    def test_open_database_and_missing_config_stay_unchanged(self):
+        self.stage()
+        self.current.unlink()
+        with contextlib.closing(sqlite3.connect(self.pending / 'history.db')) as pending:
+            self.old_db(pending)
+        with contextlib.closing(sqlite3.connect(self.data / 'history.db')) as db:
+            db.execute('create table original (v)')
+            self.assertEqual(self.launch(), 'system')
+            self.assertFalse(self.current.exists())
+            self.assertEqual(db.execute('select count(*) from original').fetchone()[0], 0)
+        self.assertEqual(self.launch(), 'dark')
+        self.assertFalse(self.pending.exists())
+
+    def test_wrong_kind_of_legacy_item_must_not_replace_login_directory(self):
+        self.stage()
+        (self.data / 'cookies').mkdir()
+        login = self.data / 'cookies' / 'test.bin'
+        login.write_bytes(b'preserve')
+        (self.pending / 'cookies').write_bytes(b'not a folder')
+        self.assertEqual(self.launch(), 'light')
+        self.assertEqual(login.read_bytes(), b'preserve')
+        self.assertEqual((self.pending / 'config.json').read_bytes(), self.after)
+
+    def test_abandoned_snapshot_does_not_reappear_after_a_second_restart(self):
+        self.stage()
+        previous = self.data / 'import_pending.previous'
+        previous.mkdir()
+        (previous / 'config.json').write_bytes(self.before)
+        self.assertEqual(self.launch(), 'dark')
+        self.assertEqual(self.launch(), 'dark')
+        self.assertFalse(self.pending.exists())
+
+    def test_interrupted_replacement_before_new_snapshot_keeps_the_original(self):
+        self.stage()
+        self.pending.rename(self.data / 'import_pending.previous')
+        self.assertEqual(self.launch(), 'dark')
+        self.assertFalse(self.pending.exists())
+
+    def test_locked_retired_snapshot_does_not_report_a_false_failure(self):
+        from app.legacy_data import stage_import
+        self.stage()
+        (self.legacy / 'config.json').write_bytes(b'{}')
+        rename = os.rename
+
+        def locked(src, dst):
+            if Path(src) == self.data / 'import_pending.previous':
+                raise PermissionError('busy')
+            return rename(src, dst)
+
+        with patch.object(config, 'PENDING', str(self.pending)), patch.object(config, 'DATA', str(self.data)), \
+                patch.object(os, 'rename', locked):
+            self.assertEqual(stage_import(self.legacy), ['config.json'])
+        self.assertEqual(self.launch(), 'system')
+        self.assertEqual(self.launch(), 'system')
+
+    def test_invalid_old_tasks_or_history_leave_every_current_file_in_place(self):
+        from app.legacy_data import stage_import
+        self.stage()
+        (self.legacy / 'config.json').write_bytes(b'{}')
+        with patch.object(config, 'PENDING', str(self.pending)), patch.object(config, 'DATA', str(self.data)):
+            tasks = self.legacy / 'tasks.json'
+            for bad in (b'[', b'{}', b'[1]', b'[{}]', b'[{"video":{}, "option":null}]'):
+                with self.subTest(bad=bad):
+                    tasks.write_bytes(bad)
+                    with self.assertRaises(OSError):
+                        stage_import(self.legacy)
+            tasks.unlink()
+            history = self.legacy / 'history.db'
+            for schema in ('', 'create table another_app (id)', 'create table downloads (vkey)'):
+                with self.subTest(schema=schema):
+                    with contextlib.closing(sqlite3.connect(history)) as db:
+                        db.execute(schema)
+                    with self.assertRaises(OSError):
+                        stage_import(self.legacy)
+                    history.unlink()
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertEqual((self.pending / 'config.json').read_bytes(), self.after)
 
 
 class SavedFileTest(unittest.TestCase):
@@ -490,6 +783,58 @@ class EnginePipeTest(unittest.TestCase):
         self.assertIs(e._outgoing, current)
         self.assertEqual(e._waiters[1][1], {})
         self.assertFalse(e._waiters[1][0].is_set())
+
+    def test_retry_while_previous_output_is_still_closing(self):
+        """上一进程已退出但读线程还没收尾。重试要能叫停旧写线程，不能关到新队列。"""
+        from app import pan
+        e = pan.Engine()
+        gates = [threading.Event(), threading.Event()]
+        threads, queues = [], []
+
+        def worker(**kw):
+            t = threading.Thread(**kw)
+            threads.append(t)
+            return t
+
+        def child(gate):
+            class Output(io.BytesIO):
+                def __iter__(self):
+                    gate.wait(8)
+                    return super().__iter__()
+            return SimpleNamespace(stdin=io.BytesIO(), stdout=Output(), stderr=io.BytesIO(), poll=lambda: 0)
+
+        first, second = map(child, gates)
+        with tempfile.TemporaryDirectory(dir=_TMP) as home, patch.object(pan, 'DATA_DIR', home), \
+                patch.object(pan, 'engine_path', lambda: sys.executable), patch.object(pan, 'migrate_pandl_accounts'), \
+                patch.object(pan, 'threading', SimpleNamespace(Thread=worker)), \
+                patch.object(pan.subprocess, 'Popen', side_effect=[first, second]):
+            try:
+                e.start(home)
+                queues.append(e._outgoing)
+                e.retry(home)
+                queues.append(e._outgoing)
+                self.assertIs(e.proc, second)
+                gates[0].set()
+                for t in threads[:3]:
+                    t.join(2)
+                self.assertFalse(any(t.is_alive() for t in threads[:3]), '旧进程的线程没有退出')
+                self.assertTrue(all(pipe.closed for pipe in (first.stdin, first.stdout, first.stderr)))
+                self.assertIs(e._outgoing, queues[1])
+                self.assertFalse(second.stdin.closed)
+                e._stopping = True
+                gates[1].set()
+                for t in threads[3:]:
+                    t.join(2)
+                self.assertFalse(any(t.is_alive() for t in threads[3:]))
+                self.assertTrue(all(pipe.closed for pipe in (second.stdin, second.stdout, second.stderr)))
+            finally:
+                e._stopping = True
+                for gate in gates:
+                    gate.set()
+                for q in queues:
+                    q.put(None)
+                for t in threads:
+                    t.join(2)
 
     def test_expired_call_never_written(self):
         e = self.engine

@@ -74,6 +74,10 @@ class _Item(QWidget):
         self.head = _Fold(title)
         self.head.clicked.connect(lambda: self.set_open(not self.head.open))
         v.addWidget(self.head)
+        self.preview = _label('', 'rowDesc')
+        self.preview.setContentsMargins(10, 0, 16, 8)
+        self.preview.hide()
+        v.addWidget(self.preview)
         self.body = _label(rich(text), 'dialogText')
         self.body.setTextFormat(Qt.RichText)
         self.body.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -84,7 +88,20 @@ class _Item(QWidget):
     def set_open(self, on):
         self.head.open = on
         self.head.update()
+        self.preview.setVisible(not on and bool(self.preview.text()))
         self.body.setVisible(on)
+
+
+def _excerpt(text, word):
+    line = next(s for s in help_guide.plain(text).split('\n') if word in s.lower()).strip().removeprefix('· ')
+    pos = max(0, line.lower().find(word))
+    start = line.rfind('。', 0, pos) + 1
+    end = line.find('。', pos + len(word))
+    sentence = line[start:end + 1 if end >= 0 else None]
+    if len(sentence) <= 60:
+        return sentence
+    left = max(0, min(pos - start - 16, len(sentence) - 60))
+    return ('…' if left else '') + sentence[left:left + 60] + ('…' if left + 60 < len(sentence) else '')
 
 
 class HelpPage:
@@ -113,18 +130,13 @@ class HelpPage:
         row.addWidget(self.search, 1)
         row.addWidget(_btn('再看一遍新手引导', lambda: (panel.close_panel(), show_tour(win, force=True))))
         lay.addLayout(row)
-        self.groups = []
-        for title, entries in help_guide.groups(PLATFORM):
-            lay.addSpacing(18)
-            head = _label(title, 'sectionTitle', wrap=False)
-            lay.addWidget(head)
-            lay.addSpacing(4)
-            items = []
-            for t, text in entries:
-                it = _Item(t, text)
-                lay.addWidget(it)
-                items.append(it)
-            self.groups.append((head, items))
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(0)
+        lay.addLayout(self.rows)
+        self.normal = [(_label(title, 'sectionTitle', wrap=False), [_Item(t, text) for t, text in entries])
+                       for title, entries in help_guide.groups(PLATFORM)]
+        self.match_heads = [_label(s, 'sectionTitle', wrap=False) for s in ('标题匹配', '正文匹配')]
+        self.saved_open = None
         self.empty = _label('没有找到相关的帮助。换个词试试，或者加 QQ 群 ' + help_guide.QQ_GROUP + ' 问问。', 'rowDesc')
         self.empty.hide()
         lay.addSpacing(8)
@@ -134,20 +146,43 @@ class HelpPage:
         self.timer.setInterval(150)
         self.timer.timeout.connect(self.filter)
         self.search.textChanged.connect(lambda _: self.timer.start())
+        self.filter()
 
     def filter(self):
         q = self.search.text().strip()
-        any_hit = False
+        while self.rows.count():
+            widget = self.rows.takeAt(0).widget()
+            if widget:
+                widget.hide()
+        entries = [it for _, items in self.normal for it in items]
+        if q:
+            if self.saved_open is None:
+                self.saved_open = {it for it in entries if it.head.open}
+            titles, bodies = [], []
+            for it in entries:
+                if not help_guide.matches(it.title, it.text, q):
+                    continue
+                word = next((w for w in q.lower().split() if w not in it.title.lower()), '')
+                it.preview.setText(_excerpt(it.text, word) if word else '')
+                it.set_open(False)
+                (bodies if word else titles).append(it)
+            self.groups = [(head, items) for head, items in zip(self.match_heads, (titles, bodies)) if items]
+        else:
+            self.groups = self.normal
+            if self.saved_open is not None:
+                for it in entries:
+                    it.preview.clear()
+                    it.set_open(it in self.saved_open)
+                self.saved_open = None
         for head, items in self.groups:
-            hits = 0
+            self.rows.addSpacing(18)
+            self.rows.addWidget(head)
+            head.show()
+            self.rows.addSpacing(4)
             for it in items:
-                ok = help_guide.matches(it.title, it.text, q)
-                it.setVisible(ok)
-                it.set_open(bool(q) and ok)
-                hits += ok
-            head.setVisible(hits > 0)
-            any_hit = any_hit or hits > 0
-        self.empty.setVisible(not any_hit)
+                self.rows.addWidget(it)
+                it.show()
+        self.empty.setVisible(not self.groups)
 
 
 def show_entry(win, title):

@@ -169,6 +169,7 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int, pre
 
     val linkId: String = link.optString("id")
     var state by mutableStateOf("opening")
+    internal var retry by mutableStateOf(false)
     var error by mutableStateOf("")
     var pwd by mutableStateOf(link.optString("pwd"))
     var pwdLabel by mutableStateOf("提取码")
@@ -459,6 +460,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         s.repeatBatch = ""
         PanEngine.retryIfNeeded()
         s.pwd = pwd
+        s.retry = s.state == "error"
         s.state = "opening"
         s.title = s.link.optString("url")
         s.error = ""

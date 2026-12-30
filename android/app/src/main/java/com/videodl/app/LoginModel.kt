@@ -180,7 +180,7 @@ internal class LoginModel(private val vm: MainViewModel) {
     fun onBiliLoggedIn() {
         refreshBili()
         vm.kept.whenShown {
-            val biliItems = vm.items.filter { it.state != "paused" &&       // 先停着的，等用户点继续
+            val biliItems = vm.items.filter { it.state != "paused" && !it.again &&       // 先停着的，等用户点继续
                 (it.platform.startsWith("B站") || "bilibili.com" in it.url || "b23.tv" in it.url) }
             vm.lookAgain(biliItems, keep = true)
             vm.toast("✓ B站登录成功" + if (biliItems.isNotEmpty()) "，已重新解析 ${biliItems.size} 个 B站视频" else "")

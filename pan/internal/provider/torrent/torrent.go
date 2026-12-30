@@ -218,6 +218,8 @@ func (m *Manager) clientFor(private bool) (*torrent.Client, error) {
 			}
 			if strings.HasPrefix(d.DialerNetwork(), "udp") {
 				d = fallbackUTP{d}
+			} else if strings.HasPrefix(d.DialerNetwork(), "tcp") {
+				d = &preferredTCP{Dialer: d}
 			}
 			cl.AddDialer(d)
 		}

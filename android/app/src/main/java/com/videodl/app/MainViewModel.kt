@@ -290,6 +290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val ids = AtomicLong(1)
     private val notifyUi: (String) -> Unit = ::toast
+    private val networkChanged: () -> Unit = ::onNetworkChanged
     val cloud = (app as LinkApplication).cloud              // 谷歌云盘备份
     private val parseSlots = Semaphore(3)
     private val slowSlots = Semaphore(2)        // 抖音单独排队：别的网站不用陪着等
@@ -367,6 +368,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 流量保护：换到移动数据时暂停下载（设置 → 后台与网站登录 →「用移动数据时」）
         NetGuard.changeMode(prefs.getString("metered_mode", "ask").let { if (it == "continue" || it == "wifi") it else "ask" })
         NetGuard.onMessage = notifyUi
+        NetGuard.onMoved = networkChanged
         NetGuard.attach(app)
         AppUpdate.attach(app)
         AppUpdate.onMessage = notifyUi
@@ -454,6 +456,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             DownloadRepo.comments = { null }
         }
         if (NetGuard.onMessage === notifyUi) NetGuard.onMessage = null
+        if (NetGuard.onMoved === networkChanged) NetGuard.onMoved = null
         if (AppUpdate.onMessage === notifyUi) AppUpdate.onMessage = null
         if (cloud.onMessage === notifyUi) {
             cloud.onMessage = null
@@ -579,9 +582,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!PyBridge.retain(key)) return
         val naming = nameRules
         val platform = item.platform
+        val episode = item.episode
         viewModelScope.launch(Dispatchers.IO) {
             val work = File(getApplication<Application>().cacheDir, "cover_${java.util.UUID.randomUUID()}")
-            val cover = DownloadRepo.saveCover(key, work, naming, platform)
+            val cover = DownloadRepo.saveCover(key, work, naming, platform, episode = episode)
             work.deleteRecursively()
             withContext(Dispatchers.Main) {
                 toast(if (cover != null) "✓ 封面已保存到" + cover.where else "保存封面失败，请稍后重试")
@@ -705,7 +709,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 返回开始解析的个数：新加的，加上以前没解析成功、这次又粘贴的。
      *  [renew]：用户点的是「重新解析」，不用以前留着的结果，已经在列表里的也再读一次 */
     internal fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
-                            batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = "", note: String = "",
+                            batch: Int = ++batchNo, episodes: Map<String, Episode> = emptyMap(), privatePick: String = "", note: String = "",
                             renew: Boolean = false, report: ((Int, Int) -> Unit)? = null, home: KsHomeBatch? = null): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
             clearVideos()
@@ -722,18 +726,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val anew = if (renew) items.filter { it.url in asked && it.state == "ok" && it.privatePick == privatePick } - again.toSet() else emptyList()
         again.forEach {
             if (it.state != "ok") it.keepForNow()
-            if (it.platform == "Pixiv") it.fromCollection = fromCollection
-            it.privatePick = privatePick
-            it.autoRes = autoRes
-            playlets[it.url]?.let { hint -> it.playlet = hint }
+            it.setOrigin(fromCollection, episodes[it.url], privatePick, autoRes)
         }
         // 新解析的放在最上面；一次加入多个时保持原来的先后顺序
         val added = fresh.mapIndexed { i, url ->
             VideoItem(ids.getAndIncrement(), url, batch).also {
-                it.fromCollection = fromCollection
-                it.privatePick = privatePick
-                it.playlet = playlets[url].orEmpty()
-                it.autoRes = autoRes
+                it.setOrigin(fromCollection, episodes[url], privatePick, autoRes)
                 items.add(i, it)
             }
         }
@@ -763,17 +761,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                          onCache: ((Int) -> Unit)? = null, home: KsHomeBatch? = null) {
         val at = stops.again(again)
         val going = stops.going(list)
+        val resuming = again.filter { (it.state == "paused" || it.again || it.stop != null) && it.site !in going }.map { it.url }
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
         val may = JSONArray(reuse.map { JSONArray(listOf(list.indexOf(it), !it.fromCollection, it.autoRes != null)) })
         viewModelScope.launch(Dispatchers.IO) {
-            if (again.isNotEmpty()) runCatching { PyBridge.tryNow(again.map { it.url }) }
-            val plan = runCatching { PyBridge.planBatch(list.map { it.url }, may) }.getOrDefault(emptyList())
+            if (again.isNotEmpty()) runCatching { PyBridge.tryNow(again.map { it.url }, resuming) }
+            val plan = runCatching { PyBridge.planBatch(list.map { it.url }, may) }.getOrDefault(emptyList()).toMutableList()
             val (kept, rest) = runs.indices.partition { (plan.getOrNull(it)?.kept ?: 0) > 0 }
+            val returning = again.toSet()
             withContext(Dispatchers.Main) {
-                list.zip(plan) { item, place -> item.site = place.site }
+                for ((i, place) in plan.withIndex()) {
+                    val item = list[i]
+                    item.site = place.site
+                    plan[i] = lines.rejoin(place, item in returning && place.site in going)
+                }
                 stops.again(again, at)                  // 重开以后才摆出来的，这时候才知道是哪个网站的
                 stops.begin(list, going, at)
-                for (i in kept) runs[i].let { (item, generation) -> if (generation == item.generation) item.begun = true }        // 马上就好，不算排着队的
+                for (i in kept) runs[i].let { (item, generation) -> if (generation == item.generation) item.recalling = true }
                 if (kept.isEmpty()) onCache?.invoke(0)
             }
             suspend fun ask(i: Int) {
@@ -781,7 +785,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val place = plan.getOrNull(i)
                 if (place == null || place.line.isEmpty()) launch {
                     val slow = runCatching { PyBridge.needsQueue(item.url) }.getOrDefault(false)
-                    item.waiting = slow
+                    if (slow) withContext(Dispatchers.Main) { if (generation == item.generation) item.waiting = true }
                     (if (slow) slowSlots else parseSlots).withPermit { parseNow(item, generation, privatePick, false, home) }
                 } else withContext(Dispatchers.Main) {
                     lines.add(place.line, ParseLines.Job(item.url, place.many, { item in items && generation == item.generation },
@@ -813,7 +817,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             return withContext(Dispatchers.Main) {
                 if (item !in items || generation != item.generation) return@withContext null
-                if (r == null) item.begun = false else applyParse(item, r, home = home)
+                item.recalling = false
+                if (r != null) applyParse(item, r, home = home)
                 r != null
             }
         } finally {
@@ -831,17 +836,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         parseAll(all, all)
     }
 
-    /** 排着队、还没轮到的有几个；先停着的有几个 */
-    val queuedCount get() = items.count { it.state == "parsing" && !it.begun }
+    val queuedCount get() = items.count { it.canPause && !it.begun }
+    val pausableCount get() = items.count { it.canPause }
     val pausedCount get() = items.count { it.state == "paused" || it.again }
 
-    /** 暂停解析：排着队的先停着，正在解析的做完。换好网络、改好间隔再继续 */
-    fun pauseParsing() = items.forEach { it.pause() }
+    /** 暂停解析：排着队的和正在解析的一起停。换好网络、改好间隔再继续 */
+    fun pauseParsing(only: VideoItem? = null) {
+        if (only == null) items.forEach { it.pause() } else only.pause()
+        lines.wake()
+    }
     /** 接着解析先停着的。[busy]：只要因为这个网站说太频繁停住的 */
     fun resumeParsing(busy: String = "") = kept.whenShown { lookAgain(items.toGoOn(busy)) }
 
     private val stops = ParseStops(items)
     internal val stopped get() = items.stopped()
+
+    private fun onNetworkChanged() {
+        stops.moved()
+        lines.wake()
+        if (pausedCount > 0) toast("网络已切换，可以点「继续解析」了")
+    }
 
     /** 解析的结果 [r] 说网站要人机验证、太频繁：后面排着的都先停着。返回停住了几个，null = [item] 自己也算先停着 */
     private fun stopRest(item: VideoItem, r: JSONObject, atHand: Set<String>): Int? {
@@ -870,6 +884,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!item.keepOld) releaseCard(item)
         item.removedDuringParse = emptySet()
         item.begun = false
+        item.recalling = false
         item.state = "parsing"
         item.error = ""
         item.errorBody = ""
@@ -894,12 +909,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (!wanted) return@withContext
-        val r = runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet, privatePick, more) {
-            if (item !in items || generation != item.generation) false else {
-                item.note = it
-                true
+        val note = object : ParseNote {
+            override fun stopped() = generation != item.generation
+            override fun show(text: String): Boolean {
+                if (stopped()) return false
+                viewModelScope.launch {
+                    if (!stopped() && item.state == "parsing") item.note = text
+                }
+                return true
             }
-        } }.getOrElse { JSONObject().put("error", it.message ?: "解析出错") }
+        }
+        val r = runCatching { PyBridge.parse(item.url, !item.fromCollection, item.playlet, privatePick, more, note) }
+            .getOrElse { JSONObject().put("error", it.message ?: "解析出错") }
         val atHand = if (r.optInt("stop") == 0) emptySet() else {           // 后面的要先停着了，哪些不用停
             val urls = withContext(Dispatchers.Main) { items.filter { it.state == "parsing" }.map { it.url } }
             runCatching { PyBridge.atHand(urls) }.getOrDefault(emptySet())
@@ -922,11 +943,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tg.shares.count { it.state == "error" }
 
     /** 抖音的原片更清楚、这次没查到的有几张 */
-    val unseenCount get() = items.count { it.state == "ok" && it.unseen.isNotEmpty() }
+    val unseenCount get() = items.count { it.state == "ok" && it.canRetry }
+
+    val retryCount get() = items.count { it.retrying } + pan.shares.count { it.state == "opening" && it.retry } +
+        tg.shares.count { it.state == "opening" && it.retry }
 
     /** 没解析成功的、没查全清晰度的，全部重新解析一遍（忘了开 VPN、断网、被网站限制时，不用一张张点） */
     fun retryFailed() = kept.whenShown {
-        lookAgain(items.filter { it.state == "error" && !it.dead || it.state == "ok" && it.unseen.isNotEmpty() })
+        if (retryCount > 0) return@whenShown
+        lookAgain(items.filter { it.canRetry })
         pan.shares.filter { it.state == "error" }.forEach { pan.open(it) }
         tg.shares.filter { it.state == "error" }.forEach { tg.open(it) }
     }
@@ -996,6 +1021,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (at >= 0) for (extra in results.drop(1)) {
                     val v = VideoItem(ids.getAndIncrement(), item.url, item.batch).also {
                         it.fromCollection = item.fromCollection
+                        it.episode = item.episode
                         it.autoRes = autoRes
                     }
                     items.add(++at, v)
@@ -1057,8 +1083,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun clearVideos() {
         kept.stop()
-        items.forEach { releaseCard(it) }
+        items.forEach { it.generation++; releaseCard(it) }
         items.clear()
+        lines.wake()
     }
 
     /** 登录变更时丢弃旧账号的结果和未返回的请求，正在下载的任务有独立的会话核对。 */
@@ -1078,7 +1105,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun remove(item: VideoItem) {
-        if (items.remove(item)) releaseCard(item)
+        if (items.remove(item)) {
+            item.generation++
+            lines.wake()
+            releaseCard(item)
+        }
         if (items.isEmpty() && pan.shares.isEmpty() && tg.shares.isEmpty()) { fresh = false; refreshGreeting(force = true) }
     }
 
@@ -1248,7 +1279,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fun submit(ticket: String) {
             episodeSheet = null
             submitUrls(selected.map { it.url }, fromCollection = true, autoRes = if (autoDownload) res else null,
-                playlets = selected.filter { it.playlet.isNotEmpty() }.associate { it.url to it.playlet }, privatePick = ticket,
+                episodes = selected.associateBy { it.url }, privatePick = ticket,
                 note = paidPart(sheet.episodes).let { if (it.isEmpty()) "" else "。${it}是付费内容，跳过了" })
         }
         if (!sheet.isPrivatePixiv) {

@@ -75,10 +75,10 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                 },
                 contentAlignment = Alignment.Center) {
                 when {
+                    item.state == "paused" -> Text("已暂停", color = P.text3, fontSize = 12.sp)
                     item.thumbnail.isNotEmpty() -> AsyncImage(previewImage(item.thumbnail), null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
                     item.state == "parsing" -> Spark(30.dp, busy = true)
-                    item.state == "paused" -> Text("还没解析", color = P.text3, fontSize = 12.sp)
                     item.state == "error" -> Text("解析失败", color = P.text3, fontSize = 12.sp)
                     item.state == "list" -> LIcon(LineIcons.List, P.text3, 28.dp)
                     item.isText -> LIcon(LineIcons.Book, P.text3, 28.dp)
@@ -92,7 +92,10 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                     "error" -> Modifier.originalLink(ctx, item.url, openOnTap = false)
                     else -> Modifier
                 }
-                Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp,
+                val heading = remember(item.title, item.episode, item.state) {
+                    if (item.state == "ok") episodeHeading(item.title, item.episode) else item.title
+                }
+                Text(heading, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp,
                     modifier = Modifier.clip(RoundedCornerShape(6.dp)).then(titleAction),
                     fontWeight = if (item.state == "ok" || item.state == "list") FontWeight.SemiBold else FontWeight.Normal,
                     color = if (item.state == "ok" || item.state == "list") P.text else P.text3)
@@ -103,7 +106,15 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                         PageFetcher.watching == item.url -> "正在后台打开网页找视频，最多半分钟…"
                         else -> item.note.ifEmpty { "正在解析…" }
                     }, color = P.text3, fontSize = 13.sp)
-                    "paused" -> Text(if (item.stop?.gate == true) "先停着，等做完人机验证" else "先停着，还没解析", color = P.text3, fontSize = 13.sp)
+                    "paused" -> {
+                        val note = when {
+                            item.stop?.gate == true -> "先停着，等做完人机验证"
+                            item.stop != null -> "网站提示解析太频繁，请稍后再继续"
+                            item.autoRes != null -> "继续解析后会自动下载"
+                            else -> ""
+                        }
+                        if (note.isNotEmpty()) Text(note, color = P.text3, fontSize = 13.sp)
+                    }
                     "error" -> Unit
                     "list" -> Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -134,7 +145,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             val canComments = (item.platform.startsWith("B站") || item.platform in setOf("YouTube", "抖音")) && commentSupported(item.pageUrl)
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (item.cached > 0) LinkTag(LineIcons.Refresh, "${fmtAgo(item.cached)}的缓存 · 重新解析") { vm.lookAgain(listOf(item), keep = true) }
+                if (item.again) LinkTag(LineIcons.Play, "继续解析") { vm.lookAgain(listOf(item)) }
+                else if (item.cached > 0) LinkTag(LineIcons.Refresh, "${fmtAgo(item.cached)}的缓存 · 重新解析") { vm.lookAgain(listOf(item), keep = true) }
                 // 下过很多种清晰度、好几段的：只写两个，和电脑版一样
                 val had = item.history.map { it.quality }.distinct()
                 if (had.isNotEmpty()) Tag("✓ 已下载 " + had.take(2).joinToString("、") + if (had.size > 2) " 等 ${had.size} 个" else "", P.tintOk, P.ok)
@@ -176,7 +188,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                     vm.ksSupplement = KuaishouSupplement(item)
                 }
             }
-            if (item.unseen.isNotEmpty()) {
+            if (item.unseen.isNotEmpty() && !item.again) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (item.unseen == "verify") OutlineButton("去验证", icon = LineIcons.User) { doors.verify(VERIFY_SITES.first(), item.pageUrl, item.gate) }
@@ -214,7 +226,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 // 屏幕窄、字体大时一行放不下：换行
                 FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlineButton("重新解析", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
+                    OutlineButton(if (item.again) "继续解析" else "重新解析", icon = if (item.again) LineIcons.Play else LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
                     PrimaryButton(if (item.sheet?.hasOpus == true || item.sheet?.isPixiv == true) "选择作品" else "选择视频",
                         icon = LineIcons.List) { vm.openList(item) }
                 }
@@ -224,7 +236,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { vm.remove(item) }) { Text("移除", color = P.text3) }
-                if (item.state == "paused") OutlineButton("解析", icon = LineIcons.Play) { vm.lookAgain(listOf(item)) }
+                if (item.canPause) OutlineButton("暂停解析", icon = LineIcons.Pause) { vm.pauseParsing(item) }
+                if (item.state == "paused") OutlineButton("继续解析", icon = LineIcons.Play) { vm.lookAgain(listOf(item)) }
                 if (item.state == "error" && item.sheet != null) OutlineButton("用原来的列表", icon = LineIcons.List) { vm.openList(item) }
                 if (item.state == "error" && !item.dead) OutlineButton("重试", icon = LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
                 // 要登录才能看：直接去登录这个网站，登录好以后自动重新解析
@@ -299,7 +312,7 @@ private fun QualitySelector(item: VideoItem, vm: MainViewModel) {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(12.dp))
             .clickable { open = true }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(selected?.let { label(it, true) } ?: "", fontSize = 14.sp, color = P.text,
-                maxLines = if (item.options.getOrNull(item.selected)?.kind == "audio") 3 else 1,
+                maxLines = if (selected?.kind == "audio") 3 else 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             LIcon(LineIcons.ChevronDown, P.text3, 18.dp)
         }

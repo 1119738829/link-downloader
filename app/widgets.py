@@ -1,14 +1,16 @@
 """自定义控件：单行省略文本、封面缩略图（含后台加载）、封面预览窗口。"""
+import contextlib
 import logging
 import hashlib
 import os
 import re
+import tempfile
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -409,35 +411,54 @@ def cover_url(info):
 
 
 def safe_filename(name, limit=80):
-    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', ' ', name or '').strip().strip('.')
-    return (name[:limit].rstrip() or 'cover')
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', ' ', name or '').strip().strip('.')
+    return name.encode('utf-16-le', 'ignore')[:limit * 2].decode('utf-16-le', 'ignore').rstrip() or 'cover'
 
 
-def save_cover_bytes(data, out_dir, title):
+def save_cover_bytes(data, out_dir, title, groups=()):
     """把封面原图保存为 JPG（本来就是 JPG 时原样写入，不二次压缩），返回保存路径。"""
-    os.makedirs(out_dir, exist_ok=True)
-    base = os.path.join(out_dir, f'{safe_filename(title)} [封面]')
-    path, n = base + '.jpg', 1
-    while os.path.exists(path):
-        n += 1
-        path = f'{base} ({n}).jpg'
-    if data[:3] == b'\xff\xd8\xff':
-        with open(path, 'wb') as f:
-            f.write(data)
-    else:
+    from . import task_files
+    if data[:3] != b'\xff\xd8\xff':
         img = QImage.fromData(data)
-        if img.isNull() or not img.convertToFormat(QImage.Format_RGB32).save(path, 'JPG', 95):
+        buf = QBuffer()
+        if img.isNull() or not buf.open(QIODevice.WriteOnly) or not img.convertToFormat(QImage.Format_RGB32).save(buf, 'JPG', 95):
             raise OSError('封面图片转换失败')
-    return path
+        data = bytes(buf.data())
+    folder = os.path.join(out_dir, *groups)
+    task_files.TaskFiles(out_dir).makedirs(folder)
+    base = os.path.join(folder, f'{safe_filename(title, 170)} [封面]')
+    # 最近下载和解析卡片可以同时保存。写完再以不覆盖的方式改名，同名的各自编号。
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile('wb', dir=folder, prefix='.vd-cover-', suffix='.part', delete=False) as out:
+            stat = os.fstat(out.fileno())
+            tmp, identity = out.name, [stat.st_dev, stat.st_ino]
+            out.write(data)
+        stamp = task_files.signature(tmp)
+        if not stamp or stamp[:2] != identity or stamp[2] != len(data):
+            raise OSError('封面没有完整写入，请检查保存位置')
+        for n in range(1, 10001):
+            path = f'{base}.jpg' if n == 1 else f'{base} ({n}).jpg'
+            try:
+                task_files._move_new(tmp, path)
+                return path
+            except FileExistsError:
+                continue
+        raise OSError('同名文件过多，请更换保存目录')
+    finally:
+        if tmp and (task_files.signature(tmp) or [])[:2] == identity:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
 
 
 class CoverDialog(Modal):
     """封面大图预览，可保存或复制。"""
 
-    def __init__(self, data, title, out_dir, parent=None):
+    def __init__(self, data, title, out_dir, parent=None, groups=()):
         super().__init__(parent)
         self.setWindowTitle('封面预览')
         self.data, self.title, self.out_dir = data, title, out_dir
+        self.groups = groups
         self.saved_path = None
         img = QImage.fromData(data)
         self.img = img
@@ -456,7 +477,7 @@ class CoverDialog(Modal):
         v.addWidget(pic)
         fmt = 'JPG' if data[:3] == b'\xff\xd8\xff' else ('PNG' if data[:4] == b'\x89PNG' else
                                                           ('WEBP' if data[8:12] == b'WEBP' else '图片'))
-        info = QLabel(f'{img.width()} × {img.height()} · {fmt} · {len(data) / 1024:.0f} KB')
+        info = self.info = QLabel(f'{img.width()} × {img.height()} · {fmt} · {len(data) / 1024:.0f} KB')
         info.setObjectName('hint')
         h = QHBoxLayout()
         h.addWidget(info)
@@ -478,5 +499,9 @@ class CoverDialog(Modal):
         self.sender().setText('已复制')
 
     def _save(self):
-        self.saved_path = save_cover_bytes(self.data, self.out_dir, self.title)
+        try:
+            self.saved_path = save_cover_bytes(self.data, self.out_dir, self.title, self.groups)
+        except OSError:
+            self.info.setText('保存失败，请检查保存位置后重试')
+            return
         self.accept()

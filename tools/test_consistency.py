@@ -657,7 +657,8 @@ class AndroidSyncListTest(unittest.TestCase):
         self.assertIn(again, read('app', 'episode_dialog.py'))
         self.assertIn(again, read(KOTLIN, 'EpisodeUi.kt'))
         phone = re.sub(r'\$(\w+)', r'{\1}', phone)
-        for text in ('暂停解析', '继续解析', '先停着，还没解析', '个先停着', '回到刚才的 {n} 个解析结果', '上次的都已经在列表里了',
+        for text in ('暂停解析', '继续解析', '已暂停', '继续解析后会自动下载', '网站提示解析太频繁，请稍后再继续', '先停着，等做完人机验证',
+                     '个先停着', '回到刚才的 {n} 个解析结果', '上次的都已经在列表里了',
                      '上次的解析结果读不出来了，要重新解析', '用原来的列表', '重新解析'):
             with self.subTest(text):
                 self.assertIn(text, desk)

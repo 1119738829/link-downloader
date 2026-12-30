@@ -71,6 +71,7 @@ class TgShare(val seq: Long, val link: JSONObject, override val batch: Int) : Re
     val isDirect get() = token.isNotEmpty()
     val url: String = if (isDirect) "" else link.optString("url")
     var state by mutableStateOf("opening")
+    internal var retry by mutableStateOf(false)
     var error by mutableStateOf("")
     var res by mutableStateOf<JSONObject?>(null)
     var session = ""
@@ -372,6 +373,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         s.filter = ""
         PanEngine.retryIfNeeded()
         close(s)
+        s.retry = s.state == "error"
         s.state = "opening"
         s.error = ""
         s.items.clear(); s.byId.clear(); s.scans.clear(); s.counts.clear()

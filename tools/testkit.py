@@ -34,8 +34,7 @@ def sandbox():
         os.environ['APPDATA'] = _box
         if ROOT not in sys.path:
             sys.path.insert(0, ROOT)
-        # 项目文件夹里可能有旧版留下的数据。数据文件夹是空的，config.py 就会去那里搬；B站 登录的旧文件搬完还会删掉。
-        # 先放一份空的设置，再让它别看那个地方
+        # 即使测试主实例的启动流程，也不能搬入项目目录里的旧数据或登录信息。
         os.mkdir(os.path.join(_box, 'VideoDownloader'))
         with open(os.path.join(_box, 'VideoDownloader', 'config.json'), 'w', encoding='utf-8') as f:
             f.write('{}')

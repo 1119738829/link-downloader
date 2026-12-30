@@ -310,6 +310,19 @@ class DouyinEmptyPageTest(unittest.TestCase):
         self.pace.blocked -= ex._Pace.REST
         self.assertEqual(self.fetch([good])[1], 1)
 
+    def test_queue_during_preload(self):
+        # 首次打开就粘贴一批，预加载刚把模块放进 sys.modules，还没有执行完提取器的代码。
+        from app import pacing
+        url = 'https://www.douyin.com/video/123'
+        with mock.patch.dict(sys.modules, {'app.extractors': types.ModuleType('app.extractors')}), mock.patch.object(pacing, '_lines', {}):
+            self.assertEqual(pacing.turn(url, pacing.DOUYIN, 12, 30), 0)
+            self.assertGreater(pacing.turn(url, pacing.DOUYIN, 12, 30), 0)
+            self.assertTrue(core.needs_queue(url))
+            self.assertFalse(core.at_hand(url))
+            core.try_now([url])
+            core.moved()
+            self.assertFalse(pacing._lines)
+
     def test_queue(self):
         """抖音单独排队，别的网站不用等；卡片移除了就不解析；没料到的错误也要有结果"""
         ex = core.yt().extractors
@@ -435,6 +448,23 @@ class DouyinEmptyPageTest(unittest.TestCase):
             self.assertEqual(pacing.turn(dy[7], 'douyin.com', 80, 0), 0)
             dd._fails, dd._again, dd._none = 0, 0.0, True   # 没有浏览器：不会打开网页
             self.assertTrue(2 < each(0) < 4)
+
+    def test_pause_during_interval(self):
+        """等待间隔时暂停就停，不能继续发请求，也不能把下一张卡一起停掉。"""
+        from app import bili_lists, fastdl, pacing
+        pace, stop = core.yt().extractors._Pace(6, 4), threading.Event()
+        pace.next = time.monotonic() + 30
+        with mock.patch('time.sleep', side_effect=lambda _s: stop.set()) as sleep, pacing.parsing(stop.is_set):
+            with self.assertRaises(fastdl.Cancelled):
+                pace.wait()
+            self.assertLessEqual(sleep.call_args.args[0], .2)
+            stop.clear()
+            session = mock.Mock()
+            session.get.side_effect = TimeoutError
+            with self.assertRaises(fastdl.Cancelled):
+                bili_lists._get(session, '/列表', {})
+            self.assertEqual(session.get.call_count, 1)
+        pacing.check()
 
     def test_line(self):
         """电脑上一次加很多个：一个完了才轮下一个，卡片上写着前面还有几个；移除了的不占时间；没料到的错误不会卡住后面的"""
@@ -1019,6 +1049,27 @@ class DouyinDetailTest(unittest.TestCase):
         for old, new, less in (('1080pHDR 1080p', '1080p 720p', False), ('1440pHDR 1080p', '1080p', False), ('1080p60HDR 1080p60 1080p', '1080p', True),
                                ('1080pHDR', '720p 音频', False), ('1080pHDR 1080p', '720p', True)):
             self.assertEqual(core.got_less(opts(old), opts(new), False), less, (old, new, '关掉了 HDR'))
+
+    def test_paused_while_checking_formats(self):
+        """作品页把几档画质交给其他线程核实时，也要能收到这张卡片的暂停信号。"""
+        from app import fastdl, pacing
+        stopped = threading.Event()
+
+        class Probes(dict):
+            def get(self, _):
+                stopped.set()
+                pacing.check()
+        self.got = [self.detail(self.GEARS)]
+        with pacing.parsing(stopped.is_set), self.assertRaises(fastdl.Cancelled):
+            self.parse(real=Probes(check=True))
+        self.assertTrue(stopped.is_set())
+
+    def test_paused_closes_tab(self):
+        """打开作品页时卡片移除或暂停，关掉这一个网页，不记成网站超时。"""
+        from app import fastdl, pacing
+        with pacing.parsing(lambda: bool(self.tabs)), self.assertRaises(fastdl.Cancelled):
+            self.dd.visit('812')
+        self.assertEqual((self.tabs[0].closed, self.dd._fails, self.dd.resting()), (1, 0, 0))
 
     def test_line_waits_once(self):
         """一口气解析很多个，网页一直打不开（网站不给、网络不通）：排着的只陪着等一次，不能越等越久。先给分享页的，写明没查到；歇够了再试一次网页"""
@@ -2248,6 +2299,82 @@ class BiliSeasonPagesTest(unittest.TestCase):
         self.assertEqual(collection._page_of('https://www.bilibili.com/video/BV1/?p=2', {'id': 'BV1_p9'}), '2')
         self.assertEqual(collection._page_of('https://b23.tv/abc', {}), '1')
 
+    def test_filename_episode_keeps_source_order_and_group(self):
+        from app import collection, bili_lists
+        pages = [{'bvid': 'BV1aaaaaaaaa', 'title': '开场'},
+                 {'bvid': 'BV1bbbbbbbbb', 'title': '正片', 'pages': [{'page': 1}, {'page': 2}]}]
+        entries = collection._season_entries(pages)
+        self.assertEqual([e.get('episode') for e in entries], ['第01集', '第02集 P01', '第02集 P02'])
+        for kind in ('合集', '系列', '收藏夹'):
+            src = {'key': 'x', 'kind': kind}
+            with mock.patch.object(bili_lists, 'load', return_value=[{'url': 'a'}, {'url': 'b'}]):
+                col = bili_lists._with_entries({'kind': 'UP 主'}, src, None)
+            self.assertEqual(col['entries'][1].get('episode'), '第02集' if kind != '收藏夹' else None)
+
+    def test_many_parts_do_not_change_other_episode_widths(self):
+        from app import collection
+        pages = [{'bvid': 'BV1aaaaaaaaa'}, {'bvid': 'BV1bbbbbbbbb', 'pages': [{'page': n} for n in range(1, 102)]}]
+        entries = collection._season_entries(pages)
+        self.assertEqual([entries[i]['episode'] for i in (0, 1, -1)], ['第01集', '第02集 P001', '第02集 P101'])
+        self.assertEqual([e['episode'] for e in entries], sorted(e['episode'] for e in entries))
+
+    def test_playlist_selection_uses_original_number(self):
+        from app import collection
+        from app.task_files import episode_heading
+        self.assertEqual(episode_heading('微积分 p02 1.2 函数', 'P02'), 'P02 微积分 1.2 函数')
+        self.assertEqual(episode_heading('第03集 旅行', '第03集'), '第03集 旅行')
+        self.assertEqual(episode_heading('第3集', '第03集'), '第03集')
+        self.assertEqual(episode_heading('标题', ''), '标题')
+        source = {'playlist_count': 103, 'entries': [
+            {'url': 'https://example.com/a', 'episode_number': 17, 'playlist_index': 4},
+            {'url': 'https://example.com/b', 'playlist_index': 23},
+            {'url': 'https://example.com/c'}]}
+        rows = collection.from_playlist(source)['entries']
+        self.assertEqual([e.get('episode') for e in rows], ['第017集', '第023集', '第003集'])
+        self.assertEqual(collection.paid_part([{**rows[1], 'paid': True}]), '有 1 个')
+        self.assertEqual(collection.from_playlist({'entries': [None, *source['entries']]})['entries'][-1]['episode'], '第04集')
+        for kind in ('抖音主页', '频道视频', '收藏夹'):
+            self.assertTrue(all(not e.get('episode') for e in collection.from_playlist(source, kind)['entries']))
+        self.assertFalse(collection.from_playlist(source, '短剧')['entries'][2].get('episode'))
+
+    def test_old_lists_are_numbered_when_reopened(self):
+        from app.result_store import open_list
+        old = dict(kind='播放列表', entries=[dict(url='a'), dict(url='b', no=9)])
+        self.assertEqual([e.get('episode') for e in open_list(old)['entries']], ['第01集', '第09集'])
+        old = dict(kind='UP 主', source='season:1:2', sources=[dict(key='season:1:2', kind='合集')], entries=[dict(url='a')])
+        self.assertEqual(open_list(old)['entries'][0].get('episode'), '第01集')
+
+    @needs('PySide6')
+    @needs('yt_dlp')
+    def test_selected_episode_reaches_task_and_restored_card(self):
+        from app import collection, results_page as page
+        from app.kept_results import KeptResults
+        from app.config import Settings
+        sheet = collection.from_playlist({'entries': [
+            {'url': f'https://example.com/{i}', 'title': '旅行'} for i in range(1, 8)]})
+        host = mock.Mock(rows={}, fresh=False, settings=Settings(filename_template='custom:episode,title'))
+        host._submit_urls = types.MethodType(page.ResultsPage._submit_urls, host)
+        host._new_row = lambda url, at: host.rows.setdefault(at, page.ResultRow(at, url)).token
+        with mock.patch.object(page, 'EpisodeDialog') as dlg, mock.patch.object(page, 'QTimer'):
+            dlg.return_value.selected, dlg.return_value.auto_download = [sheet['entries'][5]], False
+            page.ResultsPage._choose_episodes(host, sheet)
+        row = host.rows[0]
+        info = dict(id='6', title='旅行', webpage_url=row.url, extractor_key='Youtube',
+                    formats=[dict(format_id='v', url='http://127.0.0.1:9/v', ext='mp4', vcodec='avc1', height=720)])
+        video = core.Parser._make(row.url, info, host.settings)
+        video.cached = 1
+        page.ResultsPage._on_parsed(host, 0, video)
+        head = KeptResults._kept_head(row)
+        body = {'info': info, 'locked': '', 'col': None}
+        restored = KeptResults._kept_card(host, 's', head, body)[2]
+        with core.new_ydl(core.base_options(host.settings, core._Logger())) as ydl:
+            for v in (row.video, restored):
+                task = core.DownloadTask(v, v.options[0], _TMP)
+                tmpl = core.DownloadManager._outtmpl(task, host.settings)
+                name = ydl.prepare_filename({**info, 'ext': 'mp4'}, outtmpl=tmpl)
+                self.assertEqual(os.path.basename(name), '第06集_旅行.mp4')
+        self.assertNotIn('episode', info)
+
 
 @needs('yt_dlp')
 class DouyinPostsTest(unittest.TestCase):
@@ -2674,14 +2801,24 @@ class DouyinMixTest(unittest.TestCase):
         ex = core.yt().extractors
         with mock.patch.dict(ex._douyin_items, clear=True), mock.patch.dict(ex._douyin_paid, clear=True):
             cols = [self.series(where) for where in self.LINKS]
-        for col, first in zip(cols, ('付费　第06集 同一文案', '6　付费　同一文案')):
+        for col in cols:
             d = EpisodeDialog(col)
             self.addCleanup(shiboken6.delete, d)
             free = [e['id'] for e in col['entries'][:5]]
-            for act in (lambda: d._set_all(True), lambda: (d._set_all(False), d._invert()), lambda: d._toggle(d.list.item(6)), lambda: (d.search.setText('同一'), d._set_all(True), d.search.clear())):
+            for act in (lambda: d._set_all(True), lambda: (d._set_all(False), d._invert()), lambda: (d.search.setText('同一'), d._set_all(True), d.search.clear())):
                 act()
                 self.assertEqual([e['id'] for e in d._checked()], free)
-            self.assertEqual((d.list.item(5).text(), d.head.text().splitlines()[1]), (first, '第 6～8 集' + NEED_PAY))
+            self.assertEqual(d.head.text().splitlines()[1], '第 6～8 集' + NEED_PAY)
+            for n in (6, 7, 8):
+                item = d.list.item(n - 1)
+                self.assertEqual(item.text(), f'付费　第{n:02d}集 同一文案')
+                d.search.setText(f'第{n:02d}集')
+                self.assertFalse(item.isHidden())
+                d._toggle(item)
+                self.assertEqual([e['id'] for e in d._checked()], free)
+                d._set_all(True)
+                self.assertEqual([e['id'] for e in d._checked()], free)
+                d.search.clear()
             self.assertNotIn('付费', d.list.item(4).text())
 
     @needs('PySide6')
@@ -2815,6 +2952,23 @@ class DouyinMixTest(unittest.TestCase):
 class SeveralVideosTest(unittest.TestCase):
     """一个链接里有好几个完整的视频（一条推文里的几个）：一个一张卡片"""
 
+    def test_mixed_list_preserves_source_numbers(self):
+        parser = core.Parser(core_settings, lambda *a: None)
+        for pool in (parser.pool, parser.quick, parser.slow):
+            self.addCleanup(pool.shutdown)
+        first = {'_type': 'url', 'url': 'https://a.invalid/1'}
+        info = {'_type': 'playlist', 'title': '列表', 'entries': [
+            first, None, {'id': '3', 'title': '第三集', 'url': 'https://a.invalid/3.mp4', 'ext': 'mp4',
+                          'height': 720, 'vcodec': 'h264', 'acodec': 'aac'},
+            dict(first, url='https://a.invalid/4'), dict(first, url='https://a.invalid/5', playlist_index=17)]}
+        with mock.patch.multiple(core, extract=lambda *_a: info, ensure_js_runtime=lambda *_a: None):
+            videos, lists = [], []
+            parser._run('https://a.invalid/list', lambda _url, v: videos.append(v.info['id']),
+                        lambda _url, msg, _raw: self.fail(msg), lambda _url, col: lists.append(col))
+        self.assertEqual(videos, ['3'])
+        self.assertEqual([e['episode'] for e in lists[0]['entries']], ['第01集', '第04集', '第17集'])
+        self.assertNotIn('playlist_index', first)
+
     def test_only_hdr(self):
         """关着「显示 HDR / 杜比视界版本」：只有 HDR 的那个不列，别的照样列；全都只有 HDR 的照实说，和手机一样。原来写成「默认」，点了下的就是 HDR"""
         settings = core_settings()
@@ -2902,6 +3056,13 @@ class AndroidMultiVideoTest(unittest.TestCase):
             self.assertNotIn('videos', r)
             self.assertEqual([e['url'] for e in r['playlist']['entries']],
                              ['https://www.youtube.com/watch?v=v1', 'https://www.youtube.com/watch?v=v2'])
+            flat['entries'][1:1] = [None, tweet['entries'][0]]
+            r = b._playlist_result(flat, 'https://www.youtube.com/playlist?list=x', None, None)
+            self.assertEqual([e['episode'] for e in r['playlist']['entries']], ['第01集', '第04集'])
+            home = dict(flat, extractor_key='YoutubeTab', webpage_url='https://www.youtube.com/@example/videos')
+            r = b._playlist_result(home, home['webpage_url'], None, None)
+            self.assertEqual(r['playlist']['kind'], '频道视频')
+            self.assertFalse(any('episode' in e for e in r['playlist']['entries']))
             self.assertIn('error', b._playlist_result({'entries': []}, 'u', None, None))
         finally:
             b._core, b._video_result = saved

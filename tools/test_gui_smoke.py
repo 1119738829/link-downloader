@@ -157,6 +157,11 @@ def open_filename():
         assert d.example.text() == '今天过得好舒服 [1080p].mp4'
         d.preset.setCurrentIndex(d.preset.findData('custom'))
         assert d.example.text() == filename_example('custom:author,title,id,saved,published,quality')
+        d.switches['episode'].click()
+        assert d.order.count() == 7 and '已开启 7 项' in d.count.text()
+        assert d.example.text().endswith('_1080p_第03集.mp4')
+        assert any('按原顺序编号' in w.text() for w in d.findChildren(kit.QLabel))
+        d.switches['episode'].click()
         for key in ('id', 'saved', 'published', 'quality'):
             d.switches[key].click()
         assert d.example.text() == '小林_今天过得好舒服.mp4'
@@ -803,6 +808,10 @@ def open_cover():
 
     def play(d):
         next(b for b in kit.buttons(d) if b.text() == '复制图片').click()
+        with mock.patch.object(widgets, 'save_cover_bytes', side_effect=OSError):
+            d._save()
+            assert d.isVisible() and not d.saved_path
+            assert any('保存失败' in w.text() for w in d.findChildren(kit.QLabel))
         d._save()
     kit.step(lambda: WIN._preview_cover(token_of(row)), (widgets.CoverDialog, play))
     assert [n for n in os.listdir(kit.SAVE) if n.endswith('[封面].jpg')], '封面没有存下来'
@@ -833,6 +842,49 @@ class SnapshotTextTest(unittest.TestCase):
 
 @needs('PySide6')
 class DialogTest(kit.Smoke):
+    def test_episode_original_positions_in_filtered_list(self):
+        """前面有失效和单独出卡的作品，选集、搜索和下载用同一个编号。"""
+        def ref(number, title):
+            return dict(_type='url', url=f'https://example.invalid/{number}', title=title)
+
+        _, refs = collection.split_playlist([None, ref(2, '开篇'), dict(formats=[{}]), None, ref(5, '第5集 收尾')])
+        for kind in ('合集', '系列', '播放列表'):
+            col = collection.from_playlist(dict(entries=refs, title='课程', vd_kind=kind))
+            d = episode_dialog.EpisodeDialog(col, (), WIN)
+            try:
+                self.assertEqual([d.list.item(i).text() for i in range(2)], ['第02集 开篇', '第05集 收尾'])
+                d.search.setText('第05集')
+                d._set_all(True)
+                self.assertEqual([e['episode'] for e in d._checked()], ['第05集'])
+                d.search.setText('第5集')
+                self.assertFalse(d.list.item(1).isHidden())
+                self.assertEqual(col['entries'][1]['title'], '第5集 收尾')
+                self.assertFalse(any(e.get('no') for e in col['entries']))
+            finally:
+                d.reject()
+                d.deleteLater()
+
+    def test_episode_filter_and_automatic_action(self):
+        entries = [dict(title=f'P{i}  课程', url=f'https://a.invalid/p{i}') for i in range(1, 6)]
+        d = episode_dialog.EpisodeDialog(dict(kind='分P', title='课程', current=1, entries=entries), (), WIN)
+        try:
+            d._toggle(d.list.item(0))
+            d.search.setText('p5')
+            d._after_current()
+            self.assertEqual(d._checked(), [entries[0], entries[4]])
+            self.assertTrue(d.list.item(4).text().startswith('P5  课程'))
+            self.assertEqual(d.ok.text(), '解析并下载（2）')
+            d.auto.setChecked(False)
+            self.assertEqual(d.ok.text(), '加入解析（2）')
+            d._set_all(False)
+            self.assertEqual(d._checked(), entries[:1])
+            d.search.clear()
+            d._after_current()
+            self.assertEqual(d._checked(), entries[2:])
+        finally:
+            d.reject()
+            d.deleteLater()
+
     def test_every_dialog_is_listed(self):
         """app/ 里每个弹窗类（直接、间接继承 QDialog、ui.Overlay 的）都在 DIALOGS 里有一段真的打开它的步骤"""
         bases = {}
@@ -1176,7 +1228,7 @@ class PageTest(kit.Smoke):
         WIN._save_settings()
 
     def test_parse_gap_slider(self):
-        """「批量解析间隔」：最左边是自动，往右 1～20 秒，每一秒都停得住。点、拖、方向键都行；翻页时滚轮碰到它不会改"""
+        """「批量解析间隔」：最左边是自动，往右 1～30 秒，每一秒都停得住。点、拖、方向键都行；翻页时滚轮碰到它不会改"""
         self.addCleanup(WIN.settings.save)
         self.addCleanup(setattr, WIN.settings, 'parse_gap', WIN.settings.parse_gap)
         WIN.settings.parse_gap = 0
@@ -1186,14 +1238,14 @@ class PageTest(kit.Smoke):
         slider = panel.gap_slider
 
         def now(n):
-            self.assertEqual((n, n, f'{n} 秒' if n else '自动'), (slider.value, WIN.settings.parse_gap, panel.gap_said.text()))
+            self.assertEqual((n, n, f'{n} 秒' if n else '自动（默认）'), (slider.value, WIN.settings.parse_gap, panel.gap_said.text()))
         now(0)
-        for n in (*range(21), 3):
+        for n in (*range(31), 3):
             QTest.mouseClick(slider, Qt.LeftButton, pos=QPoint(round(slider._x(n)), 14))
             now(n)
-        for how, n in ((lambda: kit.drag(slider, 500), 20), (lambda: kit.drag(slider, -500), 0), (lambda: kit.drag(slider, 0), 10),
-                       (lambda: kit.wheel(slider), 10), (lambda: QTest.keyClick(slider, Qt.Key_Right), 11), (lambda: QTest.keyClick(slider, Qt.Key_Left), 10),
-                       (lambda: QTest.keyClick(slider, Qt.Key_End), 20), (lambda: QTest.keyClick(slider, Qt.Key_Up), 20),
+        for how, n in ((lambda: kit.drag(slider, 500), 30), (lambda: kit.drag(slider, -500), 0), (lambda: kit.drag(slider, 0), 15),
+                       (lambda: kit.wheel(slider), 15), (lambda: QTest.keyClick(slider, Qt.Key_Right), 16), (lambda: QTest.keyClick(slider, Qt.Key_Left), 15),
+                       (lambda: QTest.keyClick(slider, Qt.Key_End), 30), (lambda: QTest.keyClick(slider, Qt.Key_Up), 30),
                        (lambda: QTest.keyClick(slider, Qt.Key_Home), 0), (lambda: QTest.keyClick(slider, Qt.Key_Down), 0)):
             how()
             now(n)
@@ -1967,14 +2019,20 @@ class CardTest(kit.Smoke):
             self.assertIn('1080p', text())
             self.assertIn('原画 1 个', text())
             self.assertIn('普通 1 个', text())
+            self.assertIn('将调整 1 个', text())
+            self.assertIn('预计少下 193.6 MB', text())
             self.assertNotIn('720p', text())
             self.assertNotIn('2160p', text())
             cap.setCurrentIndex(cap.findData(360))
             check_layout()
             self.assertIn('2 个超过上限', text())
             self.assertIn('1 个大小未知', text())
+            self.assertNotIn('预计少下', text())
             cap.setCurrentIndex(cap.findData(1080))
             check_layout()
+            preference.setCurrentIndex(0)
+            self.assertIn('与当前选择相同', text())
+            preference.setCurrentIndex(1)
             verify('raw', 'hd')
             if accept:
                 kit.agree(d)
@@ -2563,7 +2621,7 @@ class CardTest(kit.Smoke):
             kit.toggle_parse()                                 # 还排着队就点了「暂停解析」：原来的还在，不变成「还没解析」
             kit.spin()
             self.assertEqual((row.state, row.held, calls[2].wanted()), ('list', False, False))
-            press('重新解析')()
+            press('继续解析')()
             failed(calls[3])
             WIN._kept_io.submit(int).result()
             (old, body), = map(WIN._kept.one, WIN._kept.ids()[0])
@@ -2608,7 +2666,7 @@ class CardTest(kit.Smoke):
 
     def test_retry_button_until_the_last_one(self):
         """顶上的重试：只剩一个没解析成、没查全画质的也在，点了又没成也在。原来剩一个就没了，几十张卡片里要一张张翻着找。
-        只有一张卡片时不出来，卡片上自己就有"""
+        只有一张卡片也能点，重试期间留着按钮，不能多次触发"""
         button = lambda: WIN.retry_btn.isVisibleTo(WIN) and WIN.retry_btn.text()       # noqa: E731
         with kit.expect('解析失败'):
             kit.parse('video', 'gone1')
@@ -2629,11 +2687,61 @@ class CardTest(kit.Smoke):
             kit.parsed()
             self.assertFalse(button())
         kit.reset()
-        kit.parse('unseen')
-        self.assertFalse(button())
+        row, = kit.parse('unseen')
+        self.assertEqual(button(), '再查画质 1 个')
+        before = row.video
+        with self.held_back() as calls, kit.expect('解析失败'):
+            WIN.retry_btn.click()
+            kit.spin()
+            self.assertEqual((button(), WIN.retry_btn.isEnabled()), ('重试中 1 个', False))
+            WIN.retry_btn.click()
+            self.assertEqual(len(calls), 1)
+            calls[0].bad()
+            kit.spin(lambda: row.state == 'ok', why='复查失败保留已有画质')
+            self.assertEqual((button(), WIN.retry_btn.isEnabled(), row.video is before), ('再查画质 1 个', True, True))
+        kit.reset()
+        with self.held_back() as calls, kit.expect('解析失败'):
+            WIN._submit_urls(['https://example.com/failed'])
+            calls[0].bad()
+            kit.spin(lambda: button() == '重试失败的 1 个', why='一张失败也能重试')
+            WIN.retry_btn.click()
+            calls[1].begin()
+            kit.spin()
+            self.assertEqual((button(), WIN.retry_btn.isEnabled()), ('重试中 1 个', False))
+            WIN._clear_results()
+            calls[1].bad()
+            kit.spin()
+            self.assertFalse(button())
+
+    def test_narrow_parse_header(self):
+        # 窄窗同时有暂停、重试和批量画质时，按钮不能被挤掉字，也不能盖到窗口按钮下面。
+        self.addCleanup(WIN.resize, WIN.size())
+        self.addCleanup(WIN.set_side_width, WIN.side_width())
+        kit.parse('video', 'unseen')
+        with self.held_back():
+            WIN._submit_urls(['https://example.com/queue'])
+            for width, side in ((WIN.minimumWidth(), WIN.SIDE_W), (WIN.minimumWidth(), WIN.SIDE_MAX), (1500, WIN.SIDE_W)):
+                WIN.resize(width, WIN.height())
+                WIN.set_side_width(side)
+                kit.spin()
+                head = WIN.parse_head
+                for b in (WIN.hold_btn, WIN.retry_btn, WIN.batch_quality_btn, WIN.download_all_btn):
+                    self.assertTrue(b.isVisibleTo(WIN))
+                    self.assertGreaterEqual(b.width(), b.sizeHint().width(), b.text())
+                    self.assertTrue(head.rect().contains(b.geometry()), b.text())
+                    if b.y() < gui.TITLE_H:
+                        self.assertLessEqual(b.geometry().right(), head.width() - gui.CAPTION_W - 20)
+                    else:
+                        self.assertGreaterEqual(b.y(), gui.TITLE_H + 12)
+                if width == 1500:
+                    self.assertEqual(head.height(), gui.TITLE_H)
 
     def test_pause_parsing(self):
-        """暂停解析：排着队的先停着，正在解析的做完；停着的时候新加的、单独点的照常解析。点继续，停着的再一起排队"""
+        """暂停解析：排着队和在途的一起停，过时的结果不能发起自动下载。单卡继续不影响其他卡片"""
+        def click(row, text):
+            kit.spin(lambda: row.card.body and any(b.text() == text for b in kit.buttons(row.card.body)), why=f'卡片显示{text}')
+            next(b for b in kit.buttons(row.card.body) if b.text() == text).click()
+            kit.spin()
         button = lambda: WIN.hold_btn.isVisibleTo(WIN) and WIN.hold_btn.text()         # noqa: E731
         row, = kit.parse('video')
         video = row.video
@@ -2647,36 +2755,48 @@ class CardTest(kit.Smoke):
             kit.look(WIN, 'parse-queued')
             WIN.hold_btn.click()
             kit.spin()
-            self.assertEqual(([c.wanted() for c in calls], [r.held for r in rows]), ([True, False, False, False], [False, True, True, True]))
+            self.assertEqual(([c.wanted() for c in calls], [r.held for r in rows]), ([False] * 4, [True] * 4))
             self.assertIs(calls[1].begin(), False)                      # 正好轮到它：已经停住了，不再去解析
-            self.assertEqual((button(), WIN.res_label._full), ('继续解析 3 个', '0 / 4 个视频 · 正在解析 1 个 · 3 个先停着'))
+            self.assertEqual((button(), WIN.res_label._full), ('继续解析 4 个', '0 / 4 个视频 · 4 个先停着'))
+            self.assertTrue(all(r.cover._text == '已暂停' for r in rows))
+            self.assertTrue(any('自动下载' in x.text() for x in rows[0].card.body.findChildren(QLabel)))
             kit.look(WIN, 'parse-paused')
             calls[0].ok(video)
-            kit.spin(lambda: rows[0].state == 'ok', why='正在解析的做完')
+            kit.spin()
+            self.assertTrue(rows[0].held)
+            self.assertFalse(WIN.manager.tasks)
+            click(rows[0], '继续解析')
+            calls[0].say('迟到的消息')
+            calls[0].bad()
+            kit.spin()
+            self.assertEqual((rows[0].state, rows[0].status_text), ('parsing', ''))
+            calls[4].ok(video)
+            kit.spin(lambda: rows[0].state == 'ok', why='继续解析的做完')
             self.assertEqual(len(WIN.manager.tasks), 1)
             WIN._submit_urls(['https://example.com/9/video'])           # 新加的
-            WIN._look_again(rows[1].token)                              # 停着的里面单独点一个
-            self.assertEqual(([c.wanted() for c in calls[4:]], [r.held for r in rows]), ([True, True], [False, False, True, True]))
-            for c in calls[4:]:
+            click(rows[1], '继续解析')                                 # 停着的里面单独点一个
+            self.assertEqual(([c.wanted() for c in calls[5:]], [r.held for r in rows]), ([True, True], [False, False, True, True]))
+            for c in calls[5:]:
                 c.begin()
             kit.spin()
             self.assertEqual(button(), '继续解析 2 个')
             WIN.hold_btn.click()
             kit.spin()
-            self.assertEqual(([c.url for c in calls[6:]], any(r.held for r in rows)), ([rows[2].url, rows[3].url], False))
-            for c in calls[6:]:
+            self.assertEqual(([c.url for c in calls[7:]], any(r.held for r in rows)), ([rows[2].url, rows[3].url], False))
+            for c in calls[7:]:
                 c.begin()
             kit.spin()
-            self.assertFalse(button())                                  # 都轮到了，没有排着的
-            for c in calls[4:]:
+            self.assertEqual(button(), '暂停解析')                     # 都轮到了，也能暂停
+            for c in calls[5:]:
                 c.ok(video)
             kit.spin(lambda: all(r.state == 'ok' for r in WIN.rows.values()), why='都解析完')
             self.assertTrue(all(not r.auto_download for r in rows))     # 说好解析完自动下载的，停过一次照样下
         kit.reset()
         row, _other = kit.parse('unseen', 'video')
         before = row.video
-        with self.held_back() as calls:                                 # 「再查一次」排着队的：原来的结果还在，停下来就变回去。点继续，接着查
+        with self.held_back() as calls:                                 # 再查画质已经问出去了：停下来用原来的结果，点继续接着查
             WIN._look_again(row.token)
+            calls[0].begin()
             kit.toggle_parse()
             kit.spin()
             self.assertEqual((calls[0].wanted(), row.state, row.video is before, row.held, button()), (False, 'ok', True, False, '继续解析 1 个'))
@@ -2684,7 +2804,7 @@ class CardTest(kit.Smoke):
             self.assertEqual(([c.url for c in calls], row.state), ([row.url] * 2, 'parsing'))
             calls[1].begin()
             kit.spin()
-            self.assertFalse(button())
+            self.assertEqual(button(), '暂停解析')
         kit.reset()
         row = kit.list_row()
         with self.held_back() as calls:                                 # 主页、收藏夹从头再读的也一样
@@ -2698,21 +2818,22 @@ class CardTest(kit.Smoke):
         with self.held_back() as calls:                                 # 停着的时候登录了 B站：别的重新解析，停着的还停着
             WIN._submit_urls([f'https://www.bilibili.com/video/BV{i}' for i in range(2)])
             calls[0].begin()
-            kit.toggle_parse()
+            click(list(WIN.rows.values())[1], '暂停解析')
             self.assertEqual(([r.held for r in WIN.rows.values()], WIN._reparse_bilibili(), len(calls)), ([False, True], 1, 3))
         kit.reset()
         one, two = kit.parse('video', 'live')
         before = one.video
         with self.held_back() as calls, kit.expect('解析失败'):          # 登录了 B站，解析好的也重新解析：停下来、没解析成，原来的都还在。停下来的点继续，接着去查
             self.assertEqual(WIN._reparse_bilibili(), 2)
+            calls[0].begin()
             calls[1].begin()
-            kit.toggle_parse()
+            click(one, '暂停解析')
             calls[1].bad()
             kit.spin(lambda: two.state != 'parsing', why='没解析成')
             self.assertEqual((one.state, one.video is before, one.held, two.state), ('ok', True, False, 'ok'))
             kit.spin(lambda: button() == '继续解析 1 个', why='还差一个没查')
             self.assertEqual(WIN.res_label._full, '2 / 2 个视频 · 1 个先停着')
-            WIN.hold_btn.click()
+            click(one, '继续解析')
             self.assertEqual(([c.url for c in calls[2:]], one.state), ([one.url], 'parsing'))
             calls[2].bad()
             kit.spin(lambda: one.state != 'parsing', why='没查成')
@@ -2725,18 +2846,81 @@ class CardTest(kit.Smoke):
             kit.spin(lambda: button() == '暂停解析', why='新加的排着')
             calls[3].begin()
             WIN.hold_btn.click()
-            self.assertEqual((len(calls), [r.held for r in WIN.rows.values()].count(True)), (4, 3))
-            kit.spin(lambda: button() == '继续解析 3 个', why='字换过来')
+            self.assertEqual((len(calls), [r.held for r in WIN.rows.values()].count(True)), (4, 4))
+            kit.spin(lambda: button() == '继续解析 4 个', why='字换过来')
         kit.reset()
         with mock.patch.object(WIN.settings, 'parse_gap', 30), mock.patch.dict(pacing._lines, clear=True):      # 真的排一次队
             WIN._submit_urls([f'https://example.com/{i}/video' for i in range(3)])
             kit.spin(lambda: [r.state for r in WIN.rows.values()].count('ok') == 1 and button() == '暂停解析', why='第一个解析完，别的排着')
             WIN.hold_btn.click()
-            kit.spin(lambda: not WIN.parser._lines, why='队伍散了')
+            kit.spin(lambda: not WIN.parser._lines, limit=.7, why='不用等下个倒计时，队伍马上散了')
         self.assertEqual([r.held for r in WIN.rows.values()], [False, True, True])
         WIN.hold_btn.click()
         kit.parsed()
         self.assertEqual([r.state for r in WIN.rows.values()], ['ok'] * 3)
+
+    def test_download_all_after_paused_recheck(self):
+        # 暂停复查后原结果仍然可用。没有点「全部下载」前，历史和渲染回调不能自行下载。
+        gallery, unseen = kit.parse('gallery', 'unseen')
+        gallery.again = gallery.auto_download = unseen.auto_download = True
+        with mock.patch.object(WIN, '_download_row', return_value=True) as download:
+            WIN._show_badge(gallery.token, [])
+            WIN._autodownload_ready(unseen)
+            download.assert_not_called()
+            WIN._render_later([unseen])
+            WIN._download_all()
+            kit.spin(lambda: not WIN._render_queue, why='原画未确认的卡片也已画好')
+            kit.settle()
+            WIN._show_badge(gallery.token, [])
+            WIN._autodownload_ready(unseen)
+            self.assertCountEqual([c.args[0] for c in download.call_args_list], [gallery.token, unseen.token])
+            self.assertFalse(gallery.auto_download or unseen.auto_download)
+
+    def test_resume_and_retry_stay_in_active_line(self):
+        # 单张继续、重试都排回同站的队尾，刚粘贴的单条照常立刻解析。
+        urls = [f'https://example.com/item-{i}/video' for i in range(5)]
+        started, release = [], threading.Event()
+
+        def read(opts, url, *args, **kwargs):
+            started.append(url)
+            if url == urls[0]:
+                release.wait(8)
+            return kit.fake_extract(opts, url, *args, **kwargs)
+        failed, = kit.parse('video')
+        kit.fail(failed)
+        with mock.patch.object(WIN.settings, 'parse_gap', 30), mock.patch.dict(pacing._lines, clear=True), mock.patch.object(core, 'extract', read):
+            try:
+                WIN._submit_urls(urls[:4])
+                kit.spin(lambda: started, why='队首正在解析')
+                first, _, _, tail = list(WIN.rows.values())[1:]
+                for row in (tail, first):
+                    self.assertEqual(WIN._hold_queued(only=row), 1)
+                    WIN._look_again(row.token)
+                WIN._look_again(failed.token)
+                WIN._submit_urls([urls[4]])
+                kit.spin(lambda: list(WIN.rows.values())[-1].state == 'ok', why='新贴的单条没有排队')
+                self.assertEqual(started, [urls[0], urls[4]])
+                for row in (tail, first, failed):
+                    self.assertTrue(row.status_text.startswith('排队中'), row.status_text)
+            finally:
+                WIN._clear_results()
+                release.set()
+                kit.spin(lambda: not WIN.parser._lines, why='清空后退出')
+
+    def test_resume_restarts_interval(self):
+        """继续时重算本批的间隔。别的网站、同站还有其他卡在解析的，都要接着等。"""
+        with self.held_back() as calls, mock.patch.dict(pacing._lines, clear=True):
+            WIN._submit_urls([f'https://example.com/{i}' for i in range(3)])
+            kit.toggle_parse()
+            first = next(iter(WIN.rows.values()))
+            pacing._lines.update({'example.com': [100, 10], 'else.com': [100, 10]})
+            WIN._look_again(first.token)
+            self.assertEqual(set(pacing._lines), {'else.com'})
+            pacing._lines['example.com'] = [110, 9]
+            calls[-1].begin()
+            kit.toggle_parse()
+            self.assertEqual([c.wanted() for c in calls], [False] * 3 + [True] * 3)
+            self.assertEqual(pacing._lines, {'example.com': [110, 9], 'else.com': [100, 10]})
 
     PAGE = 'https://www.iesdouyin.com/share/video/1/'
     GATE = explain.Why('抖音要求人机验证', '怎么办', explain.VERIFY, 'douyin.com', PAGE)
@@ -2771,8 +2955,9 @@ class CardTest(kit.Smoke):
             calls[-1].bad(self.GATE)
             kit.spin(lambda: new.state == 'error', why='新加的没成')
             WIN._submit_urls(['https://www.douyin.com/video/88', 'https://www.douyin.com/video/89'])
-            kit.toggle_parse()                                 # 这两个是用户自己停住的
-            mine, asked = [r for r in WIN.rows.values() if r.held and not r.gate], []
+            kit.toggle_parse()                                 # 新加的两个和另一个网站正在解析的，都是用户自己停住的
+            self.assertTrue(other.held)
+            mine, asked = [r for r in WIN.rows.values() if r.held and not r.gate and r is not other], []
             self.assertEqual([r.url[-2:] for r in mine], ['88', '89'])
             n = len(calls)
             with mock.patch.object(login_ui, 'verify', lambda _w, url, page, _h: asked.append(page) or len(asked) > 1):
@@ -3518,6 +3703,60 @@ class CardTest(kit.Smoke):
                 self.assertEqual(any('作者传的是 4K' in x.text() for x in row.card.body.findChildren(QLabel)), bool(want))
                 self.assertEqual((row.combo.currentText().split(' · ')[0:2][:1 + bool(want)], row.combo.currentData().tag), (['1080p', '原画未确认'] if want else ['原画 1080p'], '原画1080p'))         # 作者传的是 4K，1080p 的就不是原画了；存下来的叫法照旧
 
+    def test_all_done_simultaneous(self):
+        """两个工作线程先后写完，Qt 才收到第一个完成通知。只报一次总数，也只打开一次文件夹。"""
+        first, second = [kit.download(core.RUNNING, str(i)) for i in (1, 2)]
+        with (mock.patch.object(WIN, '_open_dir') as opened, mock.patch.object(WIN.settings, 'open_dir_when_done', True),
+              mock.patch.object(WIN, 'notify') as note):
+            first.status = second.status = core.DONE
+            WIN._on_task_updated(second)
+            WIN._on_task_updated(first)
+            WIN._on_task_updated(second)
+            kit.spin()
+            self.assertEqual([c.args[0] for c in note.call_args_list if c.args[0].startswith('全部下载完成')],
+                             ['全部下载完成，共 2 个'])
+            opened.assert_called_once_with()
+
+    def test_all_done_remove_before_callback(self):
+        """最后一项刚写完就清空已完成，迟到的刷新既不漏记，也不把它加回列表。"""
+        first, second = [kit.download(core.RUNNING, str(i)) for i in (1, 2)]
+        with mock.patch.object(WIN, 'notify') as note:
+            first.status = second.status = core.DONE
+            WIN._on_task_updated(first)
+            self.assertTrue(WIN._remove_task(second))
+            WIN._on_task_updated(second)
+            self.assertNotIn(second.id, WIN.task_views)
+            self.assertNotIn(second.id, WIN._prev_status)
+            self.assertEqual([c.args[0] for c in note.call_args_list if c.args[0].startswith('全部下载完成')],
+                             ['全部下载完成，共 2 个'])
+
+    def test_all_done_with_previous_failures(self):
+        """失败数是列表全部失败任务，不能说成这一次完成的任务里有几个失败。"""
+        for i in (1, 2):
+            kit.download(core.FAILED, str(i))
+        task = kit.download(core.RUNNING, '3')
+        with mock.patch.object(WIN, 'notify') as note:
+            task.status = core.DONE
+            WIN._on_task_updated(task)
+            self.assertIn('下载完成 1 个，列表中还有 2 个失败', [c.args[0] for c in note.call_args_list])
+
+    def test_all_done_status_snapshot(self):
+        """更新事件已记为正在合并，工作线程随即完成。后续完成事件不能把它再算一次。"""
+        task = kit.download(core.RUNNING)
+        changed = WIN._on_status_changed
+
+        def finish(t, prev):
+            t.status = core.DONE
+            changed(t, prev)
+
+        with mock.patch.object(WIN, 'notify') as note:
+            task.status = core.MERGING
+            with mock.patch.object(WIN, '_on_status_changed', side_effect=finish):
+                WIN._on_task_updated(task)
+            WIN._on_task_updated(task)
+            self.assertEqual([c.args[0] for c in note.call_args_list if c.args[0].startswith('全部下载完成')],
+                             ['全部下载完成，共 1 个'])
+
     def test_all_done_only_once(self):
         """排着队一个一个解析、一个一个下：都完了才说「全部下载完成」，不是每下好一个就说一次、响一声、打开一次文件夹"""
         said = []
@@ -3601,7 +3840,7 @@ class CardTest(kit.Smoke):
             self.assertRegex(texts[1], '^[0-9]+ 秒后开始解析$')
             self.assertEqual(texts[2], '排队中，前面还有 1 个')
             WIN._clear_results()                                # 清空：排着的也不解析了
-            kit.spin(lambda: not WIN.parser._lines, why='队伍散了')
+            kit.spin(lambda: not WIN.parser._lines, limit=.7, why='不用等下个倒计时，队伍马上散了')
 
     def test_parse_failure(self):
         """真的走一遍「解析失败」：卡片上说清楚，日志里有原文；再「重试失败的」"""
@@ -5022,6 +5261,19 @@ class CardTest(kit.Smoke):
         kit.spin(lambda: not WIN._pending_cover_saves and WIN.thumbs.has_raw(row.cover_url), why='封面下好再存')
         WIN._save_cover(token_of(row))
         self.assertGreaterEqual(len([n for n in os.listdir(kit.SAVE) if '[封面]' in n]), 2)
+        row.video.episode, row.video.platform = '第02集', '平台'
+        row.video.info.update(title='旅行', uploader='小林')
+        with mock.patch.multiple(WIN.settings, subfolder='platform_uploader', filename_template='custom:episode,title'):
+            WIN._save_cover(token_of(row))
+            kit.step(lambda: WIN._preview_cover(token_of(row)), (widgets.CoverDialog, lambda d: d._save()))
+        folder = pathlib.Path(kit.SAVE, '平台', '小林')
+        self.assertEqual(sorted(p.name for p in folder.glob('*.jpg')), ['第02集_旅行 [封面] (2).jpg', '第02集_旅行 [封面].jpg'])
+        # 封面还在加载时改设置，这一次仍按点保存时的选择。
+        with mock.patch.multiple(WIN.settings, subfolder='platform', filename_template='custom:author,episode'), \
+                mock.patch.object(WIN.thumbs, 'has_raw', return_value=False), mock.patch.object(WIN.thumbs, 'request'):
+            WIN._save_cover(token_of(row))
+        WIN._on_thumb_loaded(row.cover_url)
+        self.assertTrue((folder.parent / '小林_第02集 [封面].jpg').is_file())
 
     def test_magnet_routes(self):
         """切换解析来源时旧回复不能覆盖列表。云添加需要专门点击，保留已勾的文件和原始磁链。"""
@@ -5837,10 +6089,25 @@ class WindowTest(kit.Smoke):
                     need = bar.label.heightForWidth(bar.label.width()) if bar.label.wordWrap() else bar.label.sizeHint().height()
                     self.assertGreaterEqual(bar.label.height(), need, '字被切掉了')
                     sizes.append(bar.size())
-                host.resize(2600, 640)                              # 拉宽以后又放得下了
+                host.resize(2600, 640)
                 bar.show_notice(long)
                 bar.place()
                 kit.spin(least=2)
+                # 截图时用系统中文字体。即使窗口宽 2600，长句也可能需要两行。
+                self.assertGreaterEqual(bar.x(), 0)
+                self.assertLessEqual(bar.x() + bar.width(), host.width())
+                width = bar.label.fontMetrics().horizontalAdvance(long)
+                if width > bar.label.width():
+                    self.assertTrue(bar.label.wordWrap())
+                    self.assertGreaterEqual(bar.label.height(), bar.label.heightForWidth(bar.label.width()))
+                else:
+                    self.assertEqual(bar.height(), sizes[0].height())
+                # 给实测文字和两端控件都留足位置后，仍应缩回一行。
+                host.resize(max(2600, width + 200), 640)
+                bar.place()
+                kit.spin(least=2)
+                self.assertFalse(bar.label.wordWrap())
+                self.assertGreaterEqual(bar.label.width(), width)
                 self.assertEqual(bar.height(), sizes[0].height())
                 self.assertEqual(sizes[0], sizes[3], '长的说完换成短的，要缩回来')
                 self.assertGreater(sizes[1].height(), sizes[0].height())

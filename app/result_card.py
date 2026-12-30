@@ -36,10 +36,11 @@ class ResultRow:
         self.state = 'parsing'
         self.ks_note = ''            # 只在当前卡片显示补全失败的原因，不写入历史
         self.ks_progress = ''        # 正在自动补全时显示第三方服务名称
+        self.retrying = False        # 这次解析是否为重试失败或未查全画质的卡片
         self.run = 0                 # 第几次解析：又重新解析了，前一次的结果就不算数了
         self.begun = 0               # 轮到了、开始解析的是第几次（和 run 不一样 = 还在排队）
         self.held = False            # 先停着，还没解析：点了「暂停解析」，或者上次关掉软件时还没轮到（见 kept_results.py）
-        self.again = False           # 重新解析（登录了 B站、再查一次）还排着队就点了「暂停解析」：原来的结果先用着，点「继续解析」接着查
+        self.again = False           # 重新解析（登录了 B站、再查一次）时点了「暂停解析」：原来的结果先用着，点「继续解析」接着查
         self.asked = 0               # 是第几个去解析的（所有卡片一起数）：网站要人机验证了，在那以前加进来的都先停着
         self.sent = 0.0              # 什么时候轮到、问出去的：用户在那以后才做完验证、说要接着来，它再回话说要验证就不算数
         self.gate = ''               # 因为哪个网站要人机验证才停住的：用户做完了自己接着来
@@ -76,6 +77,7 @@ class ResultRow:
         self.private_pick = False    # 从 Pixiv 私密收藏加入，不记录解析历史，不缓存封面到磁盘
         self.private_account = ''    # 勾选时核实的账号，解析完成后再比对
         self.playlet = None          # 短剧选集时取得的作品编号和分集标题
+        self.episode = ''
         self.collection = None       # 列表卡片（state='list'：B站 主页 / 收藏夹 / 播放列表）：选集窗口的内容
 
     @property

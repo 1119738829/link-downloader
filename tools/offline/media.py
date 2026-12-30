@@ -1436,6 +1436,62 @@ class FilenameTest(unittest.TestCase):
         self.assertEqual(self.name(task, 'custom:id'), 'AB12 2026-08-15 14_11_12.mp4')
 
     @needs('yt_dlp')
+    def test_episode_field(self):
+        from app import collection
+        item = self.task()
+        item.video.collection = {'kind': '合集', 'current': 1, 'episodes': 117, 'entries': [
+            {'no': 1}, {'no': 8, 'p': 2}, {'no': 9}]}
+        self.assertEqual(self.name(item, 'custom:episode,title,quality'), '第008集 P02_旅行_1080p.mp4')
+        item = self.task(episode_number=7, title='第7集 旅行')
+        self.assertEqual(self.name(item, 'custom:title,episode'), '旅行_第07集.mp4')
+        self.assertEqual(self.name(self.task(episode_number=7), 'custom:episode'), '第07集.mp4')
+        self.assertEqual(self.name(self.task(episode_number=7), 'title'), '旅行.mp4')
+        self.assertEqual(self.name(self.task(episode_number=7, title='第07集'), 'custom:episode,title'), '第07集.mp4')
+        self.assertEqual(self.name(self.task(episode_number=7, title='第07集 旅行'), 'title'), '第07集 旅行.mp4')
+        self.assertEqual(self.name(self.task(episode_number=7, title='-旅行-'), 'custom:episode,title'), '第07集_-旅行-.mp4')
+        for selected in ('', '第02集'):
+            playlet = self.task(episode_number=7, episode_count=120, title='第007集 旅行', extractor_key='DouyinShare')
+            playlet.video.collection = {'kind': '合集', 'no': 2, 'episodes': 21}
+            playlet.video.episode = selected
+            self.assertEqual(self.name(playlet, 'custom:title,episode'), '旅行_第007集.mp4')
+        self.assertEqual(self.name(self.task(), 'custom:author,episode,title'), '旅行.mp4')
+        self.assertEqual(self.name(self.task(), 'custom:episode'), '旅行.mp4')
+        gallery = self.task('gallery', uploader='阿文')
+        gallery.video.collection = collection._douyin({'id': '5', 'douyin_mix': {'id': '42', 'no': 3, 'total': 9}})
+        self.assertEqual(self.name(gallery, 'custom:episode,title,quality', 'platform_uploader'), 'B站/阿文/第03集_旅行.mp4')
+
+    @needs('yt_dlp', 'PySide6')
+    def test_independent_cover_keeps_old_limit_but_retains_custom_tail(self):
+        from app import config, task_files
+        from app.widgets import save_cover_bytes
+        from tempfile import TemporaryDirectory
+        video = self.task(episode_number=2, title='旅' * 110).video
+        video.title = video.info['title']
+        with TemporaryDirectory(dir=_TMP) as folder:
+            for mode, expected in [('title', '旅' * 80), ('title_quality', '旅' * 80), ('custom:title,episode', '旅' * 80 + '_第02集')]:
+                s = config.Settings(filename_template=mode, download_dir=folder)
+                title, out, groups = task_files.cover_target(video, s)
+                saved = save_cover_bytes(b'\xff\xd8\xff', out, title, groups)
+                self.assertEqual(os.path.basename(saved), expected + ' [封面].jpg')
+                os.unlink(saved)
+
+    @needs('yt_dlp')
+    def test_episode_stays_with_queued_task(self):
+        from app import config, task_store
+        s = config.Settings(filename_template='custom:episode,title', subfolder='platform', max_concurrent=0)
+        task = self.task()
+        task.video.collection = {'kind': '播放列表', 'current': 1, 'entries': [{}, {}, {}]}
+        manager = core.DownloadManager(lambda: s, lambda t: None, lambda *_: None)
+        manager.add(task)
+        task.video.collection['current'] = 0
+        s.filename_template = 'title'
+        snapshot = json.loads(json.dumps(task_store._snapshot([task])))
+        with mock.patch.object(task_store.config, 'read_json', return_value=snapshot):
+            again, = task_store.load()
+        manager.restore(again)
+        self.assertEqual(self.name(again, 'title'), 'B站/第02集_旅行.mp4')
+
+    @needs('yt_dlp')
     def test_path_safety_and_length(self):
         task = self.task(title='%(id)s $PATH %PATH%', uploader='..', id='AB12')
         task.video.platform = '..'
@@ -1713,6 +1769,29 @@ class SameNameTest(unittest.TestCase):
             self.assertEqual(history.record(history.add(task))['title'], entry['title'])
             tasks.append(task)
         self.verify(tasks)
+
+    def test_episode_outputs_keep_sidecars_and_group_together(self):
+        from pathlib import Path
+        self.settings.embed_cover = False
+        self.settings.filename_template, self.settings.subfolder = 'custom:episode,title', 'platform_uploader'
+        self.data['/1.srt'] = b'1\n00:00:00,000 --> 00:00:00,500\nTest\n'
+        self.data['/1.jpg'] = subprocess.check_output([PROGRAMS['ffmpeg'], '-v', 'error', '-i', self.root / '1.mp4',
+                                                       '-frames:v', '1', '-f', 'mjpeg', '-'])
+        root = self.dest / '网页' / '小林'
+        root.mkdir(parents=True)
+        old = root / '第08集_旅行.zh.srt'
+        old.write_bytes(b'user')
+        task = self.task(1, title='第8集 旅行')
+        task.save_cover = True
+        task.video.episode = '第08集'
+        url = task.video.url.rsplit('/', 1)[0]
+        task.video.info.update(uploader='小林', thumbnail=url + '/1.jpg', subtitles={'zh': [{'url': url + '/1.srt', 'ext': 'srt'}]})
+        self.manager._download(task)
+        self.assertEqual(task.status, core.DONE, task.error_raw)
+        self.assertEqual(Path(task.filepath), root / '第08集_旅行 (2).mp4')
+        for suffix, src in [('.mp4', '.mp4'), ('.jpg', '.jpg'), ('.zh.srt', '.srt')]:
+            self.assertEqual((root / ('第08集_旅行 (2)' + suffix)).read_bytes(), self.data['/1' + src])
+        self.assertEqual(old.read_bytes(), b'user')
 
     def restart(self, *tasks):
         from app import task_store

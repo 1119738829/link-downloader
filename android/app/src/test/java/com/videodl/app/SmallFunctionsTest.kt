@@ -1,6 +1,7 @@
 package com.videodl.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -417,6 +418,11 @@ class NetGuardTest {
         val route = NetGuard.Route()
         val seen = listOf("100 WIFI", "100 WIFI", "101 WIFI", "101 WIFI VPN", "101 CELLULAR VPN", "101 CELLULAR VPN", "100 WIFI")
         assertEquals(listOf(false, false, true, true, true, false, true), seen.map(route::moved))
+        route.lost("101")                        // 上一路迟到的回调，不影响新网络
+        assertFalse(route.moved("100 WIFI"))
+        route.lost("100")
+        assertTrue(route.moved("100 WIFI"))     // 断了以后又连回同一网络，只重置一次
+        assertFalse(route.moved("100 WIFI"))
     }
 
     /** 这三个状态外面改不了（private set），测试里绕过去 */

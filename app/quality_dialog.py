@@ -8,7 +8,7 @@ from .config import QUALITY_PREFERENCES
 from .ui_kit import label, scroll_area
 
 
-def _summary(picked, cap):
+def _summary(picked, cap, previous):
     groups = Counter((o.res, '原画' if o.original else '高码率' if o.premium else '普通') for o in picked)
     lines = []
     for res in sorted({o.res for o in picked}, reverse=True):
@@ -17,19 +17,25 @@ def _summary(picked, cap):
         lines.append(name + '　' + ' · '.join(counts))
     unknown = sum(o.size <= 0 for o in picked)
     total = sum(o.size for o in picked if o.size > 0)
-    title = f'{len(picked)} 个视频'
+    changed = [(old.size, new.size) for old, new in zip(previous, picked) if old is not new]
+    action = f'将调整 {len(changed)} 个' if changed else '与当前选择相同'
+    title = f'{len(picked)} 个视频 · {action}'
     if total:
-        title += (' · 已知约 ' if unknown else ' · 约 ') + core.fmt_size(total)
+        title += ('\n已知约 ' if unknown else '\n共约 ') + core.fmt_size(total)
+    if changed and all(old > 0 and new > 0 for old, new in changed):
+        delta = sum(new - old for old, new in changed)
+        if delta:
+            title += (' · 预计少下 ' if delta < 0 else ' · 预计多下 ') + core.fmt_size(abs(delta))
     if unknown:
         title += f' · {unknown} 个大小未知'
     above = sum(o.res > cap for o in picked) if cap else 0
     if above:
-        title += f'\n{above} 个超过上限，已选网站提供的最低档'
+        title += f'\n{above} 个超过上限，已选最低档'
     return title, '\n'.join(lines)
 
 
-def choose_quality(host, options, caps, initial, save_data):
-    dlg = ui.Dialog(host, '批量画质', '只改当前视频，不改默认设置。应用后还可以逐个调整。', width=470)
+def choose_quality(host, options, caps, initial, save_data, previous):
+    dlg = ui.Dialog(host, '批量画质', '只改这批视频，不改默认设置。之后仍可逐个调整。', width=470)
     dlg.body.addSpacing(10)
     row = QHBoxLayout()
     cap = ui.Combo()
@@ -60,10 +66,10 @@ def choose_quality(host, options, caps, initial, save_data):
 
     def preview():
         limit, save = cap.currentData(), preference.currentData()
-        hint.setText('在上限内选最高一档。同档优先普通版，只有原画也不降档。' if save else
-                     '在上限内选最高一档。同档有两版时选原画或高码率版。')
+        hint.setText('上限内选最高档。同档优先普通版，只有原画也不降档。' if save else
+                     '上限内选最高档。同档优先原画或高码率版。')
         choices[:] = [core.pick_by_preference(opts, limit, save) for opts in options]
-        heading, lines = _summary([opts[i] for opts, i in zip(options, choices)], limit)
+        heading, lines = _summary([opts[i] for opts, i in zip(options, choices)], limit, previous)
         title.setText(heading)
         details.setText(lines)
         height = details.sizeHint().height()

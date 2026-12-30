@@ -140,7 +140,7 @@ MainWindow	文字	链接解析下载器
 MainWindow	输入	搜索标题、作者或平台
 
 [CardTest.test_collection_needs_a_person]
-EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 解析并下载 [灰]
 EpisodeDialog	文字	合集：合集名字 （共 N 个视频，N 个已失效）
 EpisodeDialog	文字	已选 N 个
 EpisodeDialog	输入	搜索标题…
@@ -159,6 +159,10 @@ CommentDialog	按钮	保存评论里的图片（动图也存） ¦ 保存头像�
 CommentDialog	文字	上次抓取（N-N-N N:N）：主评论 N 条
 CommentDialog	文字	上次抓取（N-N-N N:N）：没有抓完（抖音没有继续给）：主评论 N 条
 CommentDialog	文字	上次抓取（N-N-N N:N）：没有抓完（抖音要求人机验证，已经停下。点「去验证」自己做一下再抓，或者过一个小时左右再试…
+
+[CardTest.test_covers]
+CoverDialog	按钮	复制图片 ¦ 保存封面 ¦ 关闭
+CoverDialog	文字	N × N · PNG · N KB
 
 [CardTest.test_download_from_card]
 Dialog	按钮	取消 ¦ 重新下载 ¦ 打开已有文件
@@ -319,7 +323,7 @@ GalleryPicker	文字	选择要下载的图片
 [CardTest.test_gate_stops_the_rest]
 MainWindow	按钮	全部下载 [灰]
 MainWindow	按钮	暂停解析
-MainWindow	按钮	解析
+MainWindow	按钮	继续解析
 MainWindow	按钮	重试失败的 N 个
 MainWindow	文字	N / N 个视频 · 正在解析 N 个 · N 个先停着
 MainWindow	文字	https://example.com/N/video
@@ -475,15 +479,14 @@ MainWindow	文字	链接可能复制得不完整，或者视频已经删了。�
 
 [CardTest.test_pause_parsing]
 MainWindow	按钮	继续解析 N 个
+MainWindow	文字	N / N 个视频 · N 个先停着
 MainWindow	文字	N / N 个视频 · 正在解析 N 个
-MainWindow	文字	先停着，还没解析
+MainWindow	文字	继续解析后会自动下载
 
 [CardTest.test_quality_not_seen]
 CommentDialog	文字	抖音显示 N 条评论（包括楼中楼）
 CommentDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
 CommentDialog	文字	预计不到 N 分钟（只是估计）。抖音一次只抓一个作品，翻页时会像人看一样停一下。热门评论的回复可能特别多，看到那里会告诉…
-CoverDialog	按钮	复制图片 ¦ 保存封面 ¦ 关闭
-CoverDialog	文字	N × N · PNG · N KB
 DetailsDialog	按钮	复制全部 ¦ 复制标题 ¦ 关闭
 DetailsDialog	文字	N:N:N
 DetailsDialog	文字	https:/​/​www.douyin.com/​video/​N
@@ -518,16 +521,16 @@ VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经
 Dialog	下拉	不限 ¦ Np ¦ Np ¦ Np ¦ Np ¦ Np ¦ Np
 Dialog	下拉	原画优先 ¦ 省流优先
 Dialog	按钮	取消 ¦ 应用
-Dialog	文字	N 个视频 · 约 N.N MB
+Dialog	文字	N 个视频 · 与当前选择相同 共约 N.N MB
 Dialog	文字	Np 原画 N 个
+Dialog	文字	上限内选最高档。同档优先原画或高码率版。
 Dialog	文字	分辨率上限
-Dialog	文字	只改当前视频，不改默认设置。应用后还可以逐个调整。
-Dialog	文字	在上限内选最高一档。同档有两版时选原画或高码率版。
+Dialog	文字	只改这批视频，不改默认设置。之后仍可逐个调整。
 Dialog	文字	批量画质
 
 [CardTest.test_read_a_list_again]
 EpisodeDialog	下拉	投稿（N） ¦ 收藏（N）
-EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 解析完自动下载 ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 解析完自动下载 ¦ 取消 ¦ 解析并下载 [灰]
 EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频）
 EpisodeDialog	文字	主页：合集名字 · 投稿 （共 N 个视频，N 个已失效）
 EpisodeDialog	文字	主页：新的名字 · 投稿 （共 N 个视频，N 个已失效）
@@ -553,7 +556,7 @@ DetailsDialog	文字	汽水音乐
 DetailsDialog	文字	网页
 DetailsDialog	文字	自制歌曲 - 测试（试听片段）
 DetailsDialog	文字	评论 N.N 万
-EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 解析并下载 [灰]
 GalleryPicker	按钮	关闭（Esc） ¦ 全选 ¦ 全不选 ¦ 反选 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 第 N 张 · N×N 单击勾选，双击看大图 ¦ 取消 ¦ 下载选中的 N 张
 GalleryPicker	文字	已选 N / N 张
 MainWindow	下拉	Np · H.N · N.N MB ¦ Np · H.N · N.N MB ¦ Np · H.N · N.N MB ¦ Np · H.N · N.N MB ¦ 仅音频 · 转为 MPN
@@ -572,6 +575,7 @@ MainWindow	文字	作者 · 正在直播 · 最高 Np
 MainWindow	文字	合集名字
 MainWindow	文字	歌词
 MainWindow	文字	正在重试
+MainWindow	文字	第N集 标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
 MainWindow	文字	自制歌曲 - 测试（试听片段）
 MainWindow	文字	这首歌要会员才能听整首，下载下来只有一段试听：N:N（整首 N:N）
 MotionMenu	菜单	下载 ¦ 下载片段… ¦ 保存封面 ¦ 预览封面 ¦ 详细信息… ¦ 重新解析 ¦ 复制链接 ¦ 复制标题 ¦ 在浏览器中打开 ¦ 从网页里找视频 ¦ 移除
@@ -637,7 +641,7 @@ MainWindow	文字	下载中 N · 处理中 N · 等待 N · 完成 N 保存到 <
 MainWindow	文字	下载中 N · 等待 N · 完成 N · 失败 N 保存到 <路径>
 MainWindow	文字	下载中 N · 等待 N · 完成 N · 暂停 N 保存到 <路径>
 MainWindow	文字	失败：没有网络
-MainWindow	文字	字幕存成了和视频同名的 .srt 文件，放在一起：用 PotPlayer、VLC、MPC-HC 打开视频会自动显示。Wi…
+MainWindow	文字	字幕和视频保存在一起。播放器没自动显示时，在字幕菜单中选择对应文件。
 MainWindow	文字	已取消
 MainWindow	文字	已存在
 MainWindow	文字	服务器上缺了 N 片视频
@@ -656,7 +660,7 @@ TaskView	文字	NP
 TaskView	文字	下到的是弹幕版：弹幕已经画进视频里了，没有另外留原视频。不想要弹幕的话，可以在这里改：
 TaskView	文字	任务 vN
 TaskView	文字	失败：没有网络
-TaskView	文字	字幕存成了和视频同名的 .srt 文件，放在一起：用 PotPlayer、VLC、MPC-HC 打开视频会自动显示。Wi…
+TaskView	文字	字幕和视频保存在一起。播放器没自动显示时，在字幕菜单中选择对应文件。
 TaskView	文字	已取消
 TaskView	文字	已存在
 TaskView	文字	已暂停
@@ -741,9 +745,10 @@ SettingsPanel	文字	下载在后台继续；右键托盘图标选「退出」�
 SettingsPanel	文字	个人
 SettingsPanel	文字	主题
 SettingsPanel	文字	全局快捷键
-SettingsPanel	文字	关掉后，每个选项下面解释它是做什么的小字不再显示，界面更干净；状态（已登录、当前版本、保存位置）、错误和警告不受影响
+SettingsPanel	文字	关闭后隐藏设置项下方的说明，保留状态、错误和警告
 SettingsPanel	文字	关闭窗口时缩小到托盘
 SettingsPanel	文字	剪贴板提示
+SettingsPanel	文字	只改变深色主题的背景。关闭后恢复深灰色
 SettingsPanel	文字	后台与快捷键
 SettingsPanel	文字	在任何地方复制视频链接后按下，软件会弹出来并开始解析；留空 = 不使用
 SettingsPanel	文字	复制了新链接、切回本窗口时，在输入框上方提示是否解析
@@ -752,7 +757,6 @@ SettingsPanel	文字	头像
 SettingsPanel	文字	显示功能说明
 SettingsPanel	文字	显示在首页的问候语里，比如「晚上好，Moyer」；留空就只打招呼
 SettingsPanel	文字	深色时用纯黑（OLED）
-SettingsPanel	文字	背景变成纯黑，OLED 屏上黑色部分不发光、更省电。已针对纯黑做了护眼处理：文字不用纯白、滚动的内容放在深灰卡片上减少拖…
 SettingsPanel	文字	跟随 Windows 的浅色 / 深色设置，或固定一种
 SettingsPanel	文字	选一张图片，拖动、缩放框出圆形区域；显示在侧边栏左下角
 SettingsPanel	文字	首页该怎么称呼你？
@@ -870,9 +874,9 @@ DetailsDialog	文字	这条是旧版本下载的：那时没有记发布时间�
 MotionMenu	菜单	复制
 
 [DialogTest.test_open_episodes]
-EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析（N）
-EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 加入解析（N）
-EpisodeDialog	按钮	去验证 ¦ 全选 ¦ 全不选 ¦ 反选 ¦ 解析完自动下载 ¦ 取消 ¦ 加入解析 [灰]
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 [灰] ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 解析并下载（N）
+EpisodeDialog	按钮	全选 ¦ 全不选 ¦ 反选 ¦ 当前之后全部 ¦ 解析完自动下载（按输入框下方「清晰度」的设置） ¦ 取消 ¦ 解析并下载（N）
+EpisodeDialog	按钮	去验证 ¦ 全选 ¦ 全不选 ¦ 反选 ¦ 解析完自动下载 ¦ 取消 ¦ 解析并下载 [灰]
 EpisodeDialog	文字	主页：合集名字 · 收藏 （共 N 个视频）
 EpisodeDialog	文字	合集：合集名字 （N 集，展开分P后共 N 个视频）
 EpisodeDialog	文字	已读 N / N · 抖音主页要求人机验证，已停止读取
@@ -888,15 +892,15 @@ FilenameDialog	文字	作品 ID
 FilenameDialog	文字	作者
 FilenameDialog	文字	保存日期
 FilenameDialog	文字	发布日期
-FilenameDialog	文字	命名示例
+FilenameDialog	文字	命名示例 · 只影响新加入的下载
 FilenameDialog	文字	命名项
 FilenameDialog	文字	小林_今天过得好舒服.mpN
 FilenameDialog	文字	已开启 N 项
 FilenameDialog	文字	文件名格式
 FilenameDialog	文字	标题
 FilenameDialog	文字	清晰度
-FilenameDialog	文字	自定义组合用下划线连接。缺少的信息会跳过，全部缺失时用标题。只影响新加入的下载。
-FilenameDialog	文字	至少保留一项。拖动列表中的项目，或选中后用箭头调整顺序。
+FilenameDialog	文字	至少保留一项。拖动或用箭头排序，缺少的信息会跳过。
+FilenameDialog	文字	集号
 FilenameDialog	文字	顺序
 
 [DialogTest.test_open_folder]
@@ -1008,15 +1012,15 @@ Dialog	文字	第一次用：复制 → 粘贴 → 选清晰度 → 下载
 TourPanel	按钮	关闭（Esc） ¦ 上一步 ¦ 开始使用
 TourPanel	按钮	关闭（Esc） ¦ 跳过 ¦ 上一步 ¦ 下一步
 TourPanel	按钮	关闭（Esc） ¦ 跳过 ¦ 下一步
-TourPanel	文字	YouTube、X、TikTok、Instagram、Telegram：先打开代理软件的「系统代理」，再粘贴链接。只在浏…
-TourPanel	文字	· 视频网站：抖音、快手、视频号、B站、YouTube、X（推特）、TikTok、小红书、Instagram、微博……上…
-TourPanel	文字	下载好的文件在哪
-TourPanel	文字	国外网站要开代理，有的内容要登录
-TourPanel	文字	在抖音、B站、网盘等 App 或网页里，打开想下载的那个视频，点「分享 → 复制链接」（整段分享文字也行），粘贴到首页的…
-TourPanel	文字	复制链接，粘贴，就能下载
+TourPanel	文字	一次下多个作品
+TourPanel	文字	一次粘贴多条链接，或者粘贴合集、播放列表的链接，再勾选想要的作品。点「批量画质」预览每档的数量和预计大小。应用后只改这批…
+TourPanel	文字	先试一个链接
+TourPanel	文字	复制视频或网盘链接，粘贴到首页，按 Enter。整段分享文字也可以。在结果卡片上选清晰度，点「下载」。左边的「下载」页可…
+TourPanel	文字	找回下载的文件
 TourPanel	文字	新手引导 · N / N
-TourPanel	文字	能下载什么
-TourPanel	文字	默认在「下载\链接解析下载器」文件夹里。输入框下方左边的文件夹按钮 →「打开文件夹」或「更改保存位置」。网盘、种子、Te…
+TourPanel	文字	点卡片上的「去登录」，在软件打开的网页里登录。能下载哪些内容取决于你的账号权限。B站扫码登录在左下角的头像菜单。网盘登录…
+TourPanel	文字	点左边的「最近下载」打开视频。默认保存在「下载\链接解析下载器」。想换位置，点输入框下方的文件夹按钮。文件名和自动分文件…
+TourPanel	文字	遇到登录提示
 
 [DialogTest.test_open_update]
 MainWindow	按钮	B站扫码登录
@@ -1059,7 +1063,7 @@ MotionMenu	菜单	B站 · 小明 [灰] ¦ 设置头像… ¦ 设置 ¦ 我的 B�
 MotionMenu	菜单	未登录 B站 [灰] ¦ 设置头像… ¦ 设置 ¦ B站长效登录（电视端扫码，约 N 天） ¦ B站网页扫码登录（约 N 天） ¦ 网盘账号… ¦ 检查解析内核更新 ¦ 查看日志 ¦ 打开下载文件夹 ¦ 新手帮助 ¦ 关于 ¦ 退出程序
 MotionMenu	菜单	长效登录（电视端扫码，约 N 天，推荐） ¦ 网页扫码登录（约 N 天）
 SettingsPanel	下拉	稳定版 ¦ 预览版
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 原图、压缩图和快手配乐照片 ¦ 怎么保存快手实况图的视频 ¦ 图文帖：只下其中几张图片 ¦ Pixiv 插画、漫画和小说 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音作者主页 / 合集 / 短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ 用迅雷云盘或其他应用打开磁力链接 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件怎么命名、按平台和作者分类 ¦ 文件存在哪 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 同一个链接再解析，直接用上次的结果 ¦ 收藏夹 ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 提示「要求人机验证」/ 抖音一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 原图、压缩图和快手配乐照片 ¦ 怎么保存快手实况图的视频 ¦ 图文帖：只下其中几张图片 ¦ Pixiv 插画、漫画和小说 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音作者主页 / 合集 / 短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ 用迅雷云盘或其他应用打开磁力链接 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件怎么命名、按平台和作者分类 ¦ 文件存在哪 ¦ 如何导入旧版数据 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 同一个链接再解析，直接用上次的结果 ¦ 收藏夹 ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 提示「要求人机验证」/ 抖音一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 查看或收起 ¦ 复制群号 ¦ 打开 ¦ 检查更新 ¦ 打开 ¦ 导入旧版数据… ¦ GitHub 项目主页 ¦ 打开程序文件夹
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 检查并更新 ¦ 下载 Deno
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
@@ -1121,27 +1125,27 @@ MotionMenu	菜单	<路径> [灰] ¦ 打开文件夹 ¦ 更改保存位置… ¦ 
 MotionMenu	菜单	粘贴剪贴板里的链接并解析 ¦ 从文本文件导入链接… ¦ 打开种子文件（.torrent）… ¦ 识别图片里的二维码… ¦ 提取实况视频… ¦ 从网页里找视频… ¦ 我的 Telegram 对话… ¦ 下载选项… ¦ 网盘账号…
 MotionMenu	菜单	逐个选择 每个视频默认最高画质，可在卡片里单独改 ¦ 全部最高画质 ¦ 全部 Np NK，没有时取更低一档 ¦ 全部 Np NK，没有时取更低一档 ¦ 全部 Np 没有时取更低一档 ¦ 全部 Np ¦ 全部 Np ¦ 全部 Np ¦ 全部仅音频 只列出音频：无损、杜比全景声、Opus、AAC…，默认选音质最好的 ¦ 全部转为 MPN 只列出音频，默认选转为 MPN
 QMenu	菜单	N <路径>
-SettingsPanel	下拉	不分文件夹（全部放在下载目录） ¦ 按平台（如 Download\B站\） ¦ 按平台 + 作者（如 Download\B站\UP主名\）
+SettingsPanel	下拉	不分文件夹 ¦ 按平台 ¦ 按平台 + 作者
 SettingsPanel	下拉	不留 ¦ N 分钟 ¦ N 小时 ¦ N 天（默认） ¦ N 天 ¦ N 天
 SettingsPanel	下拉	兼容优先（H.N，任何播放器都能放） ¦ 体积优先（AVN/VPN/H.N，同画质文件更小） ¦ 画质优先（同一清晰度选码率最高的，文件最大） ¦ 指定 H.N ¦ 指定 H.N ¦ 指定 AVN ¦ 指定 VPN
 SettingsPanel	下拉	原画优先 ¦ 省流优先
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 打开 ¦ 更改… ¦ 组合与排序… ¦ 清空
 SettingsPanel	文字	<路径>
+SettingsPanel	文字	HLS / DASH 视频每个任务同时下载的分片数
 SettingsPanel	文字	Pixiv 小说默认存成 EPUB
-SettingsPanel	文字	一次解析很多个链接时，同一个网站平均隔几秒解析一个。实际有长有短，隔十几个再多停一会儿，免得被网站当成机器挡住。拖到最左…
 SettingsPanel	文字	下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）
+SettingsPanel	文字	下载速度
 SettingsPanel	文字	今天过得好舒服 [Np].mpN
 SettingsPanel	文字	保存
 SettingsPanel	文字	保存位置
 SettingsPanel	文字	分片下载线程
-SettingsPanel	文字	分片格式（HLS / DASH：很多小网站、网页里嗅探到的视频）每个任务同时下几片
 SettingsPanel	文字	同一分辨率有两版时，省流优先选普通版。只有原画就保留原画，不降档。对当前和以后解析的视频生效。
 SettingsPanel	文字	同一清晰度有多种编码时优先选哪种（YouTube、B站常见）。编码、码率、大小都写在清晰度选项里。 · 画质优先：只比码…
 SettingsPanel	文字	同时下载的任务数
 SettingsPanel	文字	同时下载的文件数
 SettingsPanel	文字	同时保存封面
-SettingsPanel	文字	多个视频同时下载；网速一般时 N～N 个最合适
 SettingsPanel	文字	多条连接一起下，能跑满带宽（百度网盘非会员会自动只用 N 条，避免被限速）
+SettingsPanel	文字	多条连接可以分段下载。网络不稳或经常失败时调小
 SettingsPanel	文字	失败后自动重试
 SettingsPanel	文字	打开后，小说默认选「EPUB（带插图）」：有封面、目录和文中的插图，要用看书的软件打开。关闭则默认选 TXT，只有文字。…
 SettingsPanel	文字	打开后，清晰度列表里会多出 HDR、杜比视界版本（任何电脑都能下载；在支持 HDR 的屏幕上看颜色更鲜艳，普通屏幕上可能…
@@ -1151,21 +1155,23 @@ SettingsPanel	文字	抖音的分享页最高只给 Np。作者传的更清楚�
 SettingsPanel	文字	抖音高清和实况图
 SettingsPanel	文字	文件名格式
 SettingsPanel	文字	显示 HDR / 杜比视界版本
+SettingsPanel	文字	有效期内，同一链接直接用上次的结果。想看最新内容，点卡片上的「重新解析」。清空缓存会保留首页卡片和收藏夹缓存
 SettingsPanel	文字	格式与封面
 SettingsPanel	文字	每个文件的连接数
 SettingsPanel	文字	画质偏好
-SettingsPanel	文字	直链格式（B站、抖音、YouTube、快手等大部分视频）一个文件同时用几条连接下载：空闲的连接会分走别的连接剩下的部分、…
+SettingsPanel	文字	直接保存到下载目录
 SettingsPanel	文字	编码偏好
 SettingsPanel	文字	网盘、种子、Telegram 下载加起来的速度上限（视频不算在内）；N = 不限速
 SettingsPanel	文字	网盘下载
 SettingsPanel	文字	网盘分享里的文件同时下载几个
 SettingsPanel	文字	网络断了、下载地址过期等情况自动重试的次数
-SettingsPanel	文字	自动
+SettingsPanel	文字	网速一般时，建议同时下 N～N 个
 SettingsPanel	文字	自动分文件夹
+SettingsPanel	文字	自动时，抖音超过 N 条逐步放慢。手动可设置同站链接和 Pixiv 小说章节的平均间隔（N～N 秒）。命中缓存不用等。间…
+SettingsPanel	文字	自动（默认）
+SettingsPanel	文字	解析与缓存
 SettingsPanel	文字	解析结果留多久
 SettingsPanel	文字	资源管理器缩略图、播放器里直接显示封面
-SettingsPanel	文字	这段时间里再解析同一个链接，直接用上次的结果，不用再等，到时间自动清掉。想看有没有变化（更高的清晰度、新的评论数），点卡…
-SettingsPanel	文字	速度
 SettingsPanel	文字	限速
 
 [MenuTest.test_motion_static_photo]
@@ -1286,7 +1292,7 @@ MainWindow	文字	解析过的视频
 Dialog	按钮	取消 ¦ 导入
 Dialog	按钮	稍后 ¦ 退出软件
 Dialog	文字	会换成这个文件夹里的设置、历史记录、网站登录信息和头像。 旧文件夹里的文件不会动。导入后需要重新打开软件。
-Dialog	文字	导入了 N 项，重新打开软件后生效。
+Dialog	文字	已准备好 N 项。完全退出后再打开软件，旧版数据才会生效。
 Dialog	文字	已准备好，现在退出软件吗？
 Dialog	文字	没有找到旧版的数据
 Dialog	文字	用旧版的数据替换现在的？
@@ -1498,6 +1504,7 @@ MainWindow	按钮	小明 B站 · 大会员
 
 [WindowTest.test_home]
 MainWindow	按钮	忽略
+MainWindow	按钮	解析
 MainWindow	文字	剪贴板里有新链接：https://example.com/video
 
 [WindowTest.test_look]

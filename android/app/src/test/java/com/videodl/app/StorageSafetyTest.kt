@@ -5,6 +5,28 @@ import org.junit.Test
 import java.io.IOException
 
 class StorageSafetyTest {
+    @Test fun completedCardShowsOnlyDistinctFileNames() {
+        assertEquals("", distinctFileName("春天", null))
+        assertEquals("", distinctFileName("春天", "春天.mp4"))
+        assertEquals("", distinctFileName("春天.mp4", "春天.mp4"))
+        assertEquals("春天 (2).mp4", distinctFileName("春天", "春天 (2).mp4"))
+        assertEquals("第03集-春天-720p.mp4", distinctFileName("春天", "第03集-春天-720p.mp4"))
+        assertEquals("第03集 春天.mp4", distinctFileName("春天", "第03集\n春天.mp4"))
+        assertEquals("", distinctFileName("春天", "content://other/299"))
+        assertEquals("", distinctFileName("春天", "folder\\file.mp4"))
+    }
+
+    @Test fun firstSubtitleHintUsesTheActualDownloads() {
+        fun file(ext: String) = SavedOutput("", "subtitle", ext, 0, "")
+        val outputs = listOf(file("vtt"), file("lrc"), file("vtt"), SavedOutput("", "cover", "jpg", 0, ""))
+        val text = subtitleHint("测试/字幕/网页", outputs)
+        assertTrue(text.contains("测试/字幕/网页"))
+        assertTrue(text.contains(".vtt"))
+        assertFalse(listOf(".srt", ".lrc", ".jpg").any { it in text })
+        assertEquals(1, text.split(".vtt").size - 1)
+        assertTrue(subtitleHint("字幕", outputs + file("srt")).contains(".srt"))
+    }
+
     @Test fun onlyRemoveOurOwnUnchangedMarker() {
         var file: String? = "original"
         var mine: String? = null

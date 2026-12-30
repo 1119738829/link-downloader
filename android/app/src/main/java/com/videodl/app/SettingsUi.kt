@@ -27,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -43,24 +45,30 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
-internal fun DownloadOptionRows(vm: MainViewModel) {
-    val tips = LocalShowTips.current
+internal fun DownloadOptions(vm: MainViewModel) {
+    SettingsGroup("画质与编码") { VideoOptionRows(vm) }
+    SettingsGroup("音频与附件") { ExtraOptionRows(vm) }
+    SettingsGroup("解析与连接") { ParseOptionRows(vm) }
+}
+
+@Composable
+private fun VideoOptionRows(vm: MainViewModel) {
     var choosingRes by remember { mutableStateOf(false) }
     SettingsRow(LineIcons.Film, "默认清晰度",
         if (vm.wantAudioOnly) "已打开「仅音频」，有声音时优先选音频"
-        else "当前和以后解析的视频都按这个档位选。没有时优先选低一档，还能在卡片上单独改",
+        else "当前和以后的视频都跟着改。缺少这档时优先选较低的，也能在卡片上单独改",
         subtitleIsTip = !vm.wantAudioOnly, onClick = { choosingRes = true }) {
         DropChoice(VIDEO_RESOLUTIONS, vm.defaultRes, choosingRes, { choosingRes = false }) { vm.chooseDefaultRes(it) }
     }
     SettingsRow(LineIcons.Monitor, "画质偏好",
-        "同一分辨率有两版时，省流优先选普通版。只有原画就保留原画，不降档。对当前和以后解析的视频生效。", subtitleIsTip = true) {
+        "同一分辨率下，省流优先选普通版。只有原画时保留原画。当前和以后的视频都跟着改", subtitleIsTip = true) {
         Choice(QUALITY_PREFERENCES, vm.saveData, vm::chooseSaveData)
     }
     SettingsRow(LineIcons.Monitor, "编码偏好", when (vm.codecPref) {
-            "quality" -> "同一清晰度优先选 AV1 / H.265：画质差不多，文件小一半左右；很老的手机、电视可能放不了"
-            "best" -> "同一清晰度选码率最高的版本，不管是什么编码：文件最大，画质最稳妥"
-            in MainViewModel.CODECS -> "这个清晰度有 ${MainViewModel.CODECS[vm.codecPref]} 就选它，没有的按「兼容」选；这台手机放不了的编码不会列出来"
-            else -> "同一清晰度优先选 H.264：文件稍大，但任何手机、电脑、电视都能放"
+            "quality" -> "优先选 AV1 或 H.265，文件通常更小。老设备可能放不了"
+            "best" -> "同一清晰度选码率最高的版本，文件通常更大"
+            in MainViewModel.CODECS -> "优先用 ${MainViewModel.CODECS[vm.codecPref]}，没有就按「兼容」选。只列出这台手机能播放的编码"
+            else -> "优先选 H.264，老手机和电视也容易播放"
         }, subtitleIsTip = true, divider = vm.codecPref !in MainViewModel.CODECS) {
         Choice(listOf("compat" to "兼容", "quality" to "体积", "best" to "画质", "pick" to "指定"),
             if (vm.codecPref in MainViewModel.CODECS) "pick" else vm.codecPref) { vm.chooseCodecPref(if (it == "pick") "h264" else it) }
@@ -69,33 +77,41 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         Choice(MainViewModel.CODECS.toList(), vm.codecPref) { vm.chooseCodecPref(it) }
     }
     SettingsRow(LineIcons.Sun, "显示 HDR / 杜比视界版本", if (vm.showHdr)
-                "开：清晰度列表里会多出 HDR、杜比视界版本。任何手机都能下载；要在支持 HDR 的屏幕上看，颜色才会更鲜艳"
-                else "关：只列出普通版本。如果视频只有 HDR 版本，会提示到这里打开", subtitleIsTip = true) {
+                "下载后需要支持 HDR 的屏幕才能正常显示色彩"
+                else "只列普通版本。视频只有 HDR 版本时会提示你打开", subtitleIsTip = true, divider = false) {
         Switch(vm.showHdr, { vm.toggleShowHdr(it) })
     }
-    SettingsRow(LineIcons.Link, "每个文件的连接数", "下载视频时同时用几条连接分段下载：越多一般越快；网络差或经常失败时调小",
+}
+
+@Composable
+private fun ParseOptionRows(vm: MainViewModel) {
+    SettingsRow(LineIcons.Link, "每个文件的连接数", "多条连接可以分段下载。网络不稳或经常失败时调小",
         subtitleIsTip = true) {
         Choice(listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"), vm.connections) { vm.chooseConnections(it) }
     }
     ParseGapRow(vm)
     KsSettingsRow(vm)
     var choosingKeep by remember { mutableStateOf(false) }
-    SettingsRow(LineIcons.Refresh, "解析结果留多久", "这段时间里再解析同一个链接，直接用上次的结果，不用再等，到时间自动清掉。想看有没有变化（更高的清晰度、新的评论数），" +
-            "点卡片上的「重新解析」。上次还在列表里的，下次在首页能找回来；隔得太久（至少一天）的只留下标题和链接",
-        subtitleIsTip = true, onClick = { choosingKeep = true }) {
+    SettingsRow(LineIcons.Refresh, "解析结果留多久", "有效期内复用上次的结果。点「重新解析」可查看最新内容。清空后仍保留首页卡片和收藏夹缓存",
+        subtitleIsTip = true, divider = false, onClick = { choosingKeep = true }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             DropChoice(KEEP_PARSED, vm.keepParsed, choosingKeep, { choosingKeep = false }, 130.dp) { vm.chooseKeepParsed(it) }     // 不管选了哪一档都一样宽，不然这一行的排法会跟着变
             Spacer(Modifier.width(8.dp))
             OutlineButton("清空") { vm.clearParsed() }
         }
     }
-    SettingsRow(LineIcons.Subtitles, "同时下载字幕", "视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里", subtitleIsTip = true) {
+}
+
+@Composable
+private fun ExtraOptionRows(vm: MainViewModel) {
+    val tips = LocalShowTips.current
+    SettingsRow(LineIcons.Subtitles, "同时下载字幕", "把中文或原语言字幕、歌词存到「字幕」文件夹", subtitleIsTip = true) {
         Switch(vm.wantSubs, { vm.toggleSubs(it) })
     }
     SettingsRow(LineIcons.Image, "同时保存封面", "跟随主文件名保存原图，默认存到相册", subtitleIsTip = true) {
         Switch(vm.wantCover, { vm.toggleCover(it) })
     }
-    SettingsRow(LineIcons.Music, "仅音频", "解析出来默认选声音，只下载音频。没有单独音轨的会先下视频再取出声音；没有声音的视频、图文不受影响",
+    SettingsRow(LineIcons.Music, "仅音频", "默认选音频。没有单独音轨时会先下载视频再提取声音。无声视频和图文不受影响",
         subtitleIsTip = true) {
         Switch(vm.wantAudioOnly, { vm.toggleAudioOnly(it) })
     }
@@ -160,23 +176,35 @@ internal fun DropChoice(options: Map<Int, String>, now: Int, open: Boolean, clos
     }
 }
 
-/** 「批量解析间隔」的滑块：最左边是自动，往右 1～20 秒，每一秒都能停。松手才算选好 */
+/** 拖动时只预览，松手才保存。窄屏可用两侧按钮逐秒调节。 */
 @Composable
 private fun ParseGapRow(vm: MainViewModel) {
     var at by remember(vm.parseGap) { mutableFloatStateOf(vm.parseGap.toFloat()) }
     val seconds = at.roundToInt()
     val said = if (seconds == 0) "自动" else "$seconds 秒"
-    SettingsRow(LineIcons.Clock, "批量解析间隔", "一次解析很多个链接时，同一个网站平均隔几秒解析一个（实际有长有短），免得被网站当成机器挡住。" +
-            "拖到最左边是自动：抖音超过 5 个时慢一点，越多越慢，80 个以上平均隔 10 秒；别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章",
+    SettingsRow(LineIcons.Clock, "批量解析间隔", "抖音超过 5 条时默认放慢。手动可设同站链接和 Pixiv 小说章节的平均间隔（1～$MAX_PARSE_GAP\u00a0秒）。命中缓存不用等",
         divider = false, subtitleIsTip = true) {
-        Text(said, fontSize = 14.sp, color = P.text)
+        // 为两位数和单位留足固定宽度，切换自动和手动时滑块不跳动。
+        Box(Modifier.width(with(LocalDensity.current) { 48.sp.toDp() }), contentAlignment = Alignment.CenterEnd) {
+            Text(said, fontSize = 14.sp, color = P.text)
+        }
     }
-    Row(Modifier.padding(start = 52.dp, end = 16.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("自动", fontSize = 12.sp, color = P.text3)
-        Slider(at, { at = it }, Modifier.weight(1f).padding(horizontal = 10.dp).semantics { stateDescription = said },
+    @Composable
+    fun step(delta: Int, label: String) {
+        val target = vm.parseGap + delta
+        IconButton(onClick = { vm.chooseParseGap(target) }, enabled = target in 0..MAX_PARSE_GAP,
+            modifier = Modifier.semantics { contentDescription = label }) {
+            Text(if (delta < 0) "−" else "+", fontSize = 20.sp,
+                color = if (target in 0..MAX_PARSE_GAP) P.text else P.text4)
+        }
+    }
+    Row(Modifier.padding(start = 36.dp, end = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        step(-1, if (seconds == 1) "恢复自动间隔" else "减少一秒")
+        Slider(at, { at = it }, Modifier.weight(1f).padding(horizontal = 4.dp).semantics { stateDescription = said },
             valueRange = 0f..MAX_PARSE_GAP.toFloat(), steps = MAX_PARSE_GAP - 1, onValueChangeFinished = { vm.chooseParseGap(at.roundToInt()) },
-            colors = SliderDefaults.colors(thumbColor = P.accent, activeTrackColor = P.accent, inactiveTrackColor = P.border))
-        Text("$MAX_PARSE_GAP 秒", fontSize = 12.sp, color = P.text3)
+            colors = SliderDefaults.colors(thumbColor = P.accent, activeTrackColor = P.accent, inactiveTrackColor = P.border,
+                activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
+        step(1, "增加一秒")
     }
     Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(P.border))
 }
@@ -190,11 +218,23 @@ private fun SaveLocationRows(vm: MainViewModel) {
     }
     val loc = vm.saveLocation
     val treeOk = vm.saveTreeLabel.isNotEmpty()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val unavailable = loc == "tree" && !treeOk
+    val location = when (loc) {
+        "tree" -> vm.saveTreeLabel.ifEmpty { "原文件夹不可用，暂存到「下载/${Storage.FOLDER}」" }
+        "movies" -> "影片/${Storage.FOLDER}"
+        else -> "下载/${Storage.FOLDER}"
+    }
+    SettingsRow(LineIcons.Download, "保存位置", location, subtitleColor = if (unavailable) P.warn else null,
+        divider = expanded, onClick = { expanded = !expanded }) {
+        LIcon(if (expanded) LineIcons.ChevronUp else LineIcons.ChevronDown, P.text3, 18.dp)
+    }
+    if (!expanded) return
     @Composable
     fun mark(on: Boolean) { if (on) LIcon(LineIcons.Check, P.accent, 20.dp) else Spacer(Modifier.size(20.dp)) }
     SettingsRow(LineIcons.Download, "下载（默认）", "「下载/${Storage.FOLDER}」，文件管理里好找；个别手机的相册不显示这里的视频",
         onClick = { vm.chooseSaveLocation("download") }) { mark(loc == "download") }
-    SettingsRow(LineIcons.Film, "影片", "「影片/${Storage.FOLDER}」（Movies）：相册里一定能看到下载的视频",
+    SettingsRow(LineIcons.Film, "影片", "「影片/${Storage.FOLDER}」（Movies），方便在相册里找视频",
         onClick = { vm.chooseSaveLocation("movies") }) { mark(loc == "movies") }
     SettingsRow(LineIcons.Folder, "自己选文件夹",
         when {
@@ -324,13 +364,15 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
     val tips = LocalShowTips.current
     // 当前打开的分类；null = 设置首页（只列分类）
     var section by rememberSaveable { mutableStateOf<String?>(null) }
+    val menuScroll = rememberScrollState()
+    val scroll = if (section == null) menuScroll else key(section) { rememberScrollState() }
     BackHandler(enabled = section != null) { section = null }
     val sections = listOf(
         Triple("personal", "个人与外观", LineIcons.User) to "头像、称呼、浅色 / 深色、字号与字体",
-        Triple("download", "下载", LineIcons.Download) to "清晰度、音频、字幕、文件命名和保存位置",
-        Triple("pan", "网盘与 Telegram", LineIcons.Folder) to "百度、夸克、123 云盘、UC、迅雷、PikPak 和 Telegram 账号，网盘下载速度",
+        Triple("download", "下载", LineIcons.Download) to "文件名、保存位置、画质、字幕和解析间隔",
+        Triple("pan", "网盘与 Telegram", LineIcons.Folder) to "登录和管理账号、调整网盘下载速度",
         Triple("cloud", "谷歌云盘", LineIcons.CloudUp) to "把下载的文件备份到谷歌云盘",
-        Triple("background", "后台与网站登录", LineIcons.Globe) to "锁屏后继续下载、用移动数据时、导入网站登录信息",
+        Triple("background", "后台与网站登录", LineIcons.Globe) to "锁屏下载、流量保护、导入登录信息",
         Triple("core", "解析内核", LineIcons.Refresh) to "网站改版解析不了时，在这里更新",
         Triple("help", "新手帮助", LineIcons.Help) to "每个功能怎么用、常见问题、QQ 交流群",
         Triple("about", "关于", LineIcons.Info) to "版本、检查更新、QQ 群、GitHub",
@@ -338,7 +380,7 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
     val title = sections.firstOrNull { it.first.first == section }?.first?.second ?: "设置"
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         TopBar(title, onBack = { if (section != null) section = null else back() })
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
             val b = vm.bili
             if (section == null) {
@@ -414,23 +456,21 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
                         }
                     }
                 }
-                SettingsRow(null, "深色时用纯黑背景", if (vm.darkOled)
-                        "开：深色模式下背景是纯黑，OLED 屏更省电。已调柔文字、减少滚动拖影，但长时间看仍比深灰更容易累"
-                    else "关：深色模式用和 Claude 官方一样的深灰色，长时间看更舒服", subtitleIsTip = true) {
+                SettingsRow(null, "深色时用纯黑背景", "只改变深色主题的背景。关闭后恢复深灰色", subtitleIsTip = true) {
                     Switch(vm.darkOled, { vm.changeOled(it) })
                 }
-                SettingsRow(null, "显示功能说明", "关掉后，每个选项下面解释它是做什么的小字不再显示，界面更干净；" +
-                        "状态（已登录、当前版本……）、错误和警告不受影响", subtitleIsTip = true, divider = false) {
+                SettingsRow(null, "显示功能说明", "关闭后隐藏设置项下方的说明，保留状态、错误和警告", subtitleIsTip = true, divider = false) {
                     Switch(vm.showTips, { vm.changeShowTips(it) })
                 }
             }
             SettingsGroup("字号与字体") { FontRows(vm) }
             }
             if (section == "download") {
-                SettingsGroup("文件名与分类") { FileNamingRows(vm) }
-                SettingsGroup { DownloadOptionRows(vm) }
-                Spacer(Modifier.height(16.dp))
-                SettingsGroup("保存位置") { SaveLocationRows(vm) }
+                SettingsGroup("文件名与分类") {
+                    FileNamingRows(vm)
+                    SaveLocationRows(vm)
+                }
+                DownloadOptions(vm)
             }
             if (section == "pan") {
                 LaunchedEffect(Unit) { vm.pan.refreshAccounts(check = true) }

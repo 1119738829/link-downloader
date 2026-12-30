@@ -105,11 +105,12 @@ private fun NameText(name: String, open: Boolean, onCut: (Boolean) -> Unit, modi
 
 /** 卡片标题：平时最多 [lines] 行；被省略了的话点一下展开成完整的，再点收起 */
 @Composable
-private fun FoldTitle(text: String, lines: Int, fontSize: TextUnit, lineHeight: TextUnit, color: Color,
-                      fontWeight: FontWeight = FontWeight.Normal) {
+internal fun FoldTitle(text: String, lines: Int, fontSize: TextUnit, lineHeight: TextUnit, color: Color,
+                       fontWeight: FontWeight = FontWeight.Normal, middle: Boolean = false) {
     var open by remember(text) { mutableStateOf(false) }
     var cut by remember(text) { mutableStateOf(false) }
-    Text(text, maxLines = if (open) Int.MAX_VALUE else lines, overflow = TextOverflow.Ellipsis, fontSize = fontSize,
+    Text(text, maxLines = if (open) Int.MAX_VALUE else lines, fontSize = fontSize,
+        overflow = if (middle && !open) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
         lineHeight = lineHeight, fontWeight = fontWeight, color = color,
         onTextLayout = { if (!open) cut = it.isCut() },
         modifier = Modifier.animateContentSize().clip(RoundedCornerShape(6.dp))
@@ -671,7 +672,7 @@ fun PanLoginDialog(l: PanLogin, vm: MainViewModel) {
             title = { Text("登录迅雷云盘", color = P.text) },
             text = {
                 Column {
-                    Text(if (l.verifying) l.status else "请在独立的迅雷官网窗口里选择登录方式。登录成功后会自动返回。",
+                    Text(if (l.verifying) l.status else "请在应用内打开迅雷官网登录，成功后会自动返回。外部浏览器的登录状态无法同步到这里。",
                         color = P.text2, fontSize = 14.sp)
                     ForgetAccount(l, vm)
                 }

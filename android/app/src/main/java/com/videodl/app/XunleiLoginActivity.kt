@@ -35,6 +35,11 @@ import java.util.UUID
 private const val LOGGED_IN = "location.origin === 'https://pan.xunlei.com' && !!window.\$nuxt?.\$store?.getters['users/isLogin']"
 private const val INSTRUCTIONS = "请在迅雷官网里登录并完成验证。可双指放大网页，登录成功后会自动返回。"
 
+internal fun xunleiLoginHint(error: Throwable) =
+    if (error is IllegalStateException && error.message == "MULTI_PROFILE")
+        "系统网页组件不支持迅雷独立登录，可改用电脑版"
+    else "迅雷登录页暂时打不开，请重试或改用电脑版"
+
 /** 每次都新建独立的浏览器配置。登录全程由官网处理，只读取已登录标志。 */
 class XunleiLoginActivity : ComponentActivity() {
     companion object {
@@ -85,7 +90,7 @@ class XunleiLoginActivity : ComponentActivity() {
                 view.open()
             }
         }.getOrElse {
-            Toast.makeText(this, "无法打开迅雷独立登录页，请更新系统 WebView 后重试", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, xunleiLoginHint(it), Toast.LENGTH_LONG).show()
             finish()
             return
         }

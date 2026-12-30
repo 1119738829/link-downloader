@@ -88,10 +88,36 @@ class KeptResultsTest {
         work(shelf) { Life(shelf, this).also { it.kept.load(true) } }
     }
 
+    @Test fun sameFailureOrPauseInAnotherListKeepsTheNewNumber() = lives { _, start ->
+        for (status in listOf("error", "paused")) {
+            val one = start()
+            val card = one.add("clip-$status", status)
+            val episode = Episode(6, card.url, "标题", 0.0, playlet = "旧剧", episode = "第07集")
+            card.setOrigin(true, episode, "", null)
+            one.sync()
+            card.setOrigin(true, episode.copy(index = 12, playlet = "", episode = "第13集"), "", null)
+            one.sync()
+            val two = start()
+            two.open()
+            val saved = two.items.first { it.url == card.url }
+            assertEquals("第13集", saved.episode)
+            assertEquals("", saved.playlet)
+            assertTrue(saved.fromCollection)
+            saved.setOrigin(false, null, "", null)
+            two.sync()
+            val three = start()
+            three.open()
+            val pasted = three.items.first { it.url == card.url }
+            assertFalse(pasted.fromCollection)
+            assertEquals("", pasted.episode)
+            assertEquals("", pasted.playlet)
+        }
+    }
+
     @Test fun cardsComeBackAsTheyWere() = lives { shelf, start ->
         val one = start()
         one.add("wait", "parsing").autoRes = 0
-        one.add("paused", "paused").playlet = "短剧"
+        one.add("paused", "paused").apply { playlet = "短剧"; episode = "第08集"; fromCollection = true }
         one.add("bad", "error").apply {
             error = "要登录"; errorBody = "怎么办"; act = "login"; loginSite = "a.com"; help = "哪一条"; latestError = "换成这句"; outdated = true; dead = true; autoRes = 720
         }
@@ -102,7 +128,7 @@ class KeptResultsTest {
                             {"url": "https://a/3", "title": "三", "no": 6, "paid": true}]}"""))
             state = "list"
         }
-        one.add("ok").apply { choose(1); pick = setOf(2); fromCollection = true }
+        one.add("ok").apply { choose(1); pick = setOf(2); fromCollection = true; episode = "第07集 P02" }
         one.add("held").apply { unseen = "timeout"; autoRes = 0; held = true }
         val before = one.items.map(::look)
         one.sync()
@@ -117,11 +143,24 @@ class KeptResultsTest {
         assertEquals(one.urls, two.urls)
         assertEquals(listOf("ok", "ok", "list", "error", "paused", "paused"), two.items.map { it.state })
         assertEquals(before, two.items.map(::look))
+        assertEquals("第07集 P02", two.items[1].episode)
+        assertEquals("第08集", two.items[4].episode)
         assertEquals(one.items.map { it.sid }, two.items.map { it.sid })
         assertEquals(listOf(true, false), two.items.take(2).map { it.held })
         assertEquals(listOf(0, null, null, 720, null, 0), two.items.map { it.autoRes })
         assertEquals(listOf("排好 6 0"), shelf.said())              // 只是摆出来，不用再存一遍
         assertEquals(listOf("已恢复 6 个解析结果"), two.said)       // 有没解析完的，别说是六条缓存
+    }
+
+    @Test fun playletNumberWinsOverAnotherListsPosition() {
+        val item = VideoItem(1, "a", 1).apply { fromCollection = true; episode = "第02集" }
+        val r = parsed("a").put("title", "第007集 旅行").put("episode", "第007集")
+        item.fill(r, emptySet(), { true }) { 0 }
+        assertEquals("第007集", item.episode)
+        item.playlet = "选集已核对"
+        item.episode = "第0007集"
+        item.fill(r, emptySet(), { true }) { 0 }
+        assertEquals("第0007集", item.episode)
     }
 
     @Test fun onlyChangesAreWritten() = lives { shelf, start ->
@@ -627,23 +666,27 @@ class KeptResultsTest {
         }
     }
 
-    /** 暂停解析：排着队的先停着，正在解析的做完；「再查一次」还没轮到的，原来的结果还在 */
+    /** 手动暂停解析：在途的也停，旧回调作废，原来的结果还在。网站自己拦住的只停排队的 */
     @Test fun pausing() {
         fun item(work: VideoItem.() -> Unit) = VideoItem(1, "a", 1).apply { generation = 3; note = "排队中"; work() }
         val queued = item { }
         val running = item { begun = true }
-        val again = item { keepOld = true }
+        val again = item { keepOld = true; begun = true }
+        assertFalse(running.pause(Stop("要人机验证", "bilibili.com", true)))
+        assertFalse(item { recalling = true }.pause())
         val done = item { state = "ok" }
         val list = item { sheet = EpisodeSheet("主页", "甲", -1, emptyList()); keepOld = true }
         listOf(queued, running, again, done, list).forEach { it.pause() }
-        assertEquals(listOf("paused", "parsing", "ok", "ok", "list"), listOf(queued, running, again, done, list).map { it.state })
-        assertEquals(listOf(4, 3, 4, 3), listOf(queued, running, again, done).map { it.generation })
-        assertEquals(listOf("", "排队中"), listOf(queued.note, running.note))
+        assertEquals(listOf("paused", "paused", "ok", "ok", "list"), listOf(queued, running, again, done, list).map { it.state })
+        assertEquals(listOf(4, 4, 4, 3), listOf(queued, running, again, done).map { it.generation })
+        assertEquals(listOf("", ""), listOf(queued.note, running.note))
         assertFalse(again.keepOld)
+        again.unseen = "verify"
+        assertFalse("手动暂停的，做完验证也不自动发请求", again.afterVerify("douyin.com"))
         val all = listOf(queued, running, again, done, list)
-        assertEquals("登录 B站 以后重新解析到一半停下来的：原来的结果还在，点「继续解析」接着查", listOf(queued, again, list), all.toGoOn())
+        assertEquals("登录 B站 以后重新解析到一半停下来的：原来的结果还在，点「继续解析」接着查", listOf(queued, running, again, list), all.toGoOn())
         val stops = ParseStops(all)
-        all.toGoOn().forEach { it.keepForNow(); it.state = "parsing"; stops.start(it) }
+        all.toGoOn().forEach { it.keepForNow(); it.state = "parsing"; it.begun = false; stops.start(it) }
         assertEquals("这次没成，还用原来的", listOf(false, true, true), listOf(queued, again, list).map { it.keepOld })
         assertEquals("又问出去了，不再算停着", listOf(false, false), listOf(again.again, list.again))
         assertTrue(again.pause(Stop("解析得太频繁", "bilibili.com", false)))

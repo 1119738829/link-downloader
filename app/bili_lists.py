@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 
-from . import bilibili, fastdl
+from . import bilibili, fastdl, pacing
 
 API = 'https://api.bilibili.com'
 MAX_ENTRIES = 1000          # 一个列表最多取多少个（和其它选集一样）
@@ -98,6 +98,7 @@ def _get(s, path, params, sign=False, tries=3, *, posts=False):
     """投稿明确受限立即停止。其他列表的 412 仍按原次数退避。"""
     last = None
     for attempt in range(tries):
+        pacing.check()
         try:
             r = s.get(API + path, params=_wbi(s, params) if sign else params, timeout=15)
             if not posts and r.status_code == 412:
@@ -109,17 +110,17 @@ def _get(s, path, params, sign=False, tries=3, *, posts=False):
             last = e
             if attempt == tries - 1:
                 raise
-            time.sleep(2 + 3 * attempt)
+            pacing.wait(2 + 3 * attempt, time.sleep)
             continue
         except Exception as e:  # noqa: BLE001 - 网络错误
             last = ListError(f'连不上 B站：{e.__class__.__name__}')
-            time.sleep(1)
+            pacing.wait(1, time.sleep)
             continue
         code = j.get('code', 0)
         if code == 0:
             return j.get('data') or {}
         if code == -412 and attempt < tries - 1:
-            time.sleep(2 + 3 * attempt)
+            pacing.wait(2 + 3 * attempt, time.sleep)
             continue
         raise ListError(_ERRORS.get(code) or f'B站返回错误 {code}：{j.get("message") or ""}'.strip())
     raise last or ListError('B站没有响应')
@@ -523,8 +524,10 @@ def _with_entries(col, source, s, should_stop=None):
                 col['entries'], col['posts'] = [], {'total': source.get('count') or 0, 'next': 1, 'note': note}
         source.update(post_entries=col['entries'], posts=col['posts'], count=col['posts']['total'])
     else:
+        from .collection import number_entries
         col.pop('posts', None)
         col['entries'] = load(source, s, should_stop)
+        number_entries(col['entries'], source.get('kind'), source.get('count'))
     source['loaded'] = len(col['entries'])
     return col
 

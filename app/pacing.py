@@ -1,18 +1,83 @@
 """一次解析很多个链接：同一个网站的排成一队，一个一个来，隔的时间有长有短，隔十几个再多停一会儿（X-194）。
 
 一口气解析几十上百个，网站会当成机器：抖音要人机验证，小说、图片站会把这个网络挡住一阵子。只有一个链接的不排、不等。
-两端都用。这里只算哪些要排、还要等几秒；排队本身电脑上在 core/parser.py，手机上在 ParseLines.kt。"""
+两端共用同一套间隔和停止信号。队列本身电脑上在 core/parser.py，手机上在 ParseLines.kt。"""
 import random
 import sys
+import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from urllib.parse import urlsplit
 
-from . import human_check
+from . import fastdl, human_check
 from .login_check import QISHUI, host_key
 
 DOUYIN = 'douyin.com'
 _lines = {}         # {网站: [下一个最早什么时候能开始, 再过几个多停一会儿]}
+
+stopping = ContextVar('parse_stop', default=None)
+_reads = threading.BoundedSemaphore(8)       # 常规解析 4 个、慢队 2 个，留两个余量。取消后慢请求实际结束才还名额
+
+
+@contextmanager
+def parsing(stopped):
+    """只管这一张卡片的这一次解析，暂停、移除或换了一轮就停。嵌套的合集探测、提取器里的等待也要知道。"""
+    token = stopping.set(stopped)
+    try:
+        check()
+        yield
+    finally:
+        stopping.reset(token)
+
+
+def check():
+    stop = stopping.get()
+    if stop and stop():
+        raise fastdl.Cancelled()
+
+
+def request(read):
+    """慢请求不等超时就让出解析位置。只在这里读数据，回到调用方才写缓存、历史和登记卡片。"""
+    stop = stopping.get()
+    if not stop:
+        return read()
+    check()
+    context, started = copy_context(), False
+    while not _reads.acquire(timeout=.1):
+        check()
+
+    def run():
+        nonlocal started
+        started = True
+        try:
+            if stop():
+                raise fastdl.Cancelled()
+            return context.run(read)
+        finally:
+            _reads.release()
+    try:
+        return fastdl.cancellable(run, stop)
+    except RuntimeError:
+        if not started:             # 线程都没建起来
+            _reads.release()
+        raise
+    finally:
+        check()                     # 可能恰好在点暂停时回来了
+
+
+def wait(seconds, sleep=None):
+    """解析内部的重试、限速等待也能随时停；下载等其他调用照旧。"""
+    sleep = sleep or time.sleep
+    if not stopping.get():
+        return sleep(seconds)
+    check()
+    while seconds > 0:
+        step = min(seconds, .1)
+        sleep(step)
+        seconds -= step
+        check()
 
 
 def site(url):
@@ -40,10 +105,27 @@ def plan(urls, seconds):
     return [(s, count[s]) if s and gap(s, count[s], seconds) else ('', 0) for s in sites]
 
 
+def restart(sites=None):
+    """换网后重新计算各队第一次发请求的时间。点继续只重算已经全停下的那几个网站。"""
+    if sites is None:
+        _lines.clear()
+    else:
+        for where in sites:
+            _lines.pop(where, None)
+
+
+def loaded_extractors():
+    # 预加载时模块先出现在 sys.modules，执行完才挂到 app 包上。别调用还没定义的函数，也别让界面等它。
+    ex = sys.modules.get(__package__ + '.extractors')
+    return ex if ex is getattr(sys.modules.get(__package__), 'extractors', None) else None
+
+
 def turn(url, where, many, seconds, busy=0):
     """队里轮到这个链接了：还要等几秒。0 = 现在就开始（再下一个最早什么时候开始，这时候就定好了）。
     busy：这一队里正在解析的有几个，有一个完了会马上再来问"""
-    ex = sys.modules.get(__package__ + '.extractors')
+    ex = loaded_extractors()
+    if ex and where == DOUYIN and not busy:
+        ex._look_around()              # 先看用的是哪条线路，别让第一张等旧网络的倒计时
     shut = ex and ex.shut(url)          # 正要人机验证，去问也是失败：不用再等，马上让一个去问出原因来，后面的就都停住了（X-200）
     ex = ex if where == DOUYIN else None
     paid = ex and ex.paid(url)          # 知道是付费内容的：不用问就能说下不了，设了隔几秒的也不用等，也不占后面的

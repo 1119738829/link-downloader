@@ -31,7 +31,8 @@ internal fun sheetOf(o: JSONObject): EpisodeSheet {
 internal fun episodesOf(arr: org.json.JSONArray, offset: Int = 0) = List(arr.length()) { i -> arr.getJSONObject(i).let {
     Episode(i + offset, it.getString("url"), it.optString("title"), it.optDouble("duration", 0.0), it.optBoolean("invalid"),
         it.optString("group"), it.optInt("no"), it.optInt("p"), it.optJSONObject("playlet")?.toString().orEmpty(),
-        it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"), it.optBoolean("private"), it.optBoolean("paid"))
+        it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"), it.optBoolean("private"), it.optBoolean("paid"),
+        it.optString("episode"))
 } }
 
 /** 存起来的样子，和 [episodesOf] 对得上。私密收藏的不会存 */
@@ -40,7 +41,7 @@ internal fun entriesJson(rows: List<Episode>) = org.json.JSONArray().apply {
         put("url", e.url)
         put("title", e.title)
         if (e.duration > 0) put("duration", e.duration)
-        for ((k, v) in listOf("group" to e.group, "thumbnail" to e.thumbnail, "date" to e.date)) if (v.isNotEmpty()) put(k, v)
+        for ((k, v) in listOf("group" to e.group, "thumbnail" to e.thumbnail, "date" to e.date, "episode" to e.episode)) if (v.isNotEmpty()) put(k, v)
         for ((k, v) in listOf("no" to e.no, "p" to e.p)) if (v != 0) put(k, v)
         for ((k, v) in listOf("invalid" to e.invalid, "image" to e.image, "paid" to e.paid)) if (v) put(k, true)
         if (e.playlet.isNotEmpty()) put("playlet", JSONObject(e.playlet))
@@ -73,6 +74,10 @@ internal fun VideoItem.fill(r: JSONObject, removed: Set<Long>, exists: (String) 
     subs = subtitleNames(r)
     history = historyHits(r, removed).filter { exists(it.uri) }
     collection = collectionInfo(r)
+    val given = r.optString("episode")
+    // 普通合集里的短剧，优先用核对过作品编号的短剧集号。自己勾的短剧仍按选集时的来。
+    if (!fromCollection || episode.isEmpty() ||
+        playlet.isEmpty() && platform == "抖音" && given.isNotEmpty() && title.substringBefore(' ') == given) episode = given
     cached = r.optDouble("cached", 0.0)
     settle(default(options), keep = true)
 }

@@ -1,7 +1,6 @@
 """解析、列表与卡片结果。"""
 import json
 import re
-import time
 import parse_results as results
 
 
@@ -44,9 +43,11 @@ def turn(url, site, many, busy):
     return float(pacing.turn(url, site, many, bridge._parse_gap, busy))
 
 
-def try_now(urls):
-    """用户自己点了再试这几个（JSON 数组）：里面有抖音的，前面碰到人机验证歇着的就不接着歇"""
+def try_now(urls, resuming='[]'):
+    """用户点了重试（JSON 数组）：不再等前一次验证的冷却。暂停后继续的那几队重算间隔。"""
+    from app import pacing
     bridge._core.try_now(json.loads(urls))
+    pacing.restart({pacing.site(url) for url in json.loads(resuming)})
 
 
 def moved():
@@ -59,7 +60,6 @@ def at_hand(urls):
     return json.dumps([u for u in json.loads(urls) if bridge._core.at_hand(u)])
 
 
-@results.publishing
 def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
     """解析链接，返回 JSON 字符串。note：Kotlin 的 ParseNote，要多等一会儿时在卡片上说一声；它返回 False 表示卡片已经移除了。
     more：后面还有别的要解析（一次加进来很多个；从合集、主页里勾的 probe 是 False，也算）。
@@ -69,17 +69,33 @@ def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
     播放列表/收藏夹等：{playlist: {kind, title, entries}}（和 videos 可能同时有）
     出错：{error: 出了什么事, body: 怎么办, act: 卡片上给哪个按钮（见 explain.py）, site, dead}
     """
-    from app import explain
+    from app import fastdl, pacing
+    stopped = note.stopped if hasattr(note, 'stopped') else None
+    again = None if note is None else lambda text: bool(note.show(text))
+    try:
+        with pacing.parsing(stopped):
+            return _parse(url, probe, note, playlet, private_pick, more, again)
+    except fastdl.Cancelled:
+        return json.dumps({'error': '已停止'}, ensure_ascii=False)
+
+
+@results.publishing
+def _parse(url, probe, note, playlet, private_pick, more, again):
+    from app import explain, pacing
     core = bridge._core
     cache = None if private_pick else bridge._parsed
     since = cache and cache.begin()
 
     def keep(videos, col=None):
         """留一份，下次解析同一个链接直接用（哪些不留见 parse_cache.pack）。col 是 False：所属的合集没查成，当成没查过"""
+        pacing.check()
         if cache is not None:
-            cache.put(url, videos, col or None, probe and col is not False, since)
+            packed = cache.pack(url, videos, col or None, probe and col is not False, since)
+            pacing.check()             # 压缩期间暂停又继续，不能覆盖新一轮存好的结果
+            cache.save(packed)
 
     def failed(why, raw):
+        pacing.check()
         if not explain.passing(why, raw):           # 作品没有了、看不了了：以前留着的也不能再用
             bridge.drop_parsed([url])
         return why
@@ -93,19 +109,23 @@ def parse(url, probe=True, note=None, playlet='', private_pick='', more=False):
     opts = core.base_options(s, logger)
     opts['extract_flat'] = 'in_playlist'
     opts.update(writesubtitles=True, vd_more=bool(more or not probe))      # 只取字幕列表，不下载
-    again = None if note is None else lambda text: bool(note.show(text))
+
+    def extract():
+        return core.extract(opts, url, log=bridge._print, again=again)
     try:
         try:
-            raw_info = core.extract(opts, url, log=bridge._print, again=again)
+            raw_info = pacing.request(extract)
         except Exception as e:  # noqa: BLE001
+            pacing.check()
             if not core.worth_retry(*bridge._plain_error(e, url)):
                 raise
             print(f'解析时网络出错，再试一次：{str(e)[:160]}')         # 偶发的超时、断连：和电脑版一样自动再试一次
             if again and not again('网络不稳，正在重试'):
                 return json.dumps({'error': '已停止'}, ensure_ascii=False)
-            time.sleep(1.5)
-            raw_info = core.extract(opts, url, log=bridge._print, again=again)
+            pacing.wait(1.5)
+            raw_info = pacing.request(extract)
     except Exception as e:  # noqa: BLE001
+        pacing.check()
         msg, raw = bridge._plain_error(e, url)
         why, raw_info = explain.explain(url, core.parse_message(msg, raw), raw, s, bridge._login_saved, bridge._print), None
         if why.act == explain.SNIFF:
@@ -151,14 +171,14 @@ def _failed(why, raw, logger):
 
 def _pixiv_result(url, private_pick='', keep=None):
     """已识别的 Pixiv 链接只走登录会话。列表、作品、小说沿用各自的解析结果生命周期。keep：见 parse"""
-    from app import pixiv, pixiv_lists
+    from app import pacing, pixiv, pixiv_lists
     from bridge_login import pixiv_revision, pixiv_result, private_ticket
     revision = pixiv_revision()
     settings = bridge._settings()
     try:
         author = not private_pick and pixiv_lists.match(url)
         if author:
-            col = pixiv_lists.collection(author, settings)
+            col = pacing.request(lambda: pixiv_lists.collection(author, settings))
             with pixiv_result(revision):
                 if not col.get('private'):
                     _list_record(col, url)
@@ -168,10 +188,13 @@ def _pixiv_result(url, private_pick='', keep=None):
             if private_pick:
                 return {'error': '私密收藏的作品链接无效，请重新打开收藏'}
             return None
-        with pixiv.PixivClient(settings) as client:
-            if private_pick and private_ticket(client.uid) != private_pick:
-                raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新打开自己的收藏')
-            info = pixiv.resolve(client, match)
+
+        def read():
+            with pixiv.PixivClient(settings) as client:
+                if private_pick and private_ticket(client.uid) != private_pick:
+                    raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新打开自己的收藏')
+                return pixiv.resolve(client, match)
+        info = pacing.request(read)
         with pixiv_result(revision):
             if private_pick and private_ticket(info.get('vd_pixiv_uid')) != private_pick:
                 raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新打开自己的收藏')
@@ -197,18 +220,18 @@ def _bili_list_result(url):
     返回 {playlist: …}（带 sources / source / key，选集面板里可以切换来源）或 {error}；不是这类链接返回 None"""
     if 'bilibili.com' not in url and 'b23.tv' not in url and 'bili2233.cn' not in url:
         return None
-    from app import bili_lists
+    from app import bili_lists, pacing
     proxy = bridge._settings().proxy
     m = bili_lists.match(url)
     if m is None and bili_lists.is_short(url):
         try:
-            m = bili_lists.match(bili_lists.resolve_short(url, proxy))
+            m = bili_lists.match(pacing.request(lambda: bili_lists.resolve_short(url, proxy)))
         except Exception:  # noqa: BLE001 - 短链跳转失败：交给 yt-dlp 照常解析
             m = None
     if m is None:
         return None
     try:
-        col = bili_lists.collection(m, proxy)
+        col = pacing.request(lambda: bili_lists.collection(m, proxy))
     except Exception as e:  # noqa: BLE001
         return {'error': f'读取 B站 列表失败：{_bili_error(e)}'}
     if not col.get('entries') and len(col.get('sources') or []) <= 1:
@@ -219,7 +242,8 @@ def _bili_list_result(url):
 
 def _list_record(col, url):
     """列表（B站 主页 / 收藏夹 / 播放列表）也记一条解析记录（同电脑版）：历史记录里点一下就能重新打开"""
-    from app import collection
+    from app import collection, pacing
+    pacing.check()
     info = ' · '.join(x for x in (collection.kind_label(col), collection.summary(col)) if x)
     try:
         bridge._history.add_parse('video', col.get('pkey') or f'list:{url}', col.get('title') or url, col.get('platform') or '',
@@ -334,19 +358,11 @@ def bili_favorites():
     return json.dumps({'playlist': _list_sheet(col)}, ensure_ascii=False)
 
 
-def _is_full_video(e):
-    """播放列表里的这一项已经是完整的视频（带着格式，或者本身就是视频文件地址）：直接当成解析结果，不用再解析一次。
-    和电脑版 core.Parser 的判断一样：一条推文里的多个视频 / 动图、抖音图集等是这样；YouTube 播放列表、频道里只有地址"""
-    return bool(e.get('formats') or (e.get('url') and e.get('_type', 'video') == 'video'))
-
-
 def _playlist_result(raw_info, url, s, logger, keep=None):
     """yt-dlp 给的是一组视频时：完整的视频直接变成解析结果 {videos: […]}（以前这种会弹出一个点了也解析不出来的选集），
     只有地址的那些才弹选集 {playlist: …}。keep：见 parse。还要弹选集的不留，每次都重新读"""
     from app import collection
-    entries = [e for e in (raw_info.get('entries') or []) if e]
-    full = [e for e in entries if _is_full_video(e)]
-    refs = [e for e in entries if not _is_full_video(e)]
+    full, refs = collection.split_playlist(raw_info.get('entries'))
     full = [bridge._core.yt().YoutubeDL.sanitize_info(e, True) for e in full]
     if keep and full and not refs:
         keep([(info, logger.locked_formats) for info in full])
@@ -384,8 +400,8 @@ def _video_result(info, url, s, logger, probe=True, private=False, done=None):
         return {'error': '这个视频的格式手机版暂时处理不了'}
     col = None
     if probe:
-        from app import collection
-        col = collection.probe(info, url, lambda u: core.Parser._flat(u, s))
+        from app import collection, pacing
+        col = pacing.request(lambda: collection.probe(info, url, lambda u: core.Parser._flat(u, s)))
     if done:
         done(col)
     return _shown(info, options, url, col or None, logger.locked_formats, private)
@@ -394,7 +410,9 @@ def _video_result(info, url, s, logger, probe=True, private=False, done=None):
 def _shown(info, options, url, col, locked, private=False):
     """登记好这一个视频，记一条解析记录，返回卡片上要的东西"""
     core = bridge._core
+    from app import pacing
     from app.history import video_key
+    pacing.check()
     key = results.remember((info, options), col)
     try:
         dur = int(round(info.get('duration') or 0))
@@ -412,7 +430,7 @@ def _shown(info, options, url, col, locked, private=False):
 def _video_card(key, info, options, url, col, locked, private=False):
     """解析好的一个视频 → 卡片上要的东西。存着的读回来也用它，所以这里不联网、不记历史"""
     core = bridge._core
-    from app import explain, pixiv_novel
+    from app import collection, explain, pixiv_novel
     from app.history import video_key
     human, autos = ([], []) if core.is_novel(info) else core.pick_subtitles(info, 'zh_orig')
     subs = [core.sub_name(x) for x in human] + [core.sub_name(x, True) for x in autos]
@@ -441,6 +459,7 @@ def _video_card(key, info, options, url, col, locked, private=False):
         'comment_count': info.get('comment_count') or 0,
         'history': hist,
         'collection': _col_summary(col),
+        'episode': collection.current_episode(info, col),
         'gallery': core.gallery_summary(info) if core.is_gallery(info) else '',      # 图文帖：「17 张图片」
         'novel': core.novel_summary(info) if core.is_novel(info) else '',
         # 图文帖的每张图：[第几张, 小图地址, 有没有实况, 原图地址]（卡片上的小缩略图、选图片的网格）

@@ -3,7 +3,7 @@ import os
 import re
 import shutil
 import time
-from .. import runtime_update, core
+from .. import runtime_update, core, pacing
 from ..config import ROOT, exe_name, ffmpeg_dir, ffmpeg_executable
 
 
@@ -160,6 +160,8 @@ def base_options(settings, logger):
         'js_runtimes': _js_runtimes(),
         'windowsfilenames': True,
     }
+    if stop := pacing.stopping.get():
+        opts['vd_reparse_stop'] = stop       # 旧请求回来以后不能继续问网站，也不写回 Cookie
     if os.name == 'nt':      # 手机上「没有权限」是真的没权限，等也没用
         opts['file_access_retries'] = len(core._FILE_RETRY_WAIT)
         opts['retry_sleep_functions']['file_access'] = _file_retry_sleep

@@ -74,7 +74,7 @@ internal class KeptResults(private val items: MutableList<VideoItem>, private va
     /** 一张卡片现在的样子。[small] 常常改（选了哪种清晰度）；[big] 换了，解析出来的东西才要重新存一遍。[head] 存进去的 */
     private class Look(item: VideoItem, val head: JSONObject? = null) {
         var stale = false           // 没写进去，或者解析出来的东西里面变了：整份再存一遍
-        var small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo, stop, again) }
+        var small = with(item) { listOf(state, autoRes, picked, pick, error, listInfo, stop, again, fromCollection, playlet, episode) }
         val big = with(item) { listOf(key, sheet?.episodes, sheet?.source, sheet?.posts) }
         val at = System.nanoTime()
         fun sameBig(o: Look) = big.indices.all { big[it] === o.big[it] }
@@ -324,6 +324,7 @@ internal fun VideoItem.keptHead() = JSONObject().apply {
     if (title != url && sheet?.run { sources.any { it.secret && it.key == source } } != true) put("title", title)
     put("listed", fromCollection)
     put("playlet", playlet)
+    if (episode.isNotEmpty()) put("episode", episode)
     autoRes?.let { put("auto", it) }
     if (picked.isNotEmpty()) put("picked", picked)
     // 拦人的是别的卡片的网页，不存在这里：那张删掉了，它的链接也不该还留着
@@ -349,6 +350,7 @@ private fun VideoItem.reopen(head: JSONObject, state: String) {
     title = head.optString("title").ifEmpty { url }
     fromCollection = head.optBoolean("listed")
     playlet = head.optString("playlet")
+    episode = head.optString("episode")
     autoRes = if (head.has("auto")) head.getInt("auto") else null
     picked = head.optString("picked")
     again = head.optBoolean("again")

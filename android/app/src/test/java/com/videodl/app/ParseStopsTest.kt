@@ -28,6 +28,54 @@ class ParseStopsTest {
     private fun begin(vararg list: VideoItem) = list.forEach(stops::sent)
     private val states get() = items.joinToString(" ") { it.state }
 
+    @Test fun retryActionTracksOneFailureAndKeepsTheExistingQuality() {
+        val single = add(1).single()
+        single.state = "error"
+        assertTrue(single.canRetry)
+        single.dead = true
+        assertFalse(single.canRetry)
+        single.dead = false
+        single.keepForNow()
+        start(single)
+        assertTrue(single.retrying)
+        assertFalse(single.canRetry)
+        single.state = "ok"
+        single.key = "unconfirmed"
+        single.unseen = "timeout"
+        single.options = listOf(QualityOpt("高清", "1080p", "video", 0, 1080, 1))
+        assertTrue(single.canRetry)
+        single.keepForNow()
+        start(single)
+        assertTrue(single.retrying)
+        assertTrue(single.keepOld)
+        single.pause()
+        assertFalse(single.retrying)
+        assertFalse(single.canRetry)
+        assertEquals(listOf(single), items.toGoOn())
+        assertEquals("unconfirmed", single.key)
+        assertEquals(1080, single.options.single().res)
+        single.unseen = ""
+        single.again = false
+        assertFalse(single.canRetry)
+    }
+
+    @Test fun reconnectKeepsThePausedItemsAndStartsANewCount() {
+        val all = add(5)
+        begin(all[0])
+        assertEquals(0, stops.failed(all[0], 1, none))
+        all[0].state = "error"
+        all[1].pause()
+        stops.moved()
+        assertEquals("error paused parsing parsing parsing", states)
+        begin(all[2])
+        assertEquals(0, stops.failed(all[2], 1, none))
+        begin(all[3])
+        assertEquals(1, stops.failed(all[3], 1, none))
+        assertEquals(listOf(all[1], all[4]), items.toGoOn())
+        stops.moved()
+        assertEquals(listOf(all[1], all[4]), items.toGoOn())
+    }
+
     @Test fun oneGateStopsTheRest() {
         val (one, two) = add(5)
         val other = add(1, "bilibili.com").single()

@@ -10,9 +10,9 @@ def advance(previous, task, on_change):
         on_change(task, prev)
 
 
-def on_status_changed(host, task, prev, warning):
+def on_status_changed(host, task, prev, warning, *, status=None):
     host._tasks_save_timer.start()
-    s = task.status
+    s = task.status if status is None else status
     if s in (core.DONE, core.EXISTS) and prev is not None and prev not in (core.DONE, core.EXISTS):
         host._first_time_hint(task)
     if s in (core.DONE, core.EXISTS) and prev not in (core.DONE, core.EXISTS):

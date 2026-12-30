@@ -14,6 +14,7 @@ from .details import publication_date
 
 _folder_lock = threading.Lock()         # 建文件夹、收回空文件夹：两个任务用同一层时别一个建一个收
 _publish_lock = threading.Lock()
+_EPISODE = re.compile(r'(?:第([0-9]{2,9})集(?: (P[0-9]{2,9}))?|P[0-9]{2,9})')
 
 
 def _move_new(source, dest):
@@ -31,15 +32,23 @@ class TaskNaming:
     subfolder: str
     published: str
     saved: str = ''
+    episode: str = ''
 
     @classmethod
-    def capture(cls, task, settings):
-        return cls(settings.filename_template, settings.subfolder, publication_date(task.video.info))
+    def capture(cls, video, settings):
+        from .collection import current_episode
+        episode = ''
+        if 'episode' in filename_parts(settings.filename_template):
+            label = current_episode(video.info, video.collection, video.episode)
+            if isinstance(label, str) and _EPISODE.fullmatch(label):
+                episode = label
+        return cls(settings.filename_template, settings.subfolder, publication_date(video.info), episode=episode)
 
     @classmethod
     def restore(cls, data):
         plan = cls(**data)
         if (not filename_parts(plan.template) or plan.subfolder not in SUBFOLDER_MODES
+                or not isinstance(plan.episode, str) or plan.episode and not _EPISODE.fullmatch(plan.episode)
                 or any(not re.fullmatch(r'(?:[0-9]{8})?', date) for date in (plan.published, plan.saved))):
             raise ValueError
         return plan
@@ -71,34 +80,46 @@ def literal_template(path):
     return path.replace('%', '%(vd_percent|%)s').replace('$', '%(vd_dollar|$)s')
 
 
-def _author(task):
-    info = task.video.info
-    return info.get('uploader') or info.get('channel') or info.get('creator') or task.video.uploader
+def _author(video):
+    info = video.info
+    return info.get('uploader') or info.get('channel') or info.get('creator') or video.uploader
 
 
-def _stem(task, plan, live_start=''):
-    from . import clip
-    info = task.video.info
+def _without_episode(title, label):
+    """只移出与这次集号相同的标记，保留作品标题里的其他数字。"""
+    original = title
+    match = _EPISODE.fullmatch(label)
+    if no := match[1]:
+        title = re.sub(rf'第\s*0*{int(no)}\s*集', ' ', title, count=1)
+    if part := match[2] or (label if not no else ''):
+        title = re.sub(rf'(?i)(?<![a-z0-9])P0*{int(part[1:])}(?![a-z0-9])', ' ', title, count=1)
+    return original if title == original else ' '.join(title.split()).strip(' _-')
+
+
+def episode_heading(title, label):
+    """只改变卡片上的显示顺序。课程名很长时，也能分清每张卡片是哪一集。"""
+    if not label or not _EPISODE.fullmatch(label) or title.startswith(label + ' '):
+        return title
+    return f'{label} {_without_episode(title, label)}'.rstrip()
+
+
+def _media_stem(video, plan, tag='', live_start='', suffix=''):
+    info = video.info
     work = _component(info.get('id'), 40)
     # 直播标题的时间只到分钟，自己加到秒。Pixiv 选页的「1/3 张」只用于显示，目录仍与整部共用。
-    title = (task.live and info.get('vd_title')) or info.get('title') or (task.video.title if task.video.title != task.video.url else '')
+    title = (live_start and info.get('vd_title')) or info.get('title') or (video.title if video.title != video.url else '')
     keys = filename_parts(plan.template)
-    title = _component(title, 100 if len(keys) == 1 else 80) or work or '作品'
-    tag = task.option.tag
-    if task.option.kind == 'gallery' and task.compressed_gallery:
-        tag = ''  # gallery_paths 已为各个命名预设加上「 [压缩图]」
-    elif plan.template != 'title_quality' and (task.option.kind != 'video' or tag in ('默认', '动图')):
-        tag = ''  # 旧预设保留 [图文]、[TXT · 3 章] 等原有格式
-    values = dict(title=title, author=_component(_author(task), 30), id=work, published=plan.published,
-                  saved=plan.saved, quality=_component(tag, 30))
-    suffix = ''
+    if 'episode' in keys and plan.episode and title:
+        title = _component(_without_episode(str(title), plan.episode), 80)
+    else:
+        title = _component(title, 100 if len(keys) == 1 else 80) or work or '作品'
+    values = dict(title=title, author=_component(_author(video), 30), id=work, published=plan.published,
+                  saved=plan.saved, quality=_component(tag, 30), episode=plan.episode)
     if live_start:
         if plan.template.startswith('custom:'):
-            suffix = ' ' + live_start
+            suffix = ' ' + live_start + suffix
         else:
             values['title'] += ' ' + live_start
-    if task.section:
-        suffix += f' [片段 {clip.label(task.section)}' + (' 精确]' if task.precise else ']')
     # 给片段、重名编号、弹幕版、字幕语言和临时扩展名留空间，优先缩短标题，保留末尾的 ID 和日期。
     stem = compose_name(plan.template, values)
     used = len((stem + suffix).encode('utf-16-le')) // 2
@@ -106,6 +127,34 @@ def _stem(task, plan, live_start=''):
         values['title'] = _component(title, max(8, len(title.encode('utf-16-le')) // 2 - (used - 170)))
         stem = compose_name(plan.template, values)
     return stem + suffix
+
+
+def _stem(task, plan, live_start=''):
+    from . import clip
+    tag = task.option.tag
+    if task.option.kind == 'gallery' and task.compressed_gallery:
+        tag = ''  # gallery_paths 已为各个命名预设加上「 [压缩图]」
+    elif plan.template != 'title_quality' and (task.option.kind != 'video' or tag in ('默认', '动图')):
+        tag = ''  # 旧预设保留 [图文]、[TXT · 3 章] 等原有格式
+    suffix = ''
+    if task.section:
+        suffix = f' [片段 {clip.label(task.section)}' + (' 精确]' if task.precise else ']')
+    return _media_stem(task.video, plan, tag, live_start, suffix)
+
+
+def group_folders(platform, author, mode):
+    if mode not in ('platform', 'platform_uploader'):
+        return ()
+    site = _component(platform, 40) or '其它'
+    return (site, _component(author, 40) or '未知作者') if mode == 'platform_uploader' else (site,)
+
+
+def cover_target(video, settings):
+    """单独保存封面：点保存时确定规则和目录，等封面加载完毕后仍用这一次的选择。"""
+    plan = TaskNaming.capture(video, settings)
+    title = video.title[:80] if plan.template in ('title', 'title_quality') else _media_stem(
+        video, replace(plan, saved=time.strftime('%Y%m%d')))
+    return title, settings.download_dir, group_folders(video.platform, _author(video), plan.subfolder)
 
 
 def final_stem(task, fallback):
@@ -118,15 +167,11 @@ def final_stem(task, fallback):
 
 def output_template(task, s, now_name):
     """输出文件名模板。只让 yt-dlp 填实际扩展名，不把站点提供的内容当成模板。"""
-    plan = task.naming or TaskNaming.capture(task, s)
+    plan = task.naming or TaskNaming.capture(task.video, s)
     if not plan.saved:
         task.naming = plan = replace(plan, saved=time.strftime('%Y%m%d'))
     stem = _stem(task, plan, (task.began or now_name()) if task.live else '')
-    path = task.out_dir
-    if plan.subfolder in ('platform', 'platform_uploader'):
-        path = os.path.join(path, _component(task.video.platform, 40) or '其它')
-    if plan.subfolder == 'platform_uploader':
-        path = os.path.join(path, _component(_author(task), 40) or '未知作者')
+    path = os.path.join(task.out_dir, *group_folders(task.video.platform, _author(task.video), plan.subfolder))
     if plan.subfolder != 'none' and not task.files._inside(path):
         raise OSError('自动分出的文件夹指向了保存目录以外，请更换保存位置')
     return literal_template(os.path.join(path, stem)) + '.%(ext)s'

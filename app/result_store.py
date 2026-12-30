@@ -67,8 +67,11 @@ def slim(info):
 def open_list(col):
     """读回来的列表。正在看的那个来源，已读的作品和列表上的是同一份（接着往下读时两边一起变多），存的时候拆成了两份"""
     if col:
+        from .collection import number_entries
         col.pop('loading', None)        # 存的时候正在读整个合集：没读完，要重新点
         src = next((s for s in col.get('sources') or [] if s.get('key') == col.get('source')), None)
+        number_entries(col.get('entries'), (src or {}).get('kind') or col.get('kind'),
+                       (src or {}).get('count') or col.get('episodes'))
         if src and src.get('posts') and col.get('posts'):
             src.update(posts=col['posts'], post_entries=col['entries'])
     return col

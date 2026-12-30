@@ -38,12 +38,13 @@ internal fun DownloadTask.duplicates(other: DownloadTask): Boolean =
 
 internal fun DownloadTask.newJob() = VideoJob(created = addedAt, source = source, title = title, platform = platform, kind = option.kind,
     tag = option.tag, duration = duration, section = section, picked = pick, imageCount = imageCount,
-    burn = burn, cover = saveCover, total = total, nameRules = nameRules)
+    burn = burn, cover = saveCover, total = total, nameRules = nameRules, episode = episode)
 
 internal fun VideoJob.pausedTask(nextId: Long): DownloadTask {
     val item = VideoItem(nextId, "", 0).also {
         it.platform = platform
         it.title = title.ifBlank { "待恢复的下载" }
+        it.episode = episode
         it.duration = duration
         it.options = listOf(QualityOpt(tag, tag, kind, total, 0, 0))
     }
@@ -94,6 +95,7 @@ internal data class VideoJob(
     val history: Long = 0,
     val mime: String = "",
     val nameRules: FileNaming = FileNaming.OLD,
+    val episode: String = "",
 ) {
     fun json(): JSONObject {
         val row = JSONObject().put("v", 1).put("id", id).put("created", created)
@@ -104,6 +106,7 @@ internal data class VideoJob(
             .put("picked", picked?.let { JSONArray(it) }).put("images", imageCount)
             .put("burn", burn).put("cover", cover).put("done", done).put("total", total)
             .put("state", state).put("work", work).put("identity", identity).put("naming", nameRules.encoded)
+            .put("episode", episode.takeIf { FILE_EPISODE.matches(it) })
             .put("workFiles", workFiles?.let { JSONArray(it.toList()) })
     }
 
@@ -144,7 +147,7 @@ internal data class VideoJob(
                 row.optDouble("duration", 0.0), section, picks, row.optInt("images"), row.optBoolean("burn"),
                 row.optBoolean("cover"), row.getLong("done").coerceAtLeast(0), row.getLong("total").coerceAtLeast(0),
                 row.getString("state"), row.optString("work"), row.optString("identity"), files,
-                nameRules = FileNaming.read(row.optString("naming")))
+                nameRules = FileNaming.read(row.optString("naming")), episode = row.optString("episode"))
         }
     }
 }

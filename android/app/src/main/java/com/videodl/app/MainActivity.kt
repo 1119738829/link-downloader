@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -173,9 +174,16 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
     VdTheme(vm.themeMode, vm.darkOled, vm.fontScale / 100f) { CompositionLocalProvider(LocalShowTips provides vm.showTips) {
         var page by rememberSaveable { mutableStateOf("home") }
         val drawer = rememberDrawerState(DrawerValue.Closed)
+        val focusManager = LocalFocusManager.current
         LaunchedEffect(page) { if (page != "history") vm.historyModel.picker.cancel() }
         LaunchedEffect(vm.homeRequest) {
-            if (vm.homeRequest) { page = "home"; drawer.snapTo(DrawerValue.Closed); vm.homeRequest = false }
+            if (vm.homeRequest) {
+                // 刚点过「解析新链接」又从别处分享过来，键盘不应继续挡住结果。
+                focusManager.clearFocus()
+                page = "home"
+                drawer.snapTo(DrawerValue.Closed)
+                vm.homeRequest = false
+            }
         }
         val scope = rememberCoroutineScope()
         val focus = remember { FocusRequester() }

@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.dp
@@ -33,7 +34,7 @@ import org.json.JSONObject
  */
 
 /** help_guide 里的一条：标题 + 正文 */
-private data class HelpEntry(val title: String, val text: String)
+internal data class HelpEntry(val title: String, val text: String, val preview: String = "")
 
 private fun entries(a: JSONArray?): List<HelpEntry> =
     if (a == null) emptyList() else (0 until a.length()).map { HelpEntry(a.getJSONArray(it).getString(0), a.getJSONArray(it).getString(1)) }
@@ -42,11 +43,37 @@ private fun entries(a: JSONArray?): List<HelpEntry> =
 private fun groups(h: JSONObject): List<Pair<String, List<HelpEntry>>> =
     h.optJSONArray("groups")?.let { a -> List(a.length()) { a.getJSONArray(it).let { g -> g.getString(0) to entries(g.getJSONArray(1)) } } }.orEmpty()
 
-/** 搜索：关键词按空格分开，每个都要在标题或正文里出现（和电脑版一样） */
-private fun matches(e: HelpEntry, q: String): Boolean {
-    val words = q.lowercase().split(' ', '　').filter { it.isNotBlank() }
-    val hay = (e.title + "\n" + e.text.replace("**", "")).lowercase()
-    return words.all { it in hay }
+/** 先列出标题包含全部关键词的条目。其余命中只摘录相关的一行，点开再看全文。 */
+internal fun searchHelp(groups: List<Pair<String, List<HelpEntry>>>, query: String): List<Pair<String, List<HelpEntry>>> {
+    val words = query.lowercase().split(Regex("[\\s\\p{Z}]+")).filter { it.isNotBlank() }
+    if (words.isEmpty()) return groups
+    val titles = mutableListOf<HelpEntry>()
+    val bodies = mutableListOf<HelpEntry>()
+    for ((_, entries) in groups) for (e in entries) {
+        val title = e.title.lowercase()
+        val rest = words.filterNot { it in title }
+        if (rest.isEmpty()) {
+            titles += e
+            continue
+        }
+        val text = e.text.replace("**", "")
+        val lower = text.lowercase()
+        if (!rest.all { it in lower }) continue
+        val match = text.lineSequence().firstOrNull { rest.first() in it.lowercase() } ?: continue
+        bodies += e.copy(preview = helpExcerpt(match.trim().removePrefix("· "), rest.first()))
+    }
+    return listOf("标题匹配" to titles, "正文匹配" to bodies).filter { it.second.isNotEmpty() }
+}
+
+private fun helpExcerpt(line: String, word: String): String {
+    val pos = line.lowercase().indexOf(word).coerceAtLeast(0)
+    val start = line.lastIndexOf('。', pos - 1) + 1
+    val end = line.indexOf('。', pos + word.length)
+    val sentence = line.substring(start, if (end < 0) line.length else end + 1)
+    if (sentence.length <= 60) return sentence
+    val left = (pos - start - 16).coerceIn(0, sentence.length - 60)
+    return (if (left > 0) "…" else "") + sentence.substring(left, left + 60) +
+        (if (left + 60 < sentence.length) "…" else "")
 }
 
 fun copyQq(ctx: Context, vm: MainViewModel) {
@@ -76,10 +103,12 @@ private fun HelpBody(text: String, size: Int = 14) {
 @Composable
 fun HelpContent(vm: MainViewModel) {
     val ctx = LocalContext.current
+    val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { vm.loadHelp() }
     val h = vm.help
     var query by rememberSaveable { mutableStateOf("") }
     var open by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var searchOpen by rememberSaveable(query) { mutableStateOf(setOf<String>()) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Surface(shape = RoundedCornerShape(18.dp), color = P.subtle) {
             Column(Modifier.padding(16.dp)) {
@@ -97,16 +126,17 @@ fun HelpContent(vm: MainViewModel) {
             Text("正在读取帮助…", fontSize = 14.sp, color = P.text3, modifier = Modifier.padding(6.dp))
             return@Column
         }
-        var any = false
-        for ((title, all) in groups(h)) {
-            val list = all.filter { matches(it, query) }
-            if (list.isEmpty()) continue
-            any = true
+        val entries = remember(h) { groups(h) }
+        val results = remember(entries, query) { searchHelp(entries, query) }
+        val expandedTitles = if (query.isBlank()) open else searchOpen
+        for ((title, list) in results) {
             SettingsGroup(title) {
                 list.forEachIndexed { i, e ->
-                    val expanded = query.isNotBlank() || e.title in open
+                    val expanded = e.title in expandedTitles
                     Column(Modifier.fillMaxWidth().clickable {
-                        open = if (e.title in open) open - e.title else open + e.title
+                        focus.clearFocus()
+                        val next = if (expanded) expandedTitles - e.title else expandedTitles + e.title
+                        if (query.isBlank()) open = next else searchOpen = next
                     }.padding(horizontal = 16.dp, vertical = 13.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(e.title, fontSize = 16.sp, color = P.text, lineHeight = 22.sp,
@@ -117,13 +147,16 @@ fun HelpContent(vm: MainViewModel) {
                         if (expanded) {
                             Spacer(Modifier.height(8.dp))
                             HelpBody(e.text)
+                        } else if (e.preview.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(e.preview, fontSize = 14.sp, color = P.text2, lineHeight = 21.sp)
                         }
                     }
                     if (i < list.lastIndex) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(P.border))
                 }
             }
         }
-        if (!any) Text("没有找到相关的帮助。换个词试试，或者加 QQ 群 $QQ_GROUP 问问。", fontSize = 14.sp, color = P.text3,
+        if (results.isEmpty()) Text("没有找到相关的帮助。换个词试试，或者加 QQ 群 $QQ_GROUP 问问。", fontSize = 14.sp, color = P.text3,
             lineHeight = 21.sp, modifier = Modifier.padding(6.dp))
     }
 }

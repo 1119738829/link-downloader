@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout
 
 from . import details, library_ui, ui
 from .fmt import fmt_ago
+from .task_files import group_folders
 from .ui_kit import button, label, set_btn_icon
 from .widgets import CoverView, ElidedLabel, compose_thumb, cover_url, save_cover_bytes
 
@@ -56,7 +57,8 @@ class _Artwork(QObject):
         self.ready.emit(self.pm)
 
     def save(self):
-        title, target = self.rec['title'], self.win.settings.download_dir
+        title, target = (self.rec['title'] or '')[:80], self.win.settings.download_dir
+        groups = group_folders(self.rec.get('platform'), self.rec.get('uploader'), self.win.settings.subfolder)
         fallback = self.pm.toImage()
 
         def work():
@@ -68,7 +70,7 @@ class _Artwork(QObject):
                     if not fallback.save(buf, 'JPG', 95):
                         raise OSError('封面图片转换失败')
                     data = bytes(buf.data())
-                return save_cover_bytes(data, target, title), ''
+                return save_cover_bytes(data, target, title, groups), ''
             except OSError as exc:
                 return '', str(exc)
 

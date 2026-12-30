@@ -160,7 +160,7 @@ def _patch_urlopen(ydl):
     2. 下载时（有 vd_frag 参数）连接卡死：第一次 10 秒没有数据就重来，同一片再卡住才多等。一律等 20 秒的话，
     分片的视频碰上不稳的网络，进度条窜一节、停 20 秒、再窜一节。"""
     from yt_dlp.networking import Request
-    from yt_dlp.networking.exceptions import RequestError
+    from yt_dlp.networking.exceptions import HTTPError, RequestError
     send = ydl.urlopen
     if not callable(send):
         raise TypeError('urlopen 不可用')
@@ -169,6 +169,7 @@ def _patch_urlopen(ydl):
     stop = ydl.params.get('vd_cancel')
     manifests = ydl.params.get('vd_manifests')
     stop_http = ydl.params.get('vd_cancel_http')  # 所有请求都能马上停：没有回应的服务器要等 10 到 20 秒才超时
+    extras = stop_http and ydl.params.get('skip_download') and ydl.params.get('writesubtitles')
     # 过期重解析的等待由调用方打断，旧解析器返回后不能发起后续请求。
     stop_request = ydl.params.get('vd_reparse_stop') or stop_http
     send = douyin_source.wrap(_bili_name(send), lambda: bool(stop_request and stop_request()))
@@ -203,19 +204,27 @@ def _patch_urlopen(ydl):
         req.extensions['legacy_ssl'] = True
         return send(req)
 
+    def open_download(req):
+        # 分片、清单和单独下载的字幕只看错误状态。暂停后等候方可能已经退出，在请求线程关闭。
+        try:
+            return urlopen(req)
+        except HTTPError as e:
+            e.close()
+            raise
+
     def interruptible(req):
         state = fragfix.requesting_fragment()
-        fragment = stop and state
+        stop_fragment = stop if state else None   # 安卓只传 vd_cancel_http，不能用这个回调判断是否正在下分片
         pace = state.pace if state else ydl.params.get('vd_pace')       # 后一种是手机剪一段（bridge_clip._clip_reader）
         req = Request(req) if isinstance(req, str) else req
-        if (manifests and not fragment and isinstance(req, Request) and req.method == 'GET' and 'Range' not in req.headers
+        if (manifests and not state and isinstance(req, Request) and req.method == 'GET' and 'Range' not in req.headers
                 and (req.url in manifests or fragfix.joining())):
-            return _read_manifest(req, urlopen, stop, ydl.params['vd_manifest_retry'])
-        if not (fragment or stop_http):
+            return _read_manifest(req, open_download, stop, ydl.params['vd_manifest_retry'])
+        if not (stop_fragment or stop_http):
             return urlopen(req)
 
         def stopped():
-            return (stop_http and stop_http()) or (fragment and stop())
+            return (stop_http and stop_http()) or (stop_fragment and stop_fragment())
         if stopped():
             raise fastdl.Cancelled()
         on_stall, began = pace and ydl.params.get('vd_on_stall'), time.monotonic()
@@ -224,10 +233,12 @@ def _patch_urlopen(ydl):
             if on_stall and pace.silent(began):
                 on_stall()
             return stopped()
-        response = fastdl.cancellable(lambda: urlopen(req), waiting, lambda r: r.close())
+
+        connect = open_download if state or extras else urlopen
+        response = fastdl.cancellable(lambda: connect(req), waiting, lambda r: r.close())
         if not isinstance(req, Request):
             return fastdl.InterruptibleResponse(response, stopped)
-        again, size = fastdl.continuation(req, response, urlopen) if pace else (None, 0)
+        again, size = fastdl.continuation(req, response, connect) if pace else (None, 0)
         if pieces := fastdl.in_pieces(req, response, urlopen):
             response, again, size = pieces, None, 0
         return fastdl.InterruptibleResponse(response, stopped, again, pace, size, on_stall)

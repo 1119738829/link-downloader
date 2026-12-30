@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FileNamingTest {
+    @Test fun showOriginalEpisodeInPicker() {
+        val row = Episode(1, "https://example.invalid/5", "第5集 收尾", 0.0, episode = "第05集")
+        for (kind in listOf("合集", "系列", "播放列表")) {
+            assertEquals("第05集 收尾", row.rowTitle(kind))
+            assertEquals("第05集 课程", row.copy(title = "课程").rowTitle(kind))
+        }
+        assertEquals("第5集 收尾", row.copy(group = "分组").rowTitle("合集"))
+        assertEquals("第5集 收尾", row.rowTitle("短剧"))
+        assertEquals("P5 课程", row.copy(title = "P5 课程", episode = "P05").rowTitle("分P"))
+        assertEquals("2. 课程", row.copy(title = "课程", episode = "").rowTitle("收藏夹"))
+        assertEquals(0, row.no)
+    }
+
     private val item = JSONObject().put("title", "今天过得好舒服").put("author", "阿文")
         .put("workId", "BV123").put("published", "20260820").put("tag", "1080P")
 
@@ -33,6 +46,45 @@ class FileNamingTest {
         item.remove("author")
         assertEquals("今天过得好舒服_20261229", rule.base(item, "audio", today = "20261229"))
         assertEquals("今天过得好舒服_20261229_1080P", rule.base(item, "video", today = "20261229"))
+    }
+
+    @Test fun episodeIsAnIndependentFieldAndMissingNumbersAreSkipped() {
+        val rule = FileNaming().toggle("episode").move(1, 0)
+        assertEquals("第03集_今天过得好舒服.mp4", rule.sample())
+        assertEquals(rule, FileNaming.read(rule.encoded))
+        assertEquals("今天过得好舒服", rule.base(item, "video"))
+        assertEquals("今天过得好舒服", rule.toggle("title").base(item, "video"))
+        assertEquals("第07集", rule.toggle("title").base(item, "video", episode = "第07集"))
+        assertEquals("今天过得好舒服", rule.base(item, "video", episode = "../非法"))
+        assertEquals("第07集_旅行", rule.base(item.put("title", "第7集 旅行"), "video", episode = "第07集"))
+        assertEquals("第7集 旅行", FileNaming().base(item, "video", episode = "第07集"))
+        assertEquals("第07集", rule.base(item.put("title", "第07集"), "gallery", episode = "第07集"))
+        assertEquals("第07集 P02_春游 上", rule.base(item.put("title", "春游 p2 上"), "audio", episode = "第07集 P02"))
+        assertEquals("第07集_-旅行-", rule.base(item.put("title", "-旅行-"), "video", episode = "第07集"))
+        assertEquals("第07集 P002_春游", rule.base(item.put("title", "第7集 春游 p2"), "cover", episode = "第07集 P002"))
+        assertEquals("P002_春游", rule.base(item.put("title", "春游 p2"), "video", episode = "P002"))
+    }
+
+    @Test fun aNarrowCardStartsWithThePartAndKeepsTheSizeTogether() {
+        assertEquals("P02 微积分 1.2 函数", episodeHeading("微积分 p02 1.2 函数", "P02"))
+        assertEquals("第03集 旅行", episodeHeading("第03集 旅行", "第03集"))
+        assertEquals("第03集", episodeHeading("第3集", "第03集"))
+        assertEquals("标题", episodeHeading("标题", ""))
+        val option = QualityOpt("720p · 1.2 Mbps · 118.8 MB", "720p", "video", 100, 720, 1)
+        assertEquals("720p · 118.8\u00a0MB", option.short)
+    }
+
+    @Test fun originalEpisodeSurvivesSelectionAndQueueRestore() {
+        val sheet = sheetOf(JSONObject("""{"kind":"合集","entries":[
+            {"url":"a","title":"开头","episode":"第01集"},
+            {"url":"b","title":"结尾","episode":"第07集 P02"}]}"""))
+        val picked = entriesJson(listOf(sheet.episodes.last())).getJSONObject(0)
+        assertEquals("第07集 P02", picked.optString("episode"))
+        val row = VideoJob().json().put("naming", "episode,title:2").put("episode", picked.optString("episode"))
+        val task = VideoJob.parse(row).pausedTask(7)
+        assertEquals("第07集 P02", task.newJob().json().optString("episode"))
+        assertEquals("第07集 P02_今天过得好舒服", task.nameRules.base(item, "gallery", episode = task.episode))
+        assertEquals("episode,title:2", task.nameRules.encoded)
     }
 
     @Test fun savedJobKeepsOriginalChoiceAndOldRowsStillLoad() {

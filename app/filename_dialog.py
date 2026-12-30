@@ -1,4 +1,5 @@
 """桌面端文件名编辑器。保存前的预览不改设置，也不影响已排队的下载。"""
+import math
 import time
 
 from PySide6.QtCore import Qt
@@ -11,7 +12,7 @@ from .ui_kit import clear_widget, label, scroll_area
 
 
 def filename_example(template):
-    return compose_name(template, dict(title='今天过得好舒服', author='小林', id='A123',
+    return compose_name(template, dict(title='今天过得好舒服', author='小林', id='A123', episode='第03集',
                                        saved=time.strftime('%Y%m%d'), published='20250816', quality='1080p')) + '.mp4'
 
 
@@ -28,10 +29,12 @@ class FilenameDialog(ui.Dialog):
         content = clear_widget()
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 4, 4, 0)
-        body.setSpacing(12)
-        grid = QGridLayout()
+        body.setSpacing(8)
+        choices = clear_widget()
+        grid = QGridLayout(choices)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
+        grid.setVerticalSpacing(7)
         grid.addWidget(label('命名项', 'headTitle'), 0, 0, 1, 2)
         self.switches = {}
         for row, (key, name) in enumerate(FILENAME_FIELDS.items(), 1):
@@ -39,7 +42,12 @@ class FilenameDialog(ui.Dialog):
             toggle.setAccessibleName(name)
             toggle.setFocusPolicy(Qt.StrongFocus)
             toggle.toggled.connect(lambda on, k=key: self._toggle(k, on))
-            grid.addWidget(label(name, 'rowLabel'), row, 0)
+            field = label(name, 'rowLabel')
+            if key == 'episode':
+                tip = '优先用网站给出的集号，普通合集和播放列表缺少集号时按原顺序编号。'
+                field.setToolTip(tip)
+                toggle.setAccessibleDescription(tip)
+            grid.addWidget(field, row, 0)
             grid.addWidget(toggle, row, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnMinimumWidth(2, 8)
@@ -67,26 +75,34 @@ class FilenameDialog(ui.Dialog):
         self.order.currentRowChanged.connect(self._arrows)
         self.order.model().rowsMoved.connect(self._custom)
         grid.addWidget(self.order, 1, 3, len(FILENAME_FIELDS), 1)
-        body.addLayout(grid)
-        body.addWidget(label('至少保留一项。拖动列表中的项目，或选中后用箭头调整顺序。', 'meta', wrap=True))
+        body.addWidget(choices)
+        body.addWidget(label('至少保留一项。拖动或用箭头排序，缺少的信息会跳过。', 'meta', wrap=True))
+        self.body.addWidget(scroll_area(content))
         card = ui.Card(radius=10, fill='subtle', border=None)
         preview = QVBoxLayout(card)
         preview.setContentsMargins(14, 10, 14, 12)
         preview.setSpacing(4)
-        preview.addWidget(label('命名示例', 'meta'))
+        self.caption = label('命名示例', 'meta', wrap=True)
+        preview.addWidget(self.caption)
         self.example = label('', 'rowLabel', wrap=True)
         self.example.setTextInteractionFlags(Qt.TextSelectableByMouse)
         preview.addWidget(self.example)
-        body.addWidget(card)
-        body.addWidget(label('自定义组合用下划线连接。缺少的信息会跳过，全部缺失时用标题。只影响新加入的下载。', 'meta', wrap=True))
-        self.body.addWidget(scroll_area(content))
+        # 矮窗口、大字号下让开关和列表滚动，预览始终留在保存按钮上方。
+        self.body.addWidget(card)
         self.add_button('取消')
         self.add_button('保存', 'save', 'primary')
         self.preset.currentIndexChanged.connect(self._select)
         self._load(template)
         self.order.ensurePolished()
-        self.order.setMinimumHeight(self.order.sizeHintForRow(0) * len(FILENAME_FIELDS) + 16)
-        self.pref = (584, max(474, content.layout().totalHeightForWidth(510) + 92 + theme.fs(56)))
+        rows = len(FILENAME_FIELDS)
+        self.order.setMinimumHeight(self.order.sizeHintForRow(0) * rows + self.order.frameWidth() * 2)
+        # 跨七行的列表不能压到下面的说明上。显式给这些行留足列表的高度。
+        space = grid.verticalSpacing()
+        for row in range(1, rows + 1):
+            grid.setRowMinimumHeight(row, math.ceil((self.order.minimumHeight() + space) / rows) - space)
+        width = max(584, theme.fs(500))
+        height = content.layout().totalHeightForWidth(width - 74) + card.layout().totalHeightForWidth(width - 52)
+        self.pref = (width, max(500, height + 108 + theme.fs(62)))
 
     def _load(self, template):
         self.order.clear()
@@ -156,5 +172,6 @@ class FilenameDialog(ui.Dialog):
             toggle.setEnabled(key not in keys or len(keys) > 1)
             toggle.setToolTip('至少保留一项' if not toggle.isEnabled() else '')
         self.count.setText(f'已开启 {len(keys)} 项')
+        self.caption.setText('命名示例 · 合集和播放列表缺少集号时按原顺序编号' if 'episode' in keys else '命名示例 · 只影响新加入的下载')
         self.example.setText(filename_example(template))
         self._arrows()

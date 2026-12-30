@@ -137,6 +137,11 @@ class RecentTest(unittest.TestCase):
             download.assert_not_called()
         saved = QImage(str(Path(kit.SAVE) / '有封面 [封面].jpg'))
         self.assertEqual((saved.width(), saved.height()), (720, 960))
+        with mock.patch.object(self.win.settings, 'subfolder', 'platform_uploader'):
+            kit.step(self.item('有封面').click, (ui.Dialog, lambda d: self.action(d, '保存封面').click()))
+            kit.settle()
+        grouped = QImage(str(Path(kit.SAVE, 'B站', '作者', '有封面 [封面].jpg')))
+        self.assertEqual((grouped.width(), grouped.height()), (720, 960))
 
     def test_local_image_cache(self):
         path = kit.picture()

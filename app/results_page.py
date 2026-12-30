@@ -6,9 +6,9 @@ import re
 import threading
 import time
 import shiboken6
-from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices, QGuiApplication, QPainter
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QLayout, QSizePolicy, QStackedWidget, QVBoxLayout
 from .favorites_ui import favorite_heading
 from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, human_check, icons, pacing, pan, ui
 from .core import direct_media
@@ -16,11 +16,12 @@ from .episode_dialog import EpisodeDialog
 from .quality_dialog import choose_quality
 from .history import VIDEO, video_key
 from .section_dialog import SectionDialog
+from .task_files import cover_target, episode_heading
 from .theme import c
 from .titlebar import CAPTION_W, TITLE_H
 from .tg_ui import is_tg_url
 from .ui import Card, Chip, Combo, Composer, IconButton, PlatformTag, SelectButton, Spark
-from .widgets import CoverDialog, CoverView, ElidedLabel, LinkPress, TitleLink, save_cover_bytes
+from .widgets import CoverDialog, CoverView, ElidedLabel, LinkPress, ShrinkLabel, TitleLink, save_cover_bytes
 from .fmt import fmt_duration, fmt_ago
 from .ui_kit import COLUMN, set_btn_icon, button, label, restyle, clear_widget, centered, scroll_area
 from .result_card import will_burn, danmaku_tag, danmaku_chip_tip, ResultRow, ResultCard
@@ -86,6 +87,41 @@ class _Greeting(QLabel):
             p.drawText(self.rect(), flags, self.text())
 
 
+class _ResultHeader(QHBoxLayout):
+    # 第一行右侧要避开窗口按钮。操作放不下时整组移到标题下方，再窄时按按钮换行。
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setContentsMargins(0, 0, 0, 0)
+        self.summary = QHBoxLayout()
+        self.summary.setSpacing(8)
+        self.actions = ui.TagFlow(8, right_from=0)
+        self.addLayout(self.summary)
+        self.addLayout(self.actions)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        room = width - 24 - CAPTION_W - 20
+        if self.summary.minimumSize().width() + 8 + self.actions.sizeHint().width() <= room:
+            return TITLE_H
+        return TITLE_H + 12 + self.actions.heightForWidth(max(1, width - 48)) + 6
+
+    def minimumSize(self):
+        return QSize(0, TITLE_H)
+
+    def setGeometry(self, rect):
+        QLayout.setGeometry(self, rect)
+        room = rect.width() - 24 - CAPTION_W - 20
+        if self.heightForWidth(rect.width()) == TITLE_H:
+            width = self.actions.sizeHint().width()
+            self.actions.setGeometry(QRect(rect.x() + 24 + room - width, rect.y() + 3, width, TITLE_H - 6))
+            room -= width + 8
+        else:
+            self.actions.setGeometry(rect.adjusted(24, TITLE_H + 12, -24, -6))
+        self.summary.setGeometry(QRect(rect.x() + 24, rect.y(), room, TITLE_H))
+
+
 class ResultsPage:
     def _new_parse(self):
         """像 Claude 的「新建」：回到首页（问候语 + 居中输入框）。
@@ -116,43 +152,39 @@ class ResultsPage:
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
-        # 顶栏（有结果时显示）：就是窗口的标题栏那一行，和右上角的最小化 / 最大化 / 关闭按钮并排，
-        # 右边让开窗口按钮再空 20px，两组按钮不会挨在一起点错（以前「全部下载」压在最小化按钮下面）。
+        # 有结果时才显示。与窗口按钮并排时让开 20px，换行时下移 12px，以免挨在一起点错。
         # 空白处照样可以拖动窗口、双击最大化（titlebar.py 只把按钮之类的控件当成可以点的）
         head = clear_widget()
-        head.setFixedHeight(TITLE_H)
-        hh = QHBoxLayout(head)
-        hh.setContentsMargins(24, 0, CAPTION_W + 20, 0)
-        hh.setSpacing(8)
-        hh.addWidget(label('解析结果', 'headTitle'))
-        hh.addSpacing(2)
+        header = _ResultHeader(head)
+        header.summary.addWidget(label('解析结果', 'headTitle'))
+        header.summary.addSpacing(2)
         self.res_label = ElidedLabel('', 'meta')      # 窗口窄时「12 / 30 个视频 · 正在解析 3 个」显示省略号，不把窗口撑宽
-        hh.addWidget(self.res_label, 1)
-        self.parse_status = label('', 'meta')
-        hh.addWidget(self.parse_status)
-        hh.addSpacing(4)
+        self.res_label.setMinimumWidth(90)             # 同时下载时也留出位置显示解析数量
+        header.summary.addWidget(self.res_label, 1)
+        self.parse_status = ShrinkLabel('', 'meta')
+        header.summary.addWidget(self.parse_status)
         self.retry_btn = button('', self._retry_failed, tip='没解析成功的、没查全清晰度的，全部重新解析一遍（比如忘了开代理、断网、被网站限制）', icon='refresh')
         self.retry_btn.setProperty('compact', True)
         self.retry_btn.setFixedHeight(30)
-        self.hold_btn = button('', self._toggle_parse, tip='暂停：排着队的先不解析，正在解析的做完。可以趁这时候换网络、改间隔，换好了再继续', icon='pause')
+        self.hold_btn = button('', self._toggle_parse, tip='暂停正在解析和排着队的链接，换好网络、改好间隔再继续', icon='pause')
         self.hold_btn.setProperty('compact', True)
         self.hold_btn.setFixedHeight(30)
         for b in (self.hold_btn, self.retry_btn):
             b.hide()                    # 用得上才出现（见 _do_update_res_label）
-            hh.addWidget(b)
+            header.actions.addWidget(b)
         clear_btn = IconButton('trash', '清空解析结果', size=30, icon_size=17)
         clear_btn.clicked.connect(self._clear_results)
-        hh.addWidget(clear_btn)
+        header.actions.addWidget(clear_btn)
         self.batch_quality_btn = button('批量画质', self._batch_quality, tip='预览各档数量，只调整当前视频，不改默认设置')
         self.batch_quality_btn.setProperty('compact', True)
         self.batch_quality_btn.setFixedHeight(30)
         self.batch_quality_btn.hide()
-        hh.addWidget(self.batch_quality_btn)
+        header.actions.addWidget(self.batch_quality_btn)
         all_btn = button('全部下载', self._download_all, 'primary', '按每张卡片的选择全部下载（视频按选好的清晰度，网盘按勾选的文件）', 'download')
         all_btn.setProperty('compact', True)      # 标题栏只有 36px 高：用矮一点的按钮
         all_btn.setFixedHeight(30)
         self.download_all_btn = all_btn
-        hh.addWidget(all_btn)
+        header.actions.addWidget(all_btn)
         self.parse_head = head
         v.addWidget(head)
 
@@ -585,7 +617,7 @@ class ResultsPage:
         self._submit_text(text, submitted, homepage=True)
 
     def _submit_urls(self, urls, force=False, auto_download=False, from_collection=False, playlets=None, private_urls=None, renew=False,
-                     notice=None):
+                     notice=None, episodes=None):
         """renew：用户点的是「重新解析」，不用以前留着的结果，已经在列表里的也再读一次"""
         private_urls = private_urls or {}
         if self.fresh and urls:
@@ -618,6 +650,7 @@ class ResultsPage:
             row.private_pick = private
             row.private_account = private_urls.get(url, '')
             row.playlet = playlets.get(url) if playlets else None
+            row.episode = (episodes or {}).get(url, '')
             tokens.append(token)
         self._fresh(*{pacing.site(self.rows[t].url) for t in again})        # 和点「重试」一样
         core.try_now([self.rows[t].url for t in again])
@@ -684,7 +717,9 @@ class ResultsPage:
     def _start_many(self, tokens, reuse=(), notice=None):
         """一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 pacing.py）。
         reuse：这几个以前解析过、结果还留着的话，直接拿来用，不去问网站，也不排队（X-204）"""
-        going = {pacing.site(r.url) for t, r in self.rows.items() if t not in tokens and r.state == 'parsing' and not r.held}
+        going = {pacing.site(r.url) for t, r in self.rows.items() if t not in tokens and self._can_pause(r)}
+        resuming = {pacing.site(r.url) for r in map(self.rows.get, tokens) if r.held or r.again or r.gate}
+        pacing.restart(resuming - going)
         for site in {pacing.site(self.rows[t].url) for t in tokens} - going:
             self._busy_run.pop(site, None)      # 前一批都完了：那时候说过一次太频繁，不算到这一批头上
 
@@ -700,7 +735,12 @@ class ResultsPage:
         if notice:
             notice.waiting.update(kept)
         for token in tokens:
-            self._start_parse(token, lines[token], kept.get(token), notice)
+            row, line = self.rows[token], lines[token]
+            if going and (row.run or row.held or row.state != 'parsing'):
+                site = pacing.site(row.url)
+                if site in going:
+                    line = self.parser.rejoin(site, line)
+            self._start_parse(token, line, kept.get(token), notice)
 
     def _look_again(self, *tokens):
         """用户自己点了再试一次：前面碰到人机验证歇着的，不接着歇；重试的是要验证的那一张，因为它停住的也一起接着来。
@@ -720,6 +760,8 @@ class ResultsPage:
     def _start_parse(self, token, line=None, fresh=None, notice=None):
         """fresh：不是 None 的，用以前留着的结果，True 是视频地址也得没过期"""
         row = self.rows[token]
+        if row.state != 'parsing':
+            row.retrying = row.state == 'error' or row.state == 'ok' and bool(row.video and core.unseen(row.video.info))
         row.recall = fresh is not None
         row.ks_note = row.ks_progress = ''
         row.state, row.error, row.status_text, row.outdated, row.why, row.held, row.again, row.gate, row.busy = 'parsing', '', '', False, None, False, False, '', ''
@@ -810,6 +852,7 @@ class ResultsPage:
             first, token = row, self._new_row(row.url, after_token=token)
             row, auto = self.rows[token], first.auto_first
             row.auto_download, row.from_collection = auto, first.from_collection
+            row.episode = first.episode
         row.auto_first = auto
         if row.playlet:
             if not collection.apply_playlet(video.info, row.playlet):
@@ -830,6 +873,7 @@ class ResultsPage:
             self.notify('这次还是没查到更高的清晰度，原来的结果留着')
         else:
             row.cached = video.cached
+        video.episode = row.episode
         row.state, row.video, row.before, row.collection = 'ok', video, None, None
         row.ks_progress = ''
         if asked:
@@ -853,7 +897,8 @@ class ResultsPage:
 
     def _autodownload_ready(self, row):
         """批量加入时，解析可能早于卡片绘制。等选项就绪后只消费一次自动下载。"""
-        if row.auto_download and row.combo is not None and row.state == 'ok' and not self._held(row):
+        if (row.auto_download and row.combo is not None and row.state == 'ok'
+                and (row.auto_download == '全部下载' or not row.again and not self._held(row))):
             row.auto_download = False
             if not self._download_row(row.token, quiet=True):
                 self._check_all_done()          # 下载过的不用再下。它是最后一个的话，前面的早就下完了
@@ -980,7 +1025,8 @@ class ResultsPage:
             return
         n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True,
                               private_urls={e['url']: e.get('private_account', '') for e in dlg.selected if e.get('private')},
-                              playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')})
+                              playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')},
+                              episodes={e['url']: e['episode'] for e in dlg.selected if e.get('episode')})
         tip = '，解析完自动下载' if dlg.auto_download else ''
         what = '作品' if pixiv or col['kind'] in ('抖音主页', 'UP 主') else '视频'
         part = collection.paid_part(col['entries'])
@@ -1094,13 +1140,18 @@ class ResultsPage:
             cover.set_pixmap(pm)
         elif row.cover_url and not row.private_pick:  # 缩略图缓存有上限，被挤掉的重新要一次
             self.thumbs.request(row.cover_url, v.info.get('webpage_url') or row.url)
-        title = TitleLink(v.title, 'cardTitle')
-        title.set_full_text(v.title, f'{v.title}\n{row.url}\n点一下看全文，标题、简介都能复制')
+        shown = episode_heading(v.title, collection.current_episode(v.info, v.collection, v.episode))
+        title = TitleLink(shown, 'cardTitle')
+        title.set_full_text(shown, f'{v.title}\n{row.url}\n点一下看全文，标题、简介都能复制')
         title.clicked.connect(lambda: self._show_parsed(token))
         favorite_heading(self, col, title, row.url if self._stays(row) else '', v.title, v.platform, v.uploader)
         line = ui.TagFlow()         # 窗口窄、标签多时换行
         line.addWidget(PlatformTag(v.platform))
-        if row.cached:
+        if row.again:
+            again = Chip('继续解析', 'play', height=24, font_px=12, tip='先用原来的结果，点这里接着解析这一个')
+            again.clicked.connect(lambda: self._look_again(token))
+            line.addWidget(again)
+        elif row.cached:
             again = Chip('缓存 · 重新解析', 'refresh', height=24, font_px=12, tip=f'{fmt_ago(row.cached)}解析过这个链接，直接用了那时候的结果，没有再去问网站。\n'
                                                                              '想看有没有变化（更高的清晰度、新的评论数），点这里重新解析')
             again.clicked.connect(lambda: self._look_again(token))
@@ -1193,7 +1244,7 @@ class ResultsPage:
         if note:
             held = self._held(row)
             hint = label(explain.offer(note) + ('。先不自动下载，查到了再下；就要现在这个清晰度的，点「下载」' if held else ''), 'st_warn', wrap=True)
-            if core.unseen(v.info):
+            if core.unseen(v.info) and not row.again:
                 more = QHBoxLayout()
                 more.setSpacing(8)
                 more.addWidget(hint, 1)
@@ -1353,7 +1404,8 @@ class ResultsPage:
         act.setSpacing(6)
         act.addStretch(1)
         act.addWidget(button('移除', lambda: self._remove_result(token), 'ghost'))
-        act.addWidget(button('重新解析', lambda: self._look_again(token), '', '从头再读一遍，看看有没有新的。没读成的话，原来读到的还在', 'refresh'))
+        act.addWidget(button('继续解析' if row.again else '重新解析', lambda: self._look_again(token), '',
+                             '从头再读一遍，看看有没有新的。没读成的话，原来读到的还在', 'play' if row.again else 'refresh'))
         act.addWidget(button('选择作品…' if lst.get('kind') in ('UP 主', 'Pixiv 主页') else '选择视频…', lambda: self._open_list(token), 'primary',
                              '打开列表，勾选要下载的作品（可以换列表、全选）', 'list'))
         col.addLayout(act)
@@ -1391,8 +1443,11 @@ class ResultsPage:
         status = QHBoxLayout()
         status.setSpacing(8)
         if row.held:
-            cover.set_placeholder('还没解析')
-            status.addWidget(label('先停着，等做完人机验证' if row.gate else '先停着，还没解析', 'meta'))
+            cover.set_placeholder('已暂停')
+            note = ('先停着，等做完人机验证' if row.gate else '网站提示解析太频繁，请稍后再继续' if row.busy
+                    else '继续解析后会自动下载' if row.auto_download else '')
+            if note:
+                status.addWidget(label(note, 'meta', wrap=True))
             status.addStretch(1)
             col.addLayout(status)
             col.addStretch(1)
@@ -1400,7 +1455,7 @@ class ResultsPage:
             act.setSpacing(6)
             act.addStretch(1)
             act.addWidget(button('移除', lambda: self._remove_result(token), 'ghost'))
-            act.addWidget(button('解析', lambda: self._look_again(token), '', '只解析这一个，别的还停着', 'play'))
+            act.addWidget(button('继续解析', lambda: self._look_again(token), '', '只解析这一个，别的还停着', 'play'))
         elif row.state == 'parsing':
             cover.set_placeholder('')
             spark = Spark(36, cover)
@@ -1421,6 +1476,8 @@ class ResultsPage:
                 act.addWidget(button('管理自动补全', lambda: self._open_settings('network'), 'link'))
             act.addStretch(1)
             act.addWidget(button('移除', lambda: self._remove_result(token), 'ghost'))
+            if self._can_pause(row):
+                act.addWidget(button('暂停解析', lambda: self._hold_queued(only=row), '', '只暂停这一个', 'pause'))
         else:
             cover.set_placeholder('解析失败')
             # 出了什么事（红字）+ 怎么办：全部显示，放不下就换行。以前只有一行、长了就截断，「怎么办」正好看不到
@@ -1520,7 +1577,7 @@ class ResultsPage:
     def _at_gate(row, key):
         """这张卡片没解析成、没查到更高的清晰度，是因为 key 这个网站要人机验证"""
         if row.state == 'ok':
-            return key == 'douyin.com' and row.video and core.unseen(row.video.info) == 'verify'
+            return not row.again and key == 'douyin.com' and row.video and core.unseen(row.video.info) == 'verify'
         return row.state == 'error' and row.why.act == explain.VERIFY and row.why.site == key
 
     def _after_site_login(self, site):
@@ -1551,6 +1608,8 @@ class ResultsPage:
 
     def _remove_result(self, token):
         row = self.rows.pop(token, None)
+        if row and self._can_pause(row):
+            self.parser.wake()
         if row and row.card:
             self.res_list.removeWidget(row.card)
             for sp in row.card.findChildren(Spark):
@@ -1581,9 +1640,16 @@ class ResultsPage:
 
     def _unseen_cards(self):
         """抖音的原片更清楚、这次没查到的"""
-        return [t for t, r in self.rows.items() if r.state == 'ok' and r.video and core.unseen(r.video.info)]
+        return [t for t, r in self.rows.items() if r.state == 'ok' and not r.again and r.video and core.unseen(r.video.info)]
+
+    def _retry_count(self):
+        media = sum(r.retrying and r.state == 'parsing' and not r.held for r in self.rows.values())
+        return media + sum(card.state == 'opening' and card.retrying for d in (self.pan_cards, self.tg_cards)
+                           for card in d.values() if shiboken6.isValid(card))
 
     def _retry_failed(self):
+        if self._retry_count():
+            return
         tokens, cards = self._failed_cards()
         self._look_again(*tokens, *self._unseen_cards())
         for card in cards:
@@ -1624,13 +1690,15 @@ class ResultsPage:
             txt += f' · {held} 个先停着'
         self.res_label.set_full_text(txt)
         failed, unseen = sum(map(len, self._failed_cards())), len(self._unseen_cards())
-        self.retry_btn.setText(f'重试 {failed + unseen} 个' if failed and unseen else f'再查画质 {unseen} 个' if unseen else f'重试失败的 {failed} 个')
-        # 剩最后一个也要在：一屏放不下几十张卡片，没有它就得一张张翻着找。只有一张卡片时，卡片上自己就有
-        self.retry_btn.setVisible(failed + unseen > 0 and len(self.rows) + len(self.pan_cards) + len(self.tg_cards) > 1)
-        queued = any(map(self._queued, self.rows.values()))
-        self.hold_btn.setText('暂停解析' if queued else f'继续解析 {held} 个')
-        set_btn_icon(self.hold_btn, 'pause' if queued else 'play', 'text2')
-        self.hold_btn.setVisible(queued or held > 0)
+        retrying = self._retry_count()
+        self.retry_btn.setText(f'重试中 {retrying} 个' if retrying else f'重试 {failed + unseen} 个' if failed and unseen
+                               else f'再查画质 {unseen} 个' if unseen else f'重试失败的 {failed} 个')
+        self.retry_btn.setEnabled(not retrying)
+        self.retry_btn.setVisible(failed + unseen + retrying > 0)
+        pause = any(map(self._queued if held else self._can_pause, self.rows.values()))
+        self.hold_btn.setText('暂停解析' if pause else f'继续解析 {held} 个')
+        set_btn_icon(self.hold_btn, 'pause' if pause else 'play', 'text2')
+        self.hold_btn.setVisible(pause or held > 0)
         self.batch_quality_btn.setVisible(len(self.rows) > 1 and any(self._can_set_quality(r) for r in self.rows.values()))
         self.batch_quality_btn.setEnabled(not self._render_queue)
         self.download_all_btn.setEnabled(bool(ok) or any(
@@ -1653,8 +1721,8 @@ class ResultsPage:
         for tv in self.task_views.values():
             if shiboken6.isValid(tv) and tv.cover is not None and tv.cover_url == url and pm:
                 tv.cover.set_pixmap(pm)
-        for title, out_dir in self._pending_cover_saves.pop(url, []):
-            self._write_cover(url, title, out_dir)
+        for target in self._pending_cover_saves.pop(url, []):
+            self._write_cover(url, *target)
 
     def _preview_cover(self, token):
         row = self.rows.get(token)
@@ -1663,31 +1731,32 @@ class ResultsPage:
         data = self.thumbs.raw_data(row.cover_url)
         if not data:
             return
-        dlg = CoverDialog(data, row.video.title, self.settings.download_dir, self)
+        title, out_dir, groups = cover_target(row.video, self.settings)
+        dlg = CoverDialog(data, title, out_dir, self, groups)
         if dlg.exec() and dlg.saved_path:
             self._cover_saved(dlg.saved_path)
 
     def _save_cover(self, token):
         row = self.rows.get(token)
-        if not row or not row.cover_url:
+        if not row or not row.video or not row.cover_url:
             return
         url = row.cover_url
         if self.thumbs.has_raw(url):
-            self._write_cover(url, row.video.title, self.settings.download_dir)
+            self._write_cover(url, *cover_target(row.video, self.settings))
         elif url in self.thumbs.failed:
             self.notify('封面加载失败，无法保存', 'error')
         else:
-            self._pending_cover_saves.setdefault(url, []).append((row.video.title, self.settings.download_dir))
+            self._pending_cover_saves.setdefault(url, []).append(cover_target(row.video, self.settings))
             self.thumbs.request(url, row.video.info.get('webpage_url') or row.url)
             self.notify('正在获取封面…')
 
-    def _write_cover(self, url, title, out_dir):
+    def _write_cover(self, url, title, out_dir, groups):
         data = self.thumbs.raw_data(url)
         if not data:
             self.notify('封面加载失败，无法保存', 'error')
             return
         try:
-            self._cover_saved(save_cover_bytes(data, out_dir, title))
+            self._cover_saved(save_cover_bytes(data, out_dir, title, groups))
         except OSError as e:
             self.notify(f'保存封面失败：{e}', 'error')
 
@@ -1742,7 +1811,8 @@ class ResultsPage:
             return
         options = [[o for i in range(combo.count()) if (o := combo.itemData(i)) is not None] for _, combo, _ in cards]
         caps = [value for _, _, value, _ in PRESETS if isinstance(value, int)]
-        choices = choose_quality(self.central, options, caps, self._preset_value(), self.settings.save_data)
+        previous = [opts[index] for opts, (_, _, index) in zip(options, cards)]
+        choices = choose_quality(self.central, options, caps, self._preset_value(), self.settings.save_data, previous)
         if choices is None:
             return
         if self._render_queue or ready() != cards:
@@ -1912,13 +1982,13 @@ class ResultsPage:
         n = skipped = waiting = 0
         for token, row in list(self.rows.items()):
             if row.state == 'ok' and row.pending_render:
-                row.auto_download = True
+                row.auto_download = '全部下载'
                 waiting += 1
                 continue
             if (row.state == 'ok' and self._wait_for_history(row.video) and not row.pick
                     and (row.auto_download or core.is_gallery(row.video.info) or any(h['exists'] for h in row.hist))):
                 # 卡片打开后，用户可能移走过某一页。等后台逐页复核再决定是否补下。
-                row.auto_download = True
+                row.auto_download = '全部下载'
                 self._update_badge(row)
                 waiting += 1
                 continue

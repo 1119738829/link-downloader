@@ -1532,7 +1532,21 @@ class DanmakuHintTest(unittest.TestCase):
 
     @staticmethod
     def task(**k):
-        return types.SimpleNamespace(**{'hint': '', 'extras': [], 'filepath': 'a.mp4', 'burned_path': '', 'subs_embedded': False, **k})
+        return types.SimpleNamespace(**{'hint': '', 'extras': [], 'attachments': {}, 'filepath': 'a.mp4',
+                                        'burned_path': '', 'subs_embedded': False, **k})
+
+    def test_first_subtitle_hint_names_the_actual_saved_format(self):
+        import shiboken6
+        from app.task_views import TaskHint
+        from PySide6.QtWidgets import QLabel
+        for ext, absent in (('vtt', 'srt'), ('srt', 'vtt')):
+            task = self.task(hint='subs', attachments={f'a.zh.{ext}': 'subtitle', 'a.jpg': 'cover', 'a.lrc': 'subtitle'})
+            hint = TaskHint(self.win, task)
+            self.addCleanup(shiboken6.delete, hint)
+            text = hint.findChild(QLabel).text()
+            self.assertIn('.' + ext, text)
+            for other in (absent, 'jpg', 'lrc'):
+                self.assertNotIn('.' + other, text)
 
     def test_tag(self):
         from app import gui
@@ -1570,6 +1584,25 @@ class DanmakuHintTest(unittest.TestCase):
             said.append(t.hint)
         self.assertEqual(said, ['', '', 'burned', 'subs', ''])      # 原视频也留着的不用说；一次只说一件
         self.assertEqual(self.changed, ['burn_hint_shown', 'sub_hint_shown'])
+
+    def test_hint_actions_fit_narrow_download_card(self):
+        import shiboken6
+        from app import gui
+        from PySide6.QtCore import Qt
+        for kind in ('subs', 'burned'):
+            with self.subTest(kind=kind):
+                hint = gui.TaskHint(self.win, self.task(hint=kind))
+                hint.setAttribute(Qt.WA_DontShowOnScreen)
+                hint.setStyleSheet('QPushButton { font-size: 22px; padding: 6px; }')
+                hint.resize(390, 440)
+                hint.show()
+                self.addCleanup(shiboken6.delete, hint)
+                self.app.processEvents()
+                self.assertLessEqual(hint.minimumSizeHint().width(), 390)
+                for i, b in enumerate(hint.buttons):
+                    self.assertTrue(hint.rect().contains(b.geometry()))
+                    self.assertGreaterEqual(b.width(), b.sizeHint().width())
+                    self.assertFalse(any(b.geometry().intersects(prev.geometry()) for prev in hint.buttons[:i]))
 
     def test_buttons(self):
         import shiboken6

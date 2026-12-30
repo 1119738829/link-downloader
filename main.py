@@ -11,19 +11,17 @@ if sys.stdout is None or sys.stderr is None:
     if sys.stderr is None:
         sys.stderr = null_output()
 
-if getattr(sys, 'frozen', False):
-    # 打包版：如果在设置里更新过解析内核，优先使用 core_update 文件夹里的新版本
-    from app import core_update
-    core_update.install_override()
-
 
 def selftest(out_path, urls):
     """--selftest 输出文件 链接...：不启动界面，解析链接并把清晰度列表写入文件（排查打包问题用）。"""
     import threading
+    from app.config import DATA, Settings, ffmpeg_dir
+    from app import config, core_update
+    config.MIGRATE_LOGIN_FILES = False
+    if getattr(sys, 'frozen', False):
+        core_update.borrow(DATA)
     from app import core
-    from app.config import Settings, ffmpeg_dir
-    settings = Settings.load()
-    from app import core_update
+    settings = Settings.load(read_only=True)
     core.preload()
     lines = [f'ffmpeg: {ffmpeg_dir()}', f'yt-dlp: {core_update.current_version()}']
     lock = threading.Lock()
@@ -74,8 +72,20 @@ if __name__ == '__main__':
             if instance.primary:
                 from app import logsafe
                 from app.config import DATA
+                from app.legacy_data import prepare_data
+                try:
+                    notice = prepare_data()
+                except OSError:
+                    from PySide6.QtWidgets import QApplication, QMessageBox
+                    from app import APP_NAME
+                    app = QApplication(sys.argv)
+                    QMessageBox.critical(None, APP_NAME, '暂时无法安全打开数据目录。请检查文件是否被占用、磁盘空间和写入权限，再重新打开软件。')
+                    sys.exit(1)
                 logsafe.enable_crash_log(DATA)
+                if getattr(sys, 'frozen', False):
+                    from app import core_update
+                    core_update.install_override()
                 from app.gui import run
-                run(instance)
+                run(instance, startup_notice=notice)
         finally:
             instance.close()

@@ -345,6 +345,8 @@ class Browser:
             if pid:
                 _kill_pid(pid, force=True)
                 self._free(3)
+        if self.proc:
+            self.proc.poll()        # taskkill 在外部结束进程，收回启动进程的退出状态
         try:
             os.remove(self._port_file)
         except OSError:

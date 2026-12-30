@@ -1161,6 +1161,32 @@ class VerifiedParseTest(_Clean):
                 core.moved()
             self.assertEqual((human_check.verified('douyin.com'), len(human_check.cookies()) > 0), (True, True))
 
+    def test_new_route_forgets_old_waits(self):
+        """真正换网清掉旧网络的等待，不改用户间隔，新队第一个立即开始，后面继续限速。"""
+        from app import pacing
+        url, site = WORK.format('812'), 'douyin.com'
+        with mock.patch.dict(pacing._lines, clear=True):
+            self.assertEqual(pacing.turn(url, site, 12, 30), 0)
+            self.assertGreater(pacing.turn(url, site, 12, 30), 10)
+            self.ex._was_at = '192.168.1.4'
+            self.ex._entry_pace.next = self.ex._douyin_pace.next = self.now + 60
+            self.ex._douyin_pace.blocked = self.now + 60
+            self.dd.rest()
+            core.moved()
+            self.assertEqual((self.ex._entry_pace.next, self.ex._douyin_pace.next, self.ex._douyin_pace.blocked, self.dd.shut()), (0, 0, 0, False))
+            self.assertEqual(pacing.turn(url, site, 12, 30), 0)
+            self.ex._look_around()                     # 系统已经报过换网，解析第一张时再看本机地址不能清第二次
+            self.assertGreater(pacing.turn(url, site, 12, 30), 10)
+
+    def test_moved_before_the_first_turn(self):
+        """电脑上没有手机的网络回调，等间隔之前就要看用的是哪条线路。"""
+        from app import pacing
+        url, site = WORK.format('812'), 'douyin.com'
+        with mock.patch.dict(pacing._lines, {site: [time.monotonic() + 30, 8]}, clear=True):
+            self.ex._was_at = '192.168.1.4'
+            self.assertEqual(pacing.turn(url, site, 12, 30), 0)
+            self.assertGreater(pacing.turn(url, site, 12, 30), 10)
+
     def test_which_network(self):
         """问系统走哪条路，不发东西出去。没有 IPv4 的看 IPv6，都没有、问不了的是空的"""
         for works, want in (((socket.AF_INET, socket.AF_INET6), '4'), ((socket.AF_INET6,), '6'), ((), '')):

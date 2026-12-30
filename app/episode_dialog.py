@@ -4,6 +4,7 @@ B站 UP 主主页、「我的收藏夹」这类有好几个列表的（col['sour
 切换时在后台读取（loader(col, key) → entries），在不同列表里勾选的作品会累积起来一起加入解析。
 B站 合集里有分P的那几集（entries 带 'group'）：先放一行组名（第几集 + 标题），下面是这一集的各个分P；点组名整集勾选 / 取消。
 """
+import re
 import threading
 from collections import Counter
 
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 from .collection import paid_part
 from .explain import VERIFY_TIP
 from .pixiv import PixivLoginRequired
+from .task_files import episode_heading
 from .ui import Combo, Modal, plain_tip
 
 
@@ -157,6 +159,7 @@ class EpisodeDialog(Modal):
         cancel = QPushButton('取消')
         cancel.clicked.connect(self.reject)
         self.ok = QPushButton('加入解析')
+        self.auto.toggled.connect(self._update_count)
         self.ok.setObjectName('primary')
         self.ok.clicked.connect(self._accept)
         for b in (cancel, self.ok):
@@ -231,15 +234,20 @@ class EpisodeDialog(Modal):
             mark = '　·　当前' if i == cur else ''
             bad = e.get('invalid')
             num = '　　' if group else f'{e.get("no") or i + 1:0{width}d}　'
-            if self.col['kind'] == '短剧':
+            title = e['title']
+            if self.col['kind'] == '短剧' or self.col['kind'] == '分P' and re.match(r'^P[0-9]+(?=\s|$)', title):
                 num = ''  # 有可靠集号时标题已包含，缺集号时不能拿列表位置代替
+            elif not group and e.get('episode'):
+                # 列表可能已去掉失效项或单独出卡的作品，当前行号不是原集号。
+                title = episode_heading(title, e['episode'])
+                num = ''
             if e.get('paid'):
                 num += '付费　'      # 写在标题前面：标题长的，后面的看不见
-            text = f'{num}{e["title"]}' + (f'　·　{_dur(e.get("duration"))}' if e.get('duration') else '') \
+            text = f'{num}{title}' + (f'　·　{_dur(e.get("duration"))}' if e.get('duration') else '') \
                 + ('　·　已失效' if bad else '') + mark
             if self._pixiv or self.col['kind'] == '抖音主页' or e.get('image'):
                 meta = [e.get('date')] if self._pixiv else ['图文' if e.get('image') else '视频', e.get('date'), _dur(e.get('duration'))]
-                text = f'{num}{e["title"]}\n' + '  ·  '.join(s for s in meta if s)
+                text = f'{num}{title}\n' + '  ·  '.join(s for s in meta if s)
             item = QListWidgetItem(text)
             if self._thumbs and (self._pixiv or self.col['kind'] == '抖音主页' or e.get('image')):
                 item.setSizeHint(QSize(0, 56))
@@ -497,12 +505,12 @@ class EpisodeDialog(Modal):
                 self.sources.setItemText(i, src['label'] + (f'（{n}）' if n else ''))
         self._fill(entries)
 
-    def _items(self, visible_only=True):
+    def _items(self):
         for i in range(self.list.count()):
             it = self.list.item(i)
             if it.data(Qt.UserRole) is None or not (it.flags() & Qt.ItemIsEnabled):       # 组名那一行、不能选的
                 continue
-            if visible_only and it.isHidden():
+            if it.isHidden():
                 continue
             yield it
 
@@ -518,11 +526,11 @@ class EpisodeDialog(Modal):
         self._sync(it)
         self._update_count()
 
-    def _bulk(self, fn, visible_only=True):
+    def _bulk(self, fn):
         if self._loading:
             return
         self.list.blockSignals(True)
-        for it in self._items(visible_only):
+        for it in self._items():
             it.setCheckState(fn(it))
             self._sync(it)
         self.list.blockSignals(False)
@@ -536,7 +544,7 @@ class EpisodeDialog(Modal):
 
     def _after_current(self):
         cur = self.col.get('current', -1)
-        self._bulk(lambda it: Qt.Checked if it.data(Qt.UserRole) > cur else Qt.Unchecked, visible_only=False)
+        self._bulk(lambda it: Qt.Checked if it.data(Qt.UserRole) > cur else Qt.Unchecked)
 
     def _toggle(self, it):
         if it.data(Qt.UserRole) is not None and it.flags() & Qt.ItemIsEnabled:
@@ -561,6 +569,7 @@ class EpisodeDialog(Modal):
         if self._thumbs:
             QTimer.singleShot(0, self, self._covers)
         text = text.strip().lower()
+        self.after_btn.setText('当前之后' if text else '当前之后全部')
         items = [self.list.item(i) for i in range(start, self.list.count())]
         i = 0
         while i < len(items):
@@ -578,7 +587,9 @@ class EpisodeDialog(Modal):
                 it.setHidden(not shown)
                 i = j
             else:
-                it.setHidden(bool(text) and text not in it.text().lower())
+                # 例如标题的「第5集」显示成「第05集」后，两种写法都能搜到。
+                it.setHidden(bool(text) and text not in it.text().lower()
+                             and text not in self.entries[it.data(Qt.UserRole)]['title'].lower())
                 i += 1
 
     def _checked(self):
@@ -589,7 +600,8 @@ class EpisodeDialog(Modal):
         sel = self._checked()
         total = sum(e.get('duration') or 0 for e in sel)
         self.count.setText(f'已选 {len(sel)} 个' + (f'，共 {_dur(total)}' if total else ''))
-        self.ok.setText(f'加入解析（{len(sel)}）' if sel else '加入解析')
+        action = '解析并下载' if self.auto.isChecked() else '加入解析'
+        self.ok.setText(f'{action}（{len(sel)}）' if sel else action)
         self.ok.setEnabled(bool(sel) and not (self._pixiv and self._loading))
 
     def _accept(self):

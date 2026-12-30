@@ -117,7 +117,7 @@ class Runtime:
         check_local(self.home).mkdir(parents=True, exist_ok=True)
         # 成品目录可能已被移走。仍允许查历史，只在实际访问前校验它。
         os.environ['YTDLP_NO_PLUGINS'] = '1'
-        # app.config 导入时会迁移旧配置。只给本进程一个空配置，阻止该行为和日常资料访问。
+        # 助手的解析环境只用自己的空配置，不访问日常资料。
         scratch = check_local(self.home / 'isolated' / 'VideoDownloader')
         scratch.mkdir(parents=True, exist_ok=True)
         marker = check_local(scratch / 'config.json')

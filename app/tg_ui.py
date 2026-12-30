@@ -326,6 +326,7 @@ class TgCard(Card):
         self.win, self.engine, self.link = win, win.pan, link
         self.direct = bool(link.get('token'))
         self.provider = PROVIDER
+        self.retrying = False
         self.state, self.error = 'opening', ''
         self.res = None
         self.session = ''
@@ -403,7 +404,9 @@ class TgCard(Card):
             return
         self._reopen_after_add = False
         self.close_share()
+        self.retrying = self.state == 'error'
         self.state, self.error = 'opening', ''
+        self.win._update_res_label()
         self.items, self.by_id, self.scans, self.checked = {}, {}, {}, set()
         self._thumbs.clear()
         self.filter_text = ''

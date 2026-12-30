@@ -39,7 +39,8 @@ def probe(info, url, flat_extract):
 
 def kept(col, at, url):
     """早先解析时一起读到的列表（parse_cache）：记下是什么时候、照哪个链接查的"""
-    return col and {**col, 'read': at, 'link': url}
+    from .result_store import open_list
+    return col and open_list({**col, 'read': at, 'link': url})
 
 
 def outdated(col):
@@ -80,10 +81,11 @@ def _bilibili(info, url):
                     'episodes': len(eps)}
     pages = data.get('pages') or []
     if len(pages) > 1:
-        entries = [{'url': f'https://www.bilibili.com/video/{bvid}/?p={pg["page"]}', 'id': f'{bvid}_p{pg["page"]}',
+        entries = [{'url': f'https://www.bilibili.com/video/{bvid}/?p={pg["page"]}', 'id': f'{bvid}_p{pg["page"]}', 'p': pg['page'],
                     'title': f'P{pg["page"]}  {pg.get("part") or ""}'.strip(), 'duration': pg.get('duration')}
                    for pg in pages][:MAX_ENTRIES]
-        cur = next((i for i, pg in enumerate(pages) if str(pg.get('page')) == p), 0)
+        number_entries(entries, '分P', len(pages))
+        cur = next((i for i, pg in enumerate(pages) if str(pg.get('page')) == p), -1)
         return {'kind': '分P', 'title': data.get('title') or '', 'current': cur, 'entries': entries}
     return None
 
@@ -117,6 +119,7 @@ def _season_entries(eps):
                             'duration': (e.get('arc') or {}).get('duration'), 'no': no})
         if len(entries) >= MAX_PAGES:
             break
+    number_entries(entries, '合集', len(eps))
     return entries[:MAX_PAGES]
 
 
@@ -234,10 +237,67 @@ def post_page(source, cursor, seen, proxy=None):
     return bili_lists.post_page(source, cursor, seen, proxy=proxy)
 
 
+def _number(value):
+    if isinstance(value, str) and re.fullmatch('[0-9]{1,9}', value):
+        value = int(value)
+    return value if type(value) is int and 0 < value < 10 ** 9 else 0
+
+
+def _episode(no, total, part=0, parts=0):
+    label = f'第{no:0{max(2, len(str(total)))}d}集' if no else ''
+    return f'{label} P{part:0{max(2, len(str(parts)))}d}'.strip() if part else label
+
+
+def number_entries(entries, kind, total=0):
+    """在筛选、勾选前记下列表位置。主页、收藏夹不编集号；短剧必须有网站提供的集号。"""
+    if kind not in ('合集', '系列', '播放列表', '短剧', '分P') or not entries:
+        return
+    if all(e.get('episode') for e in entries):
+        return
+    if kind == '分P':
+        numbers = [_number(e.get('p')) or i for i, e in enumerate(entries, 1)]
+    else:
+        numbers = [_number(e.get('no')) or _number(e.get('playlist_index')) or i for i, e in enumerate(entries, 1)]
+    count = max(_number(total) or len(entries), max(numbers))
+    # 合集第 2 集有 100 个分P：第02集 P001。不能把展开以后的行数当成合集集数。
+    parts = {}
+    if kind == '合集':
+        for no, e in zip(numbers, entries):
+            if p := _number(e.get('p')):
+                parts[no] = max(parts.get(no, 0), p)
+    for no, e in zip(numbers, entries):
+        if e.get('episode'):
+            continue  # 恢复存下来的列表时保留原来的补零宽度
+        if kind == '分P':
+            e['episode'] = _episode(0, 0, no, count)
+        elif kind != '短剧' or e.get('playlet') and _number(e.get('no')):
+            e['episode'] = _episode(no, count, _number(e.get('p')), parts.get(no, 0))
+
+
+def current_episode(info, col, selected=''):
+    """单条链接也可能有所属合集。选集加入的编号由卡片单独保留，不写进通用解析缓存。"""
+    given = _episode(_number(info.get('episode_number')), _number(info.get('episode_count')))
+    # 短剧也可能收入别的合集。作品编号已核对且标题采用的是短剧集号时，不能再加合集位置。
+    if given and info.get('extractor_key') == 'DouyinShare' and str(info.get('title')).partition(' ')[0] == given:
+        return given
+    if selected:
+        return selected
+    if col and col.get('kind') in ('合集', '系列', '播放列表', '短剧', '分P'):
+        entries = col.get('entries') or []
+        current = col.get('current', -1)
+        if type(current) is int and 0 <= current < len(entries):
+            entry = entries[current]
+            if not entry.get('episode'):
+                number_entries(entries, col['kind'], col.get('episodes'))
+            return entry.get('episode', '')
+        if no := _number(col.get('no')):
+            return _episode(no, _number(col.get('episodes')))
+    return given
+
+
 def playlet_title(title, no, total):
     """只格式化作品自己带的集号。放在标题前，文件名截短后仍能辨认。"""
-    width = max(2, len(str(total or 0)))
-    label = f'第{no:0{width}d}集'
+    label = _episode(no, total or 0)
     text = re.sub(rf'第\s*0*{no}\s*集', ' ', title, count=1)
     return (label + ' ' + ' '.join(text.split())).strip()
 
@@ -250,12 +310,31 @@ def apply_playlet(info, selected):
     return True
 
 
+def split_playlist(entries):
+    """完整视频直接出卡片，其余链接待选集。先记原位置，缺项和已出卡的条目也占一个位置。"""
+    videos, refs = [], []
+    for index, e in enumerate(entries or (), 1):
+        if not e:
+            continue
+        if e.get('formats') or e.get('url') and e.get('_type', 'video') == 'video':
+            videos.append(e)
+        elif e.get('url') or e.get('webpage_url'):
+            refs.append(e if _number(e.get('playlist_index')) else dict(e, playlist_index=index))
+    return videos, refs
+
+
 def from_playlist(pl, kind=None):
     """把 yt-dlp 平铺的播放列表 info 转成选集格式。类型默认用提取器给的 vd_kind（抖音的「合集」「短剧」），没有就是「播放列表」；
     每一项带 episode_number 时记成 'no'（选集窗口里显示真正的集数）"""
-    kind = kind or (pl or {}).get('vd_kind') or '播放列表'
+    pl = pl or {}
+    kind = kind or pl.get('vd_kind')
+    if not kind and pl.get('extractor_key') == 'YoutubeTab':
+        # 直接贴频道地址也由 YoutubeTab 解析，不能当作按集连载的播放列表。
+        if re.match(r'https?://(?:[\w-]+\.)?youtube\.com/(?:@|(?:channel|user|c)/)', pl.get('webpage_url') or ''):
+            kind = '频道视频'
+    kind = kind or '播放列表'
     entries = []
-    for e in (pl or {}).get('entries') or []:
+    for index, e in enumerate(pl.get('entries') or [], 1):
         if not e:
             continue
         u = e.get('url') or e.get('webpage_url')
@@ -267,15 +346,18 @@ def from_playlist(pl, kind=None):
                         'duration': e.get('duration')})
         if kind == '抖音主页':
             entries[-1].update({k: e.get(k) for k in ('date', 'image', 'thumbnail')})
-        if e.get('episode_number'):
-            entries[-1]['no'] = e['episode_number']
+        if no := _number(e.get('episode_number')):
+            entries[-1]['no'] = no
+        elif kind in ('合集', '系列', '播放列表'):
+            # 平铺列表可能省去不可用的视频。列表位置只用于命名，不当作付费段的真实集号。
+            entries[-1]['playlist_index'] = _number(e.get('playlist_index')) or index
         if e.get('vd_paid'):
             entries[-1]['paid'] = True
         if len(entries) >= MAX_ENTRIES:
             break
     if len(entries) < 1:
         return None
-    col = {'kind': kind, 'title': (pl or {}).get('title') or '', 'current': -1, 'entries': entries}
+    col = {'kind': kind, 'title': pl.get('title') or '', 'current': -1, 'entries': entries}
     if kind == '抖音主页' and pl.get('vd_posts'):
         key = 'douyin:' + pl['id']
         state = pl['vd_posts']
@@ -294,6 +376,7 @@ def from_playlist(pl, kind=None):
             if type(no) is int and no > 0 and e['url'] == f'https://www.douyin.com/video/{e["id"]}':
                 e['title'] = playlet_title(e['title'], no, padding)
                 e['playlet'] = {'id': str(e['id']), 'title': e['title']}
-    if (pl or {}).get('uploader'):
+    number_entries(entries, kind, pl.get('playlist_count'))
+    if pl.get('uploader'):
         col['uploader'] = pl['uploader']
     return col

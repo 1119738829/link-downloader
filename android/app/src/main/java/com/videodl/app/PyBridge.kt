@@ -6,7 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** 解析要多等一会儿时（YouTube 拦了一下，自动再试），Python 叫一声：把这句话显示在卡片上。返回 false：卡片已经移除了，不用再试 */
-fun interface ParseNote {
+interface ParseNote {
+    fun stopped(): Boolean
     fun show(text: String): Boolean
 }
 
@@ -56,7 +57,9 @@ object PyBridge {
     fun turn(url: String, site: String, many: Int, busy: Int): Double = module.callAttr("turn", url, site, many, busy).toDouble()
 
     /** 用户自己点了再试这几个：里面有抖音的，前面碰到人机验证歇着的就不接着歇 */
-    fun tryNow(urls: List<String>) { module.callAttr("try_now", JSONArray(urls).toString()) }
+    fun tryNow(urls: List<String>, resuming: List<String>) {
+        module.callAttr("try_now", JSONArray(urls).toString(), JSONArray(resuming).toString())
+    }
 
     /** 换了网络：在原来那个网络上要人机验证、歇着的都不算数了 */
     fun moved() { module.callAttr("moved") }

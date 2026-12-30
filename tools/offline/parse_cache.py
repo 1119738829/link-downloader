@@ -124,8 +124,14 @@ class ParseCacheTest(unittest.TestCase):
         cache.put(TUBE + '&list=PL1', [(_info(TUBE, 'Youtube'), '')], {'kind': '播放列表', 'title': 'PL1', 'entries': [{'url': TUBE}]})
         self.assertEqual((cache.has(TUBE + '&list=PL1'), cache.has(TUBE), cache.has(TUBE, probe=False)), (True, False, True))
         self.assertIsNone(cache.get(TUBE, probe=False).col)
+        self.now += 1
         cache.put('https://youtu.be/aaaaaaaaaaa?si=x', [(_info(TUBE, 'Youtube'), '')], {'kind': '频道视频', 'title': '频道', 'entries': None})
         self.assertEqual(cache.get(TUBE).col['title'], '频道')
+        self.assertEqual(cache.get(TUBE + '&list=PL1').col['title'], 'PL1')
+        cache = self.again(cache)
+        self.assertEqual(cache.get(TUBE + '&list=PL1').col['title'], 'PL1')
+        self.assertEqual(cache.get(TUBE).col['title'], '频道')
+        self.assertIsNone(cache.get(TUBE + '&list=PL1', probe=False).col)
 
     def test_without_collection(self):
         """从选集里勾的，解析时没查所属的合集。B站、YouTube 要另外去问，直接贴链接时不能用它；抖音的就写在作品里，别的网站没有合集，照样能用：
@@ -446,6 +452,39 @@ def _work(n=1, dr='SDR', **more):
 
 
 @needs('yt_dlp')
+def _pause_during_request(test, parse):
+    """模拟服务器迟迟不回应。暂停后不等超时就让出位置，旧任务再醒来也没有下一次请求。"""
+    stopped, returned, finished = threading.Event(), threading.Event(), threading.Event()
+    checks = []
+
+    def read(opts, *_a, **_kw):
+        stopped.set()
+        released = returned.wait(3)
+        checks.append((released, bool(opts.get('vd_reparse_stop') and opts['vd_reparse_stop']())))
+        finished.set()
+        return _work(2)
+    with mock.patch.multiple(core, extract=read, ensure_js_runtime=lambda *_a: None), mock.patch('app.collection.probe', return_value=None) as probe:
+        try:
+            got = parse(stopped)
+        finally:
+            returned.set()
+        test.assertTrue(finished.wait(5))
+        test.assertEqual(checks, [(True, True)])
+        probe.assert_not_called()
+        return got
+
+
+def _pause_during_retry(test, parse):
+    """自动重试前停下，不能再请求一次。"""
+    stopped = threading.Event()
+    with mock.patch.multiple(core, extract=mock.Mock(side_effect=[TimeoutError('timed out'), _work(2)]),
+                             ensure_js_runtime=lambda *_a: None, worth_retry=lambda *_a: True), \
+            mock.patch('time.sleep', side_effect=lambda _s: stopped.set()), mock.patch('app.collection.probe', return_value=None):
+        got = parse(stopped)
+        test.assertEqual(core.extract.call_count, 1)
+        return got
+
+
 class ParserCacheTest(unittest.TestCase):
     """电脑版：解析好了留一份，再解析同一个链接直接拿来用"""
 
@@ -469,6 +508,54 @@ class ParserCacheTest(unittest.TestCase):
         self.parser.quick.submit(done.set)
         self.assertTrue(done.wait(10))
         return got
+
+    def test_cancel_while_packing(self):
+        # Windows 也在压缩好以后核对，旧请求连成功回调都不用发出。
+        stopped, pack = threading.Event(), parse_cache.pack
+
+        def slow(body):
+            stopped.set()
+            return pack(body)
+        with mock.patch.object(parse_cache, 'pack', slow):
+            self.assertEqual(self.parse(_work(), wanted=lambda: not stopped.is_set()), ([], [], []))
+        self.assertFalse(self.cache.has(DOUYIN))
+
+    def test_no_unlimited_slow_reads(self):
+        # 连续暂停卡住的读取，底层还没退的占着名额。等名额时同样能停，退完以后还有人接着做。
+        from app import pacing
+        held, release = [], threading.Event()
+        try:
+            for _ in range(12):
+                stopped = threading.Event()
+
+                def slow(stop=stopped):
+                    held.append(threading.current_thread())
+                    stop.set()
+                    release.wait(8)
+                timer = threading.Timer(.3, stopped.set)
+                timer.start()
+                try:
+                    with self.assertRaises(fastdl.Cancelled), pacing.parsing(stopped.is_set):
+                        pacing.request(slow)
+                finally:
+                    timer.cancel()
+            self.assertLessEqual(len(held), 8)
+        finally:
+            release.set()
+            for t in held:
+                t.join(2)
+        with pacing.parsing(lambda: False):
+            self.assertEqual(pacing.request(lambda: 7), 7)
+
+    def test_paused(self):
+        def parse(stopped):
+            calls = []
+            self.parser._run(DOUYIN, lambda *_a: calls.append('结果'), lambda *_a: calls.append('失败'), None, wanted=lambda: not stopped.is_set())
+            return calls
+        for during in (_pause_during_request, _pause_during_retry):
+            with self.subTest(during.__name__):
+                self.assertEqual(during(self, parse), [])
+                self.assertFalse(self.cache.has(DOUYIN))
 
     def test_second_time(self):
         """第二次和第一次给的一样，不去问网站。卡片拿到以后改过的（换成短剧的标题）不影响留着的；清晰度按现在的设置重新列"""
@@ -514,9 +601,10 @@ class ParserCacheTest(unittest.TestCase):
         """从网页里找到的、私密收藏里的、卡片已经移除了的不留；还要弹出选集的，每次重新读"""
         refs = {'_type': 'playlist', 'id': 'p', 'title': 't', 'entries': [_work(1), {'_type': 'url', 'url': 'https://a.invalid/2', 'id': '2', 'title': '2'}]}
         for why, info, kw in (('从网页里找到的', _work(), {'extra': {'headers': {}, 'title': 't'}}), ('私密收藏', _work(), {'private': True}),
-                              ('移除了', _work(), {'wanted': lambda: False}), ('有选集', refs, {})):
+                              ('有选集', refs, {})):
             with self.subTest(why):
                 self.assertEqual((len(self.parse(info, **kw)[0]), self.cache.count()), (1, 0))
+        self.assertEqual((self.parse(_work(), wanted=lambda: False), self.cache.count()), (([], [], []), 0))  # 已移除，不回传结果
 
     def test_collection_not_looked_up(self):
         """所属合集这次没查成（网络不稳）：再粘贴这个链接时重新解析，不能一直少一个「选集」；从选集里勾的用不着它，照样能用"""
@@ -670,6 +758,40 @@ class PhoneTest(unittest.TestCase):
         with mock.patch.object(core, 'extract', side_effect=never), mock.patch('app.collection.probe', side_effect=never):
             return self.use(self.b.recall(url, *args))
 
+    def test_pause_while_packing(self):
+        # 旧请求压缩期间点了暂停又继续。新一轮已经写完，旧轮次的结果不能覆盖它。
+        stopped, pack = threading.Event(), parse_cache.pack
+        note = types.SimpleNamespace(show=lambda _text: True, stopped=stopped.is_set)
+
+        def slow(body):
+            if body['videos'][0][0]['title'] == '旧':
+                stopped.set()
+                self.assertEqual(self.parse(_work(title='新'))['title'], '新')
+            return pack(body)
+        with mock.patch.object(parse_cache, 'pack', slow):
+            self.assertEqual(self.parse(_work(title='旧'), DOUYIN, True, note), {'error': '已停止'})
+        self.assertEqual(self.recall()['title'], '新')
+        self.assertEqual(self.b._history.parse_count(), 1)
+
+    def test_paused(self):
+        def parse(stopped):
+            note = types.SimpleNamespace(show=lambda _text: not stopped.is_set(), stopped=stopped.is_set)
+            return self.use(self.b.parse(DOUYIN, True, note))
+        self.parse(_work())
+        for during in (_pause_during_request, _pause_during_retry):
+            with self.subTest(during.__name__):
+                self.assertEqual(during(self, parse), {'error': '已停止'})
+                self.assertEqual(self.recall()['title'], '标题 1')
+                self.assertEqual(self.b._history.parse_count(), 1)
+        stopped = threading.Event()
+
+        def gone(*_a, **_kw):
+            stopped.set()
+            raise ValueError('HTTP Error 404: Not Found')
+        with mock.patch.object(core, 'extract', gone):
+            self.assertEqual(parse(stopped), {'error': '已停止'})
+        self.assertTrue(self.cache.has(DOUYIN), '暂停以后才收到的 404，不能删掉原来的缓存')
+
     def test_second_time(self):
         """第二次给的和第一次一样，多写着是什么时候解析的；清晰度按现在的设置重新列。解析记录还是那一条"""
         self.assertIsNone(self.recall())
@@ -690,6 +812,24 @@ class PhoneTest(unittest.TestCase):
             with self.subTest(name), self.assertLogs('app.parse_cache', 'ERROR'):
                 self.assertTrue(self.parse(_work(**more)).get('options'))
                 self.assertEqual(self.cache.count(), 0)
+
+    def test_resuming_restarts_only_its_own_site(self):
+        """手动继续重算这条队伍的间隔。重试一张或继续其他网站的，不消耗也不清空这一队。"""
+        from app import pacing
+        site, url = 'example.com', 'https://example.com/a'
+        urls = json.dumps([url])
+        with mock.patch.dict(pacing._lines, clear=True), mock.patch.object(self.b, '_parse_gap', 0):
+            self.b.set_parse_gap(31)
+            self.assertEqual(self.b._parse_gap, 30)
+            self.assertEqual(self.b.turn(url, site, 4, 0), 0)
+            self.b.try_now(urls)
+            self.assertGreater(self.b.turn(url, site, 4, 0), 10)
+            self.b.try_now(urls, json.dumps([BILI]))
+            self.assertGreater(self.b.turn(url, site, 4, 0), 10)
+            self.b.try_now(urls, urls)
+            self.assertEqual(self.b.turn(url, site, 4, 0), 0)
+            self.assertGreater(self.b.turn(url, site, 4, 0), 10)
+            self.assertEqual(self.b._parse_gap, 30)
 
     def test_plan(self):
         """一批里有几个是留着的：先后、个数不变，它们不占排队的位置；说好马上下载的、要排队慢慢问的，视频地址过期了的不算。没说可以用的（再查一次、重新解析、私密收藏）不看"""

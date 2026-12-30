@@ -572,7 +572,7 @@ class FastDownloadTest(unittest.TestCase):
                     fastdl.download([f'http://127.0.0.1:{srv.port}/ali'], {}, path, _urlopen, is_cancelled=stop.is_set,
                                     on_progress=lambda done, *_: stop.set() if done > len(data) // 3 else None, **kw)
                 first = sum(sent)
-                before = open(path, 'rb').read()
+                before = Path(path).read_bytes()
                 sent.clear()
                 run = lambda: fastdl.download([f'http://127.0.0.1:{srv.port}{second}'], {}, path, _urlopen, restored=True, **kw)  # noqa: E731
                 if resumes:
@@ -583,7 +583,7 @@ class FastDownloadTest(unittest.TestCase):
                 else:
                     with self.assertRaises(fastdl.ChangedPart):
                         run()
-                    self.assertEqual(open(path, 'rb').read(), before)
+                    self.assertEqual(Path(path).read_bytes(), before)
                     self.assertTrue(os.path.exists(state))
                 sent.clear()
 
@@ -1923,10 +1923,10 @@ class FastDownloadTest(unittest.TestCase):
         self.assertEqual(seen, [None])
 
     def test_parse_gap_is_capped(self):
-        """「批量解析间隔」以前能写到 60 秒，现在的滑块最多 20 秒：以前写得更大的按 20 秒算，两端一样"""
+        """「批量解析间隔」以前能写到 60 秒，现在的滑块最多 30 秒：以前写得更大的按 30 秒算，两端一样"""
         from app import config
         with mock.patch.object(config, 'CONFIG_PATH', os.path.join(tempfile.mkdtemp(dir=_TMP), 'settings.json')):
-            for saved, want in ((0, 0), (1, 1), (13, 13), (20, 20), (21, 20), (60, 20), (-1, 0)):
+            for saved, want in ((0, 0), (1, 1), (13, 13), (20, 20), (21, 21), (30, 30), (31, 30), (60, 30), (-1, 0)):
                 with open(config.CONFIG_PATH, 'w', encoding='utf-8') as f:
                     json.dump({'parse_gap': saved}, f)
                 self.assertEqual(config.Settings.load().parse_gap, want)

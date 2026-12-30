@@ -14,6 +14,37 @@ from .sites import core_pan_url
 from . import _TMP
 
 
+@needs('PySide6')
+class SavedCoverTest(unittest.TestCase):
+    def test_no_partial_or_escaped_covers(self):
+        from pathlib import Path
+        from app.widgets import save_cover_bytes
+        with tempfile.TemporaryDirectory(dir=_TMP) as home:
+            root = Path(home, 'a')
+            root.mkdir()
+            with self.assertRaises(OSError):
+                save_cover_bytes(b'broken', root, '旅行')
+            with self.assertRaises(OSError):
+                save_cover_bytes(b'\xff\xd8\xff', root, '旅行', ('..', 'b'))
+            self.assertEqual(list(Path(home).iterdir()), [root])
+            self.assertFalse(list(root.iterdir()))
+
+    def test_concurrent_cover_saves_never_overwrite_or_share_names(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+        from app.widgets import save_cover_bytes
+        with tempfile.TemporaryDirectory(dir=_TMP) as home:
+            original = Path(home, '旅行 [封面].jpg')
+            original.write_bytes(b'keep')
+            pictures = [b'\xff\xd8\xff' + bytes([i]) for i in range(20)]
+            with ThreadPoolExecutor(6) as pool:
+                files = list(pool.map(lambda data: Path(save_cover_bytes(data, home, '旅行')), pictures))
+            self.assertEqual(original.read_bytes(), b'keep')
+            self.assertEqual(len(set(files)), len(pictures))
+            self.assertEqual([p.read_bytes() for p in files], pictures)
+            self.assertEqual(set(Path(home).iterdir()), {*files, original})
+
+
 class DetailsTest(unittest.TestCase):
     """下载好的视频的详细信息：下载时记什么、怎么显示（两端共用）"""
 
@@ -364,6 +395,47 @@ class SettingsPanelTest(unittest.TestCase):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_help_search_shows_title_then_excerpt_and_keeps_normal_folds(self):
+        import shiboken6
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+        from app.help_ui import HelpPage, _excerpt
+        host = QWidget()
+        self.addCleanup(shiboken6.delete, host)
+        page = HelpPage(types.SimpleNamespace(win=None), QVBoxLayout(host))
+        original = page.groups[0][1][0]
+        original.head.click()
+
+        def search(q):
+            page.search.setText(q)
+            page.timer.stop()
+            page.filter()
+            return [item for head, group in page.groups if not head.isHidden()
+                    for item in group if not item.isHidden()]
+
+        results = search('piXIv')
+        self.assertTrue(results[0].title.startswith('Pixiv'))
+        self.assertTrue(all(not it.head.open for it in results))
+        other = next(it for it in results if it.title.startswith('第一次用'))
+        self.assertIn('Pixiv', other.preview.text())
+        self.assertNotIn('**', other.preview.text())
+        self.assertLess(len(other.preview.text()), 100)
+        sentence = '网盘、Telegram、从网页里找的视频和 Pixiv 私密收藏需要重新打开。'
+        self.assertEqual(_excerpt(f'前文。{sentence}下文。', 'pixiv'), sentence)
+        self.assertLessEqual(len(_excerpt('长' * 300 + '**Pixiv** 作品', 'pixiv')), 62)
+        other.head.click()
+        self.assertTrue(other.preview.isHidden())
+        self.assertFalse(other.body.isHidden())
+        other.head.click()
+        self.assertFalse(other.preview.isHidden())
+        self.assertTrue(other.body.isHidden())
+        self.assertIn(other, search('第一次用　Pixiv'))
+        self.assertFalse(search('永远不命中的帮助词299'))
+        self.assertFalse(page.empty.isHidden())
+        self.assertIn(original, search(''))
+        self.assertTrue(original.head.open)
+        self.assertTrue(other.preview.isHidden())
+        self.assertTrue(page.empty.isHidden())
 
     def test_pan_only_recheck(self):
         import shiboken6
@@ -973,6 +1045,18 @@ class LogSafeTest(unittest.TestCase):
 class HelpGuideTest(unittest.TestCase):
     """新手帮助（长期要求：每次改功能都要同步帮助，使用文档/新手帮助.md 里有同样一份）"""
 
+    def test_xunlei_login_on_older_phones(self):
+        guide = next(e['phone'] for e in help_guide.USAGE if e['t'].startswith('网盘分享：'))
+        for tip in ('系统 WebView', '外部浏览器', 'Windows 版'):
+            self.assertTrue(tip in guide, tip)
+
+    def test_tour_explains_the_first_batch_without_changing_defaults(self):
+        for platform in ('pc', 'phone'):
+            pages = help_guide.items(help_guide.TOUR, platform)
+            text = '\n'.join(body for _, body in pages)
+            for action in ('批量画质', '不改默认', '最近下载', '新手帮助', help_guide.QQ_GROUP):
+                self.assertTrue(action in text, (platform, action))
+
     def test_current_folder_and_install_guidance(self):
         from app.config import SUBFOLDER_MODES
         doc = help_guide.markdown()
@@ -992,6 +1076,19 @@ class HelpGuideTest(unittest.TestCase):
         for text in ('批量画质', '原画优先', '省流优先', '分辨率上限', '不改默认', '只有原画', '不会为了省流', '解析完自动下载'):
             self.assertTrue(text in doc, text)
         self.assertFalse('逐档往下找普通版' in doc)
+
+    def test_help_matches_the_settings_and_the_saved_files(self):
+        for platform in ('pc', 'phone'):
+            guide = '\n'.join(text for _, text in help_guide.items(help_guide.USAGE + help_guide.FAQ, platform))
+            for phrase in ('集号', '原顺序', '1～30 秒', '暂停解析', '手动暂停', '预计少下', '.vtt'):
+                self.assertTrue(phrase in guide, (platform, phrase))
+            for outdated in ('1～20 秒', '正在解析的做完'):
+                self.assertFalse(outdated in guide, (platform, outdated))
+            if platform == 'pc':
+                for phrase in ('导入旧版数据', '完全退出', '稍后'):
+                    self.assertTrue(phrase in guide, phrase)
+            else:
+                self.assertTrue('回到顶部' in guide, '回到顶部')
 
     def test_history_and_recent_cleanup_choices(self):
         doc = help_guide.markdown()
@@ -1312,11 +1409,13 @@ class BrowserProcessTest(unittest.TestCase):
         from app import browser, stdio
         self.b, real = browser, stdio.quiet_popen
         self.dir = tempfile.mkdtemp(dir=_TMP)
-        self.launched, self.fake, self.killed = [], [], []
+        self.launched, self.fake, self.killed, self.processes = [], [], [], []
 
         def start(args, **kw):
             self.launched.append((args, kw))
-            return real([sys.executable, os.path.join(ROOT, 'tools', 'offline', 'fake_browser.py'), *self.fake, *args[1:]], **kw)
+            p = real([sys.executable, os.path.join(ROOT, 'tools', 'offline', 'fake_browser.py'), *self.fake, *args[1:]], **kw)
+            self.processes.append(p)
+            return p
         kill = browser._kill_pid
         self.enterContext(patch.object(stdio, 'quiet_popen', start))
         self.enterContext(patch.object(browser, '_kill_pid', lambda pid, force=False: (self.killed.append(pid), kill(pid, force))))
@@ -1396,6 +1495,7 @@ class BrowserProcessTest(unittest.TestCase):
                 self.assertRaisesRegex(self.b.BrowserError, '没有启动成功'):
             self.b.Browser(headless=True, profile=self.dir)
         self.assertEqual((len(self.killed), self.busy()), (1, False))
+        self.assertIsNotNone(self.processes[-1].returncode)
 
     def test_window_goes_through_the_proxy(self):
         """人机验证的窗口和解析走同一个代理，不然验证的是另一个网络。代理带着账号密码的不写进命令行：别的程序都看得见"""

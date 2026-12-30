@@ -36,6 +36,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
         internal set
     internal var source = VideoJob.source(videoKey, option.choice)
     internal var nameRules = FileNaming.OLD
+    internal val episode = item.episode
     internal var subtitleFolder = Storage.SUBS_FOLDER
     internal var job: VideoJob? = null // 仅由后台存盘队列更新
     internal var lastProgressSave = 0L
@@ -91,6 +92,8 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var error by mutableStateOf("")
     var note by mutableStateOf("")                  // 完成时的补充说明（如弹幕版失败改存原视频）
     var savedUri by mutableStateOf<Uri?>(null)
+    // 完成记录仍然只存历史 ID 和类型。重开后，列表里看得见的本机文件才需要再查名字。
+    internal var savedName by mutableStateOf<String?>(null)
     var outputs: List<SavedOutput> = emptyList()
     internal val gallery = GalleryProgress(separateMotion = option.galleryParts.let { it.size > 1 && GalleryPart.MOTION in it }) { isCancelled }
     // 全部下载时可以补齐以前只选过几页或后来增加了页数的画集。明确选择重下整部时仍另存。
@@ -736,7 +739,7 @@ object DownloadRepo {
                     beforeSaving(tree != null, stop)
                     setStatus(task, TaskStatus.SAVING)
                     val groups = task.nameRules.folders(task.platform, r.optString("author"))
-                    val base = task.nameRules.base(r, task.option.kind, task.section, task.burned)
+                    val base = task.nameRules.base(r, task.option.kind, task.section, task.burned, episode = task.episode)
                     val name = "$base.$ext"
                     val target = Storage.mediaTarget(Storage.location(app), task.option.kind, ext, groups)
                     task.mime = target.mime
@@ -752,7 +755,8 @@ object DownloadRepo {
                     }
                     val where = target.describe(tree)
                     // 附件和它同名才配得上：同一个再下一次时系统会改名，用改过的
-                    val savedBase = (Storage.nameOf(app, uri) ?: name).substringBeforeLast('.')
+                    val savedName = Storage.nameOf(app, uri).orEmpty()
+                    val savedBase = savedName.ifBlank { name }.substringBeforeLast('.')
                     val outputs = mutableListOf(SavedOutput.capture(app, file, "main", ext))
                     // 自选目录可能是云盘。每次写附件前都重查，不沿用保存主文件时的网络状态。
                     var skippedByNet = false
@@ -800,6 +804,7 @@ object DownloadRepo {
                     finishAttempt(task)
                     withContext(Dispatchers.Main) {
                         task.savedWhere = where
+                        task.savedName = savedName
                         task.savedAs(r)
                         // 完成后显示存下来的文件真正的大小：下载时的是音视频两路加起来的（有的还是估计的），弹幕版更是重新编码过
                         task.done = output.length()
@@ -867,7 +872,8 @@ object DownloadRepo {
         setStatus(task, TaskStatus.SAVING)
         // 标题一样的几篇（X 上没写字的都叫「某某 的图片」）各用各的名字：混在一个文件夹里分不开
         val pixiv = r.has("pixiv_id")
-        val base = if (pixiv) Storage.pixivFolder(r.getString("title"), r.getString("pixiv_id")) else task.nameRules.base(r, "gallery")
+        val base = if (pixiv) Storage.pixivFolder(r.getString("title"), r.getString("pixiv_id"))
+                   else task.nameRules.base(r, "gallery", episode = task.episode)
         val requested = galleryTitle(base, task.option)
         val title = if (pixiv) requested else runCatching { PyBridge.galleryName(task.parseKey, requested) }.getOrDefault(requested)
         // 帖子里不止一张（只选了其中一张也算）：放进以标题命名的文件夹、保留原来的序号，以后补下别的不会乱
@@ -989,10 +995,10 @@ object DownloadRepo {
     /** 下载封面并存到相册；失败不影响视频。 */
     internal fun saveCover(key: String, work: File, naming: FileNaming, platform: String, cb: DownloadCallback? = null,
                            allowWrite: (Boolean) -> Boolean = { true }, savedBase: String? = null,
-                           groups: String? = null): Storage.Cover? = runCatching {
+                           groups: String? = null, episode: String = ""): Storage.Cover? = runCatching {
         val r = PyBridge.cover(key, File(work, "cover").absolutePath, cb)
         if (r.has("error")) error(r.getString("error"))
-        val base = savedBase ?: naming.base(r, "cover")
+        val base = savedBase ?: naming.base(r, "cover", episode = episode)
         val folder = groups ?: naming.folders(platform, r.optString("author"))
         Storage.saveCover(app, File(r.getString("path")), "$base [封面]", folder, allowWrite) { cb?.cancelled == true }
     }.getOrNull()

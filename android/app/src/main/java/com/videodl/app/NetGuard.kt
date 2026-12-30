@@ -44,6 +44,7 @@ object NetGuard {
     var asking by mutableStateOf(false)
         private set
     var onMessage: ((String) -> Unit)? = null
+    internal var onMoved: (() -> Unit)? = null
 
     /**
      * 流量保护暂停的网盘引擎任务（网盘、BT、Telegram）。连回 Wi-Fi 时还没停下来的（例如 BT 正在核对数据，
@@ -104,6 +105,7 @@ object NetGuard {
                     }
                 }
                 override fun onLost(network: Network) {
+                    route.lost(network.toString())
                     networkKnown = false
                     CloudKeepAlive.setBlocked(true)
                 }
@@ -117,14 +119,27 @@ object NetGuard {
     /** 现在走的是哪一路 */
     internal class Route {
         private var at = ""
-        /** 换了没有。刚打开软件的第一次不算 */
-        fun moved(now: String) = (at.isNotEmpty() && now != at).also { at = now }
+        private var offline = false
+
+        fun lost(network: String) {
+            if (at.substringBefore(" ") == network) offline = true
+        }
+
+        /** 第一次和同一路的重复回调不算。断开后又连回原网络也要重新算。 */
+        fun moved(now: String): Boolean {
+            val changed = at.isNotEmpty() && (offline || now != at)
+            at = now
+            offline = false
+            return changed
+        }
     }
 
     /** 换了网络（切到流量、换了 Wi-Fi）：在原来那个网络上要人机验证、歇着的都不算数了，新贴的链接马上就去问。
      *  解析之前本来也会看一眼本机地址变了没有（app/extractors.py 的 _look_around），可是一直开着 VPN 时，底下从 Wi-Fi 换成流量，那个地址不变 */
     private fun forgetGates() {
-        if (PyBridge.initialized) CoroutineScope(Dispatchers.IO).launch { runCatching { PyBridge.moved() } }
+        if (PyBridge.initialized) CoroutineScope(Dispatchers.IO).launch {
+            if (runCatching { PyBridge.moved() }.isSuccess) main.post { onMoved?.invoke() }
+        }
     }
 
     /** 这个网络不计费（Wi-Fi、网线） */

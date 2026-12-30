@@ -63,7 +63,7 @@ def preserve_broken(path):
         logging.getLogger(__name__).exception('保留原件失败，禁止覆盖：%s', path)
 
 
-def read_json(path, kind):
+def read_json(path, kind, *, read_only=False):
     path = os.fspath(path)
     try:
         with open(path, encoding='utf-8') as f:
@@ -78,7 +78,8 @@ def read_json(path, kind):
         return kind()
     except (ValueError, RecursionError):
         pass
-    preserve_broken(path)
+    if not read_only:
+        preserve_broken(path)
     return kind()
 
 
@@ -100,82 +101,12 @@ DATA = data_root()
 CONFIG_PATH = os.path.join(DATA, 'config.json')
 DEFAULT_DOWNLOAD_DIR = os.path.join(os.path.expanduser('~'), 'Downloads', '链接解析下载器')
 
-# 2.1 之前这些数据放在程序文件夹里
-LEGACY_ITEMS = ('config.json', 'history.db', 'history.db-wal', 'history.db-shm', 'tasks.json', 'cookies', 'avatar')
-
-
-def has_legacy_data(folder):
-    return any(os.path.isfile(os.path.join(folder, n)) for n in ('config.json', 'history.db'))
-
-
 PENDING = os.path.join(DATA, 'import_pending')
-
-
-def import_legacy(src, overwrite=True, dest=DATA):
-    """把旧版程序文件夹里的数据复制到数据目录（原文件保留）。返回复制了哪些。"""
-    os.makedirs(dest, exist_ok=True)
-    done = []
-    for name in LEGACY_ITEMS:
-        s, d = os.path.join(src, name), os.path.join(dest, name)
-        if not os.path.exists(s) or (os.path.exists(d) and not overwrite):
-            continue
-        if os.path.isdir(s):
-            shutil.copytree(s, d, dirs_exist_ok=True)
-        else:
-            shutil.copy2(s, d)
-        done.append(name)
-    if 'history.db' in done:
-        # 旧文件夹里没有 -wal / -shm 时，数据目录里残留的旧 -wal 会和新库对不上
-        for ext in ('-wal', '-shm'):
-            if not os.path.exists(os.path.join(src, 'history.db' + ext)):
-                try:
-                    os.remove(os.path.join(dest, 'history.db' + ext))
-                except OSError:
-                    pass
-    return done
-
-
-def _auto_migrate():
-    """第一次用新版：数据目录里还没有设置和历史，就从旧版的程序文件夹搬过来（取最近用过的那份，原文件保留）。"""
-    if has_legacy_data(DATA):
-        return
-    cands = [ROOT]
-    if not getattr(sys, 'frozen', False):
-        cands += [os.path.join(ROOT, 'dist', '链接解析下载器'), os.path.join(ROOT, 'dist', '视频解析下载器')]
-    cands = [c for c in cands if has_legacy_data(c)]
-    if not cands:
-        return
-
-    def mtime(c):
-        return max((os.path.getmtime(os.path.join(c, n)) for n in ('history.db', 'config.json')
-                    if os.path.isfile(os.path.join(c, n))), default=0)
-    src = max(cands, key=mtime)
-    import_legacy(src, overwrite=False)
-    try:
-        with open(os.path.join(DATA, 'migrated_from.txt'), 'w', encoding='utf-8') as f:
-            f.write(src)
-    except OSError:
-        pass
-
-
-def _apply_pending():
-    """设置里「导入旧版数据」放进来的文件：启动时（还没打开数据库）换上。"""
-    if not os.path.isdir(PENDING):
-        return
-    import_legacy(PENDING, overwrite=True)
-    shutil.rmtree(PENDING, ignore_errors=True)
-
-
-try:
-    os.makedirs(DATA, exist_ok=True)
-    _apply_pending()
-    _auto_migrate()
-except OSError:
-    pass
+MIGRATE_LOGIN_FILES = True     # 自检进程不接管旧版或新放入的明文登录文件
 
 FILENAME_FIELDS = {
     'title': '标题', 'author': '作者', 'id': '作品 ID',
-    'saved': '保存日期', 'published': '发布日期', 'quality': '清晰度',
+    'saved': '保存日期', 'published': '发布日期', 'quality': '清晰度', 'episode': '集号',
 }
 FILENAME_TEMPLATES = {
     'title': ('标题', ('title',)),
@@ -215,9 +146,9 @@ COOKIE_MODES = {
 }
 
 SUBFOLDER_MODES = {
-    'none': '不分文件夹（全部放在下载目录）',
-    'platform': '按平台（如 Download\\B站\\）',
-    'platform_uploader': '按平台 + 作者（如 Download\\B站\\UP主名\\）',
+    'none': '不分文件夹',
+    'platform': '按平台',
+    'platform_uploader': '按平台 + 作者',
 }
 
 SUB_LANG_MODES = {
@@ -226,7 +157,7 @@ SUB_LANG_MODES = {
     'all': '全部人工字幕',
 }
 
-MAX_PARSE_GAP = 20              # 「批量解析间隔」最多几秒，两端一样
+MAX_PARSE_GAP = 30              # 「批量解析间隔」最多几秒，两端一样
 KEEP_PARSED = {            # 「解析结果留多久」，几分钟（parse_cache.py、result_store.expire）。两端一样
     0: '不留',
     5: '5 分钟',
@@ -330,8 +261,8 @@ class Settings:
         self._locked = set()
 
     @classmethod
-    def load(cls):
-        data = read_json(CONFIG_PATH, dict)
+    def load(cls, *, read_only=False):
+        data = read_json(CONFIG_PATH, dict, read_only=read_only)
         s = cls()
         if data:       # 早期设置可能没写命名格式，沿用当时的默认值
             s.filename_template = 'title_quality'
@@ -350,7 +281,7 @@ class Settings:
                 broken = True
                 continue
             setattr(s, k, v)
-        if broken:
+        if broken and not read_only:
             preserve_broken(CONFIG_PATH)
         s.recent_dirs = recent_folders(s.recent_dirs)
         if data and 'tour_shown' not in data:     # 从旧版升级的老用户：不弹新手引导
@@ -374,7 +305,7 @@ class Settings:
                     setattr(s, key, secure_store.unprotect(blob).decode('utf-8'))
                 except (OSError, ValueError, TypeError):
                     s._locked.add(key)   # 当前用户解不开，保存别的设置也要保留原件
-        if migrate and secure_store.available():
+        if migrate and not read_only and secure_store.available():
             try:
                 # 只替换这两个值，其他旧字段保持原样。旧版保存设置也会保留 extra。
                 out = dict(data, extra=old_extra)

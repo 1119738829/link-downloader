@@ -279,8 +279,7 @@ class TaskHint(QWidget):
              '以后下 B站 视频不带弹幕（输入框下面的「弹幕」关掉了）。刚才这个视频：再点一次「下载」，就是没有弹幕的'),
             ('以后两个都留', 'keep_original', True, '以后原视频和弹幕版都会留下（设置 → 字幕与弹幕 里可以改）'),
             ('就要弹幕版', '', None, '')]),
-        'subs': ('字幕存成了和视频同名的 .srt 文件，放在一起：用 PotPlayer、VLC、MPC-HC 打开视频会自动显示。'
-                 'Windows 自带的播放器要在字幕菜单里手动选这个文件。', [
+        'subs': ('字幕{formats}和视频保存在一起。播放器没自动显示时，在字幕菜单中选择对应文件。', [
                      ('以后把字幕放进视频文件里', 'embed_subs', True,
                       '以后下载的字幕会放进视频文件里，在播放器的字幕菜单里开关（设置 → 字幕与弹幕 里可以改）'),
                      ('知道了，不再提示', '', None, '')]),
@@ -290,12 +289,15 @@ class TaskHint(QWidget):
         super().__init__()
         self.win, self.task = win, task
         text, buttons = self.KINDS[task.hint]
+        if task.hint == 'subs':
+            formats = {os.path.splitext(path)[1].lower() for path, kind in task.attachments.items() if kind == 'subtitle'}
+            names = '、'.join(sorted(formats & {'.srt', '.vtt'}))
+            text = text.format(formats=f'（{names}）' if names else '')
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(4)
         v.addWidget(label(text, 'metaStrong', wrap=True))
-        row = QHBoxLayout()
-        row.setSpacing(14)
+        row = ui.TagFlow(spacing=14)
         self.buttons = []
         for text, key, value, said in buttons:
             b = QPushButton(text)
@@ -304,7 +306,6 @@ class TaskHint(QWidget):
             b.clicked.connect(lambda _=False, k=key, x=value, t=said: self._pick(k, x, t))
             self.buttons.append(b)
             row.addWidget(b)
-        row.addStretch(1)
         v.addLayout(row)
 
     def _pick(self, key, value, said):

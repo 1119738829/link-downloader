@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -233,10 +234,20 @@ internal fun RecordMenu(h: HistoryRecord, vm: MainViewModel, expanded: Boolean, 
 
 @Composable
 internal fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: () -> Unit, goTasks: () -> Unit) {
+    val empty = (vm.items.isEmpty() && vm.pan.shares.isEmpty() && vm.tg.shares.isEmpty()) || vm.fresh
+    val results = rememberLazyListState()
+    val awayFromTop by remember(results) { derivedStateOf { results.firstVisibleItemIndex > 0 } }
+    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundIcon(LineIcons.Menu, openDrawer, size = 46.dp, iconSize = 26.dp, tint = P.text)
             Spacer(Modifier.weight(1f))
+            if (!empty && awayFromTop) {
+                OutlineButton("回到顶部", icon = LineIcons.ArrowUp, color = P.text2) {
+                    scope.launch { results.scrollToItem(0) }
+                }
+                Spacer(Modifier.weight(1f))
+            }
             val active = vm.tasks.count { it.active } + PanEngine.activeCount
             Box {
                 RoundIcon(LineIcons.Download, goTasks, size = 46.dp, iconSize = 24.dp, tint = P.text)
@@ -261,7 +272,7 @@ internal fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: ()
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if ((vm.items.isEmpty() && vm.pan.shares.isEmpty() && vm.tg.shares.isEmpty()) || vm.fresh) EmptyHome(vm) else ResultList(vm)
+            if (empty) EmptyHome(vm) else ResultList(vm, results)
         }
         Composer(vm, focus)
     }
@@ -304,30 +315,38 @@ private fun EmptyHome(vm: MainViewModel) {
     }
 }
 
-/** 暂停、继续解析。一两个链接很快就轮到，排了半秒还没轮到的才出来，免得闪一下 */
+/** 单卡可以单独暂停。批量超过半秒才显示总开关，免得闪一下。 */
 @Composable
 private fun PauseRow(vm: MainViewModel) {
     val queued = vm.queuedCount
+    val active = vm.pausableCount
     val paused = vm.pausedCount
+    val pause = queued > 0 || paused == 0 && active > 1
     val verify = rememberVerify(vm)
     var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(queued > 0, paused > 0) {
-        if (queued > 0 && paused == 0) delay(500)
-        shown = queued + paused > 0
+    LaunchedEffect(active > 1, paused > 0) {
+        if (active > 1 && paused == 0) delay(500)
+        shown = active > 1 || paused > 0
     }
     vm.stopped?.let { stop ->       // 网站要人机验证、说太频繁，自己停住的
+        val held = if (stop.gate) vm.items.count { it.waitsFor(stop.site) } else vm.items.toGoOn(stop.site).size
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stop.head + if (stop.gate) "，先停在这里" else "，过几分钟再继续", fontSize = 13.sp, color = P.text2, modifier = Modifier.weight(1f))
+            val hint = if (stop.gate) "，$held 个先停着" else "，过几分钟再继续"
+            Text(stop.head + hint, fontSize = 13.sp, color = P.text2, modifier = Modifier.weight(1f))
             if (stop.gate) verifySite(stop.url, stop.site)?.let { PrimaryButton("去验证", icon = LineIcons.User) { verify(it, stop.url, stop.page) } }
             // 下面那个是「暂停解析」，或者会把用户自己停的也一起继续：这里只管因为它停住的
-            else if (queued > 0 || vm.items.toGoOn(stop.site).size < paused) OutlineButton("继续解析", icon = LineIcons.Play) { vm.resumeParsing(stop.site) }
+            else if (queued > 0 || held < paused) OutlineButton("继续解析", icon = LineIcons.Play) { vm.resumeParsing(stop.site) }
         }
     }
-    if (!shown || queued + paused == 0) return
+    if (!shown || active < 2 && paused == 0) return
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (queued > 0) "还有 $queued 个排着队" + (if (paused > 0) "，$paused 个先停着" else "") else "$paused 个先停着" + if (vm.items.none { it.again }) "，还没解析" else "",
-            fontSize = 13.sp, color = P.text2, modifier = Modifier.weight(1f))
-        if (queued > 0) OutlineButton("暂停解析", icon = LineIcons.Pause) { vm.pauseParsing() }
+        val status = when {
+            queued > 0 -> "排队中 $queued 个" + if (paused > 0) " · 已暂停 $paused 个" else ""
+            pause -> "可暂停 $active 个"
+            else -> "已暂停 $paused 个"
+        }
+        Text(status, fontSize = 13.sp, color = P.text2, modifier = Modifier.weight(1f))
+        if (pause) OutlineButton("暂停解析", icon = LineIcons.Pause) { vm.pauseParsing() }
         else OutlineButton("继续解析", icon = LineIcons.Play) { vm.resumeParsing() }
     }
 }
@@ -347,22 +366,32 @@ private fun BatchQualityDialog(vm: MainViewModel, close: () -> Unit) {
                     DropChoice(VIDEO_RESOLUTIONS + (0 to "不限"), cap, open, { open = false }) { cap = it }
                 }
                 Choice(QUALITY_PREFERENCES, save) { save = it }
-                Text(if (save) "在上限内选最高一档。同档有两版时选普通版，只有原画就保留原画，不降档。"
-                     else "在上限内选最高一档。同档有两版时选原画或高码率版。",
+                Text(if (save) "上限内选最高档。同档优先普通版，只有原画也不降档。"
+                     else "上限内选最高档。同档优先原画或高码率版。",
                      fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
                 Column(Modifier.fillMaxWidth().background(P.subtle, RoundedCornerShape(14.dp)).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val size = when {
                         plan.bytes == 0L -> ""
-                        plan.unknown > 0 -> " · 已知约 " + fmtSize(plan.bytes)
-                        else -> " · 约 " + fmtSize(plan.bytes)
+                        plan.unknown > 0 -> "已知约 " + fmtSize(plan.bytes)
+                        else -> "共约 " + fmtSize(plan.bytes)
                     }
-                    Text("${plan.picks.size} 个视频$size", fontSize = 15.sp, color = P.text, fontWeight = FontWeight.SemiBold)
+                    val action = if (plan.adjustments > 0) "将调整 ${plan.adjustments} 个" else "与当前选择相同"
+                    Text("${plan.picks.size} 个视频 · $action", fontSize = 15.sp, color = P.text, fontWeight = FontWeight.SemiBold)
+                    if (size.isNotEmpty()) {
+                        val change = plan.byteChange ?: 0
+                        val diff = when {
+                            change < 0 -> " · 预计少下 " + fmtSize(-change)
+                            change > 0 -> " · 预计多下 " + fmtSize(change)
+                            else -> ""
+                        }
+                        Text(size + diff, fontSize = 13.sp, color = P.text2)
+                    }
                     plan.breakdown.forEach { Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = P.text2) }
                     if (plan.unknown > 0) Text("${plan.unknown} 个大小未知", fontSize = 13.sp, color = P.text2)
-                    if (plan.above > 0) Text("${plan.above} 个超过上限，已选网站提供的最低档", fontSize = 13.sp, color = P.accent)
+                    if (plan.above > 0) Text("${plan.above} 个超过上限，已选最低档", fontSize = 13.sp, color = P.accent)
                 }
-                Text("只改当前视频，不改默认设置。应用后还可以逐个调整。", fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
+                Text("只改这批视频，不改默认设置。之后仍可逐个调整。", fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
             }
         },
         dismissButton = { TextButton(onClick = close) { Text("取消", color = P.text2) } },
@@ -377,12 +406,11 @@ private fun BatchQualityDialog(vm: MainViewModel, close: () -> Unit) {
 }
 
 @Composable
-private fun ResultList(vm: MainViewModel) {
+private fun ResultList(vm: MainViewModel, list: LazyListState) {
     val cards = vm.cards
     var choosingQuality by rememberSaveable { mutableStateOf(false) }
     if (choosingQuality) BatchQualityDialog(vm) { choosingQuality = false }
     val doors = rememberCardDoors(vm)
-    val list = rememberLazyListState()
     // 加了链接就滚过去：页面停在下面时（一张 Telegram 卡片就可能有几十屏高），新卡片加在屏幕外面，看着像没反应
     LaunchedEffect(vm.reveal) {
         val card = vm.reveal ?: return@LaunchedEffect
@@ -402,10 +430,11 @@ private fun ResultList(vm: MainViewModel) {
                 val ok = vm.items.count { it.state == "ok" }
                 val shares = vm.pan.shares
                 val channels = vm.tg.shares
-                val busy = vm.items.count { it.state == "parsing" } + shares.count { it.state == "opening" } +
+                val busy = vm.items.count { it.state == "parsing" && (it.begun || !it.canPause) } + shares.count { it.state == "opening" } +
                     channels.count { it.state == "opening" }
                 val failed = vm.failedCount
                 val unseen = vm.unseenCount
+                val retrying = vm.retryCount
                 Column(Modifier.weight(1f)) {
                     Text("解析结果", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = P.text)
                     val lists = vm.items.count { it.state == "list" }
@@ -422,12 +451,14 @@ private fun ResultList(vm: MainViewModel) {
                         shares.count { it.originalProvider != "torrent" }.let { n -> if (n > 0) "$n 个网盘分享" else null },
                         shares.count { it.originalProvider == "torrent" }.let { n -> if (n > 0) "$n 个种子" else null },
                         if (channels.isNotEmpty()) "${channels.size} 个 Telegram 对话" else null).joinToString(" · ") +
-                        (if (busy > 0) " · 正在解析 $busy 个" else "") + (if (failed > 0 && cards.size > 1) " · $failed 个没成功" else "") +
+                        (if (retrying > 0) " · 重试中 $retrying 个" else if (busy > 0) " · 正在解析 $busy 个" else "") + (if (failed > 0 && cards.size > 1) " · $failed 个没成功" else "") +
                         if (unseen > 0 && cards.size > 1) " · $unseen 个没查全画质" else "",
                         fontSize = 12.sp, color = P.text3)
                 }
-                // 剩最后一个也要在：一屏放不下几张卡片，没有它就得一张张翻着找。只有一张卡片时，卡片上自己就有
-                if (failed + unseen > 0 && cards.size > 1) RoundIcon(LineIcons.Refresh, { vm.retryFailed() }, size = 38.dp, iconSize = 19.dp)
+                if (failed + unseen + retrying > 0) RoundIcon(LineIcons.Refresh, { vm.retryFailed() }, size = 38.dp, iconSize = 19.dp,
+                    enabled = retrying == 0, modifier = Modifier.semantics {
+                        contentDescription = if (retrying > 0) "重试中 $retrying 个" else "重试失败和没查全画质的 ${failed + unseen} 个"
+                    })
                 RoundIcon(LineIcons.Trash, { vm.clearItems() }, size = 38.dp, iconSize = 19.dp)
                 if (!batch) {
                     Spacer(Modifier.width(4.dp))
@@ -494,7 +525,7 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 decorationBox = { inner ->
                     Box {
-                        if (text.isEmpty()) Text("粘贴视频、网盘、磁力或 Telegram 链接…", fontSize = 16.sp, color = P.text4, maxLines = 1,
+                        if (text.isEmpty()) Text("粘贴链接或分享文字…", fontSize = 16.sp, color = P.text4, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         inner()
                     }
@@ -561,12 +592,12 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }, containerColor = P.bg,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxHeight(0.9f).nestedScroll(KeepUpwardScroll)
-            .padding(start = 16.dp, end = 16.dp, bottom = 28.dp).verticalScroll(rememberScrollState())) {
+            .padding(start = 16.dp, end = 16.dp, bottom = 28.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("下载选项", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = P.text,
-                modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
-            SettingsGroup { DownloadOptionRows(vm) }
-            Spacer(Modifier.height(16.dp))
-            SettingsGroup { BackgroundRows(vm) }
+                modifier = Modifier.padding(start = 6.dp))
+            DownloadOptions(vm)
+            SettingsGroup("后台与流量") { BackgroundRows(vm) }
         }
     }
 }

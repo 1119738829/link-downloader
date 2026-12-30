@@ -1,4 +1,4 @@
-"""解析页：排着队的可以先停着，换好网络再继续；网站要人机验证了，自己停住（X-200）；关掉软件以后，解析结果还在（X-199）；
+"""解析页：排着队和正在解析的可以先停着，换好网络再继续；网站要人机验证了，自己停住（X-200）；关掉软件以后，解析结果还在（X-199）；
 同一个链接再解析，直接用上次的结果（X-204）。存什么、存在哪见 result_store.py、parse_cache.py。"""
 import logging
 import math
@@ -18,7 +18,7 @@ from .result_store import ResultStore, clean, has_password, open_list, public, s
 
 log = logging.getLogger('app')
 HEAD = dict(state='wait', gate='', busy='', again=False, auto=False, listed=False, playlet=None, extra=None, pick=None, picked=None, why=None, raw='', outdated=False,
-            title='', cached=0)
+            title='', cached=0, episode='')
 
 
 @dataclass
@@ -112,9 +112,13 @@ class KeptResults:
 
     # ------------------------------------------------------------ 暂停解析
     @staticmethod
-    def _queued(row):
+    def _can_pause(row):
+        """本地缓存直接读，已另行确认过的实况补全单独管理"""
+        return row.state == 'parsing' and not row.held and not row.recall and not row.ks_progress
+
+    def _queued(self, row):
         """排着队、还没轮到的"""
-        return row.state == 'parsing' and not row.held and row.begun != row.run and not row.recall
+        return self._can_pause(row) and row.begun != row.run
 
     def _toggle_parse(self):
         """照按钮上写着的做：正要点「暂停解析」，最后一个刚好轮到了，不能变成全部继续"""
@@ -137,14 +141,20 @@ class KeptResults:
             self._passed[site] = time.monotonic()
             self._busy_run.pop(site, None)
 
-    def _hold_queued(self, site='', gate=False, every=False, upto=math.inf):
-        """排着队的先停着，返回停住了几个。site：只停这个网站的，空的是用户自己点的；gate：它要人机验证，不然是说太频繁；
+    def _hold_queued(self, site='', gate=False, every=False, upto=math.inf, only=None):
+        """网站拦住只停它排着队的。用户自己点的（site 为空），在途的也停，only 指单独这一张。
+        gate：它要人机验证，不然是说太频繁；
         every：信息已经在手里的也停，不然它们照样解析得出来，不用跟着停；upto：到第几个为止，后来新加的不算"""
         with self._parse_gate:
-            rows = [r for r in self.rows.values() if self._queued(r) and r.asked <= upto
-                    and (not site or pacing.site(r.url) == site and (every or not core.at_hand(r.url)))]
+            if site:
+                rows = [r for r in self.rows.values() if self._queued(r) and r.asked <= upto
+                        and pacing.site(r.url) == site and (every or not core.at_hand(r.url))]
+            else:
+                rows = [r for r in self.rows.values() if (only is None or only is r) and self._can_pause(r)]
             for row in rows:
-                row.run += 1            # 队里的那一个不算数了，轮到时自己会走
+                row.run += 1            # 排队时、发请求前会再查，已经问出去的迟到回话也不再接受
+        if rows:
+            self.parser.wake()
         self._hold(rows, site, gate)
         if gate:                        # 早先因为说太频繁停住的，也改成等验证：做完了一起接着来
             waits = [r for r in self.rows.values() if r.busy == site]
@@ -275,7 +285,7 @@ class KeptResults:
     @staticmethod
     def _kept_head(row):
         head = {'url': row.url, 'state': 'wait' if row.state == 'parsing' else row.state, 'gate': row.gate, 'busy': row.busy if row.held else '', 'again': row.again,
-                'auto': row.auto_download, 'listed': row.from_collection,
+                'auto': row.auto_download, 'listed': row.from_collection, 'episode': row.episode,
                 'playlet': row.playlet, 'extra': clean(row.extra), 'pick': row.pick, 'picked': row.picked,
                 'why': asdict(row.why) if row.why else None, 'raw': row.error_raw, 'outdated': row.outdated,
                 'title': row.video.title if row.video else (row.collection or {}).get('title') or row.title, 'cached': row.cached}
@@ -408,6 +418,8 @@ class KeptResults:
             if not self._can_place(row, head['state'] in ('ok', 'list')):
                 return False
             if wait:
+                if video:
+                    video.episode = row.episode
                 row.sid, row.kept, row.before, row.collection, row.cached = sid, (head, video, col), video, col, head['cached']
                 row.pick, row.picked = head['pick'], None if row.auto_download else self._mine(head, video)        # 这次又从选集里勾了自动下载的，照这次的来
                 return True
@@ -426,6 +438,7 @@ class KeptResults:
                 if core.needs_hdr(video.info, video.options, self.settings.show_hdr):       # 「显示 HDR」关掉了：和刚解析时一样先说清楚，不能变成只下声音
                     raise ValueError(core.HDR_ONLY_MSG)
                 video.collection = open_list(body['col'])
+                video.episode = head['episode']
             elif head['state'] == 'list':
                 col = open_list(body['col'])
             elif head['state'] == 'error':
@@ -441,6 +454,7 @@ class KeptResults:
         if row.state == 'wait':
             row.state, row.held = 'parsing', True
         row.from_collection, row.playlet, row.extra, row.title, row.cached = (head[k] for k in ('listed', 'playlet', 'extra', 'title', 'cached'))
+        row.episode = head['episode']
         row.gate, row.busy, row.again, row.pick, row.auto_download = (head[k] for k in ('gate', 'busy', 'again', 'pick', 'auto'))
         row.picked = self._mine(head, video)
         if video and not self._held(row):       # 已经解析好的不接着自动下载，只有「等查到更高的再下」的还等着

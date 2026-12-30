@@ -31,7 +31,7 @@ internal class ParseStops(private val items: List<VideoItem>) {
     }
 
     /** 除了 [list]，正在解析的是哪些网站的 */
-    fun going(list: List<VideoItem>) = items.filter { it.state == "parsing" && it !in list }.map { it.site }.toSet()
+    fun going(list: List<VideoItem>) = items.filter { it.canPause && it !in list }.map { it.site }.toSet()
 
     /** [site] 从头数：[at] 以前问出去的不算了 */
     private fun calm(site: String, at: Long) { busy[site]?.removeAll { it < at } }
@@ -41,6 +41,9 @@ internal class ParseStops(private val items: List<VideoItem>) {
     fun begin(list: List<VideoItem>, going: Set<String> = going(list), at: Long = Long.MAX_VALUE) = list.forEach { if (it.site !in going) calm(it.site, at) }
 
     fun ok(item: VideoItem) { busy.remove(item.site) }
+
+    /** 换了网络重新数，不动停住的卡片，也不算成用户做完了验证。 */
+    fun moved() { busy.clear() }
 
     /** 用户做完了 [site] 的人机验证，或者说要接着来：从头数 */
     fun verified(site: String) {
@@ -121,7 +124,7 @@ internal fun lookedInVain(error: String, level: Int, rest: Int, waiting: Boolean
 
 /** 做完了 [key] 这个网站的人机验证，这张要不要接着来 */
 internal fun VideoItem.afterVerify(key: String) = waitsFor(key) ||
-    if (state == "ok") key == DOUYIN.key && unseen == "verify" else state == "error" && act == "verify" && loginSite == key
+    if (state == "ok") !again && key == DOUYIN.key && unseen == "verify" else state == "error" && act == "verify" && loginSite == key
 
 /** 因为 [key] 这个网站要人机验证停住的 */
 internal fun VideoItem.waitsFor(key: String) = stop?.run { gate && site == key } == true

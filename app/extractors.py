@@ -33,7 +33,7 @@ from yt_dlp.utils import (
     url_or_none,
 )
 
-from . import douyin_source, human_check, ks_live
+from . import douyin_source, human_check, ks_live, pacing
 from .core.quality import short_side
 from .song_tags import PREVIEW
 
@@ -366,7 +366,13 @@ def _outlet():
 
 def moved():
     """换了网络（切到流量、换了 Wi-Fi、开关了全局代理）：在原来那个网络上被拦的、歇着的都不算数了"""
+    global _was_at
+    _was_at = ''                  # 手机已经报过换网，下一次读取本机地址只记住，不再重置一次
     human_check.moved()
+    pacing.restart()
+    for pace in (_douyin_pace, _entry_pace):
+        with pace.lock:
+            pace.next = 0.0
     for key in human_check.SITES:
         try_now(key)
 
@@ -402,6 +408,8 @@ class _Pace:
 
     def wait(self, page=False):
         """page：要打开的是抖音的网页，不是分享页。用户刚在网页里做过人机验证的，分享页还拦着也能开"""
+        pacing.check()
+
         def shut():
             return time.monotonic() < self.blocked and not (page and human_check.verified(human_check.DOUYIN))
         with self.lock:
@@ -411,7 +419,7 @@ class _Pace:
             self.next = max(self.next, now - self.burst * self.every) + self.every * random.uniform(.8, 1.5)      # 不一样长：和人手点的差不多
             delay = self.next - now
         if delay > 0:
-            time.sleep(delay)
+            pacing.wait(delay, time.sleep)
         if shut():
             self.captcha()
 
@@ -578,14 +586,9 @@ class DouyinShareIE(InfoExtractor):
         if _known_paid(aweme_id):
             raise _paid_error()
         item = self._fetch_item(aweme_id, page)
-        title = self._title(item, aweme_id)
-        no = int_or_none(traverse_obj(item, ('playlet_info', 'statis', 'current_episode')))
-        if no and no > 0 and str(item.get('aweme_id')) == aweme_id:
-            from .collection import playlet_title
-            title = playlet_title(title, no, int_or_none(item['playlet_info'].get('total_episode')))
         info = {
             'id': aweme_id,
-            'title': title,
+            'title': self._title(item, aweme_id),
             'description': item.get('desc'),
             'uploader': traverse_obj(item, ('author', 'nickname')),
             'uploader_id': traverse_obj(item, ('author', ('unique_id', 'short_id')), get_all=False),
@@ -594,6 +597,11 @@ class DouyinShareIE(InfoExtractor):
             'comment_count': int_or_none(traverse_obj(item, ('statistics', 'comment_count'))),
             'webpage_url': f'https://www.douyin.com/video/{aweme_id}',
         }
+        no = int_or_none(traverse_obj(item, ('playlet_info', 'statis', 'current_episode')))
+        if no and no > 0 and str(item.get('aweme_id')) == aweme_id:
+            from .collection import playlet_title
+            total = int_or_none(item['playlet_info'].get('total_episode'))
+            info.update(title=playlet_title(info['title'], no, total), episode_number=no, episode_count=total)
         mix = item.get('mix_info') or {}
         if mix.get('mix_id'):
             # 这个视频属于某个合集：卡片上显示「合集 2/120 · 选集」，点开再去读整个合集（见 collection.py）
@@ -739,7 +747,7 @@ class DouyinShareIE(InfoExtractor):
                     for c in [c for c in self.cookiejar if c.name == 'ttwid' and c.domain.endswith('iesdouyin.com')]:
                         self.cookiejar.clear(c.domain, c.path, c.name)
                 if attempt > 3:
-                    time.sleep(0.6)
+                    pacing.wait(0.6, time.sleep)
                 _douyin_pace.wait()
                 self._sent = human_check.sent(self.cookiejar)
                 webpage = self._download_webpage(share, aweme_id, f'下载分享页 ({attempt + 1})', headers=self._HEADERS)
@@ -891,7 +899,13 @@ class DouyinShareIE(InfoExtractor):
                     raise
                 return self._probe(aweme_id, url, g['format_id'], page=True)
 
+        stopped = pacing.stopping.get()
+
         def check(g):
+            with pacing.parsing(stopped):       # 单独的探测线程也要能停下
+                return probe(g)
+
+        def probe(g):
             entry, reached, barred = next((u for u in g['urls'] if '/aweme/v1/play/' in u), ''), False, False
             # 一口气解析很多个时先问直接的地址：播放入口在抖音官网上，问得多了会要人机验证。记下来的照样是入口，直接的地址过几个小时就失效
             for url in sorted(g['urls'], key=lambda u: u == entry) if more else g['urls']:
@@ -899,7 +913,9 @@ class DouyinShareIE(InfoExtractor):
                     if url == entry and shut:
                         raise _Captcha('刚才就拦着', expected=True)
                     size, head, verified = ask(g, url)
+                    pacing.check()
                 except (_Captcha, _Verify) as e:            # 拦在播放入口上、是别的作品碰到的：这个网页没有要验证，不跟着歇
+                    pacing.check()
                     barred = True
                     shut.append(url)
                     if isinstance(e, _Verify) and human_check.refused(url, *e.args):
@@ -924,6 +940,7 @@ class DouyinShareIE(InfoExtractor):
             return {f['format_id']: f for f in sorted(out.values(), key=order)}
         out = {}            # {哪一份文件: 核实好的}。早先记着的打不开、换了新的再来一遍时也留着，不再问；换来的是更该列的一份，才再核实
         while True:
+            pacing.check()
             gears, why = douyin_detail.higher(aweme_id, seconds, above, want, more, part)
             fps.update(douyin_detail.frames(aweme_id))
             lost.clear()
@@ -1133,7 +1150,7 @@ class DouyinMixIE(InfoExtractor):
         entries, seen, cursor = [], set(), 0
         for page in itertools.count(1):
             if page > 20:           # 几百个视频的大合集：后面的慢一点读，免得被当成机器
-                time.sleep(1)
+                pacing.wait(1, time.sleep)
             data = self._ask(path, kind, list_id, f'读取{what}第 {page} 页', {**query, 'cursor': cursor, 'count': 20})
             items = [a for a in data.get('aweme_list') or [] if a.get('aweme_id') and a['aweme_id'] not in seen]
             for a in items:

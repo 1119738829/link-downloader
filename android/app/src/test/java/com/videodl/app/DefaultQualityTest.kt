@@ -105,8 +105,8 @@ class DefaultQualityTest {
     }
 
     @Test fun parseGapKeepsEverySecond() {
-        assertEquals((0..20).toList(), (0..20).map(::savedGap))
-        assertEquals(listOf(0, 20), listOf(-3, 60).map(::savedGap))
+        assertEquals((0..30).toList(), (0..30).map(::savedGap))
+        assertEquals(listOf(0, 30), listOf(-3, 60).map(::savedGap))
     }
 
     @Test fun batchPreviewIsReadOnlyAndConfirmationChangesJustTheListedVideos() {
@@ -159,6 +159,30 @@ class DefaultQualityTest {
         assertTrue(plan.applyTo(items))
         val resolutions = items.groupingBy { it.options[it.selected].res }.eachCount()
         assertEquals(mapOf(720 to 17, 1080 to 34, 1440 to 17), resolutions)
+    }
+
+    @Test fun aPremiumOriginalBelongsToOneBucket() {
+        val card = VideoItem(1, "test", 1).apply {
+            state = "ok"
+            options = listOf(video(1080).copy(original = true, premium = true), video(720))
+        }
+        assertEquals(listOf("1080p   原画 1 个"), qualityBatch(listOf(card), 1080, false).breakdown)
+    }
+
+    @Test fun previewComparesOnlyChangedRowsAndDoesNotGuessMissingSizes() {
+        val item = VideoItem(1, "choice", 1).apply { state = "ok"; options = pair(); choose(1) }
+        val other = VideoItem(2, "unknown", 1).apply {
+            state = "ok"
+            options = listOf(video(720), video(360))
+        }
+        val items = listOf(item, other)
+        val save = qualityBatch(items, 1080, true)
+        assertEquals(1, save.adjustments)
+        assertEquals(-203_000_000L, save.byteChange)
+        assertEquals(null, qualityBatch(items, 360, true).byteChange)
+        assertTrue(save.applyTo(items))
+        assertEquals(0, qualityBatch(items, 1080, true).adjustments)
+        assertEquals(203_000_000L, qualityBatch(items, 1080, false).byteChange)
     }
 
     @Test fun explicitEpisodeChoiceThenAudioThenPreferredResolution() {

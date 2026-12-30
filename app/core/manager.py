@@ -228,7 +228,7 @@ class DownloadManager:
 
     # 队列控制 ----------------------------------------------------------
     def add(self, task):
-        task.naming = TaskNaming.capture(task, self.get_settings())
+        task.naming = TaskNaming.capture(task.video, self.get_settings())
         if not task.downloaded:
             task.total = task.estimated_size()
         with self._lock:
@@ -239,7 +239,7 @@ class DownloadManager:
     def restore(self, task):
         """恢复上次未完成的任务（已暂停，不自动开始）。"""
         if not task.naming:      # 旧版任务没有存命名规则，用打开软件时的设置
-            task.naming = TaskNaming.capture(task, self.get_settings())
+            task.naming = TaskNaming.capture(task.video, self.get_settings())
         if task.section and not task.downloaded:
             task.total = task.estimated_size()
         with self._lock:

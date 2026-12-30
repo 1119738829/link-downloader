@@ -516,6 +516,7 @@ class PanCard(Card):
         self.magnet_retry = False
         self.magnet_status = ''
         self._opening = 0
+        self.retrying = False
         self.state, self.error = 'opening', ''
         self.result, self.session = None, ''
         self.pwd = link.get('pwd') or ''
@@ -589,6 +590,7 @@ class PanCard(Card):
         self._stage_blocked = False
         if pwd is not None:
             self.pwd = pwd
+        self.retrying = self.state == 'error'
         self.state, self.error = 'opening', ''
         self.render()
         self.win._update_res_label()

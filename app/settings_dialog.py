@@ -16,9 +16,10 @@ from PySide6.QtWidgets import (
 from .ui_kit import label as _label
 from . import APP_NAME, APP_VERSION, avatar, bilibili, core_update, hotkey, pan, theme, ui
 from .config import (
-    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, KEEP_PARSED, MAX_PARSE_GAP, PENDING, ROOT, SUB_LANG_MODES,
-    QUALITY_PREFERENCES, SUBFOLDER_MODES, has_legacy_data, import_legacy,
+    BROWSERS, CODEC_PREFERENCES, COOKIE_MODES, DANMAKU_AREAS, DATA, KEEP_PARSED, MAX_PARSE_GAP, ROOT, SUB_LANG_MODES,
+    QUALITY_PREFERENCES, SUBFOLDER_MODES,
 )
+from .legacy_data import has_legacy_data, stage_import
 from .ai_assistant import Problem
 from .filename_dialog import FilenameDialog, filename_example
 from .ui import Combo, HLine, IconButton, NavItem, Segmented, Toggle
@@ -352,15 +353,16 @@ class SettingsPanel(ui.Overlay):
         self.win.notify('已清空普通解析缓存。收藏夹缓存和首页卡片保留', 'ok')
 
     def _gap_slider(self):
-        """「批量解析间隔」：最左边是自动，往右 1～20 秒，每一秒都能选"""
+        """「批量解析间隔」：最左边是自动，往右 1～30 秒，每一秒都能选"""
         slider = self.gap_slider = ui.StepSlider(0, MAX_PARSE_GAP, self.s.parse_gap)
         slider.setAccessibleName('批量解析间隔')
-        said = self.gap_said = _label('', 'metaStrong')
-        said.setFixedWidth(46)
+        auto = '自动（默认）'
+        said = self.gap_said = _label(auto, 'metaStrong')
+        said.setFixedWidth(said.sizeHint().width())  # 按字号留足最宽一档，拖动时滑块不会跟着文字变宽、变窄
         said.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         def show(v):
-            said.setText(f'{v} 秒' if v else '自动')
+            said.setText(f'{v} 秒' if v else auto)
 
         def changed(v):
             show(v)
@@ -381,11 +383,9 @@ class SettingsPanel(ui.Overlay):
                         self.s.theme)
         seg.changed.connect(self.win.apply_theme)
         self._row(lay, '主题', '跟随 Windows 的浅色 / 深色设置，或固定一种', seg)
-        self._row(lay, '深色时用纯黑（OLED）', '背景变成纯黑，OLED 屏上黑色部分不发光、更省电。已针对纯黑做了护眼处理：'
-                  '文字不用纯白、滚动的内容放在深灰卡片上减少拖影、用细边框分层。看久了累眼可以关掉，用官方的深灰色',
+        self._row(lay, '深色时用纯黑（OLED）', '只改变深色主题的背景。关闭后恢复深灰色',
                   self._toggle('dark_oled', on_change=self.win.apply_oled))
-        self._row(lay, '显示功能说明', '关掉后，每个选项下面解释它是做什么的小字不再显示，界面更干净；'
-                  '状态（已登录、当前版本、保存位置）、错误和警告不受影响', self._toggle('show_tips'))
+        self._row(lay, '显示功能说明', '关闭后隐藏设置项下方的说明，保留状态、错误和警告', self._toggle('show_tips'))
         self._section(lay, '个人')
         box = QHBoxLayout()
         box.setSpacing(6)
@@ -536,24 +536,32 @@ class SettingsPanel(ui.Overlay):
         box.addWidget(_btn('打开', self.win._open_dir))
         box.addWidget(_btn('更改…', self._change_dir))
         self.dir_desc = self._row(lay, '保存位置', self.s.download_dir, box, tip=False)
-        self._row(lay, '自动分文件夹', '', self._combo('subfolder', SUBFOLDER_MODES.items()))
+        folders = self._combo('subfolder', SUBFOLDER_MODES.items(), 210)
+        example = self._row(lay, '自动分文件夹', '', folders)
+
+        def show_folder():
+            example.set_tip({'none': '直接保存到下载目录', 'platform': '示例　下载目录 / B站',
+                             'platform_uploader': '示例　下载目录 / B站 / 作者名'}[folders.currentData()])
+
+        folders.currentIndexChanged.connect(show_folder)
+        show_folder()
         self.name_example = self._row(lay, '文件名格式', '', _btn('组合与排序…', edit_name),
                                       status=filename_example(self.s.filename_template))
-        self._section(lay, '速度')
-        self._row(lay, '同时下载的任务数', '多个视频同时下载；网速一般时 2～3 个最合适', self._spin('max_concurrent', 1, 10))
-        self._row(lay, '每个文件的连接数', '直链格式（B站、抖音、YouTube、快手等大部分视频）一个文件同时用几条连接下载：'
-                  '空闲的连接会分走别的连接剩下的部分、慢的连接自动被换下，能跑满带宽。1 = 只用一条连接',
+        self._section(lay, '下载速度')
+        self._row(lay, '同时下载的任务数', '网速一般时，建议同时下 2～3 个', self._spin('max_concurrent', 1, 10))
+        self._row(lay, '每个文件的连接数', '多条连接可以分段下载。网络不稳或经常失败时调小',
                   self._spin('connections', 1, 32))
-        self._row(lay, '分片下载线程', '分片格式（HLS / DASH：很多小网站、网页里嗅探到的视频）每个任务同时下几片',
+        self._row(lay, '分片下载线程', 'HLS / DASH 视频每个任务同时下载的分片数',
                   self._spin('fragment_threads', 1, 16))
-        self._row(lay, '批量解析间隔', '一次解析很多个链接时，同一个网站平均隔几秒解析一个。实际有长有短，隔十几个再多停一会儿，免得被网站当成机器挡住。'
-                  '拖到最左边是自动：抖音超过 5 个时慢一点，越多越慢，80 个以上平均隔 10 秒；别的网站不等。只解析一个时不用等。下载整本 Pixiv 小说时，选了几秒就平均隔几秒读一章', self._gap_slider())
+        self._section(lay, '解析与缓存')
+        self._row(lay, '批量解析间隔', '自动时，抖音超过 5 条逐步放慢。手动可设置同站链接和 Pixiv 小说章节的平均间隔（1～30 秒）。'
+                  '命中缓存不用等。间隔太短容易触发验证', self._gap_slider())
         box = QHBoxLayout()
         box.setSpacing(6)
         box.addWidget(self._combo('keep_parsed', KEEP_PARSED.items(), 150))
         box.addWidget(_btn('清空', self._clear_parsed))
-        self._row(lay, '解析结果留多久', '这段时间里再解析同一个链接，直接用上次的结果，不用再等，到时间自动清掉。'
-                  '想看有没有变化（更高的清晰度、新的评论数），点卡片上的「重新解析」。\n关掉软件时列表里还有的，下次在首页能找回来；隔得太久（至少一天）的只留下标题和链接', box)
+        self._row(lay, '解析结果留多久', '有效期内，同一链接直接用上次的结果。想看最新内容，点卡片上的「重新解析」。'
+                  '清空缓存会保留首页卡片和收藏夹缓存', box)
         self._section(lay, '格式与封面')
         self._row(lay, '画质偏好', '同一分辨率有两版时，省流优先选普通版。只有原画就保留原画，不降档。对当前和以后解析的视频生效。',
                   self._combo('save_data', QUALITY_PREFERENCES.items(), 150))
@@ -1506,11 +1514,11 @@ class SettingsPanel(ui.Overlay):
                           '旧文件夹里的文件不会动。导入后需要重新打开软件。', ok='导入', danger=True):
             return
         try:
-            got = import_legacy(src, dest=PENDING)
+            got = stage_import(src)
         except OSError as e:
             ui.alert(self.win, '导入失败', str(e))
             return
-        if ui.confirm(self.win, '已准备好，现在退出软件吗？', f'导入了 {len(got)} 项，重新打开软件后生效。', ok='退出软件', cancel='稍后'):
+        if ui.confirm(self.win, '已准备好，现在退出软件吗？', f'已准备好 {len(got)} 项。完全退出后再打开软件，旧版数据才会生效。', ok='退出软件', cancel='稍后'):
             self.win._quit()
 
 

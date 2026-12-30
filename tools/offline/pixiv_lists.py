@@ -560,7 +560,7 @@ class PixivListsTest(unittest.TestCase):
         timer.stop()
         chosen = 'https://www.pixiv.net/artworks/82'
         parent._submit_urls.assert_called_once_with([chosen], auto_download=False, from_collection=True,
-                                                   private_urls={chosen: '12'}, playlets={})
+                                                   private_urls={chosen: '12'}, playlets={}, episodes={})
         self.open.assert_called_with(parent.settings)
         self.assertFalse(col['private'] or col['entries'])
         self.assertNotIn('作品 82', str(col))

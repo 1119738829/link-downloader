@@ -143,7 +143,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
         # 解析、输入和剪贴板
         self.res_label: ElidedLabel
-        self.parse_status: QLabel
+        self.parse_status: ShrinkLabel
         self.retry_btn: QPushButton
         self.hold_btn: QPushButton
         self.batch_quality_btn: QPushButton
@@ -859,6 +859,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
     def _remove_task(self, task):
         if self.manager.remove(task):
+            # 刚写完就清空已完成时，排队的刷新会忽略已移除的任务。先处理这一次完成。
+            if task.status == core.DONE and task.id in self._prev_status:
+                task_events.advance(self._prev_status, task, self._on_status_changed)
             self._tasks_save_timer.start()
             for views in (self.task_views, self.task_lines):
                 v = views.pop(task.id, None)
@@ -866,6 +869,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
                     v.setParent(None)
                     v.deleteLater()
             self.task_row.pop(task.id, None)
+            self._prev_status.pop(task.id, None)
             self.tasks_empty.setVisible(not (self.task_views or self.pan_views))
             return True
         return False
@@ -1006,7 +1010,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._pan_clear_finished()
 
     def _on_status_changed(self, task, prev):
-        task_events.on_status_changed(self, task, prev, QSystemTrayIcon.Warning)
+        # 按 advance 刚记下的状态处理，下载线程可能已推进到下一步。
+        task_events.on_status_changed(self, task, prev, QSystemTrayIcon.Warning, status=self._prev_status[task.id])
 
     def _first_time_hint(self, task):
         """第一次下到弹幕版（原视频没留）、第一次下到字幕：在任务下面说明一下，以后不再提。一次只说一件，弹幕版先说"""
@@ -1030,20 +1035,28 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self._refresh_history()
 
     def _check_all_done(self):
-        if not self._batch_done or any(t.status in (core.QUEUED, core.RUNNING, core.MERGING) for t in self.manager.tasks):
+        if not self._batch_done:
             return
+        failed = 0
+        for task in reversed(self.manager.tasks):
+            status = task.status
+            if status in (core.QUEUED, core.RUNNING, core.MERGING):
+                return
+            # 多个任务能在同一次界面刷新前写完，等最后一条完成消息也计入总数。
+            if status == core.DONE and self._prev_status.get(task.id) != core.DONE:
+                return
+            failed += status == core.FAILED
         waiting = [r for r in self.rows.values() if r.auto_download and r.state in ('parsing', 'ok')]
         stopped = sum(r.held for r in waiting)
         if any(r.state == 'parsing' and not r.held or r.state == 'ok' and not self._held(r) for r in waiting):     # 排着队一个一个解析、一个一个下：后面还有
             return
         n, self._batch_done = self._batch_done, 0
-        failed = sum(1 for t in self.manager.tasks if t.status == core.FAILED)
-        msg = f'全部下载完成，共 {n} 个' + (f'，{failed} 个失败' if failed else '') + (
+        msg = (f'下载完成 {n} 个，列表中还有 {failed} 个失败' if failed else f'全部下载完成，共 {n} 个') + (
             f'，还有 {len(waiting) - stopped} 个没查到更高的清晰度，先没下' if len(waiting) > stopped else '') + (
             f'，还有 {stopped} 个先停着，没解析' if stopped else '')
         self.notify(msg, 'ok')
         if self.settings.notify_done and not self.isActiveWindow() and n > 1:
-            self._tray_message('全部下载完成', msg)
+            self._tray_message('下载完成' if failed else '全部下载完成', msg)
         if self.settings.notify_sound:
             try:
                 import winsound
@@ -1443,7 +1456,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if now - self._greet_checked >= 60:      # 问候语：时段变了才换，一分钟看一次就够
             self._greet_checked = now
             self._refresh_greeting()
-        self.parse_status.setText(summary)
+        self.parse_status.set_full_text(summary)
 
     def _refresh_taskbar(self):
         """任务栏图标上的进度：有在下的就显示总进度；没有了，刚出过错变红，只剩暂停的变黄，都没有就清掉"""
@@ -1652,7 +1665,7 @@ def _drop_old():
         log.warning('旧版程序文件没有删成', exc_info=True)
 
 
-def run(instance=None):
+def run(instance=None, *, startup_notice=None):
     _setup_logging()
     if sys.platform == 'win32':
         try:
@@ -1688,6 +1701,8 @@ def run(instance=None):
     app.commitDataRequest.connect(lambda _session: win._shutdown())
     app.aboutToQuit.connect(win._shutdown)
     win.show()
+    if startup_notice:
+        QTimer.singleShot(300, lambda: ui.alert(win, '旧版数据未导入', startup_notice))
     if instance is not None:
         def poll():
             if instance.activation_requested():

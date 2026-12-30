@@ -173,7 +173,8 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, icon: ImageVector
 fun OutlineButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, color: Color = P.text,
                   onClick: () -> Unit) {
     Row(modifier.clip(CircleShape).border(1.dp, P.borderStrong, CircleShape).clickable(onClick = onClick)
-        .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center) {
         if (icon != null) { LIcon(icon, color, 16.dp); Spacer(Modifier.width(5.dp)) }
         Text(text, color = color, autoSize = ButtonText, maxLines = 1)
     }

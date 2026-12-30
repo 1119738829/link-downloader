@@ -19,8 +19,12 @@ data class QualityOpt(val label: String, val tag: String, val kind: String, val 
                       val original: Boolean = false, val premium: Boolean = false, val convertMp3: Boolean = false,
                       val compressed: Boolean = false) {
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
-    val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
+    val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ")
+        .replace(sizeSpace, "\u00a0") else label
 }
+
+// 窄屏时把大小和单位一起换到下一行。
+private val sizeSpace = Regex("""(?<=[0-9]) (?=[KMGT]?B\b)""")
 
 /**
  * 「仅音频」开着时默认选哪一个：合并视频用的那条音轨（普通音轨里音质最好的，标着「音频」）> 列出来的第一条音频。
@@ -121,7 +125,7 @@ data class CollectionInfo(val kind: String, val title: String, val current: Int,
 data class Episode(val index: Int, val url: String, val title: String, val duration: Double, val invalid: Boolean = false,
                    val group: String = "", val no: Int = 0, val p: Int = 0, val playlet: String = "",
                    val thumbnail: String = "", val date: String = "", val image: Boolean = false,
-                   val privatePixiv: Boolean = false, val paid: Boolean = false) {
+                   val privatePixiv: Boolean = false, val paid: Boolean = false, val episode: String = "") {
     /** 灰着显示、不能勾的 */
     val off get() = invalid || paid
 }
@@ -188,10 +192,12 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     override val cardKey get() = "v$id"
     var state by mutableStateOf("parsing")        // parsing / paused 先停着，还没解析 / ok / list / error
     internal var begun by mutableStateOf(false)    // parsing 时：真的开始解析了，不是还排着队
+    internal var recalling by mutableStateOf(false) // 只在读本地缓存，不占排队名额
+    internal val canPause get() = state == "parsing" && !recalling
     var waiting by mutableStateOf(false)           // parsing 时：还在排队，没轮到
     var note by mutableStateOf("")                 // parsing 时：为什么要多等一会儿（YouTube 拦了一下，自动再试）
     internal var stop by mutableStateOf<Stop?>(null)       // 不是用户自己点的，是网站要人机验证、说太频繁才停住的（见 ParseStops）
-    internal var again by mutableStateOf(false)    // 重新解析（登录了 B站、再查一次）还排着队就点了「暂停解析」：原来的结果先用着，点「继续解析」接着查
+    internal var again by mutableStateOf(false)    // 重新解析（登录了 B站、再查一次）时点了「暂停解析」：原来的结果先用着，点「继续解析」接着查
     internal var site = ""                         // 是哪个网站的（app/pacing.py 的 site），同一个网站的一起停
     internal var asked = 0L                        // 加进来要解析、轮到了问出去，各是什么时候（ParseStops 数的）
     internal var sent = 0L
@@ -243,21 +249,35 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     var key = ""                    // 这次解析
     var pageUrl = ""                // 作品自己的网址。贴的是短链时，看它才知道是视频还是图文
     var videoKey = ""               // 同一个视频，重新解析也不变
-    var generation = 0
+    @Volatile var generation = 0           // 后台请求也会核对，暂停、移除和重新解析时作废旧一轮
     internal var keepOld = false     // 「再查一次」「重新解析」：原来的结果先留着，这次没成还用它
     var fromCollection = false
     internal var privatePick = ""    // 本次私密收藏核验的临时标识，不写入历史或任务快照
     var playlet = ""
+    var episode = ""             // 当次选集的集号，同一个网址在不同播放列表里的位置可以不同
     /** 列表卡片保留已读取的各来源。再开选集时沿用同一份，避免把一页图文追加到视频列表。 */
     var sheet: EpisodeSheet? = null
     var listLabel by mutableStateOf("")     // 列表的类型：UP 主主页 / 收藏夹 / 合集…
     var listInfo by mutableStateOf("")      // 投稿视频 305 个 · 共 19 个列表
     var clip: Pair<Double, Double>? = null      // 上次「只下一段」填的时间（再打开时还在）
     var autoRes by mutableStateOf<Int?>(null)      // 从选集加入且勾了「自动下载」：解析完按这个清晰度下载（0 = 最高）
+    /** 重新粘贴按这一次的来源算。直接点卡片上的继续、重试则保留原来的选集。 */
+    internal fun setOrigin(listed: Boolean, entry: Episode?, ticket: String, auto: Int?) {
+        fromCollection = listed
+        playlet = entry?.playlet.orEmpty()
+        episode = entry?.episode.orEmpty()
+        privatePick = ticket
+        autoRes = auto
+    }
     /** 用户要再试一次：没查全清晰度的、重新解析到一半停下来的、读过的列表，原来的先留着。[all]：解析好的都留 */
     internal fun keepForNow(all: Boolean = false) {
-        if (state != "parsing") keepOld = sheet != null || state == "ok" && (all || again || unseen.isNotEmpty())
+        if (state == "parsing") return
+        retry = canRetry
+        keepOld = sheet != null || state == "ok" && (all || again || unseen.isNotEmpty())
     }
+    private var retry by mutableStateOf(false)
+    internal val retrying get() = state == "parsing" && retry
+    internal val canRetry get() = state == "error" && !dead || state == "ok" && !again && unseen.isNotEmpty()
     /** 选集里指定的清晰度用掉了：记成自己挑的，重开以后、重新解析还是它，不然「全部下载」又按默认的再下一份 */
     internal fun useAuto() {
         choose(selected)
@@ -267,10 +287,10 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     internal val toDownload get() = autoRes != null && (state == "parsing" || state == "paused")
     /** 没查到更高的清晰度，先没自动下载的。正在重新查的算在上面那种里 */
     internal val onHold get() = held && state == "ok"
-    /** 排着队、还没轮到的先停着。[why]：用户自己点「暂停解析」的是空的。返回停住了没有 */
+    /** 网站拦住时只停排队的，用户手动暂停（[why] 为空）时也停在途的。 */
     internal fun pause(why: Stop? = null): Boolean {
-        if (state != "parsing" || begun) return false
-        generation++                // 队里的那一个不算数了，轮到时自己会走
+        if (!canPause || begun && why != null) return false
+        generation++                // 轮到时会再查，已经问出去的迟到回话也不再接受
         hold(why)
         return true
     }

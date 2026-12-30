@@ -25,6 +25,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ================================================================ 下载进度
 
@@ -51,15 +53,22 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
     else -> "下载失败" to P.err
 }
 
-/** 失败原因、下完以后的说明（如「服务器上缺了 2 小段视频」）：单独占一整行、完整显示，截断了用户就不知道该怎么办 */
+internal fun subtitleHint(folder: String, outputs: List<SavedOutput>): String {
+    val formats = outputs.filter { it.role == "subtitle" }.map { it.format.lowercase() }
+        .filter { it == "srt" || it == "vtt" }.distinct().joinToString("、") { ".$it" }
+    val suffix = if (formats.isEmpty()) "" else "（$formats）"
+    return "字幕${suffix}已存到「$folder」。用 MX Player 或 VLC 播放时，在字幕菜单中选择对应文件。"
+}
+
+/** 失败原因和下完以后的说明单独占一行。 */
 @Composable
 private fun TaskMessage(task: DownloadTask) {
     val text = when (task.status) { TaskStatus.DONE, TaskStatus.PAUSED -> task.note; TaskStatus.FAILED -> task.error; else -> "" }
     if (text.isNotEmpty()) Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = if (task.status == TaskStatus.DONE) P.warn else P.text2,
         maxLines = 12, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
     if (task.subHint && task.status == TaskStatus.DONE) Column(Modifier.padding(top = 6.dp)) {
-        Text("字幕存在「${Storage.describeExtra(LocalContext.current, task.subtitleFolder)}」文件夹，名字和视频一样（.srt）。用 MX Player、VLC 打开视频，在播放器的字幕菜单里选这个文件就能显示。" +
-            "手机自带的播放器大多不能显示字幕。", fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
+        Text(subtitleHint(Storage.describeExtra(LocalContext.current, task.subtitleFolder), task.outputs),
+            fontSize = 13.sp, lineHeight = 19.sp, color = P.text2)
         Text("知道了，不再提示", fontSize = 13.sp, color = P.accent, modifier = Modifier.padding(top = 4.dp)
             .clip(RoundedCornerShape(6.dp)).clickable { task.subHint = false }.padding(vertical = 4.dp))
     }
@@ -248,19 +257,41 @@ private fun ResumeVideo(task: DownloadTask, vm: MainViewModel, compact: Boolean 
         "重新下载", onConfirm = { confirm = false; vm.restartTask(task) }, onDismiss = { confirm = false })
 }
 
+/** 与标题相同的名字不重复写。保留自选的集号、格式和系统消重后的编号。 */
+internal fun distinctFileName(title: String, name: String?): String {
+    if (name.isNullOrBlank() || '/' in name || '\\' in name) return ""
+    val file = name.replace('\n', ' ').replace('\r', ' ')
+    return if (file == title || file.substringBeforeLast('.') == title) "" else file
+}
+
+@Composable
+private fun CompletedName(task: DownloadTask) {
+    val uri = task.savedUri ?: return
+    val ctx = LocalContext.current
+    // 自选目录可能来自云盘。显示完成记录时只查询系统的本地媒体和本地文档。
+    if (task.savedName == null && uri.scheme == "content" &&
+        (uri.authority == "media" || uri.authority == "com.android.externalstorage.documents")) {
+        LaunchedEffect(task, uri) {
+            task.savedName = withContext(Dispatchers.IO) { Storage.nameOf(ctx, uri) }.orEmpty()
+        }
+    }
+    val file = distinctFileName(task.title, task.savedName)
+    if (file.isNotEmpty()) FoldTitle(file, 1, 13.sp, 18.sp, P.text2, middle = true)
+}
+
 @Composable
 private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
     val ctx = LocalContext.current
     CardBox(padding = 12.dp) {
         Row {
-            Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)) {
-                if (task.thumbnail.isNotEmpty()) AsyncImage(previewImage(task.thumbnail), null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize())
+            if (task.thumbnail.isNotEmpty()) {
+                Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)) {
+                    AsyncImage(previewImage(task.thumbnail), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+                Spacer(Modifier.width(12.dp))
             }
-            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = P.text,
-                    fontSize = 14.sp, lineHeight = 19.sp)
+                FoldTitle(task.title, 2, 14.sp, 19.sp, P.text, FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PlatformTag(task.platform)
@@ -272,6 +303,7 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                 }
             }
         }
+        if (task.status == TaskStatus.DONE && task.option.kind != "gallery") CompletedName(task)
         Spacer(Modifier.height(10.dp))
         ProgressLine(if (task.status == TaskStatus.DONE) 1f else if (task.postProgress > 0f) task.postProgress else task.progress, taskBarColor(task), height = 6.dp,
             indeterminate = task.postProgress <= 0f &&

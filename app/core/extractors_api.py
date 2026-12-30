@@ -3,7 +3,7 @@ import logging
 import re
 import time
 import urllib.parse
-from .. import explain, human_check, login_check, core
+from .. import explain, human_check, login_check, core, pacing
 
 
 _NO_LOGIN_KEY = '_vd_no_login'          # 这一次不带哪些网站的登录信息（域名）
@@ -161,6 +161,7 @@ def past_bot_check(run, again=None, log=None):
             core._bot_blocks[0] = 0
             return result
         except Exception as e:
+            pacing.check()
             if not _BOT_RE.search(str(e)):
                 raise
             now = time.monotonic()
@@ -173,7 +174,7 @@ def past_bot_check(run, again=None, log=None):
             while time.monotonic() < now + wait:
                 if again and again(f'YouTube 拦了一下，自动再试（{n}/{total}）…') is False:
                     raise
-                time.sleep(0.5)
+                pacing.wait(0.5, time.sleep)
 
 
 def extract(opts, url, cookies=(), log=None, again=None):
@@ -204,6 +205,7 @@ def _extract(opts, url, cookies, log):
                         one['vd_partial'] = True
                 return info
             except Exception as e:
+                pacing.check()
                 if had and '抖音主页' not in str(e) and not core.friendly_error(e, url)[0].startswith('网络连接失败'):
                     state['dead'] = login_check.dead_login(url, ydl, had, str(e), log)
                 raise
@@ -212,6 +214,7 @@ def _extract(opts, url, cookies, log):
     try:
         return run(opts)
     except Exception as e:
+        pacing.check()
         if state.get('login') and core._NEEDS_JS_RE.match(url) and _NO_PICTURE_RE.search(str(e)):
             if log:
                 log('warning', f'YouTube 带着登录信息解析不出视频（{str(e)[:160]}），不带登录再试一次')

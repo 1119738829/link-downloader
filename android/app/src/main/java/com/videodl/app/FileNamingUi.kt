@@ -34,8 +34,13 @@ internal fun FileNamingRows(vm: MainViewModel) {
     SettingsRow(LineIcons.Edit, "文件命名格式", rules.sample(), onClick = { edit = true }) {
         LIcon(LineIcons.ChevronRight, P.text3, 18.dp)
     }
-    SettingsRow(LineIcons.Folder, "自动分文件夹", "各类文件都按相同的规则分组", subtitleIsTip = true,
-        divider = false, onClick = { folders = true }) {
+    val example = when (rules.group) {
+        1 -> "示例　B站 / 视频文件"
+        2 -> "示例　B站 / 作者名 / 视频文件"
+        else -> "不另建平台或作者文件夹"
+    }
+    SettingsRow(LineIcons.Folder, "自动分文件夹", example, subtitleIsTip = true,
+        onClick = { folders = true }) {
         DropChoice(FILE_GROUPS, rules.group, folders, { folders = false }) {
             vm.changeNameRules(rules.copy(group = it))
         }
@@ -49,6 +54,7 @@ internal fun FileNamingRows(vm: MainViewModel) {
 @Composable
 private fun NamingDialog(original: FileNaming, close: () -> Unit, save: (FileNaming) -> Unit) {
     var draft by rememberSaveable { mutableStateOf(original.encoded) }
+    var custom by rememberSaveable { mutableStateOf("") }
     val rules = remember(draft) { FileNaming.read(draft) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = 480.dp).heightIn(max = 780.dp).fillMaxWidth(.92f).fillMaxHeight(.92f),
@@ -56,9 +62,18 @@ private fun NamingDialog(original: FileNaming, close: () -> Unit, save: (FileNam
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("文件命名格式", Modifier.weight(1f), color = P.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    val preset = when {
+                        !rules.legacy -> "旧版格式"
+                        custom.isEmpty() -> "只用标题"
+                        else -> "恢复组合"
+                    }
                     TextButton(onClick = {
-                        draft = (if (rules.legacy) FileNaming() else FileNaming.OLD).copy(group = rules.group).encoded
-                    }) { Text(if (rules.legacy) "只用标题" else "旧版格式", color = P.accent) }
+                        if (rules.legacy) draft = custom.ifEmpty { FileNaming(group = rules.group).encoded }
+                        else {
+                            custom = draft.takeUnless { rules.order == listOf("title") }.orEmpty()
+                            draft = FileNaming.OLD.copy(group = rules.group).encoded
+                        }
+                    }) { Text(preset, color = P.accent) }
                 }
                 Column(Modifier.fillMaxWidth().background(P.subtle, RoundedCornerShape(12.dp)).padding(12.dp)) {
                     Text(if (rules.legacy) "命名示例 · 旧版格式" else "命名示例", color = P.text3, fontSize = 12.sp)
@@ -66,7 +81,7 @@ private fun NamingDialog(original: FileNaming, close: () -> Unit, save: (FileNam
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
-                    Text("至少保留一项。缺少的内容会跳过，全都缺失时用标题。改动只影响新加入的下载。",
+                    Text("至少选一项。缺项自动跳过，全缺时用标题。只影响新任务。",
                         fontSize = 13.sp, lineHeight = 18.sp, color = P.text3)
                     FILE_FIELDS.forEach { (id, label) ->
                         val on = id in rules.order
@@ -75,7 +90,11 @@ private fun NamingDialog(original: FileNaming, close: () -> Unit, save: (FileNam
                             .toggleable(value = on, enabled = enabled, role = Role.Switch) {
                                 draft = rules.toggle(id).encoded
                             }, verticalAlignment = Alignment.CenterVertically) {
-                            Text(label, Modifier.weight(1f), color = P.text, fontSize = 15.sp)
+                            Column(Modifier.weight(1f)) {
+                                Text(label, color = P.text, fontSize = 15.sp)
+                                if (id == "episode") Text("普通合集和播放列表没有集号时，按原顺序编号",
+                                    color = P.text3, fontSize = 12.sp, lineHeight = 17.sp)
+                            }
                             Switch(on, onCheckedChange = null, enabled = enabled)
                         }
                     }
@@ -87,7 +106,7 @@ private fun NamingDialog(original: FileNaming, close: () -> Unit, save: (FileNam
                     NameOrder(rules) { draft = it.encoded }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlineButton("取消", Modifier.weight(1f), onClick = close)
+                    OutlineButton("取消", Modifier.weight(1f).heightIn(min = 40.dp), onClick = close)
                     PrimaryButton("保存", Modifier.weight(1f)) { save(rules) }
                 }
             }

@@ -28,9 +28,7 @@ AI 下载 = 文件夹
 Export = 浏览器扩展 Get cookies.txt LOCALLY 的按钮
 退出所有设备 = 各网站账号设置里的按钮
 只代理选中的 App = VPN 软件里的开关
-电影和电视 = Windows 自带的播放器
 媒体播放器 = Windows 自带的播放器
-打开 / 添加字幕 = MX Player、VLC 的菜单
 Source code = GitHub 发布页自动带的源代码
 
 分享 = 各个 App、网站的分享按钮
@@ -81,7 +79,6 @@ Get cookies.txt LOCALLY = 浏览器扩展的名字
 # 名字是变的
 登录 PikPak = 「登录」后面是网盘的名字
 连不上 YouTube / X = 「连不上」后面是网站的名字
-图片 + 实况视频 = 下载选项，写着「N 张图片 + N 段实况视频」
 合集 · 选集… = 前面是合集、短剧、播放列表……
 合集 2/120 · 选集 = 同上
 合集 2/120 · 选集… = 同上

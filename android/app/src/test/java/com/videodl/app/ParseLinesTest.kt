@@ -38,6 +38,44 @@ class ParseLinesTest {
         for (i in listOf("1", "2", "4", "5")) assertEquals("", texts[i]!!.last())
     }
 
+    @Test fun removingOrPausingTheLastItemWakesTheQueue() = runBlocking {
+        var wanted = true
+        val waiting = CompletableDeferred<Unit>()
+        val lines = ParseLines(this) { _, _, _, _ -> 30.0 }
+        lines.add("a.com", ParseLines.Job("a1", 2, { wanted }, { waiting.complete(Unit) }) { error("已暂停还在解析") })
+        withTimeout(5000) { waiting.await() }
+        wanted = false
+        lines.wake()
+        withTimeout(700) { while (!lines.idle) yield() }
+        assertTrue(lines.idle)
+    }
+
+    @Test fun oneResumedLinkKeepsTheActiveBatchInterval() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val done = mutableListOf<Pair<String, Int>>()
+        val lines = ParseLines(this) { url, _, many, busy ->
+            if (busy > 0) 1.0 else 0.0.also { done.add(url to many) }
+        }
+        fun job(url: String, many: Int) = ParseLines.Job(url, many, { true }, {}) { if (url == "1") hold.await() }
+        lines.add("a.com", job("1", 80))
+        withTimeout(5000) { while (done.isEmpty()) yield() }
+        val single = Place("", 0, "a.com", 0)
+        assertEquals("", lines.rejoin(single, false).line)
+        assertEquals("", lines.rejoin(Place("", 0, "b.com", 0), true).line)
+        assertEquals(80, lines.rejoin(single, true).many)    // 队首运行中，队里暂时没有别的人
+        lines.add("a.com", job("2", 80))
+        for (name in listOf("继续", "重试")) {
+            val place = lines.rejoin(single, true)
+            lines.add(place.line, job(name, place.many))
+        }
+        repeat(20) { yield() }
+        assertEquals(listOf("1" to 80), done)
+        hold.complete(Unit)
+        withTimeout(5000) { while (!lines.idle) yield() }
+        assertEquals(listOf("1" to 80, "2" to 80, "继续" to 80, "重试" to 80), done)
+        assertEquals("", lines.rejoin(single, true).line)
+    }
+
     @Test fun anotherSiteDoesNotWait() = runBlocking {
         val hold = CompletableDeferred<Unit>()
         val done = mutableListOf<String>()

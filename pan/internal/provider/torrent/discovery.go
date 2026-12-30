@@ -4,12 +4,46 @@ import (
 	"context"
 	"net"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/anacrolix/dht/v2"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 )
+
+const (
+	tcpHeadStart  = 40 * time.Millisecond
+	tcpRetryDelay = 250 * time.Millisecond
+)
+
+// 库在握手失败时会重拨胜出的连接。TCP 若连上就断，可能在 uTP 开始前用完两次机会。
+// 首次连接仍优先 TCP。同一地址的上次拨号还没结束时，给 uTP 留一次往返的时间，
+// 最多等 250 毫秒，只有 TCP 可用的节点仍能重试。
+type preferredTCP struct {
+	torrent.Dialer
+	active sync.Map // 地址 → 上一次拨号的取消信号
+}
+
+func (d *preferredTCP) Dial(ctx context.Context, addr string) (net.Conn, error) {
+	if previous, ok := d.active.Load(addr); ok {
+		select {
+		case <-previous.(<-chan struct{}):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(tcpRetryDelay):
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := d.Dialer.Dial(ctx, addr)
+	if done := ctx.Done(); err == nil && done != nil {
+		d.active.Store(addr, done)
+		context.AfterFunc(ctx, func() { d.active.CompareAndDelete(addr, done) })
+	}
+	return conn, err
+}
 
 // 同时支持 TCP 和 uTP 的节点往往先回 UDP 小包，但并不代表持续传输也更快。
 // 给 TCP 很短的先手机会，不能直连时仍允许 uTP 穿透 NAT。只影响主动连接，不延后 DHT。
@@ -19,7 +53,7 @@ func (d fallbackUTP) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(40 * time.Millisecond):
+	case <-time.After(tcpHeadStart):
 		return d.Dialer.Dial(ctx, addr)
 	}
 }

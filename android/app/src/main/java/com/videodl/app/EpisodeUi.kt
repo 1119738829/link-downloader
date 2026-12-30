@@ -20,6 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import coil3.compose.AsyncImage
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -49,7 +51,10 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
     val displayedSource = sheet.source
     // 搜索：标题或所在那一集的标题（合集里的分P）对上就显示
     val visible = remember(episodes, search) {
-        if (search.isBlank()) episodes else episodes.filter { search.trim() in it.title || search.trim() in it.group }
+        val key = search.trim()
+        if (key.isEmpty()) episodes else episodes.filter {
+            it.title.contains(key, true) || it.group.contains(key, true) || it.episode.contains(key, true)
+        }
     }
     val groupSize = remember(episodes) { episodes.filter { it.group.isNotEmpty() }.groupingBy { it.no }.eachCount() }
     val count = picked.size
@@ -81,7 +86,8 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
     }
     Dialog(onDismissRequest = { vm.episodeSheet = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(P.bg).systemBarsPadding().padding(horizontal = 14.dp)) {
-            TopBar(if (sheet.isPixiv) "选择作品" else "选集", { vm.episodeSheet = null })
+            val heading = if (sheet.isPixiv) "选择作品" else "选集"
+            TopBar(if (count > 0) "$heading · 已选 $count" else heading, { vm.episodeSheet = null })
             val grouped = sheet.episodeCount > 0 && episodes.any { it.group.isNotEmpty() }
             Text("${sheet.kind}：${sheet.title.ifEmpty { "未命名" }}" + when {
                     sheet.sources.size > 1 || sheet.posts != null && sheet.isPosts -> ""
@@ -150,18 +156,19 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                         if (search.isEmpty()) Text(if (sheet.isOpus) "搜索图文标题或摘要…" else "搜索标题…", color = P.text4, fontSize = 15.sp)
                         inner()
                     } })
+                if (search.isNotEmpty()) RoundIcon(LineIcons.X, { search = "" }, size = 24.dp, iconSize = 16.dp,
+                    modifier = Modifier.semantics { contentDescription = "清空搜索" })
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 SmallChip("全选") { visible.forEach { if (ok(it)) set(it, true) } }
-                SmallChip("全不选") {
-                    if (sheet.hasOpus) visible.forEach { if (ok(it)) set(it, false) } else if (!sheet.switching) picked.clear()
-                }
+                SmallChip("全不选") { visible.forEach { if (ok(it)) set(it, false) } }
                 SmallChip("反选") { visible.forEach { if (ok(it)) set(it, it.url !in picked) } }
-                if (sheet.current >= 0) SmallChip("当前之后") { episodes.forEach { if (ok(it)) set(it, it.index > sheet.current) } }
-                Spacer(Modifier.weight(1f))
-                Text("已选 $count", fontSize = 12.sp, color = P.text3)
+                if (sheet.current >= 0) SmallChip("当前之后") { visible.forEach { if (ok(it)) set(it, it.index > sheet.current) } }
             }
             LazyColumn(Modifier.weight(1f).padding(vertical = 6.dp), state = listState) {
+                if (visible.isEmpty() && search.isNotBlank()) item {
+                    Text("没有匹配的标题", color = P.text3, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
+                }
                 visible.forEachIndexed { k, e ->
                 // B站 合集里有分P的那一集：先放一行集标题，点一下整集勾选 / 取消
                 if (e.group.isNotEmpty() && (k == 0 || visible[k - 1].no != e.no || visible[k - 1].group.isEmpty())) {
@@ -189,7 +196,7 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                         if (e.thumbnail.isNotBlank()) AsyncImage(previewImage(e.thumbnail), null, contentScale = ContentScale.Crop,
                             modifier = Modifier.padding(end = 8.dp).size(44.dp, 52.dp).clip(RoundedCornerShape(6.dp)))
                         Column(Modifier.weight(1f)) {
-                            Text(if (e.group.isNotEmpty() || sheet.kind == "短剧") e.title else "${if (e.no > 0) e.no else e.index + 1}. ${e.title}",
+                            Text(e.rowTitle(sheet.kind),
                                 fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 color = if (have || e.off) P.text3 else P.text)
                             val meta = listOfNotNull(if (e.paid) "付费" else null, if (sheet.isPixiv) null else if (e.image) "图文" else if (sheet.isDouyin) "视频" else null,
@@ -218,7 +225,12 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                PrimaryButton(if (count > 0) "加入解析（$count）" else if (sheet.isDouyin || sheet.hasOpus || sheet.isPixiv) "请勾选要下载的作品" else "请勾选要下载的视频",
+                val action = when {
+                    count == 0 -> if (sheet.isDouyin || sheet.hasOpus || sheet.isPixiv) "请先勾选作品" else "请先勾选视频"
+                    autoDl -> "解析并下载（$count）"
+                    else -> "加入解析（$count）"
+                }
+                PrimaryButton(action,
                     Modifier.fillMaxWidth(), enabled = count > 0 && !sheet.switching) {
                     if (vm.episodeSheet === sheet && displayedSource == sheet.source && !sheet.switching) {
                         vm.addEpisodes(inOrder(), autoDl, res)
@@ -227,6 +239,14 @@ internal fun EpisodeDialog(sheet: EpisodeSheet, vm: MainViewModel) {
             }
         }
     }
+}
+
+private val partTitle = Regex("""^P[0-9]+(?=\s|$)""")
+
+internal fun Episode.rowTitle(kind: String): String = when {
+    group.isNotEmpty() || kind == "短剧" || kind == "分P" && partTitle.containsMatchIn(title) -> title
+    episode.isNotEmpty() -> episodeHeading(title, episode)
+    else -> "${if (no > 0) no else index + 1}. $title"
 }
 
 @Composable

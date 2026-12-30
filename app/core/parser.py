@@ -1,12 +1,10 @@
 """解析"""
 import math
-import sys
 import threading
-import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from .. import collection, explain, core, human_check, pacing
+from .. import collection, explain, core, fastdl, human_check, pacing
 from ..history import video_key
 
 
@@ -22,32 +20,35 @@ class ParsedVideo:
     locked: str = ''       # 需要登录/会员才能获取的清晰度（B站）
     collection: dict = None    # 所属的合集/分P/播放列表（见 collection.py）
     cached: float = 0          # 直接用了上次读到的（parse_cache.py）：那是什么时候解析的。0 = 刚去网站读的
+    episode: str = ''          # 当次选集传来的编号，不跟着网址缓存到其他列表
 
 
 def needs_queue(url):
     """这个链接要单独排队慢慢解析（抖音，见 extractors.needs_queue）。解析内核还没加载时不为了这个去加载它。"""
     if 'douyin.com' not in url or 'qishui.douyin.com/' in url or 'music.douyin.com/' in url:        # 汽水音乐不用排
         return False
-    ex = sys.modules.get('app.extractors')
+    ex = pacing.loaded_extractors()
     return ex is None or ex.needs_queue(url)
 
 
 def try_now(urls):
     """用户自己点了再试这几个：里面有抖音、快手的，前面碰到人机验证、没拿到时歇着的就不接着歇（extractors.try_now）"""
-    ex = sys.modules.get('app.extractors')
+    ex = pacing.loaded_extractors()
     for key in {human_check.key_of(u) for u in urls} if ex else ():
         ex.try_now(key)
 
 
 def moved():
     """换了网络：在原来那个网络上要人机验证、歇着的都不算数了（extractors.moved）"""
-    if ex := sys.modules.get('app.extractors'):
+    if ex := pacing.loaded_extractors():
         ex.moved()
+    else:
+        pacing.restart()
 
 
 def at_hand(url):
     """网站正要人机验证，这个链接也照样解析得出来（extractors.at_hand）"""
-    ex = sys.modules.get('app.extractors')
+    ex = pacing.loaded_extractors()
     return bool(ex and ex.at_hand(url))
 
 
@@ -73,6 +74,13 @@ class _Job:
                 self.on_status(self.url, text)
 
 
+class _Line(deque):
+    def __init__(self, first):
+        super().__init__([first])
+        self.wake = threading.Event()
+        self.many = first.many
+
+
 class Parser:
     """在线程池里解析链接；播放列表会展开成多个视频。"""
 
@@ -85,10 +93,22 @@ class Parser:
         self._lines, self._lock = {}, threading.Lock()      # {网站: 排着的链接}，见 _line
         self.cache = None           # 解析过的链接留着的那一份（parse_cache.ParseCache），没有就每次都去问网站
 
+    def wake(self):
+        """卡片暂停、移除，立刻重看队伍，不用等下一秒更新倒计时。"""
+        with self._lock:
+            for jobs in self._lines.values():
+                jobs.wake.set()
+
+    def rejoin(self, site, line):
+        # 只对继续、重试使用。同站还有一批没完，用它的数量算间隔，不能当成新贴的一条。
+        with self._lock:
+            jobs = self._lines.get(site)
+            return (site, max(jobs.many, line[1])) if jobs is not None else line
+
     def _line(self, site, jobs):
         """一次加进来很多个时，一个网站一队，隔一会儿轮到一个（隔多久、要不要等前一个完，见 pacing.py）。
         全部解析完了才没有这条线程：最后一个还没完时又加进来的，也得等它"""
-        busy, done = 0, threading.Event()
+        busy, done = 0, jobs.wake
 
         def run(job):
             nonlocal busy
@@ -109,6 +129,8 @@ class Parser:
                 job = jobs[0] if jobs else None
             left = pacing.turn(job.url, site, job.many, self.get_settings().parse_gap, busy) if job else 1
             with self._lock:
+                if job and job.wanted and not job.wanted():
+                    continue
                 if not left:
                     jobs.popleft().say('')
                     busy += 1
@@ -155,6 +177,8 @@ class Parser:
             on_status(url, '排队中（抖音不能解析得太快）')
 
         def fail(url, why, raw):
+            if wanted and not wanted():
+                return
             if not isinstance(why, explain.Why):
                 msg = core.parse_message(why, raw)
                 try:
@@ -162,6 +186,8 @@ class Parser:
                 except Exception as e:  # noqa: BLE001 - 说明没拼出来：至少把报错告诉用户，不能让卡片一直停在「正在解析」
                     self.log('warning', f'整理失败原因时出错：{e!r}')
                     why = explain.Why(msg)
+            if wanted and not wanted():
+                return
             if self.cache is not None and not explain.passing(why, raw):        # 作品没有了、看不了了：上次解析的那一份也不能再用
                 self.cache.drop(url)
                 self.cache.sweep()
@@ -186,12 +212,21 @@ class Parser:
             if jobs is not None:
                 job.say(f'排队中，前面还有 {len(jobs) + 1} 个')
                 jobs.append(job)
+                jobs.many = max(jobs.many, many)
                 return
-            self._lines[site] = jobs = deque([job])
+            self._lines[site] = jobs = _Line(job)
         threading.Thread(target=self._line, args=(site, jobs), name='parse-line', daemon=True).start()
 
     def _run(self, url, on_result, on_error, on_expand, probe=True, on_status=None, extra=None, wanted=None, more=False, private=False, only=''):
         """more：后面还有别的要解析（一次加进来很多个，或者从合集、主页里勾的）；private：不留一份；only：见 submit"""
+        try:
+            with pacing.parsing((lambda: not wanted()) if wanted else None):
+                self._read(url, on_result, on_error, on_expand, probe, on_status, extra, wanted, more, private, only)
+        except fastdl.Cancelled:
+            if not wanted or wanted():
+                raise
+
+    def _read(self, url, on_result, on_error, on_expand, probe, on_status, extra, wanted, more, private, only):
         settings = self.get_settings()
         logger = core._Logger(self.log)
         extra = extra or {}
@@ -200,12 +235,14 @@ class Parser:
 
         def done(videos, known=probe):
             """交给界面，再留一份。要留的先抄好：界面拿到以后会接着改它"""
-            kept = None if cache is None or wanted and not wanted() else cache.pack(url, [(v.info, v.locked) for v in videos], videos[0].collection, known, since)
+            pacing.check()
+            kept = None if cache is None else cache.pack(url, [(v.info, v.locked) for v in videos], videos[0].collection, known, since)
+            pacing.check()
             mine = only and [v for v in videos if video_key(v.info) == only] or videos
             given = [v for v in mine if not core.needs_hdr(v.info, v.options, settings.show_hdr)]        # 关着「显示 HDR」、又只有 HDR 的不列，和手机一样
             for v in given:
                 on_result(url, v)
-            if kept:
+            if kept and (not wanted or wanted()):
                 cache.save(kept)
             return given
         if not extra and self._bili_list(url, settings, on_expand, on_error, on_status):
@@ -237,7 +274,7 @@ class Parser:
             return True
         for attempt in (1, 2, 3):
             try:
-                info = core.extract(opts, url, extra.get('cookies') or (), self.log, again)
+                info = pacing.request(lambda: core.extract(opts, url, extra.get('cookies') or (), self.log, again))
                 break
             except Exception as e:  # noqa: BLE001 - 任何异常都要回到界面
                 if wanted and not wanted():
@@ -249,7 +286,7 @@ class Parser:
                 # 网络偶发超时 / 断连、服务器一时出错：自动再试一次
                 if attempt == 1 and core.worth_retry(msg, raw):
                     self.log('warning', f'解析 {url} 网络错误，重试中：{raw[:120]}')
-                    time.sleep(1.5)
+                    pacing.wait(1.5)
                     continue
                 # 报「需要登录」而这个网站登录过：从内置浏览器重新读一次 Cookie 再试；还不行就去问网站登录还有没有效（explain.py）
                 if (core.needs_login(raw) or msg == core.X_SENSITIVE) and not refreshed and core.site_logged_in(url):
@@ -260,17 +297,11 @@ class Parser:
                 on_error(url, msg, raw)
                 return
         if info.get('_type') == 'playlist':
-            entries = [e for e in (info.get('entries') or []) if e]
-            if not entries:
+            full, refs = collection.split_playlist(info.get('entries'))
+            if not full and not refs:
                 on_error(url, '播放列表为空', '')
                 return
-            videos, refs = [], []
-            for e in entries:
-                if e.get('formats') or (e.get('url') and e.get('_type', 'video') == 'video'):
-                    # 已经是完整视频（如一条推文里的多个视频、抖音图集）：直接作为结果
-                    videos.append(self._make(url, core.yt().YoutubeDL.sanitize_info(e, True), settings))
-                elif e.get('url'):
-                    refs.append(e)
+            videos = [self._make(url, core.yt().YoutubeDL.sanitize_info(e, True), settings) for e in full]
             if refs:                        # 还要弹出选集的，每次都重新读
                 cache = None
             given = videos and done(videos)
@@ -293,7 +324,7 @@ class Parser:
         if core.needs_hdr(video.info, video.options, settings.show_hdr):
             on_error(url, core.HDR_ONLY_MSG, '')
             return
-        col = collection.probe(info, url, lambda u: self._flat(u, settings)) if probe else None     # 从选集里加入的视频不用再查一遍所属合集
+        col = pacing.request(lambda: collection.probe(info, url, lambda u: self._flat(u, settings))) if probe else None     # 从选集里加入的视频不用再查一遍所属合集
         video.collection = col or None
         done([video], probe and col is not False)
 
@@ -311,12 +342,14 @@ class Parser:
             if home:
                 if on_expand is None:
                     raise pixiv.PixivError('请在解析页打开 Pixiv 主页，勾选需要的作品')
-                col = pixiv_lists.collection(home, settings)
+                col = pacing.request(lambda: pixiv_lists.collection(home, settings))
                 if not wanted or wanted():
                     on_expand(url, col)
             else:
-                with pixiv.PixivClient(settings, should_stop=(lambda: not wanted()) if wanted else None) as client:
-                    info = pixiv.resolve(client, item)
+                def read():
+                    with pixiv.PixivClient(settings, should_stop=(lambda: not wanted()) if wanted else None) as client:
+                        return pixiv.resolve(client, item)
+                info = pacing.request(read)
                 if not wanted or wanted():
                     done(self._make(url, info, settings))
         except pixiv.PixivError as e:
@@ -336,13 +369,13 @@ class Parser:
         from .. import bili_lists
         m = bili_lists.match(url)
         if m is None and bili_lists.is_short(url):
-            m = bili_lists.match(bili_lists.resolve_short(url, settings.proxy))
+            m = bili_lists.match(pacing.request(lambda: bili_lists.resolve_short(url, settings.proxy)))
         if m is None:
             return False
         if on_status:
             on_status(url, '正在读取 B站 列表…')
         try:
-            col = bili_lists.collection(m, settings.proxy)
+            col = pacing.request(lambda: bili_lists.collection(m, settings.proxy))
         except Exception as e:  # noqa: BLE001
             self.log('warning', f'读取 B站 列表失败 {url}：{e}')
             on_error(url, f'读取 B站 列表失败：{e}', str(e))

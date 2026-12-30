@@ -13,7 +13,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
-from . import douyin_comments, douyin_posts, human_check
+from . import douyin_comments, douyin_posts, fastdl, human_check, pacing
 
 log = logging.getLogger(__name__)
 _DETAIL = '/aweme/v1/web/aweme/detail/'
@@ -166,6 +166,7 @@ def _look(aweme_id, more, enough):
     列表先到的，也多等几秒它自己的详情；一直不来，看列表里写的够不够用（enough）"""
     from .extractors import _keep_douyin_item, _note_paid
     page, sent = 'https://www.douyin.com/video/' + aweme_id, time.monotonic()
+    pacing.check()
     tab = douyin_comments.open_tab(page, human_check.cookies(human_check.DOUYIN), (_DETAIL, *_LISTS))
     found = came = False                    # 它自己的详情、带着它的列表，来了没有
     try:
@@ -173,6 +174,7 @@ def _look(aweme_id, more, enough):
         while left > 0:
             start = time.monotonic()
             got = tab.next(0.5)
+            pacing.check()
             if got and got[2] is not None:
                 url = urlparse(got[0])
                 try:
@@ -249,6 +251,8 @@ def _open(aweme_id, more, enough):
         if _look(aweme_id, more, enough):
             _fails, _none = 0, False
             return ''
+    except fastdl.Cancelled:
+        raise                           # 卡片暂停或移除，不算网站超时
     except _Captcha:                    # 分享页正要人机验证，这次没有去打开
         return 'verify'
     except douyin_comments.Blocked as e:
@@ -295,7 +299,7 @@ def higher(aweme_id, seconds, above, want=(), more=False, part=False):
                 return _enough(got, seconds, above, want, part)
             why = _open(aweme_id, more, enough)
             if why == 'timeout' and more and time.monotonic() >= _again:
-                time.sleep(random.uniform(4, 8))
+                pacing.wait(random.uniform(4, 8), time.sleep)
                 _fit(aweme_id, seconds)
                 why = _open(aweme_id, more, enough)
             row = known(aweme_id)

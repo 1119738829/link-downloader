@@ -42,7 +42,7 @@ internal fun KsSettingsRow(vm: MainViewModel) {
     var editing by remember { mutableStateOf(false) }
     val summary = when {
         !vm.ready -> "正在读取设置…"
-        saved.auto -> "第三方服务 · ${saved.provider} · 首页自动补全"
+        saved.auto -> "首页自动补全 · 第三方 ${saved.provider}"
         saved.endpoint.isNotEmpty() -> "自动补全已关闭 · 手动使用 ${saved.provider}"
         saved.defaultEndpoint.isEmpty() -> "自动补全已关闭"
         else -> "自动补全已关闭，可恢复内置 BugPk"

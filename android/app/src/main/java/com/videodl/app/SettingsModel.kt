@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 「批量解析间隔」最多几秒，0 = 自动。和电脑版 config.MAX_PARSE_GAP 一样 */
-internal const val MAX_PARSE_GAP = 20
+internal const val MAX_PARSE_GAP = 30
 internal fun savedGap(value: Int) = value.coerceIn(0, MAX_PARSE_GAP)
 
 /** 「解析结果留多久」，几分钟，0 = 不留。和电脑版 config.KEEP_PARSED 一样 */

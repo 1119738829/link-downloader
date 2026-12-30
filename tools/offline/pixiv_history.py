@@ -258,11 +258,16 @@ class PixivHistoryTest(unittest.TestCase):
 
         def auto(info):
             task = self.task(info)
-            row = SimpleNamespace(video=task.video, token=9, auto_download=True, state='ok', hist=[], badge=None,
+            row = SimpleNamespace(video=task.video, token=9, auto_download=True, again=True, state='ok', hist=[], badge=None,
                                   combo=SimpleNamespace(currentData=lambda: task.option), pick=None)
             host.rows = {9: row}
             tasks = []
             host.manager = SimpleNamespace(tasks=tasks, add=tasks.append)
+            # 查询下载记录时暂停了重新解析，旧结果不能触发自动下载。恢复后只能消费一次。
+            host._update_badge(row)
+            self.assertTrue(row.auto_download)
+            self.assertEqual([], tasks)
+            row.again = False
             host._update_badge(row)
             self.assertFalse(row.auto_download)
             host._update_badge(row)

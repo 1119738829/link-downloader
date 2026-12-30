@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from . import APP_VERSION, secure_store
+from . import APP_VERSION, config, secure_store
 from .config import ROOT
 
 DATA_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
@@ -82,7 +82,7 @@ _migrated = False
 def _migrate_old():
     """旧版本的明文登录信息：加密保存后删掉原文件（只在还没有加密文件时导入，之后见到明文就直接删）。"""
     global _migrated
-    if _migrated:
+    if _migrated or not config.MIGRATE_LOGIN_FILES:
         return
     _migrated = True
     for old in _OLD_PATHS:

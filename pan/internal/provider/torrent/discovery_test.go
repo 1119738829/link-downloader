@@ -30,15 +30,49 @@ import (
 	"pandl/internal/share"
 )
 
-// 同一节点两种传输都能用时优先 TCP。没有 TCP 监听的节点也必须能通过 uTP 拿到列表。
+// 操作系统分别分配 TCP 和 UDP 端口。UDP 端口可用，不代表 TCP 没有别的服务。
+// 给仅支持 uTP 的测试节点找一对由本用例占用的同号端口。
+func pathSeeder(t *testing.T, dir string, udpOnly bool) (*torrent.Client, net.Listener) {
+	t.Helper()
+	var last error
+	for range 8 {
+		source := testManager(t, nil)
+		config := source.testConfig
+		source.testConfig = func(c *torrent.ClientConfig) {
+			config(c)
+			c.DisableTCP = udpOnly
+			c.Seed = true
+			c.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: dir, DisableMmap: true})
+		}
+		peer, err := source.getClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !udpOnly {
+			return peer, nil
+		}
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: peer.LocalPort()})
+		if err == nil {
+			t.Cleanup(func() { listener.Close() })
+			return peer, listener
+		}
+		last = err
+		source.Close()
+	}
+	t.Fatalf("无法为本机 uTP 节点保留同号 TCP 端口：%v", last)
+	return nil, nil
+}
+
+// 同一节点两种传输都能用时优先 TCP。没有 TCP 监听或 TCP 连上就断时，仍能用 uTP 拿到列表。
 func TestPeerConnectionPaths(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		udpOnly bool
-		want    string
+		name              string
+		udpOnly, resetTCP bool
+		want              string
 	}{
-		{"both", false, "tcp"},
-		{"udp", true, "udp"},
+		{"both", false, false, "tcp"},
+		{"udp", true, false, "udp"},
+		{"tcpCloses", true, true, "udp"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -47,17 +81,22 @@ func TestPeerConnectionPaths(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "sample.bin"), data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			source := testManager(t, nil)
-			config := source.testConfig
-			source.testConfig = func(c *torrent.ClientConfig) {
-				config(c)
-				c.DisableTCP = tc.udpOnly
-				c.Seed = true
-				c.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: dir, DisableMmap: true})
-			}
-			peer, err := source.getClient()
-			if err != nil {
-				t.Fatal(err)
+			peer, tcp := pathSeeder(t, dir, tc.udpOnly)
+			var reset atomic.Int32
+			if tc.resetTCP {
+				stopped := make(chan struct{})
+				go func() {
+					defer close(stopped)
+					for {
+						conn, err := tcp.Accept()
+						if err != nil {
+							return
+						}
+						reset.Add(1)
+						conn.Close()
+					}
+				}()
+				defer func() { tcp.Close(); <-stopped }()
 			}
 			tt, err := peer.AddTorrent(mi)
 			if err != nil {
@@ -78,6 +117,11 @@ func TestPeerConnectionPaths(t *testing.T) {
 					}
 				}}
 			}
+			if tcp != nil && !tc.resetTCP {
+				if err := tcp.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			if _, err := m.magnetInfo(ctx, "magnet:?xt=urn:btih:"+mi.HashInfoBytes().HexString()); err != nil {
@@ -85,6 +129,9 @@ func TestPeerConnectionPaths(t *testing.T) {
 			}
 			select {
 			case got := <-network:
+				if tc.resetTCP && reset.Load() == 0 {
+					t.Error("没有经过 TCP 连上就断的情形")
+				}
 				if !strings.HasPrefix(got, tc.want) {
 					t.Errorf("使用了 %s，期望 %s", got, tc.want)
 				}
@@ -93,6 +140,68 @@ func TestPeerConnectionPaths(t *testing.T) {
 			}
 		})
 	}
+}
+
+type testTCPDialer struct{ calls atomic.Int32 }
+
+func (*testTCPDialer) DialerNetwork() string { return "tcp4" }
+
+func (d *testTCPDialer) Dial(context.Context, string) (net.Conn, error) {
+	d.calls.Add(1)
+	c, peer := net.Pipe()
+	peer.Close()
+	return c, nil
+}
+
+func TestTCPRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		raw := new(testTCPDialer)
+		d := &preferredTCP{Dialer: raw}
+		first, finish := context.WithCancel(t.Context())
+		defer finish()
+		next, stop := context.WithCancel(t.Context())
+		defer stop()
+		dial := func(ctx context.Context, addr string) error {
+			conn, err := d.Dial(ctx, addr)
+			if conn != nil {
+				conn.Close()
+			}
+			return err
+		}
+		begin := time.Now()
+		if dial(first, "a") != nil || dial(first, "b") != nil || time.Since(begin) != 0 {
+			t.Fatal("首次连接或不同地址被延迟")
+		}
+		// 上一次仍在握手时，取消重拨不应再碰网络。
+		retry, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- dial(retry, "a") }()
+		synctest.Wait()
+		cancel()
+		if !errors.Is(<-done, context.Canceled) || raw.calls.Load() != 2 || time.Since(begin) != 0 {
+			t.Fatal("取消重拨后仍然等待或连接")
+		}
+		// 没有 uTP 回应，也必须允许 TCP 继续重试。
+		if dial(next, "a") != nil || time.Since(begin) != tcpRetryDelay {
+			t.Fatal("TCP 未按时重试")
+		}
+		// 等待期间上一轮结束，应立刻唤醒。旧回调不能擦除新一轮的记录。
+		go func() { done <- dial(next, "b") }()
+		synctest.Wait()
+		finish()
+		if <-done != nil || time.Since(begin) != tcpRetryDelay || raw.calls.Load() != 4 {
+			t.Fatal("上一轮结束后仍在等待")
+		}
+		synctest.Wait()
+		for _, addr := range []string{"a", "b"} {
+			if got, _ := d.active.Load(addr); got != next.Done() {
+				t.Errorf("%s 的新记录丢失", addr)
+			}
+		}
+		stop()
+		synctest.Wait()
+		d.active.Range(func(addr, _ any) bool { t.Errorf("%s 的记录未释放", addr); return true })
+	})
 }
 
 type delayedPeers struct {

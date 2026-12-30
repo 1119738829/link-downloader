@@ -203,7 +203,7 @@ class Engine(QObject):
             os.makedirs(DATA_DIR, exist_ok=True)
             added = extra_env() if extra_env else None
             env = {**os.environ, **added} if added else None
-            self.proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 [exe, '-data', DATA_DIR, '-download', download_dir, '-app-version', APP_VERSION],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -212,10 +212,28 @@ class Engine(QObject):
             return
         self._stopping = False
         self.error = ''
-        self._outgoing = queue.SimpleQueue()
-        threading.Thread(target=self._write_stdin, args=(self.proc, self._outgoing), daemon=True, name='pan-in').start()
-        threading.Thread(target=self._read_stdout, args=(self.proc,), daemon=True, name='pan-out').start()
-        threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True, name='pan-log').start()
+        outgoing = queue.SimpleQueue()
+        with self._lock:
+            # 进程刚退出就点重试时，旧读线程可能还没读完。先叫醒原来的写线程。
+            if self._outgoing is not None:
+                self._disconnect_locked()
+            self.proc, self._outgoing = proc, outgoing
+
+        def worker(name, pipe, action, *args):
+            def run():
+                try:
+                    action(proc, *args)
+                finally:
+                    # 在用管道的线程里关，避免界面线程等待读写。
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+            threading.Thread(target=run, daemon=True, name=name).start()
+
+        worker('pan-in', proc.stdin, self._write_stdin, outgoing)
+        worker('pan-out', proc.stdout, self._read_stdout)
+        worker('pan-log', proc.stderr, self._read_stderr)
 
     def retry(self, download_dir):
         if self._stopping:
@@ -340,18 +358,19 @@ class Engine(QObject):
         self._send({'id': 0, 'method': 'cancel', 'params': {'request': rid}})
 
     def _send(self, msg):
-        p, outgoing = self.proc, self._outgoing
-        if p is None or outgoing is None or p.poll() is not None:
-            return False
-        timeout = REQUEST_TIMEOUT.get(msg['method'], 90)
-        check_callback = False
-        if msg['method'] == 'saveMagnet':
-            # 与安卓一致，五秒只限制接单。写管道本身卡住时，由引擎拒绝迟到的保存指令。
-            timeout = min(5, timeout)
-            msg['sendBy'] = int((time.time() + timeout) * 1000)
-            check_callback = self.waiting(msg['id'])
-        outgoing.put((msg, time.monotonic() + timeout, check_callback))
-        return True
+        with self._lock:
+            p, outgoing = self.proc, self._outgoing
+            if p is None or outgoing is None or p.poll() is not None:
+                return False
+            timeout = REQUEST_TIMEOUT.get(msg['method'], 90)
+            check_callback = False
+            if msg['method'] == 'saveMagnet':
+                # 与安卓一致，五秒只限制接单。写管道本身卡住时，由引擎拒绝迟到的保存指令。
+                timeout = min(5, timeout)
+                msg['sendBy'] = int((time.time() + timeout) * 1000)
+                check_callback = self.waiting(msg['id'])
+            outgoing.put((msg, time.monotonic() + timeout, check_callback))
+            return True
 
     def _write_stdin(self, proc, outgoing):
         """每次启动独立的一条队列。按顺序写入，卡住时界面仍能超时、退出。"""
@@ -375,16 +394,18 @@ class Engine(QObject):
                 if msg['id']:
                     self._message.emit({'_proc': proc, 'id': msg['id'], 'error': '发送给网盘解析组件失败'})
 
-    def _wake_waiters(self):
-        with self._lock:
-            for ev, box in self._waiters.values():
-                if not ev.is_set():
-                    box['error'] = '网盘解析组件已退出'
-                    ev.set()
+    def _disconnect_locked(self):
+        """持有 _lock 时断开队列，唤醒等答复的线程。已经收到的答复要保留。"""
+        if self._outgoing is not None:
+            self._outgoing.put(None)
+            self._outgoing = None
+        for ev, box in self._waiters.values():
+            if not ev.is_set():
+                box['error'] = '网盘解析组件已退出'
+                ev.set()
 
     # ---------------------------------------------------------------- 读取（后台线程）
     def _read_stdout(self, proc):
-        outgoing = self._outgoing
         try:
             for line in proc.stdout:
                 if proc is not self.proc:
@@ -411,11 +432,11 @@ class Engine(QObject):
         except (OSError, ValueError):
             log.exception('读取网盘解析组件输出失败')
         finally:
-            if proc is self.proc:
-                if outgoing is not None:
-                    outgoing.put(None)
-                self._outgoing = None
-                self._wake_waiters()
+            with self._lock:
+                current = proc is self.proc
+                if current:
+                    self._disconnect_locked()
+            if current:
                 if not self._stopping and proc.poll() is None:
                     # 管道断了但进程还活着，不能让旧引擎和重启的引擎争用同一个任务目录。
                     try:
@@ -547,7 +568,8 @@ class Engine(QObject):
             self._restarts = 0
         self._ready_since = None
         self._clear_progress()
-        self._wake_waiters()
+        with self._lock:
+            self._disconnect_locked()
         for rid in list(self._callbacks):
             cb = self._take(rid)
             if cb is not None:

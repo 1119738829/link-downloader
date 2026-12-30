@@ -216,10 +216,12 @@ class ParseCache(Store):
 
     def _find(self, url, probe, fresh):
         key, soon = link_key(url), time.time() + 600
+        # 要显示指定播放列表时，后来单独解析同一视频得到的频道不能替换它。
+        listed = probe and 'list' in parse_qs(key.partition('#')[0].partition('?')[2])
         with self._index:
             rows = [self._rows[link] for link in self._names.get(key, ())]
             rows += [self._rows[link] for r in rows if r.named for link in self._names.get(r.pages, ())]        # 短链接、作品自己的地址各解析过一次的，哪个新用哪个
-        return max((r for r in rows if self._alive(r) and (not probe or r.probed == 1 or r.probed and r.link == key)
+        return max((r for r in rows if self._alive(r) and (not probe or r.probed and (r.link == key or r.probed == 1 and not listed))
                     and not (fresh and r.good and r.good < soon)), key=lambda r: r.at, default=None)
 
     def load(self):

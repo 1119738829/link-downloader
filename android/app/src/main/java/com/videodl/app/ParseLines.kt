@@ -17,25 +17,42 @@ internal class ParseLines(private val scope: CoroutineScope,
     /** many：这个网站一起加进来几个；wanted：轮到时还要不要；say：在卡片上说排到哪了，空的 = 轮到了 */
     class Job(val url: String, val many: Int, val wanted: () -> Boolean, val say: (String) -> Unit, val run: suspend () -> Unit)
 
-    private val lines = HashMap<String, ArrayDeque<Job>>()
+    private class Line(first: Job) {
+        val jobs = ArrayDeque(listOf(first))
+        var many = first.many
+        val done = Channel<Unit>(Channel.CONFLATED)
+    }
+    private val lines = HashMap<String, Line>()
     internal val idle get() = lines.isEmpty()
+
+    /** 暂停、移除或换网后，立即重看队伍，不用等下一秒更新倒计时。 */
+    fun wake() = lines.values.toList().forEach { it.done.trySend(Unit) }
+
+    /** 继续或重试的单张回到同站的队尾，沿用原批数量。刚贴的单条不用等。 */
+    fun rejoin(place: Place, again: Boolean): Place {
+        val line = if (again) lines[place.site] else null
+        return if (line == null) place else Place(place.site, maxOf(place.many, line.many), place.site, place.kept)
+    }
 
     fun add(site: String, job: Job) {
         lines[site]?.let {
-            job.say("排队中，前面还有 ${it.size + 1} 个")
-            it.addLast(job)
+            job.say("排队中，前面还有 ${it.jobs.size + 1} 个")
+            it.many = maxOf(it.many, job.many)
+            it.jobs.addLast(job)
             return
         }
-        val jobs = ArrayDeque(listOf(job))
-        lines[site] = jobs
+        val line = Line(job)
+        lines[site] = line
         scope.launch {
             var busy = 0
-            val done = Channel<Unit>(Channel.CONFLATED)
+            val jobs = line.jobs
+            val done = line.done
             while (true) {
                 jobs.removeAll { !it.wanted() }         // 卡片移除了的不占时间
                 val next = jobs.firstOrNull()
                 if (next == null && busy == 0) break    // 全部解析完了才散：最后一个还没完时又加进来的，也得等它
                 val left = next?.let { turn(it.url, site, it.many, busy) } ?: 1.0
+                if (next != null && !next.wanted()) continue
                 if (next != null && left <= 0) {
                     jobs.removeFirst()
                     next.say("")

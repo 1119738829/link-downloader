@@ -423,7 +423,8 @@ class PhoneResultsTest(unittest.TestCase):
         self.b.release_result(back['key'])
         plain = {'kind': '播放列表', 'title': '列表', 'current': -1, 'entries': entries, 'platform': 'YouTube', 'label': '播放列表', 'summary': '4 个', 'episodes': 4}
         self.keep('plain', {'url': 'https://www.youtube.com/playlist?list=1', 'state': 'list'}, None, json.dumps(plain))
-        self.assertEqual(self.back('plain')['result'], {'playlist': plain})
+        numbered = [{**e, 'episode': f'第{i:02d}集'} for i, e in enumerate(entries, 1)]
+        self.assertEqual(self.back('plain')['result'], {'playlist': {**plain, 'entries': numbered}})
 
     def test_collection_of_a_video(self):
         col = {'kind': '合集', 'title': '合集', 'entries': [{'url': 'https://a/1', 'title': '一'}, {'url': 'https://a/2', 'title': '二'}], 'current': 1}
@@ -431,6 +432,7 @@ class PhoneResultsTest(unittest.TestCase):
             got = self.parsed(_video(), probe=True)
         self.keep('a', {'url': got['url'], 'state': 'ok'}, got)
         result = self.back('a')['result']
+        self.assertEqual((got['episode'], result['episode']), ('第02集', '第02集'))
         self.assertEqual(result['collection'], got['collection'])
         self.assertEqual(json.loads(self.b.collection_entries(result['key']))['entries'], col['entries'])
         self.b.release_result(result['key'])

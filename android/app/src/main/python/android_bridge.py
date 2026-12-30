@@ -211,7 +211,7 @@ def set_connections(n):
 
 
 def set_parse_gap(n):
-    """设置里改了「批量解析间隔」（0–20 秒，0 = 自动）"""
+    """设置里改了「批量解析间隔」（0–30 秒，0 = 自动）"""
     global _parse_gap
     from app.config import MAX_PARSE_GAP
     _parse_gap = min(max(int(n), 0), MAX_PARSE_GAP)
@@ -264,7 +264,6 @@ collection_switch = _part_parse.collection_switch
 collection_more = _part_parse.collection_more
 pixiv_verify_private = _part_parse.pixiv_verify_private
 bili_favorites = _part_parse.bili_favorites
-_is_full_video = _part_parse._is_full_video
 _playlist_result = _part_parse._playlist_result
 _video_result = _part_parse._video_result
 _shown = _part_parse._shown

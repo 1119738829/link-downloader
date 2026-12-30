@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class XunleiTest {
+    @Test fun distinguishMissingProfilesFromOtherLoginErrors() {
+        val unsupported = xunleiLoginHint(IllegalStateException("MULTI_PROFILE"))
+        assertTrue(unsupported, "不支持" in unsupported && "电脑版" in unsupported)
+        val unknown = xunleiLoginHint(IllegalStateException("private detail"))
+        assertTrue(unknown, "重试" in unknown && "不支持" !in unknown && "private detail" !in unknown)
+    }
+
     private val profile = "0123456789abcdef0123456789abcdef"
     private val origin = "https://pan.xunlei.com"
     private fun request(op: String) = JSONObject().put("op", op).put("id", "reply1")
