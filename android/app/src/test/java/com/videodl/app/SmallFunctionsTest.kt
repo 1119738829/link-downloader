@@ -61,6 +61,62 @@ class StorageTest {
         return mine
     }
 
+    @Test fun motionPhotosKeepTheWholeSuffixAcrossMediaStoreAndSafCollisions() {
+        val name = "图集.第 2 张.MP.jpg"
+        assertEquals(List(60) { if (it == 0) name else "图集.第 2 张 ($it).MP.jpg" }, save60(name))
+        // 自选目录里可能已有同名文件夹，系统仅按最后一段后缀编号会破坏 .MP.jpg。
+        val existing = setOf(name, "图集.第 2 张 (1).MP.jpg", "图集.第 2 张 (3).MP.jpg")
+        assertEquals("图集.第 2 张 (2).MP.jpg", Storage.numbered(name, existing::contains) { it })
+    }
+
+    @Test fun concurrentMotionSavesRecheckPublishedNamesAndKeepExistingEntries() {
+        val name = "图集.MP.jpg"
+        val used = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        used.add(name)
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val jobs = (1..8).map {
+                workers.submit<String> {
+                    Storage.numbered(name, used::contains) { candidate ->
+                        check(used.add(candidate))
+                        candidate
+                    }
+                }
+            }
+            assertEquals((1..8).map { "图集 ($it).MP.jpg" }.toSet(), jobs.map { it.get() }.toSet())
+            assertTrue(name in used)
+        } finally {
+            workers.shutdownNow()
+        }
+    }
+
+    @Test fun pendingMediaRowIsReservedUntilPublicationOrFailureOnlyInItsOwnFolder() {
+        val name = "图集.MP.jpg"
+        val error = runCatching {
+            Storage.withMediaName("Pictures/a", name, { false }) { first ->
+                assertEquals(name, first)
+                // 写完前 IS_PENDING 行可能查不到，第二次 insert 同名会拿到第一行的 URI。
+                assertEquals("图集 (1).MP.jpg", Storage.withMediaName("Pictures/a", name, { false }) { it })
+                assertEquals(name, Storage.withMediaName("Pictures/b", name, { false }) { it })
+                error("写入中断")
+            }
+        }.exceptionOrNull()
+        assertEquals("写入中断", error?.message)
+        assertEquals(name, Storage.withMediaName("Pictures/a", name, { false }) { it })
+    }
+
+    @Test fun ordinaryConcurrentFilesDoNotShareAPendingRowButLeaveSystemNumberingAlone() {
+        for (ext in listOf("mp4", "webp", "mp3")) {
+            val name = "影片.$ext"
+            Storage.withMediaName("Pictures/a", name, { error("无并发仍让系统编号") }) {
+                assertEquals(name, it)
+                val other = Storage.withMediaName("Pictures/a", name, { candidate -> candidate == "影片 (1).$ext" }) { new -> new }
+                assertEquals("影片 (2).$ext", other)
+            }
+            assertEquals(name, Storage.withMediaName("Pictures/a", name, { true }) { it })
+        }
+    }
+
     /** 重名的超过 32 个，系统不给存了，自己接着编号：Instagram 上同一个作者的视频常常全叫一个名字 */
     @Test
     fun manySameNames() {

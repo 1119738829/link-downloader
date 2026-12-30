@@ -218,13 +218,47 @@ object Storage {
         }
     }
 
+    private const val MOTION_SUFFIX = ".MP.jpg"
+    private val motionNameLock = Any()
+    private val pendingMedia = mutableSetOf<Pair<String, String>>()
+
+    private fun fileSuffix(name: String) = if (name.endsWith(MOTION_SUFFIX)) MOTION_SUFFIX else
+        name.substringAfterLast('.', "").let { if (it.isEmpty()) it else ".$it" }
+
+    /** MediaStore 在同一秒创建同名的临时行可能返回相同 URI。写入期间预留该目录下的名字，失败也释放。 */
+    internal fun <T> withMediaName(dir: String, name: String, taken: (String) -> Boolean, write: (String) -> T): T {
+        val folder = dir.lowercase()
+        fun pending(candidate: String) = folder to candidate.lowercase() in pendingMedia
+        val reserved = synchronized(pendingMedia) {
+            // 普通文件只在另一个任务正在写同名文件时提前编号；其余沿用系统的编号规则。
+            val chosen = if (pending(name) || name.endsWith(MOTION_SUFFIX))
+                tryNames(name, fileSuffix(name), 1, { pending(it) || taken(it) }) { it }
+            else name
+            pendingMedia.add(folder to chosen.lowercase())
+            chosen
+        }
+        return try {
+            write(reserved)
+        } finally {
+            synchronized(pendingMedia) { pendingMedia.remove(folder to reserved.lowercase()) }
+        }
+    }
+
     /** 按 [name] 新建文件。重名的系统会自己加「 (1)」，但是只肯加到 31，第 33 个起报错，下好的存不进去：接着从 32 起编号。
      *  [taken]：这个名字用过了。别的 App 的、卸载重装以前的看不见，碰上了再换下一个号 */
     internal fun <T> numbered(name: String, taken: (String) -> Boolean, create: (String) -> T): T {
-        val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) it else ".$it" }
-        val more = generateSequence(32) { it + 1 }.map { "${name.removeSuffix(ext)} ($it)$ext" }.filterNot(taken).take(10)
+        // 系统只认最后的 .jpg，会把动态照片改成「图.MP (1).jpg」。查重到新建（或发布）串行，写文件内容不持锁。
+        if (name.endsWith(MOTION_SUFFIX)) return synchronized(motionNameLock) {
+            tryNames(name, MOTION_SUFFIX, 1, taken, create)
+        }
+        return tryNames(name, fileSuffix(name), 32, taken, create)
+    }
+
+    private fun <T> tryNames(name: String, ext: String, start: Int, taken: (String) -> Boolean, create: (String) -> T): T {
+        val first = if (start == 1 && taken(name)) emptySequence() else sequenceOf(name)
+        val more = generateSequence(start) { it + 1 }.map { "${name.removeSuffix(ext)} ($it)$ext" }.filterNot(taken).take(10)
         var full: Exception? = null
-        for (one in sequenceOf(name) + more) {
+        for (one in first + more) {
             try {
                 return create(one)
             } catch (e: Exception) {
@@ -447,30 +481,35 @@ object Storage {
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
+        val motion = displayName.endsWith(MOTION_SUFFIX)
+        // 动态照片在发布时再查一次。忽略尚未发布的临时行（包括自己），并发的另一张会在锁内看到先发布的成品。
+        val published = if (motion) " AND ${MediaStore.MediaColumns.IS_PENDING}=0" else ""
         val taken = { name: String ->
             resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID),
-                "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf("$relativePath/", name), null)
+                "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?$published", arrayOf("$relativePath/", name), null)
                 ?.use { it.moveToFirst() } == true
         }
-        // 重名太多，安卓 10 在新建时报错。11 起写的时候用的是「.pending-」开头的临时名字，最后换成正式名字时才报：两处都要接着编号
-        var used = displayName
-        val uri = numbered(displayName, taken) { name ->
-            used = name
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            resolver.insert(collection, values) ?: error("无法在「$relativePath」创建文件")
+        return withMediaName(relativePath, displayName, taken) { reserved ->
+            // 安卓 10 在新建时报重名。11 起用临时名字，发布时才报：两处都要接着编号。
+            var used = reserved
+            val uri = numbered(reserved, taken) { name ->
+                used = name
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                resolver.insert(collection, values) ?: error("无法在「$relativePath」创建文件")
+            }
+            publishPending(
+                write = { resolver.openOutputStream(uri)!!.use(write) },
+                publish = {
+                    numbered(used, taken) { name ->
+                        values.clear()
+                        if (motion || name != used) values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                },
+                discard = { resolver.delete(uri, "${MediaStore.MediaColumns.IS_PENDING} = 1", null) })
+            uri
         }
-        publishPending(
-            write = { resolver.openOutputStream(uri)!!.use(write) },
-            publish = {
-                numbered(used, taken) { name ->
-                    values.clear()
-                    if (name != used) values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                }
-            },
-            discard = { resolver.delete(uri, "${MediaStore.MediaColumns.IS_PENDING} = 1", null) })
-        return uri
     }
 
     internal fun publishPending(write: () -> Unit, publish: () -> Int, discard: () -> Unit) {
