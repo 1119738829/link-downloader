@@ -29,7 +29,6 @@ DIST = output_root(sys.argv[1:])
 FOLDER = os.path.join(DIST, '链接解析下载器')
 APK, ZIP, SETUP = (os.path.join(DIST, 'installer', f'LinkDownloader-{VER}-{x}') for x in ('android.apk', 'windows.zip', 'windows-setup.exe'))
 PHONE = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')
-PHONE_ONLY = {'app.motion_photo'}       # 只有手机版用到的，电脑版不打包
 INSTALLED = {EXE_NAME: 'installed-entry.exe', MCP_NAME: 'installed-mcp.exe'}      # 安装版换用的入口，装好后还叫前面的名字
 # 别人的东西里本来就有的：yt-dlp 各网站公开的网页 key、OpenSSL 和 cryptography 里的「BEGIN PRIVATE KEY」字样
 OTHERS = re.compile(r'yt_dlp[./]extractor|ffmpeg/av|Qt6Network|Cryptodome|/libcrypto|/libssl|!cryptography\.hazmat\.primitives\.serialization\.ssh$')
@@ -191,7 +190,7 @@ def check_exe(folder):
               for where in ('app', 'link_agent') for p in glob.glob(os.path.join(ROOT, where, '**', '*.py'), recursive=True)}
     for file, entry, tag in ((EXE_NAME, 'main', '电脑版'), (MCP_NAME, 'agent_main', 'AI 助手')):
         used |= check_program(os.path.join(folder, file), entry, tag, source)
-    for name in sorted(set(source) - used - PHONE_ONLY):
+    for name in sorted(set(source) - used):
         found.append(f'电脑版  两个程序里都没有 {name}')
     data = tree(os.path.join(folder, '_internal', 'app'))           # 图标、字体
     for rel, p in data.items():
@@ -225,11 +224,11 @@ def check_program(exe, entry, tag, source):
             if name.split('.')[0] in ('app', 'link_agent'):
                 got[name] = code
     # 软件本身该有全部 app 模块。link_agent 分在两个程序里，合起来齐不齐由 check_exe 看
-    for name in sorted({entry, *(k for k in source if entry == 'main' and k.split('.')[0] == 'app' and k not in PHONE_ONLY)} - set(got)):
+    for name in sorted({entry, *(k for k in source if entry == 'main' and k.split('.')[0] == 'app')} - set(got)):
         found.append(f'{tag}  少了 {name}')
     for name in sorted(got):
-        if name not in want or name in PHONE_ONLY:
-            found.append(f'{tag}  多了 {name}：源码里没有，或者只有手机版用')
+        if name not in want:
+            found.append(f'{tag}  多了 {name}：源码里没有')
         else:
             with open(want[name], 'rb') as f:
                 same += same_source(tag, got[name], name, f.read())
