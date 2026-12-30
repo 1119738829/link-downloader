@@ -491,8 +491,9 @@ def douyin_lives(html):
             video = img.get('video') if isinstance(img, dict) else None
             if not isinstance(video, dict) or not img.get('uri') or not video.get('uri'):
                 continue
+            urls = douyin_source.unmarked(traverse_obj(video, ('playAddr', ..., 'src', {url_or_none})) or [])
             out[img['uri']] = {'video_id': video['uri'], 'duration': (int_or_none(video.get('duration')) or 0) / 1000,
-                               'url': traverse_obj(video, ('playAddr', ..., 'src', {url_or_none}), get_all=False)}
+                               'url': urls[0] if urls else None}
     return out
 
 
@@ -636,10 +637,13 @@ class DouyinShareIE(InfoExtractor):
         """封面：cover 常常是缩小、裁过的（300×400）。作者自己传了封面时 dynamic_cover 就是那张原图（编号一样）；
         没传的话它是一段会动的小图，用 origin_cover（视频里截的，没有裁）。"""
         cover, raw, origin = (video.get(k) or {} for k in ('cover', 'dynamic_cover', 'origin_cover'))
-        url = lambda c: traverse_obj(c, ('url_list', 0, {url_or_none}))        # noqa: E731
-        if raw.get('uri') and raw['uri'] == cover.get('uri'):
-            return url(raw) or url(cover)
-        return url(origin) if '300x400' in (url(cover) or '300x400') and url(origin) else url(cover)
+        uploaded = raw.get('uri') and raw['uri'] == cover.get('uri')
+        covers = (raw, cover, origin) if uploaded else (cover, origin)
+        urls = traverse_obj(covers, (..., 'url_list', ..., {url_or_none})) or []
+        urls = douyin_source.unmarked(urls) or urls
+        if not uploaded:
+            urls.sort(key=lambda u: '300x400' in u)
+        return urls[0] if urls else None
 
     def _images(self, aweme_id, images):
         """图文里的全部图片。分享接口不说哪些是实况图，只有网页版说：有浏览器能用时去看一眼，拿到动态部分的视频编号，
@@ -679,17 +683,27 @@ class DouyinShareIE(InfoExtractor):
         urls = []
         for field in ('origin_url_list', 'download_url_list', 'url_list'):
             group = _picture_urls(reversed(img.get(field) or []))
-            urls.extend(u for u in group if u not in urls and (field == 'url_list' or 'watermark' not in u.lower()))
+            urls.extend(u for u in group if u not in urls)
         if not urls:
             return None
+        urls = douyin_source.unmarked(urls) or urls
         main = urls[0]
         out = {'url': main, 'ext': image_ext(main), 'alt_urls': [u for u in urls if u != main],
                'width': int_or_none(img.get('width')), 'height': int_or_none(img.get('height')),
                'http_headers': self._HEADERS}
-        live = traverse_obj(img, ('video', 'play_addr', 'url_list', 0, {url_or_none}))
+        live = self._play_url(img.get('video'))
         if live:
-            out['live'] = {'url': live.replace('/playwm/', '/play/'), 'ext': 'mp4'}
+            out['live'] = {'url': live, 'ext': 'mp4'}
         return out
+
+    @staticmethod
+    def _play_url(video):
+        urls = traverse_obj(video, ('play_addr', 'url_list', ..., {url_or_none})) or []
+        clean = douyin_source.unmarked(urls)
+        if clean:
+            return clean[0]
+        if urls:
+            return urls[0].replace('/playwm/', '/play/', 1)
 
     @staticmethod
     def _music(item):
@@ -961,7 +975,8 @@ class DouyinShareIE(InfoExtractor):
         own = video.get('play_addr') or {}
         w, h, size = (int_or_none(own.get(k)) or 0 for k in ('width', 'height', 'data_size'))
         ratio = {540: '540p', 576: '540p', 720: '720p'}.get(min(w, h))
-        url = next((u for u in own.get('url_list') or () if '/aweme/v1/play/' not in u and url_or_none(u)), '')
+        urls = douyin_source.unmarked(u for u in own.get('url_list') or () if url_or_none(u))
+        url = next((u for u in urls if '/aweme/v1/play/' not in u), '')
         if not (ratio and url and size) or max(w, h) * 9 > min(w, h) * 16.1:         # 比 16:9 还扁的，各档不是照短边分的
             return {}
         try:
@@ -976,10 +991,10 @@ class DouyinShareIE(InfoExtractor):
         uri = traverse_obj(video, ('play_addr', 'uri'))
         src_w, src_h = int_or_none(video.get('width')), int_or_none(video.get('height'))
         if not uri:
-            play = traverse_obj(video, ('play_addr', 'url_list', 0, {url_or_none}))
+            play = self._play_url(video)
             if not play:
                 raise ExtractorError('没有找到视频地址', expected=True)
-            return [{'url': play.replace('/playwm/', '/play/'), 'format_id': 'default', 'ext': 'mp4',
+            return [{'url': play, 'format_id': 'default', 'ext': 'mp4',
                      'width': src_w, 'height': src_h, 'http_headers': self._as(play)}]
 
         formats, seen_sizes, shut, told, picked = [], {}, None, False, self.get_param('vd_want') or {}          # picked：重新解析的，原来选的是哪几档（quality.wanted）
@@ -1690,9 +1705,10 @@ def _tiktok_images(aweme):
             urls = []
             for field in keys:
                 group = _picture_urls(traverse_obj(img, (field, key[1], ...)) or [])
-                urls.extend(u for u in group if u not in urls and (field == key[0] or 'watermark' not in u.lower()))
+                urls.extend(u for u in group if u not in urls)
             if not urls:
                 continue
+            urls = douyin_source.unmarked(urls) or urls
             out.append({'url': urls[0], 'alt_urls': urls[1:], 'ext': image_ext(urls[0]),
                         'width': int_or_none(img.get('imageWidth') or traverse_obj(img, ('display_image', 'width'))),
                         'height': int_or_none(img.get('imageHeight') or traverse_obj(img, ('display_image', 'height')))})

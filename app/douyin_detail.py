@@ -13,7 +13,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
-from . import douyin_comments, douyin_posts, fastdl, human_check, pacing
+from . import douyin_comments, douyin_posts, douyin_source, fastdl, human_check, pacing
 
 log = logging.getLogger(__name__)
 _DETAIL = '/aweme/v1/web/aweme/detail/'
@@ -65,6 +65,7 @@ def _gears(video):
         codec = {0: 'h264', 1: 'h265'}.get(g.get('is_bytevc1') or g.get('is_h265') or 0)
         # 带签名的播放入口每次转到新的地址，放前面；直接的地址三个多小时就过期。各留一个：第三个很少用得上，合集、主页一次又记下很多个
         urls = [u for u in addr.get('url_list') or [] if urlparse(u).scheme == 'https']
+        urls = douyin_source.unmarked(urls) or urls
         entry, plain = ([u for u in urls if ('/aweme/v1/play/' in u) is x] for x in (True, False))
         urls = [*entry[:1], *plain[:1]] if entry and plain else urls[:2]
         if g.get('format') != 'mp4' or not (codec and w and h and size and urls):

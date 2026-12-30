@@ -4,7 +4,7 @@ import os
 import re
 import time
 from urllib.parse import urlsplit
-from .. import core, fastdl
+from .. import core, douyin_source, fastdl
 
 
 # 旧任务使用的三个标识保持不变。单选视频不涉及图片质量。
@@ -28,12 +28,29 @@ def save_label(fmt):
     return ' + '.join(name for name, wanted in zip(('图片', '视频', '动态照片'), save_parts(fmt)) if wanted)
 
 
+def _picture_source(info, img, compressed):
+    """旧版卡片可能仍把水印版列在前面。压缩图没有干净地址时，改用同页原图在本机压缩。"""
+    src = (img.get('compressed') if compressed else None) or img
+    urls = [src['url'], *(src.get('alt_urls') or [])]
+    if info.get('extractor_key') == 'DouyinShare':
+        clean = douyin_source.unmarked(urls)
+        if not clean and src is not img:
+            return _picture_source(info, img, False)
+        urls = clean or urls
+    return src, urls
+
+
 def gallery_items(info):
     """图文的每张图（选图片的网格用）：[{'i': 第几张（从 1 起）, 'thumb': 小图地址, 'url': 原图, 'headers': 请求头,
     'live': 有没有实况视频, 'width', 'height'}]"""
     out = []
     for i, img in enumerate((info or {}).get('vd_gallery') or [], 1):
-        out.append({'i': i, 'thumb': img.get('thumb') or img['url'], 'url': img['url'],
+        url, thumb = img['url'], img.get('thumb')
+        if info.get('extractor_key') == 'DouyinShare':
+            url = _picture_source(info, img, False)[1][0]
+            if thumb and not douyin_source.unmarked([thumb]):
+                thumb = _picture_source(info, img, True)[1][0]
+        out.append({'i': i, 'thumb': thumb or url, 'url': url,
                     'headers': img.get('http_headers') or info.get('http_headers') or {},
                     'live': bool((img.get('live') or {}).get('url')),
                     'width': img.get('width') or 0, 'height': img.get('height') or 0})
@@ -62,14 +79,15 @@ def gallery_files(info, with_live=True, pick=None, codec_pref='compat', compress
             continue
         headers = img.get('http_headers') or info.get('http_headers') or {}
         # 没有单独的压缩地址时仍下原图，两个客户端各自用本地图片库压缩。缩略图永远不作为下载源。
-        src = (img.get('compressed') if compressed else None) or img
-        out.append((i, [src['url'], *(src.get('alt_urls') or [])], src.get('http_headers') or headers,
-                    src.get('ext') or 'jpg', False))
+        src, urls = _picture_source(info, img, compressed)
+        out.append((i, urls, src.get('http_headers') or headers, src.get('ext') or 'jpg', False))
         live = img.get('live') or {}
         if with_live and live.get('url'):
             urls = [live['url'], *(live.get('alt_urls') or [])]
             if live.get('h264'):
                 urls.insert(0 if codec_pref in ('compat', 'h264') else 1, live['h264'])
+            if info.get('extractor_key') == 'DouyinShare':
+                urls = douyin_source.unmarked(urls) or urls
             out.append((i, urls, live.get('http_headers') or headers, live.get('ext') or 'mp4', True))
     return out
 

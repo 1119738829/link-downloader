@@ -4,6 +4,7 @@ import android.content.Context
 import com.chaquo.python.Python
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /** 解析要多等一会儿时（YouTube 拦了一下，自动再试），Python 叫一声：把这句话显示在卡片上。返回 false：卡片已经移除了，不用再试 */
 interface ParseNote {
@@ -328,6 +329,9 @@ class DownloadCallback(private val onProgress: (Long, Long, Long, String) -> Uni
     /** 只下载一段时：连不上、正在重试（「连接断开，正在重试（2/10）」），显示在哪由 Clip 定 */
     @Volatile var onRetry: ((String) -> Unit)? = null
     fun on_retry(text: String) { onRetry?.invoke(text) }
+
+    fun remux_motion(src: String, dest: String): Boolean =
+        Ffmpeg.remux(File(src), File(dest), audioOnly = false, isCancelled = ::is_cancelled)
 
     fun is_cancelled(): Boolean = cancelled
 }

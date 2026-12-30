@@ -90,7 +90,8 @@ def public_sources(values):
                     value = 'https:' + value
                 if value.startswith('https://') and len(value) <= 8192 and value not in found:
                     found.append(value)
-    return found
+    from app.douyin_source import unmarked
+    return unmarked(found) or found
 
 
 def media(obj, work):

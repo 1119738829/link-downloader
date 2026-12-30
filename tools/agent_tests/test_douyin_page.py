@@ -106,7 +106,8 @@ class DesktopPage(unittest.TestCase):
 
     def test_gallery_chunks_ignore_other_items_and_keep_order(self):
         item = dict(awemeId=WORK, images=[
-            {'urlList': ['https://media.example.org/a.webp', 'https://media.example.org/a.jpg']},
+            {'urlList': ['https://media.example.org/a.webp', 'https://media.example.org/a.jpg',
+                         'https://media.example.org/a~tplv-dy-lqen-new-water:1080:1920:author.jpg']},
             {'urlList': ['//media.example.org/b.jpg']},
             {'urlList': ['https://media.example.org/a.jpg']}])
         text = json.dumps([dict(item, awemeId='other'), dict(awemeId=WORK, aweme=None), item])

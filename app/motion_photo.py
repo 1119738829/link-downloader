@@ -13,7 +13,7 @@ import json
 import os
 import struct
 import tempfile
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 
 SUFFIX = '.MP.jpg'          # 谷歌规范要求文件名以 MP.jpg 结尾
 _LPEX_LIMIT = 32 << 20      # OPPO 的 lpex 需要复制视频并改写目录。大文件按通用规范写，保留 OPPO 照片标记。
@@ -164,6 +164,32 @@ def _add_lpex(video, at_us):
     struct.pack_into('>I', out, moov[1], end - moov[1] + len(box))
     out[end:end] = box
     return out
+
+
+@contextmanager
+def mp4_source(path, remux):
+    """抖音实况原片可能是 MOV。只给动态照片换封装，单独保存的视频仍用原件。"""
+    from .core.gallery import sniff_ext
+    from .motion_video import has_video_track
+
+    if path.lower().endswith('.mp4'):
+        yield path
+        return
+    if not path.lower().endswith('.mov') or not remux:
+        raise ValueError('视频格式不兼容')
+
+    def check(file, ext):
+        with open(file, 'rb') as f:
+            if sniff_ext(f.read(16)) != ext or not has_video_track(f, os.fstat(f.fileno()).st_size):
+                raise ValueError('实况视频不完整或格式不支持')
+
+    check(path, 'mov')
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as folder:
+        mp4 = os.path.join(folder, 'motion.mp4')
+        if not remux(path, mp4):
+            raise ValueError('实况视频无法换封装')
+        check(mp4, 'mp4')
+        yield mp4
 
 
 def join(jpg_path, mp4_path, dest, at_us=0, style='google', stopped=None):

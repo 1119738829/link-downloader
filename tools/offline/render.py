@@ -1712,6 +1712,24 @@ class MotionExtractTest(unittest.TestCase):
                 self.rejected(data)
 
     @needs_program('ffmpeg')
+    def test_mov_to_motion_photo(self):
+        from app import gallery_compress, motion_video
+        jpg, mov, dest = (self.root / name for name in ('in.jpg', 'in.mov', 'photo.MP.jpg'))
+        ff = PROGRAMS['ffmpeg']
+        subprocess.run([ff, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=80x60:rate=8:duration=1',
+                        '-frames:v', '1', jpg, '-c:v', 'libx264', mov], check=True, timeout=12)
+        original = mov.read_bytes()
+        self.assertEqual(core.sniff_ext(original), 'mov')
+        gallery_compress.join_photo(str(jpg), str(mov), str(dest), str(self.root), lambda: False)
+        self.assertEqual(mov.read_bytes(), original)
+        out = io.BytesIO()
+        self.assertEqual(motion_video.extract(dest, out), 'mp4')
+        self.assertEqual(core.sniff_ext(out.getvalue()), 'mp4')
+        subprocess.run([ff, '-v', 'error', '-xerror', '-i', 'pipe:0', '-f', 'null', '-'],
+                       input=out.getvalue(), check=True, timeout=12)
+        self.assertEqual(set(self.root.iterdir()), {jpg, mov, dest})
+
+    @needs_program('ffmpeg')
     def test_phone_roundtrip(self):
         from app import motion_photo
         jpg, video = self.root / 'in.jpg', self.root / 'in.mp4'

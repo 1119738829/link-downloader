@@ -133,6 +133,10 @@ def _is_video(f):
     return vc is not None or bool(f.get('height') or f.get('width')) or f.get('ext') in ('mp4', 'webm', 'flv', 'mkv', 'mov')
 
 
+def _watermarked(f):
+    return bool(re.search(r'(?:^|,\s*)(?:watermark(?:ed)?|带水印版?)$', f.get('format_note') or '', re.I))
+
+
 def _has_audio(f):
     return f.get('acodec') != 'none'
 
@@ -574,16 +578,18 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
 
     combined = []
     groups = {}
-    for f in formats:
-        if not _is_video(f):
-            continue
+    videos = [f for f in formats if _is_video(f) and (hdr or (f.get('dynamic_range') or 'SDR').upper() == 'SDR')]
+    clean = [f for f in videos if not _watermarked(f)]
+    silent = not any(_has_audio(f) for f in videos)
+    if any(not f.get('has_drm') and (silent or _has_audio(f) or best_audio) and not (iwara and f.get('format_id') == 'preview')
+           for f in clean):
+        videos = clean
+    for f in videos:
         res = short_side(f)
         fps = f.get('fps') or 0
         fps_tag = round(fps) if fps and fps > 32 else 0
         # HDR 和普通版本分开列（同分辨率同帧率，不然 HDR 会被合并掉）；B站的 HDR 本来就是单独的档位
         dr = (f.get('dynamic_range') or 'SDR').upper()
-        if not hdr and dr != 'SDR':
-            continue
         variant = str(f.get('format_id') or '').lower() if iwara else ''
         if variant not in ('source', 'preview'):
             variant = ''
@@ -621,7 +627,7 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
         if not fid_txt or fid_txt.isdigit() or fid_txt.startswith(('hls', 'dash', 'http')):
             fid_txt = '原画质'           # 看不出分辨率的（如网页嗅探到的单一播放列表）：yt-dlp 给的编号没有意义
         res_txt = f'{res}p{fps_tag or ""}' if res else (
-            '带水印版' if 'watermark' in note_raw.lower() else (note_raw or fid_txt))
+            '带水印版' if _watermarked(f) else (note_raw or fid_txt))
         if variant:
             note = '原画' if variant == 'source' else '预览'
             if not res:

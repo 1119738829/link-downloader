@@ -77,8 +77,8 @@ def join_photo(image, video, dest, folder, stopped):
     if stopped():
         raise core._Stopped()
     fmt = _static_format(image, os.path.getsize(image))
-    if not fmt or not video.lower().endswith('.mp4'):
-        raise ValueError('需要静态图片和 MP4 视频')
+    if not fmt:
+        raise ValueError('需要静态图片')
     if fmt != 'jpg':
         from PySide6.QtGui import QImageReader, QImageWriter
         with _encode:
@@ -99,7 +99,17 @@ def join_photo(image, video, dest, folder, stopped):
                     raise ValueError('无法写入 JPEG')
             finally:
                 del writer
-    motion_photo.join(image, video, dest, stopped=stopped)
+
+    def remux(src, out):
+        from .config import ffmpeg_executable
+        from .ffmpeg_runner import run_ffmpeg
+        run_ffmpeg([ffmpeg_executable(), '-nostdin', '-v', 'error', '-n', '-xerror', '-abort_on', 'empty_output_stream',
+                    '-protocol_whitelist', 'file', '-f', 'mov', '-i', src, '-map', '0:v:0', '-map', '0:a:0?',
+                    '-c', 'copy', '-movflags', '+faststart', out], should_stop=stopped)
+        return True
+
+    with motion_photo.mp4_source(video, remux) as mp4:
+        motion_photo.join(image, mp4, dest, stopped=stopped)
 
 
 def fetch_smaller(ydl, job, original, path, on_bytes, stopped, retry_expired):

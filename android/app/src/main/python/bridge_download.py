@@ -595,7 +595,8 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
     notes = []
     if motion:
         numbers = []
-        results = _join_motion(jobs, results, numbers, local, should_stop, keep_image=images, keep_video=videos)
+        results = _join_motion(jobs, results, numbers, local, should_stop, keep_image=images, keep_video=videos,
+                               remux=getattr(callback, 'remux_motion', None))
         split = sum(job[4] for job in jobs) - sum(path.endswith('.MP.jpg') for path in results)
         if split:
             notes.append(f'{split} 组实况无法安全合成动态照片，已分开保存图片和视频')
@@ -730,7 +731,7 @@ def extract_motion_video(source, destination):
                 os.remove(destination)
 
 
-def _join_motion(jobs, files, numbers=None, compact=None, stopped=None, *, keep_image=False, keep_video=False):
+def _join_motion(jobs, files, numbers=None, compact=None, stopped=None, *, keep_image=False, keep_video=False, remux=None):
     """实况图的照片和视频合成动态照片（motion_photo.py）。实在合不成的还是两个文件，都留着"""
     from app import motion_photo
     photo, out = {}, []
@@ -747,14 +748,13 @@ def _join_motion(jobs, files, numbers=None, compact=None, stopped=None, *, keep_
                 with _motion_lock:
                     if stopped and stopped():
                         raise _Cancelled()
-                    if not path.lower().endswith('.mp4'):
-                        raise ValueError('视频格式不兼容')
                     jpg = bridge._as_jpeg(source, compact=True) if compact and job[0] in compact else bridge._as_jpeg(source)
                     if stopped and stopped():
                         raise _Cancelled()
                     if os.path.getsize(jpg) > _jpeg_limit:
                         raise ValueError('照片文件过大')
-                    motion_photo.join(jpg, path, dest, style=motion_photo.style_for(_phone_brand()), stopped=stopped)
+                    with motion_photo.mp4_source(path, remux) as mp4:
+                        motion_photo.join(jpg, mp4, dest, style=motion_photo.style_for(_phone_brand()), stopped=stopped)
             except InterruptedError:
                 raise _Cancelled() from None
             except (ValueError, OSError, MemoryError):
@@ -976,6 +976,14 @@ class _SafeCallback:
             self._cb.on_retry(str(text))
         except Exception:  # noqa: BLE001
             pass
+
+    def remux_motion(self, src, dest):
+        try:
+            return self._cb.remux_motion(src, dest)
+        except Exception:  # Kotlin 取消或本机 FFmpeg 不可用
+            if self.is_cancelled():
+                raise _Cancelled() from None
+            return False
 
     def is_cancelled(self):
         try:

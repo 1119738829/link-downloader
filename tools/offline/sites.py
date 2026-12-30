@@ -116,6 +116,68 @@ class DouyinLiveTest(unittest.TestCase):
             self.assertTrue(urls[0].endswith('ratio=' + ratio) and 'video_id=v0200fg' in urls[0], urls)
             self.assertEqual(len(urls), 3)
 
+    def test_watermarked_downloads_never_replace_clean_pictures(self):
+        ex = core.yt().extractors
+        base = 'https://p.example/a~tplv-dy-lqen-new'
+        jpg, webp = (base + f':1080:1920:q80.{ext}?sign=watermark' for ext in ('jpeg', 'webp'))
+        marked = base + '-water:1080:1920:author:q80.'
+        source = {'url_list': [webp, jpg, marked + 'jpeg'], 'origin_url_list': [base + '-watermark.jpg'],
+                  'download_url_list': [marked + 'webp', marked + 'jpeg'],
+                  'video': {'play_addr': {'url_list': ['https://v.example/live.mp4']}}}
+        info = ex.gallery_info({'id': '1', 'title': '图文'}, [ex.DouyinShareIE()._image(source)])
+        self.assertEqual(info['thumbnail'], jpg)
+        self.assertEqual(core.gallery_items(info)[0]['thumb'], webp)
+        self.assertEqual(core.gallery_files(info)[0][1], [jpg, webp])
+        self.assertEqual(core.gallery_files(info, compressed=True)[0][1], [webp])
+        self.assertEqual(core.gallery_files(info)[1][1], ['https://v.example/live.mp4'])
+        for extra in ('https://p.example/w.jpg?watermark=1', 'https://p.example/w.jpg?watermark=true',
+                      'https://[bad/img.jpg'):
+            with self.subTest(url=extra):
+                plain = 'https://p.example/clean.jpg?watermark=0'
+                item = ex.DouyinShareIE()._image({'url_list': [plain], 'download_url_list': [extra]})
+                self.assertEqual([item['url'], *item['alt_urls']], [plain])
+
+    def test_restored_pictures_keep_page_numbers_and_prefer_clean_alternates(self):
+        marked = 'https://p.example/a~tplv-dy-lqen-new-water:1080:1920:author:q80.'
+        jpg, webp = 'https://p.example/b.jpg', 'https://p.example/b.webp'
+        old = {'url': marked + 'jpg', 'alt_urls': [jpg, marked + 'webp', webp], 'thumb': marked + 'webp',
+               'compressed': {'url': marked + 'webp', 'ext': 'webp', 'alt_urls': [webp]}}
+        info = {'extractor_key': 'DouyinShare', 'vd_gallery': [{'url': marked + 'jpg'}, old]}
+        jobs = core.gallery_files(info)
+        self.assertEqual([(i, urls) for i, urls, *_ in jobs], [(1, [marked + 'jpg']), (2, [jpg, webp])])
+        preview = core.gallery_items(info)[1]
+        self.assertEqual((preview['url'], preview['thumb']), (jpg, webp))
+        self.assertEqual(core.gallery_files(info, pick=(2,), compressed=True)[0][1], [webp])
+        old['compressed']['alt_urls'] = []
+        self.assertEqual(core.gallery_files(info, pick=(2,), compressed=True), jobs[1:])
+        self.assertEqual(core.gallery_files({**info, 'extractor_key': 'Other'})[1][1][0], marked + 'jpg')
+
+    def test_clean_video_precedes_watermarked_entry_and_live_backups(self):
+        ex = core.yt().extractors
+        ie = ex.DouyinShareIE(mock.Mock(params={}))
+        clean = 'https://v.example/clip.mp4?sign=watermark'
+        marked = 'https://aweme.snssdk.com/aweme/v1/playwm/?video_id=123'
+        video = {'play_addr': {'url_list': [marked, clean]}}
+        self.assertEqual(ie._extract_formats('123', video)[0]['url'], clean)
+        still = 'https://p.example/a.jpg'
+        first = ie._image({'url_list': [still], 'video': video})
+        self.assertEqual(first['live']['url'], clean)
+        old = {'url': still, 'live': {'url': clean, 'alt_urls': [marked]}}
+        self.assertEqual(core.gallery_files({'extractor_key': 'DouyinShare', 'vd_gallery': [old]})[1][1], [clean])
+        self.assertEqual(ie._extract_formats('123', {'play_addr': {'url_list': [marked]}})[0]['url'],
+                         'https://aweme.snssdk.com/aweme/v1/play/?video_id=123')
+
+    def test_explicit_video_watermark_is_only_used_without_a_clean_version(self):
+        clean = dict(format_id='play', url='https://v.example/play', width=720, height=1280, ext='mp4')
+        marked = dict(clean, format_id='download', width=1080, height=1920, format_note='Download video, watermarked')
+
+        def choices(*formats):
+            return [opt.format for opt in core.build_options({'formats': formats}) if opt.kind == 'video']
+        self.assertEqual(choices(marked, clean), ['play'])
+        self.assertEqual(choices(marked), ['download'])
+        self.assertEqual(choices(marked, dict(clean, format_note='No watermark')), ['play'])
+        self.assertEqual(choices(dict(marked, acodec='none'), dict(clean, acodec='none')), ['play'])
+
     def test_give_up(self):
         """拿不到网页：照常只有图片；连着两次就歇半小时再试（软件可能在托盘里开好几天，不能一直不试）"""
         ex, n = core.yt().extractors, []

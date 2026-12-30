@@ -1331,6 +1331,46 @@ class VideoRestoreTest(unittest.TestCase):
                     self.assertIn('实况视频', split['tag'])
                     self.assertNotIn('动态照片', split['tag'])
 
+    def test_douyin_motion_keeps_original_mov_and_embeds_mp4(self):
+        from .render import MotionExtractTest
+        clip = MotionExtractTest().clip
+        original, converted = clip(b'qt  '), clip()
+        photo = b'\xff\xd8\xff\xe0\0\x06JFIF\xff\xda\0\x02aa\xff\xd9'
+        info, opts = self.real_options(dict(id='1', title='实况', extractor_key='DouyinShare',
+                                           vd_gallery=[{'url': 'still', 'live': {'url': 'original', 'ext': 'mp4'}}]))
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            data = original if urls[0] == 'original' else photo
+            path = Path(path).with_suffix('.' + core.sniff_ext(data))
+            path.write_bytes(data)
+            return len(data), str(path)
+
+        def save(mode, output):
+            def remux(src, dest):
+                self.assertEqual(Path(src).read_bytes(), original)
+                Path(dest).write_bytes(output)
+                return True
+            self.cb.remux_motion.side_effect = remux
+            folder = tempfile.mkdtemp(dir=self.d)
+            opt = next(o for o in opts if o.format == mode)
+            with mock.patch.object(core, 'fetch_file', fetch):
+                result = json.loads(self.b.download(key, self.b.results._choice(opt), folder, self.cb))
+            paths = [Path(p) for p in result['files']]
+            self.assertEqual(set(Path(folder).iterdir()), set(paths))
+            return paths, result['note']
+
+        files, note = save('gallery+video+motion', converted)
+        self.assertEqual([p.name for p in files], ['实况_01.mov', '实况_01.MP.jpg'])
+        self.assertFalse(note)
+        self.assertEqual(files[0].read_bytes(), original)
+        self.assertTrue(files[1].read_bytes().endswith(converted))
+        for bad in (b'', original, clip(kind=b'soun')):
+            files, note = save('gallery+motion', bad)
+            self.assertIn('分开保存', note)
+            self.assertEqual([p.read_bytes() for p in files], [photo, original])
+
     @needs('PySide6')
     def test_motion_real_join_and_animated_image_fallback_keep_video_bytes(self):
         from PySide6.QtGui import QImage

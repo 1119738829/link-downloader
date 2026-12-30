@@ -9,6 +9,23 @@ _SERVER = re.compile(r'https?://(?:[\w-]+\.)*(?:douyinvod|365yg|zjcdn)\.com/', r
 _wants = {}             # {哪一台: 带不带}
 
 
+def unmarked(urls):
+    """平台在图片模板里写 -water:，在视频入口用 playwm。签名参数不参与判断。"""
+    out = []
+    for url in urls:
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            continue
+        if re.search(r'watermark|-water:|/playwm/', urllib.parse.unquote(parts.path), re.I):
+            continue
+        if any(key.lower() in ('watermark', 'water_mark') and value.lower() in ('1', 'true', 'yes', 'on')
+               for key, value in urllib.parse.parse_qsl(parts.query)):
+            continue
+        out.append(url)
+    return out
+
+
 def _host(url):
     return urllib.parse.urlsplit(url).hostname or ''
 
