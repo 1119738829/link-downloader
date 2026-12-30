@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
  * [section]：只下载这一段（开始秒、结束秒）。
  */
 class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boolean, val saveCover: Boolean,
-                   val section: Pair<Double, Double>? = null) {
+                   val section: Pair<Double, Double>? = null, override val addedAt: Long = downloadClock.next()) : DownloadEntry {
     // 原卡片关掉、重新解析、登录解锁清晰度，都不改变已加入的任务。
     val card = item.identity
     @Volatile var parseKey = item.key
@@ -92,7 +92,7 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     var note by mutableStateOf("")                  // 完成时的补充说明（如弹幕版失败改存原视频）
     var savedUri by mutableStateOf<Uri?>(null)
     var outputs: List<SavedOutput> = emptyList()
-    internal val gallery = GalleryProgress { isCancelled }
+    internal val gallery = GalleryProgress(separateMotion = option.galleryParts.let { it.size > 1 && GalleryPart.MOTION in it }) { isCancelled }
     // 全部下载时可以补齐以前只选过几页或后来增加了页数的画集。明确选择重下整部时仍另存。
     internal val priorPixivGalleries = if (platform == "Pixiv" && option.kind == "gallery")
         item.history.filter { it.id > 0 && (item.pick != null || it.quality != option.tag) }.map { it.id } else emptyList()
@@ -330,7 +330,7 @@ object DownloadRepo {
                         val tag = showTag(record.optString("quality"))
                         options = listOf(QualityOpt("", tag, if (bookMime(tag).isEmpty()) "video" else "text", record.optLong("size"), 0, 0))
                     }
-                    DownloadTask(id, item, 0, false, false).apply {
+                    DownloadTask(id, item, 0, false, false, addedAt = row.created).apply {
                         job = row
                         historyId = row.history
                         mime = row.mime
@@ -343,6 +343,7 @@ object DownloadRepo {
             }
         }
         withContext(Dispatchers.Main) {
+            downloadClock.restore(rows)
             tasks.addAll(rows)
             restored = true
         }
@@ -910,7 +911,7 @@ object DownloadRepo {
         task.outputs = outputs
         task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, first.toString(), total, outputs) }.getOrDefault(0L)
         finishAttempt(task)
-        val count = r.optInt("images", r.optInt("count", files.size))
+        val summary = gallerySavedSummary(outputs)
         val where = Storage.describePictures(tree, folder)
         withContext(Dispatchers.Main) {
             task.savedUri = first
@@ -922,7 +923,7 @@ object DownloadRepo {
             task.progress = 1f
             PyBridge.release(task.parseKey)
             task.status = TaskStatus.DONE
-            onMessage?.invoke("✓ 已保存 $count 张图片到$where")
+            onMessage?.invoke("✓ 已保存 ${summary}到$where")
             task.deliver({ (app as LinkApplication).cloud.uploadTask(it) }, onDone)
         }
         Notifier.done(app, task)

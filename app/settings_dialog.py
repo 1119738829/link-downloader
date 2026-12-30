@@ -257,6 +257,7 @@ class SettingsPanel(ui.Overlay):
             n.setChecked(k == key)
         self.stack.setCurrentWidget(self.pages[key])
         if key == 'network':
+            self._sync_ks_status()
             self._check_sites()
             self._check_pans()
         elif key == 'ai':
@@ -656,6 +657,17 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '自动打开下载文件夹', '一批任务全部完成时打开', self._toggle('open_dir_when_done'))
 
     # ------------------------------------------------------------ 网络与登录
+    def _sync_ks_status(self):
+        from . import ks_service
+        saved, auto = ks_service.load()
+        source = '内置 BugPk' if saved == ks_service.default_endpoint() else '自选接口'
+        self.ks_status.set_status(source + (' · 自动补全已开启' if auto else ' · 仅手动使用') if saved else '自动补全已关闭，未设置接口')
+
+    def _manage_ks(self):
+        from . import ks_live_ui
+        if ks_live_ui.manage(self.win):
+            self._sync_ks_status()
+
     def _page_network(self, lay):
         self._section(lay, '网络', first=True)
         proxy = QLineEdit(self.s.proxy)
@@ -669,6 +681,8 @@ class SettingsPanel(ui.Overlay):
         proxy.editingFinished.connect(set_proxy)
         proxy.setToolTip('例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080')
         self._row(lay, '代理', '百度、夸克、123 云盘不跟随系统代理，只走这里填的（重启软件后生效）；其它的马上生效', proxy, tip=False)
+        self.ks_status = self._row(lay, '快手实况补全', '开启后，在首页主动解析快手图片时，会把缺少实况的作品链接（含普通静图）发给第三方。可随时关闭。',
+                                   _btn('管理接口…', self._manage_ks))
         self._section(lay, '网站登录')
         from . import browser
         have = [n for n, _ in browser.installed()]

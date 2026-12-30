@@ -185,6 +185,19 @@ class ParseCacheTest(unittest.TestCase):
         self.now += 200
         self.assertEqual((cache.has(TUBE), cache.has(BILI)), (False, True))
 
+    def test_motion_source_expires_before_its_cover(self):
+        cache = self.open()
+        post = 'https://www.kuaishou.com/short-video/3xalbum'
+        for key in ('url', 'h264'):
+            clip = {'url': 'https://files.example/clip.mp4'}
+            clip[key] = 'https://files.example/motion.mp4?x-expires=' + str(int(self.now) + HOUR)
+            info = _info(post, 'KuaishouShare', thumbnail=None, formats=[], vd_gallery=[
+                {'url': 'https://files.example/cover.jpg', 'live': clip}])
+            self.assertTrue(cache.put(post, [(info, '')]))
+            self.assertTrue(cache.has(post))
+            self.now += HOUR + 1
+            self.assertFalse(cache.has(post), key)
+
     def test_compressed_gallery_expires_separately_from_thumbnails(self):
         cache = self.open()
         note = 'https://www.xiaohongshu.com/explore/' + 'b' * 24

@@ -1075,8 +1075,18 @@ class DownloadManager:
         logger = core._Logger(self.log, f'[任务{task.id}] ')
         compressed = task.compressed_gallery
         pixiv_gallery = info.get('extractor_key') == 'Pixiv'
-        with_live = 'live' in task.option.format.split('+')
-        jobs = core.gallery_files(info, with_live, task.pick, s.codec_preference, compressed=compressed and not pixiv_gallery)
+        from .gallery import save_parts
+        try:
+            images, clips, motion = save_parts(task.option.format)
+        except KeyError:
+            self._fail_task(task, error='图集保存选项已失效，请重新解析', error_raw='')
+            return
+        jobs = core.gallery_files(info, clips or motion, task.pick, s.codec_preference, compressed=compressed and not pixiv_gallery)
+        if clips and not images and not motion:
+            jobs = [j for j in jobs if j[4]]
+            if not jobs:
+                self._fail_task(task, error='所选图片没有实况视频，请重新选图', error_raw='')
+                return
         if not jobs:
             self._fail_task(task, error='这个图文里没有找到图片', error_raw='')
             return
@@ -1084,22 +1094,45 @@ class DownloadManager:
         lock = threading.Lock()
         got = {'bytes': 0, 'done': 0, 'new': 0, 'last': 0.0, 'kept': 0}
         created, errors, pending, saved = [], [], [], []
-        outputs = {}
+        outputs, parts, temporary, photos = {}, {}, {}, {}
+        paired = {j[0] for j in jobs if motion and j[4]}
+        fallback = 0
+        ready_photos = set()
 
         def record(job, path, existing=False):
             index, live = job[0], job[4]
-            outputs[index, live] = task.files.output(path, 'live' if live else 'image', index, existing)
+            parts[index, live] = path
+            if (index, live) not in temporary:
+                outputs[index, live] = task.files.output(path, 'live' if live else 'image', index, existing)
 
         t0 = time.monotonic()
         try:
-            with core.new_ydl(dict(core.base_options(s, logger), vd_cancel_http=lambda: bool(task._stop))) as ydl:
+            with contextlib.ExitStack() as stack, core.new_ydl(dict(
+                    core.base_options(s, logger), vd_cancel_http=lambda: bool(task._stop))) as ydl:
                 if pixiv_gallery:
                     from .. import pixiv
                     jobs = pixiv.checked_pages(ydl, info, jobs)
                 named = {**info, '_vd_compressed': True} if compressed else info
                 paths = self._gallery_place(task, *core.gallery_paths(ydl, named, task.video.title, self._outtmpl(task, s), jobs))
                 ydl.vd_gallery_files = True
+                task.files.makedirs(os.path.dirname(paths[0]))
+                if paired:
+                    import tempfile
+                    folder = stack.enter_context(tempfile.TemporaryDirectory(dir=os.path.dirname(paths[0]), prefix='.vd-motion-'))
                 for job, path in zip(jobs, paths):
+                    index, live = job[0], job[4]
+                    if index in paired:
+                        dest = os.path.splitext(path)[0] + '.MP.jpg'
+                        photos[index] = dest
+                        if not task.overwrite and _file_size(dest):
+                            ready_photos.add(index)
+                        # 未勾选的源文件仅用于合成，不放到成品目录，不清理用户以前保存的同名文件。
+                        if not (clips if live else images):
+                            if index in ready_photos:
+                                got['done'] += 1
+                                continue
+                            temporary[index, live] = path
+                            path = os.path.join(folder, os.path.basename(path))
                     have = '' if task.overwrite else core.existing_variant(path, video=job[4])
                     if have:
                         record(job, have, existing=True)
@@ -1108,7 +1141,6 @@ class DownloadManager:
                         got['done'] += 1
                     else:
                         pending.append((job, path))
-                task.files.makedirs(os.path.dirname(paths[0]))
 
                 def report(force=False):
                     now = time.monotonic()
@@ -1144,11 +1176,12 @@ class DownloadManager:
                         got['kept'] += kept
                         got['bytes'] += delta  # 速度按网络流量，成品大小按压缩后的实际字节数
                         got['done'] += 1
-                        created.append(final)
-                        saved.append(final)
                         record(job, final)
-                        if mine:
-                            task.files.remember(final)
+                        if (index, live) not in temporary:
+                            created.append(final)
+                            saved.append(final)
+                            if mine:
+                                task.files.remember(final)
                     report()
 
                 def rest(todo, source, fresh=False):
@@ -1175,6 +1208,45 @@ class DownloadManager:
                 if again := self._fresh_pictures(task, info, left, logger):
                     left = rest(*again, fresh=True)
                 errors += [e for *_, e in left]
+                if photos and not errors and not task._stop:
+                    from ..gallery_compress import join_photo
+                    task.stage = '正在合成动态照片'
+                    self.on_update(task)
+                    for index, dest in photos.items():
+                        if task._stop:
+                            break
+                        old = os.path.lexists(dest)
+                        if index in ready_photos and not _file_size(dest):
+                            raise OSError('动态照片已移动，请重试')
+                        if not old or task.overwrite or not _file_size(dest):
+                            try:
+                                join_photo(parts[index, False], parts[index, True], dest, folder, lambda: bool(task._stop))
+                            except (ImportError, OSError, MemoryError, RuntimeError, ValueError):
+                                if task._stop:
+                                    break
+                                # 源格式不支持时仍保留真实短片和照片。已选为独立成品的文件不重复写。
+                                fallback += 1
+                                for live in (False, True):
+                                    target = temporary.get((index, live))
+                                    if not target:
+                                        continue
+                                    src = parts[index, live]
+                                    target = os.path.splitext(target)[0] + os.path.splitext(src)[1]
+                                    have = core.existing_variant(target, video=live)
+                                    if have and not task.overwrite:
+                                        saved.append(have)
+                                        continue
+                                    os.replace(src, target)
+                                    if not have or task.files.owns(target):
+                                        task.files.remember(target)
+                                    saved.append(target)
+                                    outputs[index, live] = task.files.output(target, 'live' if live else 'image', index)
+                                continue
+                            if not old:
+                                task.files.remember(dest)
+                        saved.append(dest)
+                        outputs[index, 2] = task.files.output(dest, 'motion', index, old and not task.overwrite)
+                    got['bytes'] = sum(_file_size(path) for path in saved)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
         task.speed, task.eta = 0, None
@@ -1200,8 +1272,10 @@ class DownloadManager:
         task.downloaded = task.total = got['bytes']
         if got['kept']:
             task.note = f'{got["kept"]} 张图片保留原图，压缩后没有更小或无法安全转换'
+        if fallback:
+            task.note = (task.note + f' {fallback} 张无法合成动态照片，已分开保存图片和视频').strip()
         self._transition(task, core.DONE if got['new'] or not got['done'] else core.EXISTS)
-        self.log('info', f'[任务{task.id}] 图文已保存 {len(jobs)} 个文件 → {task.filepath}')
+        self.log('info', f'[任务{task.id}] 图文已保存 {len(saved)} 个文件 → {task.filepath}')
 
     def _fresh_pictures(self, task, info, left, logger):
         """图片的地址过期了：和视频一样重新解析一次。left：没下成的 [(哪个文件, 存到哪, 为什么)]，

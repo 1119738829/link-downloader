@@ -2732,7 +2732,9 @@ class DouyinMixTest(unittest.TestCase):
         from app import results_page as page
         col = self.drama()
         for auto, indices in [(True, (2, 0)), (False, (1,))]:
+            from app.history_page import HistoryPage
             host = mock.Mock(rows={}, fresh=False)
+            host._wait_for_history = types.MethodType(HistoryPage._wait_for_history, host)
             host._submit_urls = types.MethodType(page.ResultsPage._submit_urls, host)
             host._held.return_value = False
             def new(url, at):

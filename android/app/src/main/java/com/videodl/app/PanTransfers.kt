@@ -90,6 +90,7 @@ class PanTransfers(private val app: LinkApplication) {
                 batches.add(PanBatch.from(it))
             }
         }
+        downloadClock.restore(batches)
     }
 
     fun onTasks() {
@@ -133,7 +134,8 @@ class PanTransfers(private val app: LinkApplication) {
                 if (recovered || !b.confirmReceipt(provider, title, url, dir, ids)) return
             } else {
                 tasks.forEach { PanEngine.tasks.putIfAbsent(it.id, it) }
-                b = PanBatch(newBatchId(), provider, title, url, dir, ids, System.currentTimeMillis(), "active")
+                // ts 仍用实际时间，供云盘归档。列表的先后顺序单独保存。
+                b = PanBatch(newBatchId(), provider, title, url, dir, ids, System.currentTimeMillis(), "active", downloadClock.next())
                 b.awaitingReply = recovered
                 receipts.claim(first.batchId, b.id)
                 batches.add(b)

@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.parse
 import zlib
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from yt_dlp.extractor.common import InfoExtractor
@@ -32,7 +33,7 @@ from yt_dlp.utils import (
     url_or_none,
 )
 
-from . import douyin_source, human_check
+from . import douyin_source, human_check, ks_live
 from .core.quality import short_side
 from .song_tags import PREVIEW
 
@@ -506,7 +507,7 @@ def _moved(url, to):
     return bool(to) and to.partition('://')[2].rstrip('/') != url.partition('://')[2].rstrip('/')
 
 
-def _open_share(ie, url, timeout=20, halfway=(), **kw):
+def _open_share(ie, url, timeout=20, halfway=(), on_landing=None, **kw):
     """打开分享短链 → (转到的网址, 那一页打开了没有)。落空的说打不开，转到个人主页的说复制错了：都不是「网站改版了」。
     halfway：转到的网址里认得出这几种编号的话，那一页打不开也不算错"""
     from .explain import DEAD_SHARE, dead_share, wrong_page
@@ -525,6 +526,8 @@ def _open_share(ie, url, timeout=20, halfway=(), **kw):
         raise ExtractorError(DEAD_SHARE if code in (200, 404, 410) else f'HTTP Error {code}', expected=True)
     if page := wrong_page(at):
         raise ExtractorError(f'{page.head}：{page.body}', expected=True)
+    if on_landing and reached and code == 200:
+        on_landing(to, urlh)
     return to, reached
 
 
@@ -1163,38 +1166,92 @@ class KuaishouShareIE(InfoExtractor):
         [\w.-]+\.(?:chenzhongtech|gifshow|kuaishou)\.com/fw/(?:photo|long-video)/\w+
     )'''
     _HEADERS = {'User-Agent': DESKTOP_UA, 'Referer': 'https://www.kuaishou.com/'}
+    _SHARE_PAGE = re.compile(r'https://(?:v\.m\.chenzhongtech\.com|[mc]\.kuaishou\.com|m\.gifshow\.com)/fw/photo/\w+(?:[?#]|$)', re.I)
+    _DESKTOP_PAGE = re.compile(r'https://(?:www\.)?kuaishou\.com/short-video/[\w-]+/?(?:[?#]|$)')
     _ID_RE = (r'/short-video/(\w+)', r'/(?:photo|long-video)/(\w+)', r'[?&]photoId=(\w+)')
+
+    def _desktop_photo(self, photo_id, body):
+        if not body:
+            return {}, {}
+        state = self._search_json(r'window\.__APOLLO_STATE__\s*=', body, 'apollo state', photo_id, default={})
+        client = self._object(self._object(state).get('defaultClient'))
+        # 页面还可能含有推荐内容。只信与当前作品编号完全相符的节点。
+        photo = self._object(client.get(f'VisionVideoDetailPhoto:{photo_id}'))
+        return client, photo
+
+    @staticmethod
+    def _desktop_author(client, photo_id):
+        authors = {k: v for k, v in client.items() if k.startswith('VisionVideoDetailAuthor:') and isinstance(v, dict)}
+        details = [v for k, v in client.items() if k.startswith('$ROOT_QUERY.visionVideoDetail(') and isinstance(v, dict)]
+        for detail in details:
+            photo, author = detail.get('photo'), detail.get('author')
+            if (isinstance(photo, dict) and photo.get('id') == f'VisionVideoDetailPhoto:{photo_id}'
+                    and isinstance(author, dict) and isinstance(author.get('id'), str)):
+                return authors.get(author['id'], {})
+        # 没有引用关系且仅一个作品、一个作者时，兼容旧页面。
+        if not details and len(authors) == 1 and sum(k.startswith('VisionVideoDetailPhoto:') for k in client) == 1:
+            return next(iter(authors.values()))
+        return {}
 
     def _real_extract(self, url):
         _look_around()
         _kuaishou_pace.wait()
         page_url, reached = url, True
+        landing = ''
+        sent = human_check.sent(self.cookiejar)
+
+        def read_share(target, response):
+            nonlocal landing
+            # 只保留这一次可信分享页的正文，重定向地址中的分享参数不写入媒体地址或缓存。
+            if self._SHARE_PAGE.match(target) or self._DESKTOP_PAGE.match(target):
+                try:
+                    landing = response.read(4 << 20).decode('utf8', 'replace')
+                except (OSError, TransportError):
+                    pass  # 响应中断，仍可用作品编号查询
+
         if not (photo_id := self._search_regex(self._ID_RE, url, 'photo id', default=None)):
-            page_url, reached = self._patiently(lambda: _open_share(self, url, timeout=8, halfway=self._ID_RE, headers=self._HEADERS))
+            page_url, reached = self._patiently(lambda: _open_share(
+                self, url, timeout=8, halfway=self._ID_RE, on_landing=read_share, headers=self._HEADERS))
             photo_id = self._search_regex(self._ID_RE, page_url, 'photo id', default=None)
         if not photo_id:
             raise ExtractorError('这个快手链接不是作品，请粘贴视频或图集的链接', expected=True)
-        if '/short-video/' not in page_url:
-            page_url = f'https://www.kuaishou.com/short-video/{photo_id}'
+        elif self._SHARE_PAGE.match(url) and 'shareToken=' in url:
+            landing = self._download_webpage(Request(url, extensions={'timeout': 8}), photo_id, '下载原分享页',
+                                             headers=self._MOBILE_HEADERS, fatal=False) or ''
+        # 官方短链也会跳转到带分享上下文的电脑作品页。先读取已拿到的正文，
+        # 不能因随后访问不带分享参数的标准网址只拿到空数据而丢掉逐图片段。
+        landing_client, landing_photo = {}, {}
+        if self._DESKTOP_PAGE.match(page_url):
+            landing_client, landing_photo = self._desktop_photo(photo_id, landing)
+        shared = self._mobile_data(photo_id, landing) if landing else None
+        if not shared and 'captcha' in landing.lower() and 'window.INIT_STATE' not in landing:
+            _kuaishou_pace.captcha(f'https://m.gifshow.com/fw/photo/{photo_id}', sent)
+        if shared and not (self._atlas_data(shared) or shared.get('manifest') or shared.get('mainMvUrls')
+                           or (self._covers(shared) and (shared.get('photoType') == 'SINGLE_PICTURE'
+                                                         or self._single_data(shared)))):
+            shared = None  # 落地页只有标题等信息，仍需从作品页读取媒体
+        page_url = f'https://www.kuaishou.com/short-video/{photo_id}'
 
         # 网络出口在国外时（开着代理），电脑网页多半不回话：别等太久，去手机分享页拿
         webpage = reached and self._download_webpage(Request(page_url, extensions={'timeout': 8}), photo_id, '下载视频页',
                                                      headers=self._HEADERS, fatal=False) or ''
-        state = self._search_json(
-            r'window\.__APOLLO_STATE__\s*=', webpage, 'apollo state', photo_id, default={})
-        client = state.get('defaultClient') or {}
-        photo = client.get(f'VisionVideoDetailPhoto:{photo_id}') or next(
-            (v for k, v in client.items() if k.startswith('VisionVideoDetailPhoto:')), None)
+        client, photo = self._desktop_photo(photo_id, webpage)
         if not photo:
-            # 电脑网页版经常拒绝访问（页面只返回 {"result":2}）：改用手机分享页，数据是完整的
-            return self._from_mobile(photo_id)
+            client, photo, landing_photo = landing_client, landing_photo, {}
+        if not photo:
+            return self._from_mobile(photo_id, shared)
+        if landing_photo:
+            # 不把没有列表的一页的实况数组套到另一页上。各自按原始下标配好再比图片路径。
+            for key in ('videoResource', 'photoUrl', 'photoH265Url'):
+                if not photo.get(key) and landing_photo.get(key):
+                    photo = dict(photo, **{key: landing_photo[key]})
 
         formats = []
         resources = traverse_obj(photo, ('videoResource', 'json', {dict})) or {}
         for codec_key, vcodec in (('h264', 'h264'), ('hevc', 'h265')):
-            for rep in traverse_obj(resources, (codec_key, 'adaptationSet', ..., 'representation', ...)):
-                rep_url = url_or_none(rep.get('url'))
-                if not rep_url:
+            for rep in traverse_obj(resources, (codec_key, 'adaptationSet', ..., 'representation', ..., {dict})):
+                rep_url = self._movie_url(rep.get('url'))
+                if not rep_url or ks_live.video_hint(rep) is None:
                     continue
                 formats.append({
                     'url': rep_url,
@@ -1212,16 +1269,12 @@ class KuaishouShareIE(InfoExtractor):
                 })
         if not formats:
             for key, vcodec in (('photoUrl', 'h264'), ('photoH265Url', 'h265')):
-                if u := url_or_none(photo.get(key)):
+                if u := self._movie_url(photo.get(key)):
                     formats.append({'url': u, 'format_id': key, 'ext': 'mp4', 'vcodec': vcodec,
                                     'acodec': 'aac', 'http_headers': self._HEADERS})
-        if not formats:
-            # 没有视频地址：多半是图集作品（电脑网页版不给图片），手机分享页里有
-            return self._from_mobile(photo_id)
-
-        author = next((v for k, v in client.items() if k.startswith('VisionVideoDetailAuthor:')), {})
+        author = self._desktop_author(client, photo_id)
         text = (photo.get('caption') or '').strip()
-        return {
+        desktop = {
             'id': photo_id,
             'title': ' '.join(text.split()) or f'快手_{photo_id}',
             'description': text,
@@ -1234,7 +1287,28 @@ class KuaishouShareIE(InfoExtractor):
             'webpage_url': f'https://www.kuaishou.com/short-video/{photo_id}',
             'formats': formats,
         }
-
+        # 桌面版有时只给整段作品，手机页才有每张照片。两者都保留，不能把整段作品误配给某一张图。
+        pc_layers = self._atlases(photo)
+        other_layers = self._atlases(landing_photo)
+        if pc_layers or other_layers:
+            if self._atlas_data(shared or {}):
+                shared = dict(shared, _pc_atlases=pc_layers + other_layers)
+            elif pc_layers:
+                shared = dict(photo, _pc_atlases=other_layers)
+            else:
+                shared = landing_photo
+        elif not self._atlas_data(shared or {}):
+            for single in (photo, landing_photo):
+                if (single.get('photoType') == 'SINGLE_PICTURE' and self._covers(single)
+                        and self._single_clip(single, self._single_data(single))):
+                    # 必须是单图自己的视频清单，不把桌面页面的动态封面或整段视频算作实况。
+                    if not shared or not self._single_clip(shared, self._single_data(shared)):
+                        shared = single
+                    break
+        if not formats or self._atlas_data(shared or {}) or 'ATLAS' in str(photo.get('photoType')) or (
+                shared and self._single_clip(shared, self._single_data(shared))):
+            return self._from_mobile(photo_id, shared, desktop if formats else None)
+        return desktop
 
     _MOBILE_HEADERS = {'User-Agent': ANDROID_UA, 'Referer': 'https://m.gifshow.com/'}
 
@@ -1248,21 +1322,46 @@ class KuaishouShareIE(InfoExtractor):
                 if not left or not re.search(r'timed out|aborted|EOF', str(e)):        # 代理没开、网站明说不让看的，再问也一样
                     raise
 
-    def _from_mobile(self, photo_id):
-        url = f'https://m.gifshow.com/fw/photo/{photo_id}'
-        page, sent = Request(url, extensions={'timeout': 8}), []
-
-        def ask():                      # 没连上再试的，算那一次问的：中间换了网络、做完了验证
-            sent[:] = [human_check.sent(self.cookiejar)]
-            return self._download_webpage(page, photo_id, '下载手机分享页', headers=self._MOBILE_HEADERS)
-        webpage = self._patiently(ask)
+    def _mobile_data(self, photo_id, webpage):
         state = self._search_json(r'window\.INIT_STATE\s*=', webpage, 'init state', photo_id, default={})
-        photo = next((v['photo'] for v in state.values() if isinstance(v, dict)
-                      and isinstance(v.get('photo'), dict) and v['photo'].get('photoId')), None)
+        # 网页记录用数字 photoId，分享链接的短编号则在 share_info 的 photoId 中。
+        # 优先精确匹配，缺少分享信息时仅允许唯一的数字作品对应这一张短链接页。
+        rows = [v for v in state.values() if isinstance(v, dict) and isinstance(v.get('photo'), dict)]
+        detail = None
+        for row in rows:
+            entry = row['photo']
+            raw = str(entry.get('photoId') or '')
+            share = entry.get('share_info')
+            aliases = urllib.parse.parse_qs(share.lstrip('?')).get('photoId', []) if isinstance(share, str) else []
+            if raw == photo_id or photo_id in aliases or (
+                    not aliases and len(rows) == 1 and raw.isdecimal() and not photo_id.isdecimal()):
+                detail = row
+                break
+        if not detail:
+            return None
+        photo = detail['photo']
+        outer = self._object(detail.get('atlas'))
+        if outer:
+            return dict(photo, _share_atlas=self._with_slots(outer, detail))
+        return self._with_slots(photo, detail)
+
+    def _from_mobile(self, photo_id, photo=None, desktop=None):
         if not photo:
-            if 'captcha' in webpage.lower():
-                _kuaishou_pace.captcha(url, *sent)
-            raise ExtractorError('快手未返回视频数据（可能已删除或设为私密）', expected=True)
+            url = f'https://m.gifshow.com/fw/photo/{photo_id}'
+            page, sent = Request(url, extensions={'timeout': 8}), []
+
+            def ask():
+                sent[:] = [human_check.sent(self.cookiejar)]
+                return self._download_webpage(page, photo_id, '下载手机分享页', headers=self._MOBILE_HEADERS,
+                                              fatal=desktop is None)
+            webpage = self._patiently(ask) or ''
+            photo = self._mobile_data(photo_id, webpage)
+            if not photo:
+                if 'captcha' in webpage.lower():
+                    _kuaishou_pace.captcha(url, *sent)
+                if desktop:
+                    return desktop
+                raise ExtractorError('快手未返回视频数据（可能已删除或设为私密）', expected=True)
         text = (photo.get('caption') or '').strip()
         meta = {
             'id': photo_id,
@@ -1275,13 +1374,12 @@ class KuaishouShareIE(InfoExtractor):
             'view_count': int_or_none(photo.get('viewCount')),
             'webpage_url': f'https://www.kuaishou.com/short-video/{photo_id}',
         }
-        # singlePicture 在多图帖里同样为真。先认图集列表；单图作品若另有真正的视频，优先保留视频。
-        if self._atlas_data(photo).get('list') and photo.get('photoType') not in (None, 'VIDEO', 'SINGLE_PICTURE'):
-            return self._atlas(photo, meta)
         formats = []
-        for rep in traverse_obj(photo, ('manifest', 'adaptationSet', ..., 'representation', ...)):
-            rep_url = url_or_none(rep.get('url'))
-            if not rep_url:
+        if str(photo.get('photoId') or '').isdecimal():
+            meta['vd_ks_photo_id'] = str(photo['photoId'])  # 核对单图的实况清单。与短链接编号不同。
+        for group, rep in self._video_reps(photo):
+            rep_url = self._movie_url(rep.get('url'))
+            if not rep_url or ks_live.video_hint(group, rep) is None:
                 continue
             codec = {'avc': 'h264', 'hevc': 'h265'}.get(rep.get('videoCodec'), rep.get('videoCodec'))
             formats.append({
@@ -1299,11 +1397,27 @@ class KuaishouShareIE(InfoExtractor):
                 'http_headers': self._MOBILE_HEADERS,
             })
         if not formats:
-            u = traverse_obj(photo, ('mainMvUrls', 0, 'url', {url_or_none}))
+            u = traverse_obj(photo, ('mainMvUrls', ..., 'url', {self._movie_url}), get_all=False)
             if u:
                 formats.append({'url': u, 'format_id': 'main', 'ext': 'mp4', 'width': int_or_none(photo.get('width')),
                                 'height': int_or_none(photo.get('height')), 'acodec': 'aac',
                                 'http_headers': self._MOBILE_HEADERS})
+        if desktop:
+            known = {f['url'] for f in desktop['formats']}
+            formats = desktop['formats'] + [f for f in formats if f['url'] not in known]
+            for key in ('uploader', 'uploader_id', 'timestamp', 'like_count'):
+                if meta[key] is None:
+                    meta[key] = desktop[key]
+            if not text:
+                meta.update(title=desktop['title'], description=desktop['description'])
+        if (self._atlas_data(photo) and photo.get('photoType') not in ('VIDEO', 'SINGLE_PICTURE')) or (
+                self._covers(photo) and (photo.get('photoType') == 'SINGLE_PICTURE' or self._single_data(photo))
+                and self._single_clip(photo, self._single_data(photo))):
+            album = self._atlas(photo, meta)
+            if formats:
+                album['formats'].extend(formats)
+                album['duration'] = (int_or_none(photo.get('duration')) or 0) / 1000 or (desktop or {}).get('duration')
+            return album
         if not formats:
             if self._atlas_data(photo) or photo.get('photoType') not in (None, 'VIDEO') or self._single_data(photo):
                 return self._atlas(photo, meta)
@@ -1315,19 +1429,69 @@ class KuaishouShareIE(InfoExtractor):
             'formats': formats,
         }
 
-    @staticmethod
-    def _atlas_data(photo):
-        return traverse_obj(photo, (('ext_params', 'extParams', None), 'atlas', {dict}), get_all=False) or {}
+    @classmethod
+    def _video_reps(cls, photo):
+        manifest = cls._object(photo.get('manifest'))
+        for group in traverse_obj(manifest, ('adaptationSet', ..., {dict})):
+            for rep in traverse_obj(group, ('representation', ..., {dict})):
+                yield group, rep
 
     @staticmethod
-    def _single_data(photo):
-        return traverse_obj(photo, (('ext_params', 'extParams', None), 'single', {dict}), get_all=False) or {}
+    def _movie_url(value):
+        if url_or_none(value) and value.startswith(('http://', 'https://')) and determine_ext(value, None) in (
+                None, 'mp4', 'mov', 'webm', 'm4v'):
+            return value
+
+    @staticmethod
+    def _covers(photo):
+        # 多个 cover_urls 是同一张图的不同节点。动态封面不参与逐图配对。
+        return _picture_urls(traverse_obj(photo, (('coverUrls', 'cover_urls'), ..., 'url', {url_or_none})) or [])
+
+    @staticmethod
+    def _with_slots(album, source):
+        if 'atlasLivePhotoInfos' not in album and isinstance(source.get('atlasLivePhotoInfos'), list):
+            return dict(album, atlasLivePhotoInfos=source['atlasLivePhotoInfos'])
+        return album
+
+    @staticmethod
+    def _object(value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (ValueError, RecursionError):
+                return {}
+        return value if isinstance(value, dict) else {}
+
+    @classmethod
+    def _atlases(cls, photo):
+        # 不同版本分别把图集放在 ext_params、作品本身或分享页外层。保留每一组供配对。
+        layers = [cls._object(photo.get(key)) for key in ('ext_params', 'extParams')]
+        sources = [cls._with_slots(cls._object(layer.get('atlas')), layer) for layer in (*layers, photo)]
+        sources.append(cls._object(photo.get('_share_atlas')))
+        albums = [a for a in sources if isinstance(a.get('list'), list) and a['list']]
+        if albums:
+            albums[0] = cls._with_slots(albums[0], photo)
+        extra = photo.get('_pc_atlases')
+        if isinstance(extra, list):
+            albums.extend(a for a in extra if isinstance(a, dict) and isinstance(a.get('list'), list) and a['list'])
+        return albums
+
+    @classmethod
+    def _atlas_data(cls, photo):
+        return next(iter(cls._atlases(photo)), {})
+
+    @classmethod
+    def _single_data(cls, photo):
+        for layer in (cls._object(photo.get('ext_params')), cls._object(photo.get('extParams')), photo):
+            if single := cls._object(layer.get('single')):
+                return single
+        return {}
 
     @staticmethod
     def _nodes(data, music=False):
         nodes = data.get('musicCdnList' if music else 'cdnList') or []
         raw = None if music else data.get('cdn')
-        hosts = [raw] if isinstance(raw, str) else list(raw or [])
+        hosts = list(raw) if isinstance(raw, list) else [raw]
         hosts.extend(n.get('cdn') if isinstance(n, dict) else n for n in (nodes if isinstance(nodes, list) else [nodes]))
         return list(dict.fromkeys(c.strip('/') for c in hosts if isinstance(c, str) and re.fullmatch(r'[\w.-]+', c.strip('/'))))
 
@@ -1341,46 +1505,159 @@ class KuaishouShareIE(InfoExtractor):
             return [path]
         return [f'https://{c}/{path.lstrip("/")}' for c in hosts]
 
+    @staticmethod
+    def _picture_path(entry):
+        if isinstance(entry, dict):
+            return entry.get('static_url') or entry.get('imageUrl') or entry.get('url') or entry.get('path')
+        return entry if isinstance(entry, str) else None
+
+    @classmethod
+    def _image_key(cls, entry):
+        path = cls._picture_path(entry)
+        if isinstance(path, str):
+            path = re.split(r'[?#]', path, maxsplit=1)[0]
+            return re.sub(r'\.(?:jpe?g|webp|png)$', '', re.sub(r'^(?:https?:)?//[^/]+', '', path).lstrip('/'), flags=re.I)
+        return None
+
+    @staticmethod
+    def _clips(atlas, count):
+        """只按明确序号或等长的逐图列表配对。压掉空项后的短列表不能按顺序猜。"""
+        clips = {}
+        for key in ('livePhotos', 'livePhotoList', 'videoList'):
+            items = atlas.get(key)
+            if not isinstance(items, list):
+                continue
+            for pos, item in enumerate(items):
+                if not item:
+                    continue
+                idx = item.get('index') if isinstance(item, dict) else None
+                if idx is None and len(items) == count:
+                    idx = pos
+                if type(idx) is int and 0 <= idx < count:
+                    clips.setdefault(idx, []).append(item)
+        return clips
+
+    def _live_photo(self, atlas, sources):
+        """实况只认同一张图明确给出的视频资源。不能用图集配乐、封面或其他图片的片段。"""
+        hosts = self._nodes({'cdn': atlas.get('videoCdn'), 'cdnList': atlas.get('videoCdnList')}) or self._nodes(atlas)
+        urls = []
+
+        def add(value, depth=0):
+            if depth > 4:
+                return
+            if isinstance(value, dict):
+                for key in ('videoUrl', 'videoUrls', 'video', 'url', 'path', 'backupUrl', 'backupUrls'):
+                    add(value.get(key), depth + 1)
+            elif isinstance(value, list):
+                for part in value:
+                    add(part, depth + 1)
+            elif isinstance(value, str) and value:
+                if not value.startswith(('https://', 'http://', '/')) and not re.fullmatch(
+                        r'[\w.-]+(?:/[\w.-]+)*\.(?:mp4|mov|webm)(?:\?[^\s]*)?', value, re.I):
+                    return
+                if determine_ext(value, None) not in (None, 'mp4', 'mov', 'webm'):
+                    return
+                for url in self._urls(value, hosts):
+                    if url.startswith(('https://', 'http://')) and url not in urls:
+                        urls.append(url)
+
+        for source in sources:
+            add(source)
+        if urls:
+            return {'url': urls[0], 'alt_urls': urls[1:], 'ext': determine_ext(urls[0], 'mp4'),
+                    'http_headers': self._MOBILE_HEADERS}
+
+    def _single_clip(self, photo, single):
+        for source in (photo, single, self._object(photo.get('ext_params')), self._object(photo.get('extParams'))):
+            if clip := ks_live.clips(source, 1).get(0):
+                return dict(clip, http_headers=self._MOBILE_HEADERS)
+        return self._live_photo(single, [single.get('livePhoto'), single.get('videoUrl'), photo.get('livePhoto')])
+
+    def _atlas_rows(self, atlas):
+        if not isinstance(atlas, dict) or not isinstance(atlas.get('list'), list):
+            return
+        entries = atlas['list']
+        sizes = atlas['size'] if isinstance(atlas.get('size'), list) else []
+        clips = self._clips(atlas, len(entries))
+        native = ks_live.clips(atlas, len(entries))
+        hosts = self._nodes(atlas) or ['p2.a.yximgs.com']
+        for i, entry in enumerate(entries):
+            urls = self._urls(self._picture_path(entry), hosts)
+            if isinstance(entry, dict) and entry.get('static_url') and isinstance(entry.get('static_backups'), list):
+                urls.extend(url for url in entry['static_backups'] if url_or_none(url) and image_ext(url, '') in (
+                    'jpg', 'png', 'gif', 'webp', 'heic', 'avif'))
+            urls = _picture_urls(urls)
+            if not urls:
+                continue
+            size = sizes[i] if i < len(sizes) and isinstance(sizes[i], dict) else {}
+            candidates = [obj.get(k) for obj in (entry, size) if isinstance(obj, dict)
+                          for k in ('livePhoto', 'video', 'videoUrl', 'videoUrls')]
+            clip = native.get(i) or ks_live.paired(entry)
+            live = (dict(clip, http_headers=self._MOBILE_HEADERS) if clip
+                    else self._live_photo(atlas, candidates + clips.get(i, [])))
+            yield self._image_key(entry), urls, size, live
+
     def _atlas(self, photo, meta):
         """图集的每张图有独立的地址。单张配乐照片没有 atlas.list，照片在 coverUrls，作品实际配乐在 single.music。"""
-        atlas, single = self._atlas_data(photo), self._single_data(photo)
+        layers = self._atlases(photo)
+        atlas, single = next(iter(layers), {}), self._single_data(photo)
         alone = photo.get('photoType') == 'SINGLE_PICTURE' or (bool(single) and not atlas)
         source = single if alone else atlas
         cdns = self._nodes(source) or ['p2.a.yximgs.com']
-        sizes = atlas.get('size') or []
-        covers = traverse_obj(photo, ('coverUrls', ..., 'url', {url_or_none})) or []
+        covers = self._covers(photo)
         images = []
         if alone and covers:
-            dims = photo.get('ext_params') or photo.get('extParams') or {}
-            images.append({'url': covers[0], 'alt_urls': covers[1:], 'ext': image_ext(covers[0]),
-                           'width': int_or_none(photo.get('width') or dims.get('w')),
-                           'height': int_or_none(photo.get('height') or dims.get('h')),
-                           'http_headers': self._MOBILE_HEADERS})
-        paths = [] if images else atlas.get('list') or []
-        for i, path in enumerate(paths):
-            urls = self._urls(path, cdns)
-            if not urls:
-                continue
-            # 快手公开图集同一编号提供两份不同的文件，JPEG 优先。签名地址、封面和其它目录保持原样。
-            if re.fullmatch(r'https?://[\w.-]+\.(?:yximgs|kwimgs)\.com/ufile/atlas/[\w-]+_\d+\.webp', urls[0], re.I):
-                urls = [u[:-5] + '.jpg' for u in urls] + urls
-            size = sizes[i] if i < len(sizes) and isinstance(sizes[i], dict) else {}
-            images.append({'url': urls[0], 'alt_urls': urls[1:], 'ext': image_ext(urls[0]),
-                           'width': int_or_none(size.get('w')), 'height': int_or_none(size.get('h')),
-                           'http_headers': self._MOBILE_HEADERS})
+            dims = self._object(photo.get('ext_params') or photo.get('extParams'))
+            image = {'url': covers[0], 'alt_urls': covers[1:], 'ext': image_ext(covers[0]),
+                     'width': int_or_none(photo.get('width') or dims.get('w')),
+                     'height': int_or_none(photo.get('height') or dims.get('h')),
+                     'http_headers': self._MOBILE_HEADERS}
+            live = self._single_clip(photo, single)
+            if live:
+                image['live'] = live
+            images.append(image)
+        else:
+            alternatives = []
+            for other in layers[1:]:
+                secondary = {}
+                for key, urls, _, clip in self._atlas_rows(other):
+                    if key:
+                        secondary[key] = (urls, clip) if key not in secondary else None
+                alternatives.append(secondary)
+            primary = list(self._atlas_rows(atlas))
+            counts = Counter(row[0] for row in primary)
+            for key, urls, size, live in primary:
+                for secondary in alternatives:
+                    if counts[key] == 1 and (paired := secondary.get(key)):
+                        extra, clip = paired
+                        live = live or clip
+                        urls = _picture_urls([*urls, *extra])
+                # 只在快手公开图集目录补同编号 JPEG；签名地址、封面和其它目录不改。
+                if re.fullmatch(r'https?://[\w.-]+\.(?:yximgs|kwimgs)\.com/ufile/atlas/[\w-]+_\d+\.webp', urls[0], re.I):
+                    urls = [u[:-5] + '.jpg' for u in urls if u.endswith('.webp')] + urls
+                image = {'url': urls[0], 'alt_urls': urls[1:], 'ext': image_ext(urls[0]),
+                         'width': int_or_none(size.get('w')), 'height': int_or_none(size.get('h')),
+                         'http_headers': self._MOBILE_HEADERS}
+                if live:
+                    image['live'] = live
+                images.append(image)
         if not images:
             raise ExtractorError('快手图集里没有找到图片', expected=True)
 
         # photo.music 是曲库信息，时长、起点都可能不同。只用帖子自己给出的声音。
-        audio = self._urls(source.get('music'), self._nodes(source, music=True) or cdns)
+        track = next((a for a in layers if a.get('music')), source) if not alone else source
+        audio = self._urls(track.get('music'), self._nodes(track, music=True) or self._nodes(track) or cdns)
         music_fmt = None
         if audio:
             ext = determine_ext(audio[0], 'm4a')
             music_fmt = {'format_id': 'music', 'url': audio[0], 'url_candidates': audio, 'ext': ext, 'vcodec': 'none',
                          'acodec': 'mp3' if ext == 'mp3' else 'aac', 'format_note': '背景音乐',
                          'http_headers': self._MOBILE_HEADERS}
-            if alone and len(images) == 1 and ext == 'm4a':
+            if alone and len(images) == 1 and not images[0].get('live') and ext == 'm4a':
                 meta['vd_photo_movie'] = True
+                # mtype 和 single.type 对普通配乐照片及实况可能相同，均不能推断网页下发了视频。
+                if single.get('type') == 3:
+                    meta['vd_still_soundtrack'] = True
                 meta['duration'] = (int_or_none(photo.get('duration')) or 0) / 1000 or None
         return gallery_info({**meta, 'thumbnail': next(iter(covers), None)}, images, music_fmt)
 

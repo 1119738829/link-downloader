@@ -8,10 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from . import icons, ui
+from .core import gallery
 from .theme import c
+from .ui_kit import label
 
 THUMB_PX = 256            # 缩略图边长（实际像素，界面上按 2 倍屏显示 128）
 MAX_THUMBS = 400
@@ -227,14 +229,110 @@ class _Tile(ui._HoverButton):
             p.drawText(rect, int(Qt.AlignCenter), text)
 
 
+class SaveChoices(QWidget):
+    """卡片与选页窗口共用。生成任务始终用原来的 QualityOption，避免另存一套勾选状态。"""
+
+    changed = Signal()
+
+    def __init__(self, options, picked, *, picker=False):
+        super().__init__()
+        self.setObjectName('clear')
+        self.options = {(gallery.save_parts(o.format), o.format.endswith('+compressed')): o
+                        for o in options if o.kind == 'gallery'}
+        current = next((o for o in self.options.values() if o.selection == picked), next(iter(self.options.values())))
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(5)
+        bar = QHBoxLayout()
+        bar.setSpacing(12)
+        bar.addWidget(label('保存为', 'metaStrong'))
+        self.boxes = []
+        for name, on in zip(('图片', '实况视频', '动态照片'), gallery.save_parts(current.format)):
+            box = QCheckBox(name)
+            box.setCursor(Qt.PointingHandCursor)
+            box.setChecked(on)
+            box.clicked.connect(self._toggle)
+            self.boxes.append(box)
+            bar.addWidget(box)
+        self.compressed = current.format.endswith('+compressed')
+        self.compact = None
+        if picker:
+            self.compact = QCheckBox('压缩图')
+            self.compact.setChecked(self.compressed)
+            self.compact.toggled.connect(self._quality)
+            bar.addSpacing(10)
+            bar.addWidget(self.compact)
+        bar.addStretch(1)
+        v.addLayout(bar)
+        self.hint = label('', 'meta', wrap=True)
+        v.addWidget(self.hint)
+        self._update_hint()
+
+    def _quality(self, compressed):
+        self.compressed = compressed
+        self.changed.emit()
+
+    def _toggle(self):
+        if not any(box.isChecked() for box in self.boxes):
+            self.sender().setChecked(True)
+            return
+        self._update_hint()
+        self.changed.emit()
+
+    def _update_hint(self):
+        _, video, motion = self.parts()
+        if self.compact:
+            self.compact.setEnabled(not self.video_only())
+        if motion:
+            text = ('动态照片为 JPEG + MP4，部分相册只显示静图。合成失败会分开保存图片和视频。'
+                    '没有实况的图片只存静图。')
+        elif self.video_only():
+            text = '只保存实况视频，跳过没有实况的图片。'
+        elif video:
+            text = '图片和实况视频分开保存。没有实况的图片只存静图。'
+        else:
+            text = '只保存图片。'
+        self.hint.setText(text)
+        self.updateGeometry()
+
+    def parts(self):
+        return tuple(box.isChecked() for box in self.boxes)
+
+    def video_only(self):
+        return self.parts() == (False, True, False)
+
+    def option(self):
+        return self.options[self.parts(), self.compressed and not self.video_only()]
+
+    def matches(self, option):
+        return option.kind != 'gallery' or gallery.save_parts(option.format) == self.parts()
+
+    def caption(self, option, info, pick):
+        # 先写图片质量，窄窗口也分得清两档。已勾选的保存形式不重复占用下拉框宽度。
+        text = gallery.picked_label(option.label, info, pick)
+        if not self.video_only():
+            grade = '压缩图' if option.format.endswith('+compressed') else '原图'
+            text = text.replace(' · ' + grade, '').replace('（不要实况视频）', '')
+            if self.parts()[2]:
+                text = text.removesuffix(' · ' + gallery.save_label(option.format))
+            return grade + ' · ' + text
+        return text
+
+
+def has_video(info, pick):
+    indexes = set(pick or ())
+    return any((img.get('live') or {}).get('url') for i, img in enumerate(info['vd_gallery'], 1) if not indexes or i in indexes)
+
+
 class GalleryPicker(ui.Overlay):
     """勾选要下载的图片：全选 / 全不选 / 反选，单击勾选、双击看大图；确定后 on_done(勾选的序号元组) 并开始下载"""
     COLS = 6
 
-    def __init__(self, host, win, title, items, loader, pick, on_done):
+    def __init__(self, host, win, title, items, loader, pick, on_done, choices=None):
         rows = (len(items) + self.COLS - 1) // self.COLS
-        super().__init__(host, self.COLS * (_Tile.SIDE + 8) + 66, min(700, 210 + rows * (_Tile.SIDE + 8)))
+        super().__init__(host, self.COLS * (_Tile.SIDE + 8) + 66, min(700, (290 if choices else 210) + rows * (_Tile.SIDE + 8)))
         self.win, self.title, self.items, self.loader, self.on_done = win, title, items, loader, on_done
+        self.choices = choices
         self.chosen = set(pick) if pick else {it['i'] for it in items}
         v = QVBoxLayout(self.panel)
         v.setContentsMargins(26, 20, 20, 16)
@@ -284,6 +382,10 @@ class GalleryPicker(ui.Overlay):
         from .ui_kit import scroll_area
         v.addWidget(scroll_area(body), 1)
         v.addSpacing(12)
+        if choices:
+            v.addWidget(choices)
+            v.addSpacing(10)
+            choices.changed.connect(self._refresh)
         foot = QHBoxLayout()
         hint = QLabel('单击勾选，双击看大图。只下勾选的几张，文件名保留原来的序号（标题_07.jpg），以后补下别的不会重名')
         hint.setObjectName('hint')
@@ -327,8 +429,12 @@ class GalleryPicker(ui.Overlay):
         n = len(self.chosen)
         lives = sum(1 for it in self.items if it['i'] in self.chosen and it['live'])
         self.count.setText(f'已选 {n} / {len(self.items)} 张' + (f'（{lives} 张带实况）' if lives else ''))
-        self.ok.setText(f'下载选中的 {n} 张' if n else '先勾选图片')
-        self.ok.setEnabled(n > 0)
+        if self.choices and self.choices.video_only():
+            self.ok.setText(f'下载 {lives} 段实况视频' if lives else '请勾选带实况的图片')
+            self.ok.setEnabled(lives > 0)
+        else:
+            self.ok.setText(f'下载选中的 {n} 张' if n else '先勾选图片')
+            self.ok.setEnabled(n > 0)
         for t in self.tiles:
             t.update()
 
@@ -465,12 +571,21 @@ def open_picker(win, token):
     if not row or not row.video:
         return
     from . import core
-    items = core.gallery_items(row.video.info)
+    video = row.video
+    items = core.gallery_items(video.info)
+    active = row.combo.currentData() if row.combo else None
+    choices = (SaveChoices(video.options, active.selection if active else row.picked, picker=True)
+               if any(o.format == 'gallery+video' for o in video.options) else None)
 
     def done(pick):
+        if win.rows.get(token) is not row or row.state != 'ok' or row.video is not video:
+            win.notify('卡片已更新或移除，请重新选择图片')
+            return
         row.pick = pick
         cur = row.combo.currentData() if row.combo is not None else None
-        if cur is None or cur.kind != 'gallery':        # 卡片上停在「仅音频」：勾选了图片，就是要下图片
+        if choices:
+            row.picked = choices.option().selection
+        elif cur is None or cur.kind != 'gallery':        # 卡片上停在「仅音频」：勾选了图片，就是要下图片
             row.picked = next((o.format for o in row.video.options if o.kind == 'gallery'), None)
         win._render_result(row)
         win._update_res_label()         # 选了哪几张也存着
@@ -478,5 +593,5 @@ def open_picker(win, token):
     old = getattr(win, '_gallery_picker', None)
     if old is not None:
         old.deleteLater()
-    win._gallery_picker = GalleryPicker(win.central, win, row.video.title, items, win.gallery_images, row.pick, done)
+    win._gallery_picker = GalleryPicker(win.central, win, video.title, items, win.gallery_images, row.pick, done, choices)
     win._gallery_picker.open()

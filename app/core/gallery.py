@@ -3,7 +3,29 @@ import contextlib
 import os
 import re
 import time
+from urllib.parse import urlsplit
 from .. import core, fastdl
+
+
+# 旧任务使用的三个标识保持不变。单选视频不涉及图片质量。
+_PARTS = {
+    'gallery': (True, False, False),
+    'gallery+live': (True, True, False),
+    'gallery+motion': (False, False, True),
+    'gallery+video': (False, True, False),
+    'gallery+image+motion': (True, False, True),
+    'gallery+video+motion': (False, True, True),
+    'gallery+live+motion': (True, True, True),
+}
+
+
+def save_parts(fmt):
+    """是否分别保留静图、独立短片、合成动态照片。"""
+    return _PARTS[fmt.removesuffix('+compressed')]
+
+
+def save_label(fmt):
+    return ' + '.join(name for name, wanted in zip(('图片', '视频', '动态照片'), save_parts(fmt)) if wanted)
 
 
 def gallery_items(info):
@@ -25,6 +47,8 @@ def picked_label(label, info, pick):
         return label
     lives = sum(1 for it in gallery_items(info) if it['live'] and it['i'] in pick)
     label = re.sub(r'^全部 \d+ 张图片', f'所选 {len(pick)} 张图片', label)
+    label = re.sub(r'^\d+ 段实况视频', f'{lives} 段实况视频' if lives else '所选图片没有实况视频', label)
+    label = re.sub(r'其中 \d+ 张存成动态照片', f'其中 {lives} 张存成动态照片', label)
     return re.sub(r' \+ \d+ 段实况视频', f' + {lives} 段实况视频' if lives else '（都没有实况视频）', label)
 
 
@@ -50,13 +74,33 @@ def gallery_files(info, with_live=True, pick=None, codec_pref='compat', compress
     return out
 
 
+def _check_atlas(old, new):
+    """快手同一图集可能切换 CDN 和 JPG/WebP。作品或图片序号对不上时，不拿新视频拼旧照片。"""
+    if old.get('extractor_key') != 'KuaishouShare':
+        return
+    previous = old.get('vd_source_id') or old.get('id')
+    current = new.get('vd_source_id') or new.get('id')
+    if previous and str(previous) != str(current):
+        raise core.yt().DownloadError('快手作品已变化，请重新解析')
+    for was, now in zip(old['vd_gallery'], new['vd_gallery']):
+        before = urlsplit(was.get('url') or '').path
+        after = urlsplit(now.get('url') or '').path
+        if before.startswith('/ufile/atlas/'):
+            before, after = os.path.splitext(before)[0], os.path.splitext(after)[0]
+        if before != after and (was.get('live') or now.get('live') or before.startswith('/ufile/atlas/')):
+            raise core.yt().DownloadError('快手图集的图片顺序或内容有变化，请重新解析')
+
+
 def keep_lives(old, new):
     """重新解析了图文，张数一样。抖音的哪几张带着实况视频，要打开作品的网页才知道，这次没打开的一张也没有写：原来有的照旧，不然只下了图片就当成下完了。
     写了的、别的网站的照这次的：小红书的笔记能改，图片会换先后"""
-    if old.get('extractor_key') == 'DouyinShare' and not any(i.get('live') for i in new['vd_gallery']):
+    _check_atlas(old, new)
+    site = old.get('extractor_key')
+    if site == 'KuaishouShare' or (site == 'DouyinShare' and not any(i.get('live') for i in new['vd_gallery'])):
         for was, now in zip(old['vd_gallery'], new['vd_gallery']):
-            if was.get('live'):
-                now['live'] = was['live']
+            if not (was.get('live') or {}).get('url') or (now.get('live') or {}).get('url'):
+                continue
+            now['live'] = was['live']
 
 
 def renewed_files(old, new, jobs, codec_pref='compat', compressed=False):
@@ -64,6 +108,7 @@ def renewed_files(old, new, jobs, codec_pref='compat', compressed=False):
     张数变了，分不清哪张是哪张：抛错"""
     if len(new.get('vd_gallery') or ()) != len(old['vd_gallery']):
         raise core.yt().DownloadError('这篇图文改过了，图片的张数和原来不一样：请重新解析一次再下载')
+    _check_atlas(old, new)
     fresh = {(j[0], j[4]): j for j in gallery_files(new, True, None, codec_pref, compressed)}
     return [fresh.get((j[0], j[4]), j) for j in jobs]
 
@@ -116,6 +161,8 @@ def sniff_ext(head):
             return 'heic'
         if brand in (b'avif', b'avis'):
             return 'avif'
+        if brand in (b'M4A ', b'M4B ', b'M4P ', b'kvif'):  # KVIF 静图也以 ftyp 开头，不能当作 MP4
+            return ''
         if brand == b'qt  ':
             return 'mov'
         return 'mp4'
@@ -196,13 +243,18 @@ def fetch_file(ydl, urls, headers, dest, on_bytes=None, should_stop=None, chunk=
                 raise OSError('下载到的文件是空的')
             with open(tmp, 'rb') as f:
                 real = sniff_ext(f.read(16))
+                if real in ('mp4', 'mov') and clean.get('Referer') == 'https://m.gifshow.com/':
+                    from ..motion_video import has_video_track
+                    if not has_video_track(f, n):
+                        raise fastdl.DownloadFailed('快手返回的文件不含完整视频轨')
             if pixiv_image and real not in IMAGE_EXTS:
                 raise pixiv.PixivError('Pixiv 未返回可识别的原图，请重新解析')
             if pixiv_image and should_stop and should_stop():
                 raise core._Stopped()
             cur = os.path.splitext(dest)[1].lstrip('.').lower().replace('jpeg', 'jpg')
-            if cur in IMAGE_EXTS and real not in IMAGE_EXTS:
-                # 一些 CDN 会把失效的错误页标成 image/jpeg 并返回 200。继续找下一份，不能覆盖已有原图。
+            # 错误页、封面也可能以 200 返回。实况视频不能改名成同序号的图片，覆盖已保存的原图。
+            if ((cur in IMAGE_EXTS and real not in IMAGE_EXTS)
+                    or (cur in VIDEO_EXTS and real not in VIDEO_EXTS)):
                 raise fastdl.DownloadFailed(fastdl.PAGE_TEXT)
             if real and real != cur:
                 dest = f'{os.path.splitext(dest)[0]}.{real}'

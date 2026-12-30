@@ -2,6 +2,7 @@ package com.videodl.app
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -265,23 +267,40 @@ internal fun HomeScreen(vm: MainViewModel, focus: FocusRequester, openDrawer: ()
     }
 }
 
+/** 星芒和问候语是第一项。冷启动异步读完上次的记录时，仅在下方加按钮，不重新居中整组。 */
+internal val HomeGreetingArrangement = object : Arrangement.Vertical {
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
+        if (sizes.isEmpty()) return
+        // 让出一行按钮及间距。使用问候语实测高度，昵称换行和系统大字都能保持原位。
+        val room = 38.dp.roundToPx() + 24.sp.roundToPx()
+        var y = ((totalSize - sizes.first()) / 2 - room).coerceIn(0, (totalSize - sizes.sum()).coerceAtLeast(0))
+        sizes.forEachIndexed { i, h ->
+            outPositions[i] = y
+            y += h
+        }
+    }
+}
+
 @Composable
 private fun EmptyHome(vm: MainViewModel) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp), verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Spark(46.dp, busy = !vm.ready)       // 首次启动准备解析引擎时，星芒在「思考」
-        Spacer(Modifier.height(18.dp))
-        Text(vm.greeting, fontFamily = Serif, fontSize = 30.sp, lineHeight = 40.sp, color = P.text, textAlign = TextAlign.Center)
-        val n = vm.items.size + vm.pan.shares.size + vm.tg.shares.size
-        val last = vm.kept.count            // 上次关掉软件时留下来的
-        if (vm.fresh && n > 0) {
-            Spacer(Modifier.height(22.dp))
-            OutlineButton("回到刚才的 $n 个解析结果", icon = LineIcons.List) { vm.backToResults() }
-        } else if (last > 0) {
-            Spacer(Modifier.height(22.dp))
-            OutlineButton("回到上次的 $last 个解析结果", icon = LineIcons.List) { vm.openKept() }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+            verticalArrangement = HomeGreetingArrangement, horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spark(46.dp, busy = !vm.ready)
+                Spacer(Modifier.height(18.dp))
+                Text(vm.greeting, fontFamily = Serif, fontSize = 30.sp, lineHeight = 40.sp, color = P.text,
+                    textAlign = TextAlign.Center)
+            }
+            val n = vm.items.size + vm.pan.shares.size + vm.tg.shares.size
+            val last = vm.kept.count
+            val action = Modifier.padding(top = 22.dp)
+            if (vm.fresh && n > 0) {
+                OutlineButton("回到刚才的 $n 个解析结果", action, icon = LineIcons.List) { vm.backToResults() }
+            } else if (last > 0) {
+                OutlineButton("回到上次的 $last 个解析结果", action, icon = LineIcons.List) { vm.openKept() }
+            }
         }
-        Spacer(Modifier.height(60.dp))
     }
 }
 
@@ -378,6 +397,7 @@ private fun ResultList(vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             val batch = vm.items.size > 1 && vm.items.any { it.canSetQuality }
+            val completing = vm.ksService.pending(vm.items)
             Column { Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
                 val ok = vm.items.count { it.state == "ok" }
                 val shares = vm.pan.shares
@@ -411,15 +431,17 @@ private fun ResultList(vm: MainViewModel) {
                 RoundIcon(LineIcons.Trash, { vm.clearItems() }, size = 38.dp, iconSize = 19.dp)
                 if (!batch) {
                     Spacer(Modifier.width(4.dp))
-                    PrimaryButton("全部下载", icon = LineIcons.Download, enabled = ok > 0 || shares.any { it.readyForBatch } ||
-                        channels.any { it.readyForBatch }) { vm.downloadAll() }
+                    PrimaryButton("全部下载", icon = LineIcons.Download, enabled = completing == 0 &&
+                        (ok > 0 || shares.any { it.readyForBatch } || channels.any { it.readyForBatch })) { vm.downloadAll() }
                 }
             }
             if (batch) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 OutlineButton("批量画质", icon = LineIcons.Film) { choosingQuality = true }
-                PrimaryButton("全部下载", icon = LineIcons.Download) { vm.downloadAll() }
+                PrimaryButton("全部下载", icon = LineIcons.Download, enabled = completing == 0) { vm.downloadAll() }
             }
+            if (completing > 0) Text("正在为 $completing 个作品补全实况，完成后可全部下载",
+                color = P.text2, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
             PauseRow(vm) }
         }
         items(cards, key = { it.cardKey }, contentType = { it::class }) {
@@ -449,14 +471,20 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
     val keyboardShown = WindowInsets.isImeVisible
     LaunchedEffect(keyboardShown) { if (!keyboardShown) focusManager.clearFocus() }
     var text by rememberSaveable { mutableStateOf("") }
+    var showKsSettings by remember { mutableStateOf(false) }
+    if (showKsSettings) KsSettingsDialog(vm) { showKsSettings = false }
     var plusMenu by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     val pickTorrent = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { vm.openTorrentFile(it) }
     }
+    val photos = remember { ActivityResultContracts.OpenMultipleDocuments() }
+    val pickMotion = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        vm.motionImport.start(photos.parseResult(result.resultCode, result.data))
+    }
     fun pasteAndParse() {
         val clip = clipboardText(ctx)
-        if (clip.isBlank()) vm.toast("剪贴板里没有文字，先去 App 里复制链接") else vm.submit(clip)
+        if (clip.isBlank()) vm.toast("剪贴板里没有文字，先去 App 里复制链接") else vm.submitHome(clip)
     }
     Surface(shape = RoundedCornerShape(26.dp), color = P.surface, border = BorderStroke(1.dp, P.border), shadowElevation = 3.dp,
         modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp)) {
@@ -471,6 +499,13 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                         inner()
                     }
                 })
+            val access = vm.ksService.saved
+            if (remember(text, access) { access.showAutoHint(text) }) {
+                Text("快手图片缺少实况时，第三方服务（${access.provider}）会收到公开链接和 IP，不发送登录凭据。点此关闭或修改",
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                        if (vm.ready) showKsSettings = true else vm.toast("正在读取设置，请稍后再试")
+                    }.padding(top = 6.dp), color = P.accent, fontSize = 12.sp, lineHeight = 18.sp)
+            }
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
@@ -478,6 +513,12 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                     DropdownMenu(plusMenu, { plusMenu = false }, containerColor = P.surface, shape = RoundedCornerShape(14.dp)) {
                         MenuItem(LineIcons.Clipboard, "粘贴剪贴板里的链接") { plusMenu = false; pasteAndParse() }
                         MenuItem(LineIcons.Qr, "扫二维码 / 识别图片") { plusMenu = false; vm.showQrScanner = true }
+                        MenuItem(LineIcons.Film, "提取实况视频") {
+                            plusMenu = false
+                            // LIVP 可能被标成压缩包或未知文件，选完只看本机原文件的实际格式。
+                            val intent = photos.createIntent(ctx, arrayOf("*/*")).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                            runCatching { pickMotion.launch(intent) }.onFailure { vm.toast("无法打开系统文件选择器") }
+                        }
                         MenuItem(LineIcons.Settings, "下载选项") { plusMenu = false; sheet = true }
                         MenuItem(LineIcons.Globe, "网站登录信息") { plusMenu = false; vm.showCookieManager = true }
                         MenuItem(LineIcons.BrandTelegram, "我的 Telegram 对话") { plusMenu = false; vm.tg.openPicker() }
@@ -509,7 +550,7 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                     }
                 }
                 if (text.isBlank()) RoundIcon(LineIcons.Clipboard, { pasteAndParse() }, style = "primary", size = 40.dp, iconSize = 20.dp)
-                else RoundIcon(LineIcons.ArrowUp, { vm.submit(text); text = ""; focusManager.clearFocus() }, style = "accent",
+                else RoundIcon(LineIcons.ArrowUp, { vm.submitHome(text); text = ""; focusManager.clearFocus() }, style = "accent",
                     size = 40.dp, iconSize = 21.dp)
             }
         }

@@ -40,6 +40,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         PyBridge.favorites(request)
     }
     internal val historyModel = HistoryModel(this)
+    internal val motionImport = MotionImport(this)
     val history get() = historyModel.history
     var historySearch by historyModel::historySearch
     var historyMode by historyModel::historyMode
@@ -300,6 +301,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var help by mutableStateOf<JSONObject?>(null)
     var showTour by mutableStateOf(false)
     var galleryItem by mutableStateOf<VideoItem?>(null)     // 正在选图片的图文帖
+    internal var ksSupplement by mutableStateOf<KuaishouSupplement?>(null)
+    internal val ksService = KsService()
     var showQrScanner by mutableStateOf(false)               // 扫二维码界面
     // 首次显示引导前旋转屏幕或重开，可能已经写过默认命名规则。
     private val freshInstall = prefs.all.keys.none { it != "filename_rules" }
@@ -389,9 +392,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { PyBridge.setConnections(connections) }
             runCatching { PyBridge.setParseGap(parseGap) }
             runCatching { PyBridge.setKeepParsed(keepParsed) }
+            val ks = bridgeResult { PyBridge.ksSettings() }.getOrNull()
             DownloadRepo.restore()
             cloud.start()
             withContext(Dispatchers.Main) {
+                ksService.loaded(ks ?: JSONObject())
                 kept.load(true)
                 ready = true
             }
@@ -604,6 +609,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *  其余的交给视频解析。[renew] 见 [submitUrls] */
     fun submit(raw: String, renew: Boolean = false) = submitInput(raw, renew = renew)
 
+    /** 仅首页点击输入框的提交、粘贴按钮。入队前取授权，分享、历史、收藏、恢复均不带。 */
+    internal fun submitHome(raw: String) {
+        if (ready) return submitInput(raw, home = ksService.homeBatch())
+        viewModelScope.launch {
+            if (awaitReady()) submitInput(raw, home = ksService.homeBatch(coldStart = true))
+        }
+    }
+
     internal fun openFavorite(url: String, renew: Boolean) {
         if (renew || items.none { it.url == url && it.state == "ok" }) return submit(url, renew)
         // 首页有旧卡片时也按点击当时的缓存判断。用户可能刚清理过，或者停在收藏夹时链接过期。
@@ -623,7 +636,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         submitInput(unique.joinToString("\n"), urls.size, unique.size)
     }
 
-    private fun submitInput(raw: String, selected: Int = 0, unique: Int = 0, seen: Boolean = false, renew: Boolean = false) {
+    private fun submitInput(raw: String, selected: Int = 0, unique: Int = 0, seen: Boolean = false,
+                            renew: Boolean = false, home: KsHomeBatch? = null) {
         bridgeJob("识别链接失败，请重新打开软件后再试") {
             val text = PyBridge.unwrapLinks(raw)
             val urls0 = PyBridge.extractUrls(text)
@@ -661,7 +675,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     toast(submissionMessage(nv + np, cached, selected - unique + total - nv - np,
                         (unique - total).coerceAtLeast(0), selected > 0))
                 }
-                if (urls.isNotEmpty()) submitUrls(urls, batch = batch, renew = renew, report = ::report) else report(0, 0)
+                if (urls.isNotEmpty()) submitUrls(urls, batch = batch, renew = renew, report = ::report, home = home) else report(0, 0)
                 showBatch(batch) { c ->
                     when (c) {
                         is VideoItem -> c.url in urls
@@ -690,9 +704,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 返回开始解析的个数：新加的，加上以前没解析成功、这次又粘贴的。
      *  [renew]：用户点的是「重新解析」，不用以前留着的结果，已经在列表里的也再读一次 */
-    fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
-                   batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = "", note: String = "",
-                   renew: Boolean = false, report: ((Int, Int) -> Unit)? = null): Int {
+    internal fun submitUrls(urls: List<String>, fromCollection: Boolean = false, autoRes: Int? = null, quiet: Boolean = false,
+                            batch: Int = ++batchNo, playlets: Map<String, String> = emptyMap(), privatePick: String = "", note: String = "",
+                            renew: Boolean = false, report: ((Int, Int) -> Unit)? = null, home: KsHomeBatch? = null): Int {
         if (fresh && urls.isNotEmpty()) {       // 新的一批：清掉之前的解析结果（下载不受影响）
             clearVideos()
             pan.clear()
@@ -733,7 +747,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             else toast("${submissionMessage(n, hits)}$note")
         }
         if (reuse.isEmpty()) announce(0)
-        parseAll(again + added, again, reuse, if (reuse.isEmpty()) null else ::announce)
+        parseAll(again + added, again, reuse, if (reuse.isEmpty()) null else ::announce, home)
         if (anew.isNotEmpty()) lookAgain(anew, keep = true)
         showBatch(batch) { it is VideoItem && it.url in asked }
         return n
@@ -745,8 +759,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 一起解析这些卡片。同一个网站的多了，排成一队慢慢来（见 ParseLines）。[again]：里面用户自己要再试一次的，不是新加的。
      *  [reuse]：这几个以前解析过、结果还留着的话，直接拿来用，不去问网站，也不排队（X-204） */
-    fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList(), reuse: List<VideoItem> = emptyList(),
-                 onCache: ((Int) -> Unit)? = null) {
+    private fun parseAll(list: List<VideoItem>, again: List<VideoItem> = emptyList(), reuse: List<VideoItem> = emptyList(),
+                         onCache: ((Int) -> Unit)? = null, home: KsHomeBatch? = null) {
         val at = stops.again(again)
         val going = stops.going(list)
         val runs = list.map { Triple(it, startParsing(it), it.privatePick) }
@@ -768,17 +782,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (place == null || place.line.isEmpty()) launch {
                     val slow = runCatching { PyBridge.needsQueue(item.url) }.getOrDefault(false)
                     item.waiting = slow
-                    (if (slow) slowSlots else parseSlots).withPermit { parseNow(item, generation, privatePick, false) }
+                    (if (slow) slowSlots else parseSlots).withPermit { parseNow(item, generation, privatePick, false, home) }
                 } else withContext(Dispatchers.Main) {
                     lines.add(place.line, ParseLines.Job(item.url, place.many, { item in items && generation == item.generation },
-                        { if (generation == item.generation) item.note = it }) { parseNow(item, generation, privatePick, true) })
+                        { if (generation == item.generation) item.note = it }) { parseNow(item, generation, privatePick, true, home) })
                 }
             }
             if (kept.isNotEmpty()) launch {
                 // 索引里有不等于能用。过期或读取失败的照常解析，不算进命中数。
                 var hits = 0
                 var changed = false
-                for (i in kept) when (recall(runs[i].first, runs[i].second, plan[i].kept == 2)) {
+                for (i in kept) when (recall(runs[i].first, runs[i].second, plan[i].kept == 2, home)) {
                     true -> hits++
                     false -> ask(i)
                     null -> changed = true
@@ -794,12 +808,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** true 已读出，false 转到正常解析，null 表示用户已移除或重试，不再报这一批的数。 */
-    private suspend fun recall(item: VideoItem, generation: Int, fresh: Boolean): Boolean? {
+    private suspend fun recall(item: VideoItem, generation: Int, fresh: Boolean, home: KsHomeBatch?): Boolean? {
         val r = bridgeResult { PyBridge.recall(item.url, !item.fromCollection, fresh, item.playlet) }.getOrNull()
         try {
             return withContext(Dispatchers.Main) {
                 if (item !in items || generation != item.generation) return@withContext null
-                if (r == null) item.begun = false else applyParse(item, r)
+                if (r == null) item.begun = false else applyParse(item, r, home = home)
                 r != null
             }
         } finally {
@@ -859,6 +873,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.state = "parsing"
         item.error = ""
         item.errorBody = ""
+        item.ksLiveNote = ""
         item.outdated = false
         item.act = ""
         item.dead = false
@@ -868,7 +883,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return ++item.generation
     }
 
-    private suspend fun parseNow(item: VideoItem, generation: Int, privatePick: String, more: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun parseNow(item: VideoItem, generation: Int, privatePick: String, more: Boolean,
+                                 home: KsHomeBatch?) = withContext(Dispatchers.IO) {
         val wanted = withContext(Dispatchers.Main) {        // 排队时卡片已经移除、先停着了、又重新解析了
             (item in items && generation == item.generation).also {
                 if (it) {
@@ -894,7 +910,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (privatePick.isNotEmpty() && r.optBoolean("login_changed")) {
                     clearPixivResults()
                     toast(r.optString("error"))
-                } else applyParse(item, r, atHand = atHand)
+                } else applyParse(item, r, atHand = atHand, home = home)
             }
         } finally {
             PyBridge.releaseParsed(r)
@@ -930,7 +946,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun applyParse(item: VideoItem, got: JSONObject, removed: Set<Long> = item.removedDuringParse, atHand: Set<String> = emptySet()) {
+    private fun applyParse(item: VideoItem, got: JSONObject, removed: Set<Long> = item.removedDuringParse,
+                           atHand: Set<String> = emptySet(), home: KsHomeBatch? = null) {
         item.removedDuringParse = emptySet()
         val mine = if (item.keepOld) item.videoKey else ""
         val r = item.sheet?.takeIf { item.keepOld }?.orBlocked(got) ?: got
@@ -1021,6 +1038,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         PyBridge.retain(item.key)
         item.state = "ok"
         if (item.privatePick.isEmpty()) afterParseRecorded()
+        if (home != null) ksService.automatic(this, item, home)
         item.held = item.autoRes?.let { holdDownload(item.options, item.unseen, it) } == true
         if (item.autoRes != null && !item.held) {
             item.useAuto()
@@ -1263,6 +1281,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun download(item: VideoItem) {
         if (item.state != "ok") return
+        if (ksService.busy(item)) return toast("正在补全实况，请稍后再下载")
+        item.gallerySelectionError().takeIf { it.isNotEmpty() }?.let { return toast(it) }
         val tag = effectiveTag(item)
         // 下载过：先问一下（图文只选了几张时不问：用户就是要补下这几张）
         val hit = if (item.pick != null && item.gallery.isNotEmpty()) null else item.history.firstOrNull { it.quality == tag }
@@ -1283,8 +1303,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 全部下载：按每张卡片选好的清晰度，跳过已经在下载或下载过的 */
     fun downloadAll() {
+        if (ksService.pending(items) > 0) return toast("还有作品正在补全实况，请稍后再全部下载")
         var n = 0
         var skipped = 0
+        var noLive = 0
         // 网盘分享：还没下载过、不用先登录的，按勾选的文件下载
         pan.shares.filter { it.readyForBatch }
             .forEach { pan.download(it); n++ }
@@ -1295,16 +1317,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val busy = tasks.any { it.coversBatch(item) }
             when {
                 busy -> {}
+                item.gallerySelectionError().isNotEmpty() -> noLive++
                 item.history.any { it.quality == effectiveTag(item) } -> skipped++
                 else -> if (startDownload(item)) n++
             }
         }
-        toast(when {
+        val message = when {
             n > 0 -> "✓ 已加入 $n 个下载" + if (skipped > 0) "，跳过 $skipped 个下载过的" else ""
+            noLive > 0 -> "没有可下载的结果"
             skipped > 0 -> "这 $skipped 个作品都下载过了（单独点「下载」可以重新下载）"
             pan.shares.any { it.state == "list" && (it.note.isNotEmpty() || it.stageBlocked) } -> "请先按网盘卡片上的提示登录"
             else -> "没有可下载的结果"
-        })
+        }
+        toast(message + if (noLive > 0) "。另有 $noLive 个图集的所选页没有实况视频，已跳过" else "")
         if (n > 0) maybeAskBattery()
     }
 
@@ -1313,6 +1338,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         item.options[item.selected].tag + if (DownloadRepo.willBurn(item, item.selected)) DownloadTask.DANMAKU_SUFFIX else ""
 
     fun startDownload(item: VideoItem): Boolean {
+        if (ksService.busy(item) || item.gallerySelectionError().isNotEmpty()) return false
         item.autoRes = null         // 等着查更清楚的，用户说就下现在这个：查到了也不再自动下
         item.held = false
         return DownloadRepo.enqueue(item, item.selected)

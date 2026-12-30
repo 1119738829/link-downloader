@@ -18,19 +18,25 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/** 选页任务不代表整部。Pixiv 同一选项的页数或章数也可能在重解析后改变。 */
+/** 同一档位也可能多了内容，如补全快手实况后有更多片段。 */
+private fun DownloadTask.sameEdition(other: QualityOpt) =
+    (platform != "Pixiv" && !(platform == "快手" && option.kind == "gallery")) || option.tag == other.tag
+
+/** 选图任务只涵盖所选页。重新解析还可能发现新增的图片或 Pixiv 小说章节。 */
 internal fun DownloadTask.coversBatch(item: VideoItem): Boolean =
     card === item.identity && section == null && (active || status == TaskStatus.DONE) &&
         option.choice == item.options[item.selected].choice &&
-        (platform != "Pixiv" || option.tag == item.options[item.selected].tag && pick == item.pick?.sorted())
+        sameEdition(item.options[item.selected]) &&
+        (option.kind != "gallery" || imageCount == item.images.size && pick == item.pick?.sorted())
 
 internal fun DownloadTask.duplicates(other: DownloadTask): Boolean =
     (active || status == TaskStatus.PAUSED && !unsupported) &&
         (source.isNotEmpty() && source == other.source || card === other.card && option.choice == other.option.choice) &&
-        (platform != "Pixiv" || option.tag == other.option.tag) &&
+        sameEdition(other.option) &&
+        (option.kind != "gallery" || imageCount == other.imageCount) &&
         section == other.section && pick == other.pick && burn == other.burn
 
-internal fun DownloadTask.newJob() = VideoJob(source = source, title = title, platform = platform, kind = option.kind,
+internal fun DownloadTask.newJob() = VideoJob(created = addedAt, source = source, title = title, platform = platform, kind = option.kind,
     tag = option.tag, duration = duration, section = section, picked = pick, imageCount = imageCount,
     burn = burn, cover = saveCover, total = total, nameRules = nameRules)
 
@@ -41,7 +47,7 @@ internal fun VideoJob.pausedTask(nextId: Long): DownloadTask {
         it.duration = duration
         it.options = listOf(QualityOpt(tag, tag, kind, total, 0, 0))
     }
-    return DownloadTask(nextId, item, 0, burn, cover, section).also {
+    return DownloadTask(nextId, item, 0, burn, cover, section, addedAt = created).also {
         it.job = this
         it.nameRules = nameRules
         it.source = source

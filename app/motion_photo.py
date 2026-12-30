@@ -12,8 +12,11 @@
 import json
 import os
 import struct
+import tempfile
+from contextlib import suppress
 
 SUFFIX = '.MP.jpg'          # 谷歌规范要求文件名以 MP.jpg 结尾
+_LPEX_LIMIT = 32 << 20      # OPPO 的 lpex 需要复制视频并改写目录。大文件按通用规范写，保留 OPPO 照片标记。
 _EXIF, _XMP, _MPF = b'Exif\0\0', b'http://ns.adobe.com/xap/1.0/\0', b'MPF\0'
 _BRANDS = {'oneplus': 'oplus', 'oppo': 'oplus', 'realme': 'oplus', 'xiaomi': 'xiaomi', 'redmi': 'xiaomi', 'poco': 'xiaomi',
            'huawei': 'huawei', 'honor': 'huawei'}
@@ -160,38 +163,70 @@ def _add_lpex(video, at_us):
                 struct.pack_into(kind, out, at + 8 + step * k, pos + len(box))
     struct.pack_into('>I', out, moov[1], end - moov[1] + len(box))
     out[end:end] = box
-    return bytes(out)
+    return out
 
 
-def join(jpg_path, mp4_path, dest, at_us=0, style='google'):
+def join(jpg_path, mp4_path, dest, at_us=0, style='google', stopped=None):
     """合成动态照片，写到 dest。at_us：照片是视频里的第几微秒（实况图的照片就是第一帧）。style：哪家相册认的写法（style_for）。
     图片不是 JPEG、视频不是 MP4 时抛 ValueError。"""
     with open(jpg_path, 'rb') as f:
         jpg = f.read()
-    with open(mp4_path, 'rb') as f:
-        video = f.read()                    # 实况的视频只有几秒、几 MB
-    if video[4:8] != b'ftyp':
-        raise ValueError('不是 MP4 视频')
     oplus = style == 'oplus'
-    if oplus:
-        try:
-            video = _add_lpex(video, at_us)
-        except (ValueError, struct.error):
-            style = 'google'                # 结构不寻常的视频：XMP 只按谷歌规范写，一加的相册也认
-    elif style == 'huawei':
-        video += b''.join(x.ljust(20).encode() for x in ('v3_f0', '0:0', f'LIVE_{len(video) + 20}'))
-    size = len(video)
+    rewritten = None
+    with open(mp4_path, 'rb') as f:
+        size = os.fstat(f.fileno()).st_size
+        if f.read(8)[4:] != b'ftyp':
+            raise ValueError('不是 MP4 视频')
+        if oplus and size <= _LPEX_LIMIT:
+            f.seek(0)
+            try:
+                rewritten = _add_lpex(f.read(size), at_us)
+            except (ValueError, IndexError, RecursionError, struct.error):
+                pass
+    if rewritten is not None:
+        size = len(rewritten)
+    elif oplus:
+        style = 'google'                    # 结构不寻常的视频：XMP 只按谷歌规范写，一加的相册也认
+    footer = b''
+    if style == 'huawei':
+        footer = b''.join(x.ljust(20).encode() for x in ('v3_f0', '0:0', f'LIVE_{size + 20}'))
     segs, rest = _segments(jpg)
     turn = next((_orientation(b) for m, b in segs if m == 0xe1 and b.startswith(_EXIF)), 1)
     keep = [(m, b) for m, b in segs if not (m == 0xe1 and b.startswith((_EXIF, _XMP[:-1])) or m == 0xe2 and b.startswith(_MPF))]
     head = [_segment(m, b) for m, b in keep if m == 0xe0]       # JFIF 要在最前面
     tail = [_segment(m, b) for m, b in keep if m != 0xe0]       # 颜色配置（ICC）这些留着
-    meta = [_segment(0xe1, b) for b in (_exif(turn, 'oplus' if oplus else style), _xmp(size, at_us, style)) if b]
+    meta = [_segment(0xe1, b) for b in (_exif(turn, 'oplus' if oplus else style), _xmp(size + len(footer), at_us, style)) if b]
     if oplus:
         total = 2 + sum(map(len, head + meta + tail)) + len(_segment(0xe2, _mpf(0))) + len(jpg) - rest
         meta.append(_segment(0xe2, _mpf(total)))
-    tmp = dest + '.part'
-    with open(tmp, 'wb') as out:
-        out.write(b'\xff\xd8' + b''.join(head + meta + tail) + jpg[rest:] + video)
-    os.replace(tmp, dest)
-    return dest
+    # 图集中可能带很长的实况。顺序追加视频，不在内存里拼接照片和整段视频。
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(dest), suffix='.part', delete=False) as out:
+            tmp = out.name
+            out.write(b'\xff\xd8')
+            out.writelines(head + meta + tail)
+            out.write(memoryview(jpg)[rest:])
+            if rewritten is not None:
+                out.write(rewritten)
+            else:
+                with open(mp4_path, 'rb') as f:
+                    remaining = size
+                    while remaining:
+                        if stopped and stopped():
+                            raise InterruptedError('已取消')
+                        chunk = f.read(min(remaining, 1 << 20))
+                        if not chunk:
+                            raise OSError('实况视频读取不完整')
+                        out.write(chunk)
+                        remaining -= len(chunk)
+            out.write(footer)
+        if stopped and stopped():
+            raise InterruptedError('已取消')
+        os.replace(tmp, dest)
+        tmp = None
+        return dest
+    finally:
+        if tmp:
+            with suppress(OSError):
+                os.remove(tmp)

@@ -196,6 +196,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
         # 下载和历史
         self.tasks_status: ElidedLabel
+        self.task_scroll: ui.SmoothScrollArea
         self.task_list: QVBoxLayout
         self.tasks_empty: QWidget
         self.hist_count: QLabel
@@ -285,6 +286,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._hist_gen = 0               # 历史页 / 侧边栏的数据在后台查：只用最后一次查询的结果
         self._side_gen = 0
         self._io = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ui-io')    # 查数据库、看文件在不在
+        self._ks_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='ks-live')
+        self._ks_epoch = 0  # 改过补全授权后，之前提交的作品不能发往新接口
         self._stale_views = set()        # 页面不可见时跳过刷新的任务：切回来时补一次
         self._render_queue = []          # 等着画内容的解析卡片（一次加入很多链接时分批画）
         self._greet_checked = 0.0
@@ -566,7 +569,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.task_list.addWidget(self.tasks_empty)
         self.task_list.addStretch(1)
         lane = ui.SCROLL_LANE           # 和上面的标题左右对齐（见解析结果页的说明）
-        v.addWidget(scroll_area(centered(col, COLUMN, (32 - lane, 0, 32 - lane, 0)), bar='fluent_center'), 1)
+        self.task_scroll = scroll_area(centered(col, COLUMN, (32 - lane, 0, 32 - lane, 0)), bar='fluent_center')
+        v.addWidget(self.task_scroll, 1)
         return page
 
     def _empty_state(self, title, sub):
@@ -724,11 +728,18 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._go('parse')
         self._submit_torrent_files(paths)
 
+    def _insert_download_view(self, view):
+        # 只在新加任务时回到顶部。进度刷新、切换页面时保留用户的阅读位置。
+        self.task_list.insertWidget(0, view)
+        self.tasks_empty.hide()
+        self.task_scroll.stop_scroll()
+        self.task_scroll.verticalScrollBar().setValue(0)
+
     def _add_task_line(self, task, row):
         if row.card is None or not shiboken6.isValid(row.card):
             return
         line = TaskView(self, task, compact=True)
-        row.card.tasks.addWidget(line)
+        row.card.tasks.insertWidget(0, line)
         self.task_lines[task.id] = line
 
     def _on_task_updated(self, task):
@@ -736,9 +747,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             if task not in self.manager.tasks:
                 return
             view = TaskView(self, task, compact=False)
-            self.task_list.insertWidget(0, view)          # 新任务放最上面
+            self._insert_download_view(view)
             self.task_views[task.id] = view
-            self.tasks_empty.hide()
             token = self.task_row.get(task.id)
             if token in self.rows and task.id not in self.task_lines:
                 self._add_task_line(task, self.rows[token])
@@ -1343,7 +1353,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             if res is not None:
                 self._notify_submitted(res)
 
-        self._submit_text(text, submitted)
+        self._submit_text(text, submitted, homepage=True)  # 用户明确点击首页提示条里的「解析」
 
     def _hide_clip_bar(self):
         self.clip_bar.hide()
@@ -1531,7 +1541,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.tray.hide()
         self.hotkey.unregister()
         self.manager.pause_for_exit()
-        for pool in (self.parser.pool, self.parser.slow, self.parser.quick, self._io, self.thumbs.pool,
+        for pool in (self.parser.pool, self.parser.slow, self.parser.quick, self._io, self._ks_pool, self.thumbs.pool,
                      self.gallery_images.pool, self.library_covers.pool if self.library_covers else None):
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)

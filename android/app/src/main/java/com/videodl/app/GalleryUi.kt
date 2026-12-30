@@ -6,14 +6,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -62,7 +64,7 @@ internal fun previewImage(url: String): Any {
 fun GalleryStrip(item: VideoItem, onOpen: () -> Unit) {
     val imgs = item.images
     val pick = item.pick
-    val label = if (pick != null) "已选 ${pick.size}/${imgs.size} 张 · 改选" else "选择图片"
+    val label = if (imgs.size == 1) "预览与保存" else if (pick != null) "已选 ${pick.size}/${imgs.size} 张 · 改选" else "选择图片"
     val style = LocalTextStyle.current.copy(fontSize = 13.sp, color = P.accent)
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 10.dp)) {
@@ -88,33 +90,82 @@ fun GalleryStrip(item: VideoItem, onOpen: () -> Unit) {
     }
 }
 
+/** 卡片和选图页共用。独立视频从不做图片压缩，动态照片里的静态画面则照常处理。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GallerySaveControls(item: VideoItem, pages: Set<Int>?, parts: Set<GalleryPart>,
+                                 compressed: Boolean, change: (Set<GalleryPart>, Boolean) -> Unit) {
+    val live = item.images.any { it.live }
+    val videoOnly = parts == setOf(GalleryPart.VIDEO)
+    if (live) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Text("存成", fontSize = 13.sp, color = P.text2)
+            for (part in GalleryPart.entries) {
+                val on = part in parts
+                Row(Modifier.clip(RoundedCornerShape(9.dp)).background(if (on) P.tintAccent else P.subtle)
+                    .toggleable(on, role = Role.Checkbox) { change(if (it) parts + part else parts - part, compressed) }
+                    .padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(on, onCheckedChange = null, modifier = Modifier.size(18.dp),
+                        colors = CheckboxDefaults.colors(checkedColor = P.accent, uncheckedColor = P.text3))
+                    Spacer(Modifier.width(5.dp))
+                    Text(part.label, fontSize = 13.sp, color = if (on) P.accent else P.text)
+                }
+            }
+        }
+    }
+    if (!videoOnly && item.options.any { it.kind == "gallery" && it.compressed }) {
+        FlowRow(Modifier.padding(top = if (live) 6.dp else 0.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically) {
+            Text("图片质量", fontSize = 13.sp, color = P.text2)
+            Choice(listOf(false to "原图", true to "压缩图"), compressed) { change(parts, it) }
+        }
+    }
+    if (!live) return
+    val count = pages?.size ?: item.images.size
+    val clips = item.images.count { it.live && (pages == null || it.i in pages) }
+    val notes = buildList {
+        if (videoOnly && clips > 0) add("只保存 $clips 段实况视频，跳过静图和配乐")
+        if (GalleryPart.MOTION in parts) {
+            if (clips > 0) add("动态照片可在支持的相册里长按播放。无法合成时，图片和视频分开保存")
+            if (count > clips) add("没有实况的 ${count - clips} 张只保存图片")
+        }
+    }
+    if (notes.isNotEmpty()) Text(notes.joinToString("。"), fontSize = 12.sp, color = P.text2, lineHeight = 17.sp,
+        modifier = Modifier.padding(top = 6.dp))
+}
+
 /** 选图片：全屏网格。单击勾选，长按看大图；「下载选中的 N 张」记下勾选并开始下载 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GalleryPicker(item: VideoItem, vm: MainViewModel) {
     val imgs = item.images
+    val completing = vm.ksService.busy(item)
     var chosen by remember(item) { mutableStateOf(item.pick ?: imgs.map { it.i }.toSet()) }
     var preview by rememberSaveable { mutableStateOf<Int?>(null) }
     val options = item.options
-    val saves = remember(options) { options.withIndex().filter { it.value.kind == "gallery" && it.value.save.isNotEmpty() } }
-    var save by remember(item, options) {
-        mutableIntStateOf(galleryChoice(options, item.selected, options.getOrNull(item.selected)?.compressed == true))
+    val initial = remember(item, options) {
+        options.getOrNull(galleryChoice(options, item.selected, options.getOrNull(item.selected)?.compressed == true))
     }
-    val compressed = options.getOrNull(save)?.compressed == true
-    val modes = saves.filter { it.value.compressed == compressed }
+    var parts by remember(item, initial) { mutableStateOf(initial?.galleryParts.orEmpty()) }
+    var compressed by remember(item, initial) { mutableStateOf(initial?.compressed == true) }
+    val save = galleryMode(options, parts, compressed)
+    val clips = imgs.count { it.live && it.i in chosen }
+    val videoOnly = parts == setOf(GalleryPart.VIDEO)
+    val error = item.gallerySelectionError(save, chosen)
     val close = { vm.galleryItem = null }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = P.bg) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                TopBar("选择图片", onBack = close)
+        BoxWithConstraints(Modifier.fillMaxSize().background(P.bg).statusBarsPadding().navigationBarsPadding()) {
+            val controlsHeight = maxHeight * .36f
+            Column(Modifier.fillMaxSize()) {
+                TopBar(if (imgs.size == 1) "预览与保存" else "选择图片", onBack = close)
                 Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SmallAction("全选") { chosen = imgs.map { it.i }.toSet() }
                     SmallAction("全不选") { chosen = emptySet() }
                     SmallAction("反选") { chosen = imgs.map { it.i }.toSet() - chosen }
                     Spacer(Modifier.weight(1f))
-                    val lives = imgs.count { it.live && it.i in chosen }
-                    Text("已选 ${chosen.size}/${imgs.size}" + if (lives > 0) " · $lives 实况" else "", fontSize = 13.sp, color = P.text2)
+                    Text("已选 ${chosen.size}/${imgs.size}" + if (clips > 0) " · $clips 实况" else "", fontSize = 13.sp, color = P.text2)
                 }
                 Spacer(Modifier.height(8.dp))
                 LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.weight(1f).padding(horizontal = 10.dp),
@@ -138,33 +189,29 @@ fun GalleryPicker(item: VideoItem, vm: MainViewModel) {
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    if (saves.size > 1) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (saves.size > modes.size) Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("图片质量", fontSize = 13.sp, color = P.text2)
-                                Spacer(Modifier.width(8.dp))
-                                Choice(listOf(false to "原图", true to "压缩图"), compressed) {
-                                    save = galleryChoice(options, save, it)
-                                }
-                            }
-                            if (modes.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text("存成", fontSize = 13.sp, color = P.text2)
-                                Spacer(Modifier.width(8.dp))
-                                Choice(modes.map { it.index to it.value.save }, save) { save = it }
-                            }
+                    Column(Modifier.fillMaxWidth().heightIn(max = controlsHeight).verticalScroll(rememberScrollState())) {
+                        if (completing) KsCompletionNotice(item, vm)
+                        else GallerySaveControls(item, chosen, parts, compressed) { selection, compact ->
+                            parts = selection
+                            compressed = compact
                         }
-                        if (options.getOrNull(save)?.save == "动态照片")
-                            Text("照片和视频合成一张，在相册里长按会动；你的相册长按不动，就改用「图片 + 视频」", fontSize = 12.sp, color = P.text3,
-                                lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
-                        Spacer(Modifier.height(8.dp))
+                        Text(when {
+                            videoOnly -> "勾选带「实况」标记的图片，长按可预览图片"
+                            compressed -> "长按看大图。没有压缩版时在手机上压缩，原图更省空间或不适合压缩时保留原图"
+                            else -> "单击勾选，长按看大图。只下载勾选的内容，保留原来的序号"
+                        }, fontSize = 12.sp, color = P.text3, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
                     }
-                    Text(if (compressed) "单击勾选，长按看大图。没有压缩版时在手机上压缩，原图更省空间或不适合压缩时保留原图"
-                        else "单击勾选，长按看大图。只下勾选的几张，文件名保留原来的序号，以后补下别的不会重名",
-                        fontSize = 12.sp, color = P.text3, lineHeight = 17.sp)
                     Spacer(Modifier.height(8.dp))
-                    PrimaryButton(if (chosen.isEmpty()) "先勾选图片" else "下载选中的 ${chosen.size} 张", Modifier.fillMaxWidth(),
-                        icon = LineIcons.Download, enabled = chosen.isNotEmpty() && modes.any { it.index == save }) {
+                    val label = when {
+                        completing -> "正在补全实况…"
+                        chosen.isEmpty() -> "先勾选图片"
+                        save < 0 -> "选择保存方式"
+                        error.isNotEmpty() -> "所选图片没有实况视频"
+                        videoOnly -> "下载 $clips 段实况视频"
+                        else -> "下载选中的 ${chosen.size} 张"
+                    }
+                    PrimaryButton(label, Modifier.fillMaxWidth(), icon = LineIcons.Download,
+                        enabled = !completing && chosen.isNotEmpty() && save >= 0 && error.isEmpty()) {
                         item.pick = if (chosen.size == imgs.size) null else chosen
                         item.choose(save)               // 卡片上选的是「仅音频」时，在这里也是下图片
                         vm.galleryItem = null

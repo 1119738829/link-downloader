@@ -4,9 +4,9 @@
 
 Link Downloader is a free, open-source app for Windows and Android. Paste a share link to see the available video qualities, images or files, then choose what to save. You can also import a QR code from a screenshot or open a torrent file.
 
-The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.9](#whats-new-in-299) or read the [full release notes in Chinese](../发布说明/2.9.9-preview.4.md).
+The interface is in Chinese. This guide pairs the labels you see with their English meanings. See [what changed in 2.9.9](#whats-new-in-299) or read the [full release notes in Chinese](../发布说明/2.9.9-preview.5.md).
 
-**Trying 2.9.9?** Select `v2.9.9-preview.4` on the [GitHub releases page](https://github.com/MoyerZhang-Claude/link-downloader/releases). This is a preview. Stable users will not receive it automatically.
+**Trying 2.9.9?** Select `v2.9.9-preview.5` on the [GitHub releases page](https://github.com/MoyerZhang-Claude/link-downloader/releases). This is a preview. Stable users will not receive it automatically.
 
 The preview shares settings and sign-ins with the stable release. Back up important data before upgrading. On Android, you cannot install 2.9.8 directly over the preview.
 
@@ -66,6 +66,11 @@ Paste a Pixiv link on Windows or Android. Follow the sign-in prompt, finish veri
 
 - **Image quality.** Choose **原图** for the best file the site provides or **压缩图** for a separate, compressed copy. When the site offers no compressed copy, the app tries to create a smaller WebP locally. Animated images are kept intact.
 - **Kuaishou photo posts.** For a single photo with a supported soundtrack, select **配乐视频** to combine them into an MP4. You can also save the photo or audio separately.
+- **Motion photos (Preview 5).** Combine **图片** (still images), **视频** (individual clips) and **动态照片** (motion photos). For video wallpapers select only **视频**. Pages without clips are skipped in video-only mode and kept as stills in motion-photo mode. If a photo and video cannot be combined, they are saved separately. Choose **作品视频** for a separate full-length video when available. Use **+ → 提取实况视频** to extract MP4 or MOV files from local motion photos.
+- **Kuaishou lookup and privacy.** When you submit Kuaishou photo posts on the home screen, missing clips are looked up by default via [BugPk](https://api.bugpk.com/doc-ksjx.html). This includes ordinary stills and batches. The service sees your IP address and the cleaned post link. Account cookies are omitted. History, restored cards and download retries do not trigger a lookup. A transient failure gets one retry and you can still download the images.
+  - Under **快手实况补全**, disable lookup, clear the endpoint or use a custom HTTPS endpoint. Find it in **设置 → 网络与登录** on Windows or **设置 → 下载** on Android. The built-in provider checks this project's GitHub configuration in the background without sending post links. Address changes apply on the next full restart. Your custom endpoint stays unchanged. You can also paste JSON to match clips locally.
+- **Downloads (Preview 5).** New downloads appear at the top. On Android, media downloads and cloud file batches share one list ordered by when you added them. Progress updates leave the order unchanged.
+- **Windows links (Preview 5).** Hold a failed link to copy it, or use its copy button. In the details panel, click the original URL to open it or hold to copy.
 - **Android links and sign-in.** Desktop sign-in pages fit the screen and support pinch zoom. Long-press the URL on a failed result to copy it. In the details panel, tap **原链接** to open the link or long-press to copy it.
 
 - **Favorites.** Tap the star beside a result to save the link locally. Tap it again to remove it. Open **收藏夹** between Downloads and History to search, rename or move links into categories. Deleting a category returns its links to **未分类** (Uncategorized). **清理缓存** clears cached results and keeps the links. The separate 100 MB cache respects expiration dates. When no limit is known, it keeps results for up to 30 days.

@@ -385,6 +385,79 @@ class PhoneFinishTest(unittest.TestCase):
             self.assertEqual([s['path'] for s in subs], [complete])
 
 
+class MotionExtractBridgeTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(sys, 'path', [BRIDGE, *sys.path]))
+        import android_bridge
+        from app import motion_video
+        self.b = android_bridge
+        self.extract = self.enterContext(mock.patch.object(motion_video, 'extract', wraps=motion_video.extract))
+        work = Path(self.enterContext(tempfile.TemporaryDirectory(dir=_TMP)))
+        self.source, self.dest = work / 'picked', work / 'extracted'
+        self.source.write_bytes(b'original')
+
+    def run_bridge(self):
+        return json.loads(self.b.extract_motion_video(str(self.source), str(self.dest)))
+
+    def test_creates_empty_binary_file_and_returns_real_extension(self):
+        for ext in ('mp4', 'mov'):
+            def write_movie(source, output):
+                self.assertEqual(Path(source), self.source)
+                self.assertEqual(output.tell(), 0)
+                output.write(b'movie')
+                return ext
+            self.extract.side_effect = write_movie
+            self.assertEqual(self.run_bridge(), {'ext': ext})
+            self.assertEqual(self.dest.read_bytes(), b'movie')
+            self.assertEqual(self.source.read_bytes(), b'original')
+            self.dest.unlink()
+
+    def test_extracts_local_motion_photo_without_a_filename_extension(self):
+        from app import motion_photo
+
+        def box(kind, data):
+            return (len(data) + 8).to_bytes(4, 'big') + kind + data
+
+        hdlr = box(b'hdlr', bytes(8) + b'vide')
+        video = box(b'ftyp', b'mp42isom') + box(b'moov', box(b'trak', box(b'mdia', hdlr))) + box(b'mdat', b'frames')
+        clip = self.dest.with_name('movie.mp4')
+        clip.write_bytes(video)
+        photo = self.source.with_name('photo.jpg')
+        photo.write_bytes(b'\xff\xd8\xff\xdb\0\x02\xff\xd9')
+        motion_photo.join(str(photo), str(clip), str(self.source), style='xiaomi')
+        self.assertEqual(self.run_bridge(), {'ext': 'mp4'})
+        self.assertEqual(self.dest.read_bytes(), video)
+        self.assertTrue(self.source.read_bytes().endswith(video))
+        self.dest.unlink()
+        self.source = photo
+        self.assertIn('实况视频', self.run_bridge()['error'])
+        self.assertFalse(self.dest.exists())
+
+    def test_never_overwrites_previous_output_or_the_photo(self):
+        self.dest.write_bytes(b'previous')
+        self.assertIn('error', self.run_bridge())
+        self.assertEqual(self.dest.read_bytes(), b'previous')
+        self.assertIn('error', json.loads(self.b.extract_motion_video(str(self.source), str(self.source))))
+        self.extract.assert_not_called()
+        self.assertEqual(self.source.read_bytes(), b'original')
+
+    def test_photo_without_video_unsafe_extension_or_partial_write_leaves_no_video(self):
+        for problem in (ValueError('只有静态照片'), OSError('private/path'), '../movie', None):
+            def write_invalid_movie(_source, output):
+                if problem is not None:
+                    output.write(b'partial')
+                if isinstance(problem, Exception):
+                    raise problem
+                return problem or 'mp4'
+            self.extract.side_effect = write_invalid_movie
+            message = self.run_bridge()['error']
+            self.assertNotIn('private/path', message)
+            if isinstance(problem, ValueError):
+                self.assertIn('静态照片', message)
+            self.assertFalse(self.dest.exists())
+            self.assertEqual(self.source.read_bytes(), b'original')
+
+
 @needs('yt_dlp')
 class VideoRestoreTest(unittest.TestCase):
     def setUp(self):
@@ -986,11 +1059,17 @@ class VideoRestoreTest(unittest.TestCase):
         info, opts = self.real_options({'id': 'g', 'vd_gallery': items})
         rows = self.b._option_rows(info, opts)
         self.assertEqual(opts[0].format, 'gallery+live')
-        self.assertEqual(len({row['choice'] for row in rows}), 6)
+        self.assertEqual(len(rows), 13)
+        self.assertEqual(len({row['choice'] for row in rows}), 13)
+        # 卡片上的「全部下载」用历史标签跳过已经完成的格式。保存过图片不能拦住实况和动态照片。
+        self.assertEqual(len({row['tag'] for row in rows}), 13)
         for suffix in ('', '+compressed'):
             got = [(row['save'], row['compressed']) for o, row in zip(opts, rows)
                    if o.format.endswith('+compressed') == bool(suffix)]
-            self.assertEqual(got, [(s, bool(suffix)) for s in ('图片 + 视频', '动态照片', '只要图片')])
+            modes = ['图片 + 视频', '动态照片', '图片', '图片 + 动态照片', '视频 + 动态照片', '图片 + 视频 + 动态照片']
+            if not suffix:
+                modes.append('视频')
+            self.assertCountEqual(got, [(s, bool(suffix)) for s in modes])
             motion = next(o for o in opts if o.format == 'gallery+motion' + suffix)
             self.assertEqual('压缩图' in motion.tag, bool(suffix))
             self.assertIn('动态照片', motion.label)
@@ -998,6 +1077,334 @@ class VideoRestoreTest(unittest.TestCase):
         partial = pixiv_gallery_tag('压缩图 · 12 张', 12, [3, 3, 7])
         self.assertIn('压缩图', partial)
         self.assertIn('2/12', partial)
+
+    def test_missing_motion_url_does_not_offer_live_or_motion_download(self):
+        info, opts = self.real_options({'extractor_key': 'KuaishouShare', 'id': 'g', 'title': '只有图片', 'vd_gallery': [
+            {'url': 'page.jpg', 'live': {'url': '', 'ext': 'mp4'}}]})
+        self.assertEqual([o.format for o in opts], ['gallery', 'gallery+compressed'])
+        self.assertNotIn('实况', core.gallery_summary(info))
+        card = self.b._video_card(self.key, info, opts, self.url, None, '')
+        self.assertIn('未提供实况视频', card['notice'])
+        self.assertIn('静图也无法还原', card['notice'])
+        self.assertNotIn('提取实况视频', card['notice'])
+        self.assertNotIn('快手分享页', self.b._video_card(
+            self.key, dict(info, extractor_key='Test'), opts, self.url, None, '')['notice'])
+
+    def test_manual_ks_live_separate_result_and_permission(self):
+        from app import ks_request
+        url = 'https://v.kuaishou.com/abcd'
+        endpoint = 'https://tool.example/lookup'
+        info, options = self.real_options({'id': '3xwork', 'title': '配乐单图', 'extractor_key': 'KuaishouShare',
+            'webpage_url': 'https://www.kuaishou.com/short-video/3xwork', 'vd_ks_photo_id': '1234',
+            'vd_gallery': [{'url': 'https://p.a.yximgs.com/upic/one.jpg'}],
+            'vd_photo_movie': True, 'vd_still_soundtrack': True,
+            'formats': [{'format_id': 'music', 'url': 'https://cdn.example/music.m4a', 'vcodec': 'none', 'acodec': 'aac', 'ext': 'm4a'}]})
+        key = self.b.results.remember((info, options))
+        self.addCleanup(self.b.release_result, key)
+        text = json.dumps({'data': {'extra': {'aweme_id': '1234'}, 'live_photo': [
+            {'video': 'https://v1-plat-fdl.wsukwai.com/ksc2/one.mp4'}]}})
+        self.assertEqual(options[0].convert, 'photo_movie')
+        with mock.patch.object(ks_request, 'query', return_value=text) as ask, \
+                mock.patch.object(self.b, '_phone_options', self.real_options):
+            plan = json.loads(self.b.complete_ks_live(key, url + '?origin=test', endpoint))
+            self.assertEqual(plan, {'endpoint': endpoint, 'share_url': url})
+            self.assertIn('error', json.loads(self.b.complete_ks_live(key, url, endpoint + '?x=1')))
+            self.assertIn('error', json.loads(self.b.complete_ks_live(key, url, '[]')))
+            for body, confirm in ((text, False), (endpoint, True)):
+                ask.assert_not_called()
+                card = json.loads(self.b.complete_ks_live(key, url, body, confirm))
+                self.assertEqual(card.get('added'), 1)
+                self.addCleanup(self.b.release_result, card['key'])
+                self.assertNotEqual(card['key'], key)
+                chosen = self.b.results.video(card['key'])[1][0]
+                self.assertEqual(chosen.format, 'gallery+live')
+                self.assertTrue(chosen.tag.endswith('实况视频（1 段）'), chosen.tag)
+                self.assertTrue(card['images'][0][2])
+                self.assertFalse(card['notice'])
+                self.assertNotIn('tool.example', str(card))
+            ask.assert_called_once_with(endpoint, url)
+        self.assertNotIn('live', info['vd_gallery'][0])
+        self.assertEqual(self.b.results.video(key)[1][0].convert, 'photo_movie')
+
+    def test_ks_settings_only_save_on_request_and_can_be_cleared(self):
+        from app import ks_service
+        endpoint = 'https://tool.example/api'
+        default = 'https://default.example/api'
+        with mock.patch.object(ks_service, 'default_endpoint', return_value=default, create=True), \
+                mock.patch.object(ks_service, 'load', return_value=(default, True)) as load, \
+                mock.patch.object(ks_service, 'save', side_effect=lambda address, auto: (address, auto)) as save:
+            self.assertEqual(json.loads(self.b.ks_settings()), {'endpoint': default, 'auto': True, 'defaultEndpoint': default})
+            load.assert_called_once_with()
+            save.assert_not_called()
+            for address, auto in ((endpoint, False), (endpoint, True), ('', False)):
+                self.assertEqual(json.loads(self.b.ks_settings(address, auto)),
+                                 {'endpoint': address, 'auto': auto, 'defaultEndpoint': default})
+            self.assertEqual(save.call_count, 3)
+            save.side_effect = ValueError('请填写公开的 HTTPS 接口地址')
+            self.assertIn('error', json.loads(self.b.ks_settings('http://tool.example', True)))
+
+    def test_ks_automatic_requires_caller_permission_and_keeps_previous_result(self):
+        from app import ks_service
+        url, endpoint = 'https://v.kuaishou.com/abcd', 'https://tool.example/api'
+        info, options = self.real_options({'id': '3xwork', 'title': '静图', 'extractor_key': 'KuaishouShare',
+            'webpage_url': 'https://www.kuaishou.com/short-video/3xwork',
+            'vd_gallery': [{'url': 'https://p.a.yximgs.com/upic/one.jpg'}]})
+        key = self.b.results.remember((info, options))
+        self.addCleanup(self.b.release_result, key)
+        stop = types.SimpleNamespace(stopped=lambda: False)
+        updated = dict(info, vd_ks_supplemented=True,
+                       vd_gallery=[dict(info['vd_gallery'][0], live={'url': 'https://v1-plat-fdl.wsukwai.com/ksc2/one.mp4'})])
+        with mock.patch.object(ks_service, 'automatic') as ask, mock.patch.object(self.b, '_phone_options', self.real_options):
+            self.assertFalse(json.loads(self.b.auto_ks_live(key, url, '', stop)).get('key'))
+            self.assertFalse(json.loads(self.b.auto_ks_live(key, url, endpoint, types.SimpleNamespace(stopped=lambda: True))).get('key'))
+            self.assertFalse(json.loads(self.b.auto_ks_live('removed', url, endpoint, stop)).get('key'))
+            ask.assert_not_called()
+            ask.return_value = (info, 0, '网络异常，请重试')
+            self.assertEqual(json.loads(self.b.auto_ks_live(key, url, endpoint, stop)), {'note': '网络异常，请重试'})
+            ask.return_value = (info, 0, '')
+            self.assertFalse(json.loads(self.b.auto_ks_live(key, url, endpoint, stop)).get('note'))
+            ask.return_value = (updated, 1, '')
+            card = json.loads(self.b.auto_ks_live(key, url, endpoint, stop))
+            self.addCleanup(self.b.release_result, card['key'])
+            self.assertNotEqual(key, card['key'])
+            self.assertTrue(card['images'][0][2])
+            self.assertNotIn('tool.example', str(card))
+            self.assertNotIn('live', info['vd_gallery'][0])
+            self.assertEqual(ask.call_count, 3)
+            self.assertFalse(json.loads(self.b.auto_ks_live(card['key'], url, endpoint, stop)).get('key'))
+            self.assertEqual(ask.call_count, 3)
+
+    def test_ks_saved_cards_and_cache_reads_never_send_by_themselves(self):
+        from app import ks_service, ks_request
+        short, address = 'https://v.kuaishou.com/abcd', 'https://api.example/lookup'
+        url = short + '?shareToken=secret'
+        info = {'id': '3xwork', 'title': '配乐照片', 'extractor_key': 'KuaishouShare',
+                'webpage_url': 'https://www.kuaishou.com/short-video/3xwork',
+                'vd_gallery': [{'url': 'https://p.a.yximgs.com/upic/one.jpg'}]}
+        payload = json.dumps({'photoId': '3xwork', 'live_photo': [
+            {'video': 'https://v1-plat-fdl.wsukwai.com/ksc2/new.mp4'}]})
+        kept = types.SimpleNamespace(videos=[(info, '')], at=42, col=None)
+        stop = types.SimpleNamespace(stopped=lambda: False)
+        with mock.patch.object(self.b, '_phone_options', self.real_options), \
+                mock.patch.object(self.b, '_parsed', types.SimpleNamespace(get=lambda *_: kept)), \
+                mock.patch.object(ks_service, 'load', return_value=(address, True)) as permission, \
+                mock.patch.object(ks_request, 'query', return_value=payload) as query:
+            restored = self.b._part_results._card({'url': url}, {'info': info})
+            self.addCleanup(self.b.release_result, restored['key'])
+            cached = json.loads(self.b.recall(url))
+            self.addCleanup(self.b.release_result, cached['key'])
+            self.assertEqual(cached['cached'], 42)
+            self.assertFalse(cached['images'][0][2])
+            self.assertFalse(restored['images'][0][2])
+            query.assert_not_called()   # 重新摆卡片、打开历史和收藏同样走这些入口
+            permission.return_value = (address, False)
+            self.assertFalse(json.loads(self.b.auto_ks_live(cached['key'], url, address, stop)).get('key'))
+            query.assert_not_called()
+            permission.return_value = (address, True)
+            result = json.loads(self.b.auto_ks_live(cached['key'], url, address, stop))
+            self.addCleanup(self.b.release_result, result['key'])
+            self.assertEqual(query.call_args.args, (address, short))
+            self.assertEqual(query.call_count, 1)
+            self.assertTrue(result['images'][0][2])
+            self.assertNotIn('live', info['vd_gallery'][0])
+            self.assertNotIn('secret', str(result))
+
+    def test_kuaishou_mixed_gallery_keeps_live_files_and_history_separate(self):
+        info, opts = self.real_options({'extractor_key': 'KuaishouShare', 'id': 'g', 'title': '快手图集',
+                                        'vd_gallery': [{'url': 'one.jpg'},
+                                                       {'url': 'two.jpg', 'compressed': {'url': 'two.webp', 'ext': 'webp'},
+                                                        'live': {'url': 'two.mp4', 'alt_urls': ['backup.mp4'],
+                                                                 'http_headers': {'Referer': 'movie'}}},
+                                                       {'url': 'three.jpg'}]})
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+        card = self.b._video_card(key, info, opts, self.url, None, '')
+        self.assertEqual([r[2] for r in card['images']], [False, True, False])
+        self.assertIn('1 段实况', card['gallery'])
+        self.assertIn('3 张图片中只有 1 张', card['notice'])
+        self.assertEqual(opts[0].format, 'gallery+live')
+        seen = []
+
+        def fetch(_ydl, urls, headers, path, _bytes, _stop):
+            seen.append((urls, headers))
+            Path(path).write_bytes(urls[0].encode())
+            return os.stat(path).st_size, path
+
+        def save(mode, pick, expected):
+            opt = next(o for o in opts if o.format == mode)
+            seen.clear()
+            folder = tempfile.mkdtemp(dir=self.d)
+            with mock.patch.object(core, 'fetch_file', fetch):
+                got = json.loads(self.b.download(key, self.b.results._choice(opt), folder, self.cb, pick=pick))
+            self.assertEqual([Path(f).name for f in got['files']], expected)
+            outputs = [{'number': n, 'role': 'live' if f.endswith('.mp4') else 'image', 'uri': f'file:///{f}'}
+                       for n, f in zip(got['numbers'], got['files'])]
+            rid = self.b.history_add(key, got['choice'], outputs[0]['uri'], 20, '', json.dumps(outputs))
+            self.assertEqual(self.h.record(rid)['quality'], got['tag'])
+            return got
+
+        still = save('gallery', '', [f'快手图集_0{i}.jpg' for i in (1, 2, 3)])
+        self.assertEqual(len(seen), 3)
+        self.assertNotEqual(still['tag'], opts[0].tag)
+        page = save('gallery+live', '1', ['快手图集_01.jpg'])
+        self.assertEqual(page['tag'], '图文 · 选图 1/3 张')
+        page = save('gallery+live', '2', ['快手图集_02.jpg', '快手图集_02.mp4'])
+        self.assertEqual(page['numbers'], [2, 2])
+        self.assertIn((['two.mp4', 'backup.mp4'], {'Referer': 'movie'}), seen)
+        self.assertIn('1/3', page['tag'])
+        self.assertNotEqual(page['tag'], opts[0].tag)
+        small = save('gallery+live+compressed', '2', ['快手图集_02.webp', '快手图集_02.mp4'])
+        self.assertIn('压缩图', small['tag'])
+        self.assertEqual(Path(small['files'][1]).read_bytes(), b'two.mp4')
+        all_files = save('gallery+live', '', ['快手图集_01.jpg', '快手图集_02.jpg', '快手图集_02.mp4', '快手图集_03.jpg'])
+        self.assertEqual(all_files['tag'], opts[0].tag)
+        self.assertIn('实况', all_files['tag'])
+
+    def test_android_gallery_video_only(self):
+        info, opts = self.real_options({'id': 'g', 'title': '片段', 'vd_gallery': [
+            {'url': '1.jpg'}, {'url': '2.jpg', 'live': {'url': '2.mp4'}},
+            {'url': '3.jpg', 'live': {'url': '3.mp4'}}],
+            'formats': [dict(format_id='music', url='music.m4a', ext='m4a', vcodec='none', acodec='aac')]})
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+        opt = next(o for o in opts if o.format == 'gallery+video')
+        seen = []
+
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            seen.append(urls[0])
+            Path(path).write_bytes(b'video')
+            return 5, path
+
+        def save(pick):
+            return json.loads(self.b.download(key, self.b.results._choice(opt), tempfile.mkdtemp(dir=self.d), self.cb, pick=pick))
+
+        with mock.patch.object(core, 'fetch_file', fetch):
+            self.assertIn('实况视频', save('1')['error'])
+            self.assertEqual(seen, [])
+            some = save('1,3')
+            self.assertEqual(seen, ['3.mp4'])
+            self.assertEqual(some['numbers'], [3])
+            self.assertNotEqual(some['tag'], opt.tag)
+            seen.clear()
+            full = save('')
+        self.assertCountEqual(seen, ['2.mp4', '3.mp4'])
+        self.assertEqual(full['numbers'], [2, 3])
+        self.assertEqual(full['tag'], opt.tag)
+        self.assertEqual([Path(f).name for f in full['files']], ['片段_02.mp4', '片段_03.mp4'])
+
+    def test_android_gallery_combinations(self):
+        from app import motion_photo
+        info, opts = self.real_options({'id': 'g', 'title': '实况', 'vd_ks_supplemented': True, 'vd_gallery': [
+            {'url': 'one.jpg'}, {'url': 'two.jpg', 'live': {'url': 'two.mp4'}}]})
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            data = b'\xff\xd8\xffphoto' if path.endswith('.jpg') else b'video'
+            Path(path).write_bytes(data)
+            return len(data), path
+
+        def join(jpg, video, dest, style, stopped=None):
+            Path(dest).write_bytes(Path(jpg).read_bytes() + Path(video).read_bytes())
+
+        def save(opt, expected):
+            result = json.loads(self.b.download(key, self.b.results._choice(opt), tempfile.mkdtemp(dir=self.d), self.cb))
+            self.assertEqual([Path(f).name for f in result['files']], ['实况_01.jpg'] + ['实况_02.' + ext for ext in expected])
+            self.assertEqual(result['numbers'], [1] + [2] * len(expected))
+            self.assertTrue(all(Path(f).is_file() for f in result['files']))
+            outputs = [{'number': n, 'role': 'live' if ext == 'mp4' else 'image', 'format': ext, 'uri': 'file:///' + f}
+                       for n, f, ext in zip(result['numbers'], result['files'], ['jpg'] + expected)]
+            rid = self.b.history_add(key, result['choice'], outputs[0]['uri'], 20, '', json.dumps(outputs))
+            self.assertEqual(self.h.record(rid)['quality'], result['tag'])
+            return result
+
+        for mode, parts in (('motion', []), ('image+motion', ['jpg']), ('video+motion', ['mp4']), ('live+motion', ['jpg', 'mp4'])):
+            with self.subTest(mode=mode), mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(motion_photo, 'join', join):
+                opt = next(o for o in opts if o.format == 'gallery+' + mode)
+                got = save(opt, parts + ['MP.jpg'])
+                self.assertEqual(got['tag'], opt.tag)
+                self.assertIn('1 段', got['tag'])
+                self.assertNotIn('分开保存', got['note'])
+                with mock.patch.object(motion_photo, 'join', side_effect=ValueError('不兼容')):
+                    split = save(opt, ['jpg', 'mp4'])
+                    self.assertIn('分开保存', split['note'])
+                    self.assertIn('实况视频', split['tag'])
+                    self.assertNotIn('动态照片', split['tag'])
+
+    @needs('PySide6')
+    def test_motion_real_join_and_animated_image_fallback_keep_video_bytes(self):
+        from PySide6.QtGui import QImage
+        photo = Path(self.d) / 'test.jpg'
+        image = QImage(64, 48, QImage.Format_RGB32)
+        image.fill(0xff3366cc)
+        self.assertTrue(image.save(str(photo), 'JPG'))
+        movie = b'\0\0\0\x18ftypmp42\0\0\0\0mp42isom' + bytes(range(256))
+        gif = b'GIF89a' + bytes(range(16))
+        info, opts = self.real_options({'id': 'g', 'title': '动图', 'vd_gallery': [
+            {'url': 'one.jpg', 'live': {'url': 'one.mp4'}},
+            {'url': 'two.gif', 'ext': 'gif', 'live': {'url': 'two.mp4'}}]})
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            data = photo.read_bytes() if path.endswith('.jpg') else gif if path.endswith('.gif') else movie
+            Path(path).write_bytes(data)
+            return len(data), path
+
+        def save(mode, page):
+            opt = next(o for o in opts if o.format == mode)
+            return json.loads(self.b.download(key, self.b.results._choice(opt), self.d, self.cb, pick=page))
+
+        with mock.patch.object(core, 'fetch_file', fetch):
+            joined = save('gallery+motion', '1')
+            split = save('gallery+motion+compressed', '2')
+        self.assertEqual(joined['numbers'], [1])
+        generated = Path(joined['files'][0])
+        self.assertEqual(generated.name, '动图_01.MP.jpg')
+        self.assertTrue(generated.read_bytes().endswith(movie))
+        self.assertEqual(QImage(str(generated)).size(), image.size())
+        self.assertIn('动态照片', joined['tag'])
+        self.assertFalse(joined['note'])
+        self.assertEqual(split['numbers'], [2, 2])
+        self.assertEqual([Path(p).read_bytes() for p in split['files']], [gif, movie])
+        self.assertIn('实况视频', split['tag'])
+        self.assertNotIn('动态照片', split['tag'])
+        self.assertIn('分开保存', split['note'])
+        self.assertIn('保留原图', split['note'])
+
+    def test_motion_join_limits_memory_keeps_both_files_and_explains_partial_fallback(self):
+        from app import motion_photo
+        info, opts = self.real_options({'id': 'g', 'title': '实况', 'vd_gallery': [
+            {'url': f'{i}.jpg', 'live': {'url': f'{i}.mp4'}} for i in range(1, 4)]})
+        key = self.b.results.remember((info, opts))
+        self.addCleanup(self.b.release_result, key)
+        opt = next(o for o in opts if o.format == 'gallery+motion')
+        joined = []
+
+        def fetch(_ydl, urls, _headers, path, _bytes, _stop):
+            with open(path, 'wb') as f:
+                f.write(b'\xff\xd8\xffphoto' if path.endswith('.jpg') else b'video')
+                if urls[0] == '2.jpg':
+                    f.truncate(33 << 20)
+            return os.stat(path).st_size, path
+
+        def join(jpg, video, dest, style, stopped=None):
+            joined.append(Path(video).name)
+            if video.endswith('_03.mp4'):
+                raise MemoryError()
+            Path(dest).write_bytes(Path(jpg).read_bytes() + Path(video).read_bytes())
+
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(motion_photo, 'join', join):
+            got = json.loads(self.b.download(key, self.b.results._choice(opt), self.d, self.cb))
+        self.assertEqual(joined, ['实况_01.mp4', '实况_03.mp4'])
+        self.assertEqual(got['numbers'], [1, 2, 2, 3, 3])
+        self.assertEqual([Path(p).name for p in got['files']],
+                         ['实况_01.MP.jpg', '实况_02.jpg', '实况_02.mp4', '实况_03.jpg', '实况_03.mp4'])
+        self.assertIn('2 组实况', got['note'])
+        self.assertIn('分开保存', got['note'])
+        self.assertEqual(Path(got['files'][1]).stat().st_size, 33 << 20)
+        self.assertEqual(Path(got['files'][4]).read_bytes(), b'video')
+        self.assertFalse(list(Path(self.d).glob('*.part')))
 
     def test_compressed_gallery_refreshes_each_source_and_preserves_live_and_page_numbers(self):
         import bridge_download
@@ -1129,7 +1536,7 @@ class VideoRestoreTest(unittest.TestCase):
             Path(dest).write_bytes(b'\xff\xd8\xffcompact' if jpeg else b'RIFF....WEBPcompact')
             return True
 
-        def join(jpg, video, dest, style):
+        def join(jpg, video, dest, style, stopped=None):
             Path(dest).write_bytes(Path(jpg).read_bytes() + Path(video).read_bytes())
 
         opt = core.QualityOption('动态照片', '图文 · 压缩图', 'gallery+motion+compressed', 'gallery')
@@ -1140,6 +1547,16 @@ class VideoRestoreTest(unittest.TestCase):
         self.assertEqual(numbers, [1, 2])
         self.assertEqual([Path(p).name for p in paths], ['图文_01.MP.jpg', '图文_02.webp'])
         self.assertEqual(Path(paths[0]).read_bytes(), b'\xff\xd8\xffcompact' + b'video' * 100)
+
+        # 图片和动态照片同时勾选：各自按格式压缩，不能提前删除源文件，视频也不应被处理两次。
+        opt = core.QualityOption('全选', '图文 · 压缩图 · 图片 + 视频 + 动态照片', 'gallery+live+motion+compressed', 'gallery')
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(bridge_download, '_encode_image', encode), \
+                mock.patch.object(motion_photo, 'join', join):
+            paths, numbers = self.b._download_gallery(info, opt, tempfile.mkdtemp(dir=self.d), self.cb, pick=(1,))
+        self.assertEqual(numbers, [1, 1, 1])
+        self.assertEqual([Path(p).name for p in paths], ['图文_01.webp', '图文_01.mp4', '图文_01.MP.jpg'])
+        self.assertEqual([Path(p).read_bytes() for p in paths],
+                         [b'RIFF....WEBPcompact', b'video' * 100, b'\xff\xd8\xffcompact' + b'video' * 100])
 
     def test_pictures_expired(self):
         """图片地址过期了：和视频一样重新解析一次，用新地址接着下没下好的。原来只说失败，点「重试」还是拿旧地址去下"""

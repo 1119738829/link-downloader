@@ -4,10 +4,11 @@ import hashlib
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -67,6 +68,76 @@ class ShrinkLabel(ElidedLabel):
     def __init__(self, text='', object_name=None, parent=None):
         super().__init__(text, object_name, parent)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+
+
+class LinkPress(QObject):
+    """网址长按复制。详情保留鼠标选字和键盘打开，触屏短按只在详情里打开。"""
+
+    def __init__(self, label, copy, tap=None):
+        super().__init__(label)
+        self.copy, self.tap = copy, tap
+        self.start = None
+        self.touch = False
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._held)
+        self.quiet_until = 0            # 系统可能在触屏松手时再补发一次右键
+        label.setAttribute(Qt.WA_AcceptTouchEvents)
+        label.installEventFilter(self)
+
+    def _held(self):
+        self.start = None
+        self.copy()
+
+    def _cancel(self):
+        self.timer.stop()
+        self.start = None
+
+    def eventFilter(self, label, event):
+        kind = event.type()
+        if kind in (QEvent.Hide, QEvent.TouchCancel, QEvent.WindowDeactivate, QEvent.UngrabMouse):
+            self._cancel()
+            self.touch = False
+        elif kind == QEvent.ContextMenu and (self.touch or time.monotonic() < self.quiet_until):
+            event.accept()
+            return True
+        elif kind in (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease,
+                      QEvent.TouchBegin, QEvent.TouchUpdate, QEvent.TouchEnd):
+            touch = kind in (QEvent.TouchBegin, QEvent.TouchUpdate, QEvent.TouchEnd)
+            if touch:
+                event.accept()
+                if event.pointCount() != 1:
+                    self._cancel()
+                    self.touch = kind != QEvent.TouchEnd
+                    return True
+                pos = event.point(0).position().toPoint()
+            else:
+                if self.touch:
+                    return True
+                if kind == QEvent.MouseButtonPress:
+                    self.quiet_until = 0    # 用户重新按下鼠标，保留右键菜单
+                if kind != QEvent.MouseMove and event.button() != Qt.LeftButton:
+                    return False
+                pos = event.position().toPoint()
+            if kind in (QEvent.MouseButtonPress, QEvent.TouchBegin):
+                self.start, self.touch = pos, touch
+                self.timer.start(QGuiApplication.styleHints().mousePressAndHoldInterval())
+            elif self.start is not None and (not label.rect().contains(pos) or
+                                             (pos - self.start).manhattanLength() >= QGuiApplication.styleHints().startDragDistance()):
+                self._cancel()
+            if kind in (QEvent.MouseButtonRelease, QEvent.TouchEnd):
+                tap = self.start is not None
+                self._cancel()
+                if touch:
+                    self.touch = False
+                    self.quiet_until = time.monotonic() + 0.45
+                    if tap and self.tap:
+                        self.tap()
+                elif not tap and not label.hasSelectedText():   # 长按、移出后松手都不能再打开
+                    return True
+            if touch or (not self.tap and kind != QEvent.MouseMove):
+                return True
+        return False
 
 
 class TitleLink(ShrinkLabel):

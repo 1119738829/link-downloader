@@ -352,6 +352,42 @@ class GalleryCompressionTest(unittest.TestCase):
             self.assertEqual(task.total, sum(Path(o['path']).stat().st_size for o in task.outputs))
         return Path(task.filepath)
 
+    def test_video_only_skips_still_pages_and_image_requests(self):
+        images = [self.original, dict(self.original, live={'url': 'movie', 'ext': 'mp4'})]
+        task = self.start(images, 'gallery+video')
+        self.check(task)
+        self.assertEqual([u[0] for u, h in self.asked], ['movie'])
+        self.assertEqual([(f['index'], f['kind']) for f in task.outputs], [(2, 'live')])
+        self.assertFalse(list(self.dest.rglob('*.png')))
+        self.assertIn('实况', self.start(images, 'gallery+video', (1,)).error)
+
+    def test_motion_combination_keeps_expected_files(self):
+        from pathlib import Path
+        images = [self.original, dict(self.original, live={'url': 'movie', 'ext': 'mp4'})]
+        def join(jpg, mp4, dest, **kw):
+            self.assertEqual(Path(mp4).read_bytes(), b'movie')
+            Path(dest).write_bytes(b'joined')
+        with mock.patch('app.motion_photo.join', side_effect=join):
+            task = self.start(images, 'gallery+image+motion')
+            self.check(task)
+            self.assertEqual([(f['index'], f['kind']) for f in task.outputs], [(1, 'image'), (2, 'image'), (2, 'motion')])
+            self.assertFalse(list(self.dest.rglob('*.mp4')))
+            self.assertEqual(len(list(self.dest.rglob('*.MP.jpg'))), 1)
+
+    def test_motion_only_does_not_remove_old_files_and_falls_back_once(self):
+        images = [self.original, dict(self.original, live={'url': 'movie', 'ext': 'mp4'})]
+        first = self.check(self.start(images, 'gallery', (2,)))
+        self.assertEqual(first.read_bytes(), self.png)
+        with mock.patch('app.motion_photo.join', side_effect=ValueError('unsupported')):
+            task = self.start(images, 'gallery+video+motion')
+            self.assertEqual(task.status, core.DONE)
+            self.assertIn('分开保存', task.note)
+        self.assertEqual(first.read_bytes(), self.png)
+        from pathlib import Path
+        self.assertEqual(len(list(Path(task.filepath).glob('*.png'))), 2)
+        self.assertEqual(len(list(Path(task.filepath).glob('*.mp4'))), 1)
+        self.assertFalse(list(self.dest.rglob('.vd-motion-*')))
+
     def test_original_and_compressed_with_live(self):
         from PySide6.QtGui import QImage
         images = [self.remote, self.original, dict(self.original, live={'url': 'movie', 'ext': 'mp4'})]
@@ -1206,6 +1242,28 @@ class PictureInUseTest(unittest.TestCase):
         t0 = time.monotonic()
         self.assertEqual(self.fetch(99, lambda: True), (1, '_Stopped'))         # 等的时候点了取消，马上停
         self.assertLess(time.monotonic() - t0, 2)
+
+    def test_live_video_cannot_replace_its_photo(self):
+        from pathlib import Path
+        from yt_dlp.networking import Response
+        urls = ['https://v.example/expired.mp4', 'https://v.example/mirror.mp4']
+        good = bytes.fromhex('000000186674797069736f6d') + bytes(56)
+        for body in (b'<html>blocked</html>', bytes.fromhex('ffd8ff') + bytes(50),
+                     b'RIFF1234WEBP' + bytes(24), bytes.fromhex('00000018667479704d344120') + bytes(64)):
+            with self.subTest(error=body[:10]), tempfile.TemporaryDirectory(dir=_TMP) as folder:
+                dest = Path(folder, '图_02.mp4')
+                photo = dest.with_suffix('.jpg')
+                photo.write_bytes(b'keep')
+                seen = []
+                ydl = types.SimpleNamespace(urlopen=mock.Mock(side_effect=[
+                    Response(io.BytesIO(data), u, {'Content-Type': 'video/mp4'}, 200)
+                    for data, u in zip((body, good), urls)]))
+                _size, path = core.fetch_file(ydl, urls, {}, str(dest), on_bytes=seen.append)
+                self.assertEqual(photo.read_bytes(), b'keep')
+                self.assertEqual(path, str(dest))
+                self.assertEqual(dest.read_bytes(), good)
+                self.assertEqual(sum(seen), len(good))
+                self.assertEqual(set(Path(folder).iterdir()), {photo, dest})
 
     def test_fallback_from_missing_or_invalid_jpeg(self):
         """快手高清地址不一定有效。拒绝访问、丢失、伪装为图片的错误页都要继续试 WebP。"""

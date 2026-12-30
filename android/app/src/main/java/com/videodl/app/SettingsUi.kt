@@ -78,6 +78,7 @@ internal fun DownloadOptionRows(vm: MainViewModel) {
         Choice(listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"), vm.connections) { vm.chooseConnections(it) }
     }
     ParseGapRow(vm)
+    KsSettingsRow(vm)
     var choosingKeep by remember { mutableStateOf(false) }
     SettingsRow(LineIcons.Refresh, "解析结果留多久", "这段时间里再解析同一个链接，直接用上次的结果，不用再等，到时间自动清掉。想看有没有变化（更高的清晰度、新的评论数），" +
             "点卡片上的「重新解析」。上次还在列表里的，下次在首页能找回来；隔得太久（至少一天）的只留下标题和链接",

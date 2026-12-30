@@ -16,14 +16,702 @@ from app import core
 from . import _TMP
 
 
+class KsServiceTest(unittest.TestCase):
+    def setUp(self):
+        from app import ks_service, ks_request, config, secure_store
+        self.s, self.r = ks_service, ks_request
+        folder = tempfile.TemporaryDirectory(dir=_TMP)
+        self.addCleanup(folder.cleanup)
+        self.home = folder.name
+        for patch in (mock.patch.object(config, 'DATA', self.home),
+                      mock.patch.object(secure_store, '_backend', (lambda b: b[::-1], lambda b: b[::-1])),
+                      mock.patch('socket.getaddrinfo', side_effect=AssertionError('offline only'))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.api = 'https://api.example/parse'
+        self.url = 'https://v.kuaishou.com/Post'
+        self.card = {'extractor_key': 'KuaishouShare', 'id': '3xtest',
+                     'webpage_url': 'https://www.kuaishou.com/short-video/3xtest',
+                     'vd_gallery': [{'url': f'https://p.a.yximgs.com/ufile/atlas/a{i}.jpg'} for i in (1, 2)]}
+        self.clip = {'image': self.card['vd_gallery'][1]['url'], 'video': 'https://a.wsukwai.com/ksc2/v.mp4'}
+        self.ok = json.dumps({'data': {'photoId': '3xtest', 'live_photo': [self.clip]}})
+
+    def auto(self, info=None, url=None, endpoint=None, stopped=None):
+        return self.s.automatic(self.card if info is None else info, self.url if url is None else url,
+                                self.api if endpoint is None else endpoint, stopped)
+
+    def test_defaults_only_for_new_install_and_clear_persists(self):
+        self.assertTrue(self.s.load()[1])
+        self.assertEqual(self.s.load()[0], self.s.default_endpoint())
+        with mock.patch.object(self.s, '_refresh_route') as refresh, mock.patch.object(self.r, 'query', return_value=self.ok):
+            self.assertEqual(self.auto(endpoint=self.s.default_endpoint())[1], 1)
+            refresh.assert_called_once()
+            self.s.save('', False)
+            self.assertEqual(self.s.load(), ('', False))
+            self.assertEqual(self.auto(endpoint=self.s.DEFAULT_ENDPOINT)[1], 0)
+            self.s.save(self.api, True)
+            self.assertEqual(self.auto()[1], 1)
+            refresh.assert_called_once()
+
+    def test_endpoint_update_bound_to_provider_and_restart(self):
+        new = 'https://api.bugpk.cn/api/v2/ks'
+        original = self.s.default_endpoint()
+        self.s.save(original, True)
+        for invalid in ('http://api.bugpk.cn/p', 'https://api.bugpk.cn.other.example/p',
+                        'https://api.example/p', new + '?key=test', 'https://api.bugpk.com:8080/p'):
+            with self.assertRaises(ValueError):
+                self.s._route({'revision': 2, 'endpoint': invalid, 'schema': 1})
+        with mock.patch.object(self.r, 'fetch_route', return_value=json.dumps({'schema': 1, 'revision': 2, 'endpoint': new})) as get:
+            self.s._check_route()
+            self.s._check_route()
+            get.assert_called_once_with()
+        self.assertEqual(self.s.load(), (original, True))
+        self.s._startup_route.cache_clear()
+        self.assertEqual(self.s.load(), (new, True))
+        self.s.save(self.api, True)
+        with mock.patch.object(self.r, 'fetch_route') as request:
+            self.s._check_route()
+            request.assert_not_called()
+        self.assertEqual(self.s.load(), (self.api, True))
+        self.s.save('', False)
+        self.s._startup_route.cache_clear()
+        self.assertEqual(self.s.load(), ('', False))
+
+    def test_route_fetch_uses_only_the_repository_without_post_identifiers(self):
+        payload = json.dumps({'schema': 1, 'revision': 2, 'endpoint': self.s.DEFAULT_ENDPOINT})
+        with mock.patch.object(self.r, '_connect') as connect, mock.patch('http.client.HTTPSConnection') as client:
+            conn = client.return_value
+            response = conn.getresponse.return_value.__enter__.return_value
+            response.status, response.length = 200, 0
+            response.read.return_value = payload.encode()
+            self.assertEqual(self.r.fetch_route(), payload)
+            self.assertEqual(connect.call_args.args[:2], ('raw.githubusercontent.com', 443))
+            verb, route = conn.request.call_args.args
+            self.assertEqual(verb, 'GET')
+            self.assertTrue(route.endswith('/services/kuaishou.json'))
+            self.assertNotIn('?', route)
+            self.assertNotRegex(str(conn.request.call_args), 'Cookie|Authorization|kuaishou.com')
+            response.status = 302
+            with self.assertRaises(ValueError):
+                self.r.fetch_route()
+            self.assertEqual(conn.request.call_count, 2)
+
+    def test_bad_route_and_old_revision_leave_last_working_endpoint(self):
+        target = self.s._route_file()
+        new = 'https://api.bugpk.cn/api/ks'
+        with open(target, 'w', encoding='utf8') as f:
+            json.dump({'schema': 1, 'revision': 5, 'endpoint': new}, f)
+        os.utime(target, (1, 1))
+        for value in ('[', '{}', json.dumps({'schema': 1, 'revision': 3, 'endpoint': self.s.DEFAULT_ENDPOINT}),
+                      json.dumps({'schema': 1, 'revision': 5, 'endpoint': self.s.DEFAULT_ENDPOINT}),
+                      json.dumps({'schema': 1, 'revision': 6, 'endpoint': self.api})):
+            with mock.patch.object(self.r, 'fetch_route', return_value=value):
+                self.s._check_route()
+            self.assertEqual(self.s._cached_route(), (5, new))
+
+    def test_rate_interval_and_waiting_cancellation(self):
+        clock = [10.]
+        def advance(n):
+            clock[0] += n
+        host = self.r.PROVIDER_HOSTS[0]
+        with mock.patch.object(self.r, '_next_send', 0.), mock.patch.object(self.r.time, 'monotonic', side_effect=lambda: clock[0]), \
+             mock.patch.object(self.r.time, 'sleep', side_effect=advance):
+            self.r._pace(host, None)
+            self.r._pace('other.example', None)
+            self.assertEqual(clock[0], 10.)
+            self.r._pace(host, None)
+            self.assertGreaterEqual(clock[0], 11.)
+            with self.assertRaises(self.r._Error):
+                self.r._pace(host, lambda: True)
+
+    def test_store_remember_change_revoke(self):
+        from app import secure_store
+        self.assertEqual(self.s.load(), (self.s.DEFAULT_ENDPOINT, True))
+        self.assertEqual(self.s.save(' HTTPS://API.EXAMPLE:443/parse ', False), (self.api, False))
+        self.assertEqual(self.s.load(), (self.api, False))
+        self.assertEqual(self.s.save(self.api, True), (self.api, True))
+        self.assertEqual(self.s.load(), (self.api, True))
+        self.assertEqual(len(os.listdir(self.home)), 1)
+        path = os.path.join(self.home, os.listdir(self.home)[0])
+        with open(path, 'rb') as f:
+            stored = f.read()
+        self.assertNotIn(b'api.example', stored)
+        self.assertNotIn(b'kuaishou.com', stored)
+        for value, switch in [('', True), ('http://bad.example', False), (self.api + '?x=1', True),
+                              (self.api, 'false'), (self.api, 1), (None, False)]:
+            with self.assertRaises(ValueError):
+                self.s.save(value, switch)
+            self.assertEqual(self.s.load(), (self.api, True))
+        with mock.patch.object(secure_store, 'protect', side_effect=OSError('private error')):
+            with self.assertRaisesRegex(ValueError, '保存'):
+                self.s.save('https://new.example', False)
+        self.assertEqual(self.s.load(), (self.api, True))
+        for broken in (b'{', secure_store.MAGIC_PLAIN + secure_store.unprotect(stored), b'x' * 50000):
+            with open(path, 'wb') as f:
+                f.write(broken)
+            self.assertEqual(self.s.load(), ('', False))
+        self.assertEqual(self.s.save('', False), ('', False))
+        self.assertEqual(self.s.load(), ('', False))
+        with mock.patch.object(secure_store, 'available', return_value=False), self.assertRaises(ValueError):
+            self.s.save(self.api, True)
+
+    def test_no_implicit_permission_or_cross_platform(self):
+        with mock.patch.object(self.r, 'query') as request:
+            self.assertEqual(self.auto(), (self.card, 0, ''))
+            self.s.save(self.api, False)
+            self.assertEqual(self.auto(), (self.card, 0, ''))
+            self.s.save(self.api, True)
+            for url in ('', 'https://other.example/', 'https://v.kuaishou.com.fake.example/123',
+                        'https://user:pwd@v.kuaishou.com/Post', 'https://www.kuaishou.com/short-video/notSame',
+                        'https://www.kuaishou.com/profile/private'):
+                self.assertEqual(self.auto(url=url), (self.card, 0, ''))
+            for card in (dict(self.card, extractor_key='Other'), dict(self.card, vd_gallery=[]),
+                         dict(self.card, vd_gallery=[{'live': {'url': 'https://example.com/v.mp4'}}])):
+                self.assertEqual(self.auto(info=card), (card, 0, ''))
+            self.assertEqual(self.auto(endpoint=''), (self.card, 0, ''))
+            self.assertEqual(self.auto(stopped=lambda: True), (self.card, 0, ''))
+            self.s.save('https://other.example/', True)
+            self.assertEqual(self.auto(), (self.card, 0, ''))
+            request.assert_not_called()
+
+    def test_automatic_strips_parameters_and_preserves_slots(self):
+        self.s.save(self.api, True)
+        original = json.dumps(self.card)
+        with mock.patch.object(self.r, 'query', return_value=self.ok) as request:
+            result, added, text = self.auto(url=self.url + '?x=1#secret')
+            self.assertEqual((added, text), (1, ''))
+            self.assertEqual(request.call_args.args, (self.api, self.url))
+            self.assertNotIn(self.api, json.dumps(result))
+            self.assertEqual([bool(p.get('live')) for p in result['vd_gallery']], [False, True])
+            self.assertEqual(json.dumps(self.card), original)
+            self.assertEqual(self.auto(result), (result, 0, ''))
+            request.assert_called_once()
+            self.assertEqual(self.auto(url='https://www.kuaishou.com/f/share?from=xx')[1], 1)
+            self.assertEqual(request.call_args.args[1], self.card['webpage_url'])
+
+    def test_temporary_failure_retries_once_auto_only(self):
+        from app import ks_live
+        self.s.save(self.api, True)
+        failure = json.dumps({'code': 500, 'msg': 'timed out after 4000 ms secret', 'data': None})
+        with mock.patch.object(self.r, 'query', side_effect=[failure, self.ok]) as request:
+            with self.assertRaisesRegex(ValueError, '超时'):
+                ks_live.supplement(self.card, self.api, self.url)
+            request.assert_called_once()
+        with mock.patch.object(self.r, 'query', side_effect=[failure, self.ok]) as request:
+            self.assertEqual(self.auto()[1], 1)
+            self.assertEqual(request.call_count, 2)
+        with mock.patch.object(self.r, 'query', return_value=failure) as request:
+            result, added, message = self.auto()
+            self.assertIs(result, self.card)
+            self.assertEqual((added, request.call_count), (0, 2))
+            self.assertIn('超时', message)
+            self.assertNotRegex(message, 'secret|api.example|https')
+
+    def test_static_and_permanent_errors_do_not_retry(self):
+        self.s.save(self.api, True)
+        for payload, hint in [({'code': 200, 'data': {'images': ['https://p.a.kwimgs.com/a.jpg']}}, ''),
+                              ({'data': {'live_photo': [{'image': self.clip['image'], 'video': None}]}}, ''),
+                              ({'code': 403, 'msg': 'secret'}, '拒绝'),
+                              ({'code': 500, 'msg': '验证码 secret', 'data': None}, '验证'),
+                              ({'data': {'live_photo': [dict(self.clip, video='https://bad.example/v.mp4')]}}, '来源'),
+                              ({'data': {'photoId': 'other', 'live_photo': [self.clip]}}, '不符')]:
+            with mock.patch.object(self.r, 'query', return_value=json.dumps(payload)) as request:
+                result, added, message = self.auto()
+                self.assertEqual((result, added), (self.card, 0))
+                self.assertNotRegex(message, 'secret|bad.example')
+                if hint:
+                    self.assertIn(hint, message)
+                else:
+                    self.assertEqual(message, '')
+                request.assert_called_once()
+
+    def test_rate_limit_pauses_automatic(self):
+        self.s.save(self.api, True)
+        body = json.dumps({'code': 429, 'msg': 'secret test', 'data': None})
+        with mock.patch.object(self.r, 'query', return_value=body) as request:
+            for _ in range(2):
+                self.assertIn('频繁', self.auto()[2])
+            request.assert_called_once()
+        self.s.save('', False)
+        self.s.save(self.api, True)
+        with mock.patch.object(self.r, 'query', return_value=self.ok):
+            self.assertEqual(self.auto()[1], 1)
+
+    def test_revoked_during_request_and_before_send(self):
+        self.s.save(self.api, True)
+        def revoked(*a, **kw):
+            self.s.save('', False)
+            return json.dumps({'code': 500, 'data': None})
+        with mock.patch.object(self.r, 'query', side_effect=revoked) as request:
+            self.assertEqual(self.auto(), (self.card, 0, ''))
+            request.assert_called_once()
+        self.s.save(self.api, True)
+        with mock.patch.object(self.r, '_connect') as connect:
+            def connect_and_stop(*a):
+                self.s.save('', False)
+                return mock.Mock()
+            connect.side_effect = connect_and_stop
+            with mock.patch('http.client.HTTPSConnection.request') as send:
+                self.assertEqual(self.auto(), (self.card, 0, ''))
+                connect.assert_called_once()
+                send.assert_not_called()
+
+    def test_explicit_failure_overrides_empty_or_zero_code(self):
+        from app import ks_live
+        for response in [{'success': False, 'message': 'too many requests'}, {'code': 0, 'success': False, 'msg': '限流'}]:
+            with self.assertRaises(self.r.RateLimited):
+                ks_live.supplement(self.card, json.dumps(response))
+        with self.assertRaisesRegex(ValueError, '验证'):
+            ks_live.supplement(self.card, json.dumps({'success': False, 'code': 200, 'msg': '需要验证码'}))
+        # 真作品文案里提到了限流时，不能判成接口错误。
+        valid = dict(json.loads(self.ok), code=200, msg='限流', success=True)
+        self.assertEqual(ks_live.supplement(self.card, json.dumps(valid))[1], 1)
+
+    def test_automatic_private_content_is_excluded(self):
+        self.s.save(self.api, True)
+        with mock.patch.object(self.r, 'query') as send:
+            for extra in ({'availability': 'private'}, {'availability': 'subscriber_only'},
+                          {'availability': 'unlisted'}, {'is_private': True}):
+                item = dict(self.card, **extra)
+                self.assertEqual(self.auto(item), (item, 0, ''))
+            send.assert_not_called()
+
+    def test_primary_and_mirrors_must_never_cross_pages(self):
+        from app import ks_live
+        other = 'https://b.wsukwai.com/ksc2/other.mp4'
+        shared = 'https://a.wsukwai.com/ksc2/shared.mp4'
+        mirror = 'https://other.wsukwai.com/ksc2/other.mp4?x=2'
+        a = dict(self.clip, image=self.card['vd_gallery'][0]['url'], video=other,
+                 backup_urls=[self.clip['video'] + '?token=1', shared, mirror])
+        b = dict(self.clip, backup_urls=[other, shared])
+        payload = json.dumps({'data': {'live_photo': [b, a]}})
+        result, count = ks_live.supplement(self.card, payload)
+        self.assertEqual(count, 2)
+        self.assertEqual(result['vd_gallery'][0]['live']['alt_urls'], [mirror])
+        self.assertEqual(result['vd_gallery'][1]['live']['alt_urls'], [])
+        self.card['vd_gallery'][0]['live'] = {'url': other, 'alt_urls': [shared]}
+        for collision in (other, mirror, shared):
+            with self.assertRaisesRegex(ValueError, '重复'):
+                ks_live.supplement(self.card, json.dumps({'live_photo': [dict(b, video=collision)]}))
+        result, count = ks_live.supplement(self.card, payload)
+        self.assertEqual(count, 1)
+        self.assertEqual(result['vd_gallery'][1]['live']['alt_urls'], [])
+        self.assertEqual(self.card['vd_gallery'][0]['live']['alt_urls'], [shared])
+
+    def test_limit_during_tls_skips_queued_request(self):
+        self.s.save(self.api, True)
+        def while_connecting(*_):
+            with mock.patch.object(self.r, 'query', side_effect=self.r.RateLimited('请求过于频繁')):
+                self.assertIn('频繁', self.auto()[2])
+            return mock.Mock()
+        with mock.patch.object(self.r, '_connect', side_effect=while_connecting), \
+                mock.patch('http.client.HTTPSConnection.request') as send:
+            self.assertIn('频繁', self.auto()[2])
+            send.assert_not_called()
+
+    def test_http_failures_and_cancellation(self):
+        import socket
+        for status, kind, message in [(502, self.r.TransientError, '502'), (403, ValueError, '403'),
+                                      (429, self.r.RateLimited, '频繁'), (404, ValueError, '404')]:
+            with mock.patch.object(self.r, '_connect') as connect:
+                connect.return_value.makefile.return_value = io.BytesIO(f'HTTP/1.1 {status} secret\r\n\r\n'.encode())
+                with self.assertRaisesRegex(kind, message) as error:
+                    self.r.query(self.api, self.url)
+                self.assertNotIn('secret', str(error.exception))
+        for error in (socket.timeout(), ConnectionResetError()):
+            with mock.patch.object(self.r, '_connect', side_effect=error), self.assertRaises(self.r.TransientError):
+                self.r.query(self.api, self.url)
+
+
 @needs('yt_dlp')
 class GallerySourcesTest(unittest.TestCase):
-    def ks(self, data):
+    def ks(self, data, wrapper=None):
         ie = core.yt().extractors.KuaishouShareIE
-        page = 'window.INIT_STATE=' + json.dumps({'a': {'photo': {'photoId': '3xtest', **data}}}) + ';'
+        page = 'window.INIT_STATE=' + json.dumps({'a': {**(wrapper or {}), 'photo': {'photoId': '3xtest', **data}}}) + ';'
         with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
                 mock.patch.object(ie, '_download_webpage', return_value=page):
             return ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+
+    def test_ks_partial_supplement_reports_missing_positions(self):
+        info = self.ks_card()
+        info['vd_gallery'][1]['live'] = {'url': 'https://cdn.example/two.mp4'}
+        info['vd_ks_supplemented'] = True
+        self.assertIn('第 1、3 张', core.preview_note(info))
+        info['vd_gallery'][0]['live'] = {'url': 'https://cdn.example/one.mp4'}
+        self.assertIn('第 3 张', core.preview_note(info))
+        info['vd_gallery'] += [{'url': f'https://cdn.example/{i}.jpg'} for i in range(15)]
+        self.assertLess(len(core.preview_note(info)), 72)
+        self.assertIn('16 张', core.preview_note(info))
+
+    def test_ks_preserve_desktop_redirect_media_and_album_order(self):
+        ie = core.yt().extractors.KuaishouShareIE
+        def state(post):
+            return 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': {'VisionVideoDetailPhoto:3xtest': post}}) + ';'
+        landing = state({'photoType': 'HORIZONTAL_ATLAS', 'atlas': {
+            'list': ['/a.jpg', '/b.jpg'], 'videoList': [None, 'https://v.example/b.mp4']}})
+        canonical = state({'photoType': 'HORIZONTAL_ATLAS', 'atlas': {'list': ['/b.webp', '/a.webp']},
+                           'photoUrl': 'https://v.example/movie.mp4'})
+        for host, expected in (('www.kuaishou.com', [True, False]), ('www.kuaishou.com.other.example', [False, False])):
+            stream = io.BytesIO(landing.encode())
+            stream.url, stream.status = f'https://{host}/short-video/3xtest?shareToken=secret', 200
+            with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                    mock.patch.object(ie, '_request_webpage', return_value=stream), \
+                    mock.patch.object(ie, '_download_webpage', return_value=canonical):
+                info = ydl.extract_info('https://v.kuaishou.com/test', download=False)
+            self.assertEqual([i['live'] for i in core.gallery_items(info)], expected)
+            self.assertNotIn('secret', info['webpage_url'])
+            self.assertIn('作品视频', core.gallery_summary(info))
+
+    def test_ks_desktop_landing_survives_empty_canonical(self):
+        ie = core.yt().extractors.KuaishouShareIE
+        photo = {'photoType': 'HORIZONTAL_ATLAS', 'atlas': {'list': ['/a.jpg'], 'videoList': ['https://v.example/a.mp4']}}
+        landing = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': {'VisionVideoDetailPhoto:3xtest': photo}}) + ';'
+        stream = io.BytesIO(landing.encode())
+        stream.url, stream.status = 'https://www.kuaishou.com/short-video/3xtest?shareToken=secret', 200
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_request_webpage', return_value=stream), \
+                mock.patch.object(ie, '_download_webpage', return_value=''):
+            info = ydl.extract_info('https://v.kuaishou.com/test', download=False)
+        self.assertEqual(core.gallery_files(info)[-1][1], ['https://v.example/a.mp4'])
+
+    def test_ks_desktop_native_single_clip(self):
+        ie = core.yt().extractors.KuaishouShareIE
+        photo = {'photoType': 'SINGLE_PICTURE', 'coverUrls': [{'url': 'https://pic.example/a.jpg'}],
+                 'atlasLivePhotoInfos': [{'streamManifest': {'repList': [{'url': 'https://v.example/real.mp4'}]}}]}
+        page = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': {'VisionVideoDetailPhoto:3xtest': photo}}) + ';'
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_download_webpage', side_effect=[page, '']):
+            info = ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+        self.assertEqual(core.gallery_files(info)[-1][1], ['https://v.example/real.mp4'])
+
+    def test_ks_manifest_before_filtering_photos(self):
+        clip = {'isLivePhoto': True, 'streamManifest': {'adaptationSet': [{'representation': [
+            {'url': 'https://v.example/three.mp4', 'backupUrl': ['https://cdn.example/three.mp4']}]}]}}
+        atlas = {'list': ['/a.jpg', '', '/b.jpg', '/c.jpg'], 'music': '/song.m4a'}
+        slots = [None, None, clip, {'isLivePhoto': False, 'streamManifest': clip['streamManifest']}]
+        for data, outer in [({'atlas': atlas, 'atlasLivePhotoInfos': slots}, {}),
+                            ({'ext_params': {'atlas': atlas, 'atlasLivePhotoInfos': slots}}, {}),
+                            ({'atlas': dict(atlas, atlasLivePhotoInfos=slots)}, {}),
+                            ({}, {'atlas': atlas, 'atlasLivePhotoInfos': slots})]:
+            info = self.ks({'photoType': 'HORIZONTAL_ATLAS', **data}, outer)
+            self.assertEqual([i['live'] for i in core.gallery_items(info)], [False, True, False])
+            jobs = core.gallery_files(info, pick=(2,))
+            self.assertEqual(jobs[-1][1], ['https://v.example/three.mp4', 'https://cdn.example/three.mp4'])
+            self.assertEqual(jobs[-1][2]['Referer'], 'https://m.gifshow.com/')
+
+    def test_ks_complete_pair_and_cover_backups_never_cross(self):
+        one = {'is_live': True, 'static_url': 'https://pic.example/one.jpg',
+               'static_backups': ['https://p.example/one.jpg'], 'live_url': 'https://v.example/one.mp4',
+               'backup_urls': ['https://m.example/one.mp4']}
+        two = {'static_url': 'https://pic.example/two.jpg', 'is_live': False, 'live_url': 'https://v.example/not-live.mp4'}
+        info = self.ks({'atlas': {'list': [one, two]}})
+        self.assertEqual([item[1] for item in core.gallery_files(info)], [
+            [one['static_url'], *one['static_backups']], [one['live_url'], *one['backup_urls']], [two['static_url']]])
+        info = self.ks({'atlas': {'list': [dict(one, live_url='https://p.example/music.m4a')]}})
+        self.assertFalse(core.gallery_items(info)[0]['live'])
+
+    def test_ks_native_single_and_cover_mirrors(self):
+        post = {'photoType': 'SINGLE_PICTURE', 'cover_urls': [{'url': 'https://p.example/f.jpg'},
+            {'url': 'https://backup.example/f.jpg'}], 'ext_params': {'mtype': 6, 'single': {'type': 3, 'music': '/one.m4a'}},
+            'isLivePhoto': True, 'streamManifest': {'repList': [{'url': 'https://v.example/live.mp4'}]}}
+        info = self.ks(post)
+        self.assertEqual(len(info['vd_gallery']), 1)
+        self.assertEqual(core.gallery_files(info)[0][1], [v['url'] for v in post['cover_urls']])
+        self.assertEqual(core.gallery_files(info)[1][1], ['https://v.example/live.mp4'])
+        self.assertNotIn('vd_photo_movie', info)
+        still = self.ks(dict(post, isLivePhoto=False))
+        self.assertTrue(still['vd_photo_movie'])
+        self.assertIn('合成', core.preview_note(still))
+        self.assertFalse(core.gallery_items(still)[0]['live'])
+
+    def test_ks_cover_animation_and_music_not_live(self):
+        info = self.ks({'photoType': 'HORIZONTAL_ATLAS', 'ext_params': {'mtype': 6, 'atlas': {
+            'list': ['/a.gif', '/b.webp'], 'music': '/music.m4a'}},
+            'coverMeta': {'mWebpGifUrls': [{'url': 'https://p.example/animated.webp'}]},
+            'mainMvUrls': [{'url': 'https://p.example/preview.kvif'}],
+            'manifest': {'adaptationSet': [{'contentType': 'audio', 'representation': [
+                {'url': 'https://example.org/track.mp4', 'codecs': 'mp4a.40.2'}]}]}})
+        self.assertEqual([(j[3], j[-1]) for j in core.gallery_files(info)], [('gif', False), ('webp', False)])
+        self.assertFalse(any(o.kind == 'video' for o in core.build_options(info)))
+        self.assertNotIn('animated.webp', str(info['vd_gallery']))
+        self.assertNotIn(core.gallery.sniff_ext(b'\0\0\0 ftypkvif\0\0\0\0'), core.gallery.VIDEO_EXTS)
+
+    def test_ks_both_sources_different_order(self):
+        desktop = {'photoType': 'HORIZONTAL_ATLAS', 'atlas': {'list': ['/b.jpg', '/a.jpg']},
+                   'atlasLivePhotoInfos': [{'isLivePhoto': True, 'streamManifest': {
+                       'repList': [{'url': 'https://movie.example/b.mp4'}]}}, None]}
+        mobile = {'photoId': '3xtest', 'photoType': 'HORIZONTAL_ATLAS', 'atlas': {'list': ['/a.webp', '/b.webp']}}
+        stream = io.BytesIO(('window.INIT_STATE=' + json.dumps({'x': {'photo': mobile}}) + ';').encode())
+        stream.url, stream.status = 'https://m.gifshow.com/fw/photo/3xtest', 200
+        page = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': {'VisionVideoDetailPhoto:3xtest': desktop}}) + ';'
+        ie = core.yt().extractors.KuaishouShareIE
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_request_webpage', return_value=stream), \
+                mock.patch.object(ie, '_download_webpage', return_value=page):
+            info = ydl.extract_info('https://v.kuaishou.com/test', download=False)
+        self.assertEqual([v['live'] for v in core.gallery_items(info)], [False, True])
+        self.assertEqual(core.gallery_files(info)[-1][1], ['https://movie.example/b.mp4'])
+
+    def test_ks_live_positions(self):
+        from app.ks_live import clips
+        first = {'streamManifest': {'repList': [{'url': 'https://v.example/a.mp4'}]}}
+        last = {'mIsLivePhoto': True, 'mMediaManifest': json.dumps({'highestResolutionRep': {
+            'url': 'https://v.example/c.MOV?signature=a%2Fb'}})}
+        owner = {'atlasLivePhotoInfos': [first, None, last]}
+        self.assertEqual(clips(owner, 3), {
+            0: {'url': 'https://v.example/a.mp4', 'alt_urls': [], 'ext': 'mp4'},
+            2: {'url': 'https://v.example/c.MOV?signature=a%2Fb', 'alt_urls': [], 'ext': 'mov'}})
+        self.assertEqual(clips(owner, 4), {})   # 短表不猜下标
+        owner['atlasLivePhotoInfos'] = [dict(last, index=3), dict(first, index=1), dict(last, index=1)]
+        self.assertEqual(list(clips(owner, 4)), [3])   # 重复的下标不能取第一项或最后一项
+        for bad in [True, 0.0, None, -1, 1, '0']:
+            self.assertEqual(clips({'atlasLivePhotoInfos': [dict(first, index=bad)]}, 1), {})
+
+    def test_ks_live_mixed_manifest(self):
+        from app.ks_live import clips
+        chosen = 'https://v.example/full'
+        mirror = 'https://b.example/full.webm'
+        manifest = {'adaptationSet': [
+            {'contentType': 'audio', 'representation': [{'url': 'https://v.example/full.mp4', 'height': 8192}]},
+            {'mimeType': 'video/webm', 'representation': [
+                {'url': chosen, 'width': '1080', 'height': 1920, 'backupUrl': [chosen, mirror, mirror],
+                 'backupUrls': ['https://b.example/full.mp4', 'https://b.example/t.jpg', 'file:///tmp/x.webm']},
+                {'url': 'https://v.example/small.webm', 'width': 640, 'height': 480, 'avgBitrate': 999999},
+                {'url': 'https://v.example/cover.jpg', 'width': 4096, 'height': 4096}]}]}
+        info = {'isLivePhoto': True, 'streamManifest': json.dumps(manifest)}
+        self.assertEqual(clips({'atlasLivePhotoInfos': [info]}, 1),
+                         {0: {'url': chosen, 'alt_urls': [mirror], 'ext': 'webm'}})
+
+    def test_ks_live_fallback_tier(self):
+        from app.ks_live import clips
+        url, mirror = 'https://v.example/full.mp4', 'https://b.example/full.mp4'
+        data = {'repList': [{'url': 'https://v.example/small.mp4', 'width': 720}],
+                'highestResolutionRep': {'url': url, 'width': 1080, 'backupUrls': [
+                    {'url': mirror}, {'url': 'https://b.example/small.mp4', 'width': 720},
+                    {'url': 'https://b.example/a.mp4', 'mimeType': 'audio/mp4'}]}}
+        owner = {'isLivePhoto': True, 'streamManifest': '{}', 'mMediaManifest': data}
+        self.assertEqual(clips(owner, 1), {0: {'url': url, 'alt_urls': [mirror], 'ext': 'mp4'}})
+
+    def test_ks_live_single_requires_flag(self):
+        from app.ks_live import clips
+        url = 'http://v.example/play?token=abc'
+        owner = {'mMediaManifest': {'repList': [{'videoCodec': 'avc', 'url': url}]}}
+        self.assertEqual(clips(owner, 1), {})  # 作品级视频不自动视作逐图实况
+        owner['mIsLivePhoto'] = True
+        expected = {0: {'url': url, 'alt_urls': [], 'ext': 'mp4'}}
+        self.assertEqual(clips(owner, 1), expected)
+        self.assertEqual(clips(owner, 2), {})
+        self.assertEqual(clips({'atlasLivePhotoInfos': [owner]}, 1), expected)
+        for no in (False, 0, 'false'):
+            self.assertEqual(clips(dict(owner, isLivePhoto=no), 1), {})
+            self.assertEqual(clips(dict(owner, atlasLivePhotoInfos=[dict(owner, mIsLivePhoto=no)]), 1), {})
+            self.assertEqual(clips({'isLivePhoto': no, 'atlasLivePhotoInfos': [owner]}, 1), {})
+
+    def test_ks_live_rejects_non_video(self):
+        from app.ks_live import clips
+        apparent = 'https://v.example/full.mp4'
+        reps = [{'url': apparent, key: value} for key, value in [
+            ('mimeType', 'audio/mp4'), ('type', 'cover'), ('codec', 'mp4a.40.2'), ('contentType', 'image'),
+            ('audioCodec', 'aac'), ('role', 'thumbnail'), ('isAudio', True)]]
+        reps += [{'url': url} for url in ['https://v.example/music.m4a?name=x.mp4', 'https://v.example/clip',
+                 'https://v.example/fake.webp', 'https://v.example/list.m3u8', 'https:///clip.mp4',
+                 'file:///tmp/fake.mp4', 'javascript:alert(1)', 'https://[broken/path.mp4']]
+        for rep in reps:
+            data = {'repList': [rep], 'coverUrl': apparent, 'mWebpGifUrls': [apparent]}
+            self.assertEqual(clips({'atlasLivePhotoInfos': [{'streamManifest': data}]}, 1), {}, rep)
+        for malformed in ['not json ' + apparent, '[]', None, {'repList': [None, {}, 3]}]:
+            self.assertEqual(clips({'atlasLivePhotoInfos': [{'mMediaManifest': malformed}]}, 1), {})
+
+    def ks_card(self, single=False):
+        base = {'id': '3xexample', 'vd_ks_photo_id': '01234', 'extractor_key': 'KuaishouShare',
+                'webpage_url': 'https://www.kuaishou.com/short-video/3xexample'}
+        if single:
+            return dict(base, vd_gallery=[{'url': 'https://p.a.yximgs.com/upic/s.jpg'}],
+                        vd_still_soundtrack=True, vd_photo_movie=True)
+        return dict(base, vd_gallery=[{'url': f'https://p.a.yximgs.com/ufile/atlas/x_{i}.jpg'} for i in range(3)])
+
+    def test_ks_manual_identity_and_kept_order(self):
+        from app import ks_live
+        first = 'https://v1-plat-fdl.wsukwai.com/ksc2/first.mp4?x=a%2Bb'
+        last = 'https://v1-plat-fdl.wsukwai.com/ksc2/last.mp4'
+        a, b, c = [{'image': f'https://p.a.kwimgs.com//ufile/atlas/x_{i}.webp'} for i in range(3)]
+        data = {'extra': {'aweme_id': '01234'}, 'music': {'url': first},
+                'live_photo': [dict(c, video=last), b, dict(a, video=first)]}
+        info = self.ks_card()
+        original = json.dumps(info)
+        result, n = ks_live.supplement(info, json.dumps({'code': 200, 'data': data}))
+        self.assertEqual(n, 2)
+        self.assertEqual([row['live'] for row in core.gallery_items(result)], [True, False, True])
+        self.assertEqual([q[1][0] for q in core.gallery_files(result) if q[-1]], [first, last])
+        self.assertEqual(json.dumps(info), original)
+        with self.assertRaises(ValueError):
+            ks_live.supplement(result, json.dumps(data))
+        for changed in (dict(extra={'aweme_id': 'other'}), dict(live_photo=[dict(a, video=first), dict(a, video=last)]),
+                        dict(live_photo=[dict(a, video=first), dict(c, video=first)]),
+                        dict(live_photo=[{'video': first}, {'video': last}])):
+            with self.assertRaises(ValueError):
+                ks_live.supplement(info, json.dumps({**data, **changed}))
+
+    def test_ks_manual_single_strict(self):
+        from app import ks_live
+        info = self.ks_card(True)
+        video = 'https://v1-plat-fdl.wsukwai.com/ksc2/demo.mp4'
+        payload = {'extra': {'aweme_id': '01234'}, 'live_photo': [{'video': video}]}
+        out, count = ks_live.supplement(info, json.dumps(payload))
+        self.assertEqual((count, out['vd_gallery'][0]['live']['url']), (1, video))
+        self.assertNotIn('vd_photo_movie', out)
+        self.assertNotIn('vd_still_soundtrack', out)
+        from app import result_store
+        self.assertTrue(result_store.slim(out)['vd_ks_supplemented'])
+        self.assertTrue(info['vd_photo_movie'])
+        for bad in ('', '{', 'not a link', '[]', '{"data":null}', 'x' * (2 << 20) + 'y',
+                    json.dumps({'live_photo': [{'video': video}]})):
+            with self.assertRaises(ValueError):
+                ks_live.supplement(info, bad)
+        for bad in (video + '.webp', video + '.m4a', 'http://v1-plat-fdl.wsukwai.com/ksc2/v.mp4',
+                    'https://v1-plat-fdl.wsukwai.com.example/ksc2/y.mp4', 'https://127.0.0.1/y.mp4',
+                    'https://v1-plat-fdl.wsukwai.com@bad.example/y.mp4', 'https://v1-plat-fdl.wsukwai.com/cover/a.mp4'):
+            with self.assertRaises(ValueError):
+                ks_live.supplement(info, json.dumps({**payload, 'live_photo': [{'video': bad}]}))
+
+    def test_ks_manual_never_requests_by_default(self):
+        from app import ks_live, ks_request
+        info = self.ks_card()
+        addr = 'https://tool.example/lookup'
+        short = 'https://v.kuaishou.com/X1'
+        self.assertEqual(ks_live.source_url(info, short + '?from=xx#secret'), short)
+        self.assertEqual(ks_live.source_url(info, 'https://not-kuaishou.example/abc'), info['webpage_url'])
+        data = {'photoId': '3xexample', 'images': [
+            {'static_url': info['vd_gallery'][1]['url'], 'is_live': True,
+             'live_url': 'https://v1-plat-fdl.wsukwai.com/ksc2/x.mp4'}]}
+        with mock.patch.object(ks_request, 'query', return_value=json.dumps(data)) as ask:
+            with self.assertRaises(ValueError):
+                ks_live.supplement(info, addr)
+            local, _ = ks_live.supplement(info, json.dumps(data))
+            ask.assert_not_called()
+            remote, _ = ks_live.supplement(info, addr, short)
+            self.assertEqual(remote, local)
+            self.assertNotIn('tool.example', json.dumps(remote))
+            ask.assert_called_once_with(addr, short)
+
+    def test_ks_request_validate_offline(self):
+        from app.ks_request import validate
+        api, link = 'https://api.example/v1/get', 'https://v.kuaishou.com/Ab_C-1/'
+        with mock.patch('socket.getaddrinfo', side_effect=AssertionError('unexpected DNS')):
+            self.assertEqual(validate(' HTTPS://API.EXAMPLE:443/v1/get ', link), (api, link))
+            self.assertEqual(validate(api, 'https://kuaishou.com/short-video/3xTest/'),
+                             (api, 'https://www.kuaishou.com/short-video/3xTest'))
+            for bad in ('http://api.example/', 'https://user:secret@api.example/', 'https://@api.example',
+                        api + '?', api + '#', api + '?token=secret', api + '#secret', api + '\r\nx: secret',
+                        'https://api.example\\@fake.example', 'https://api.example:%34%34%33',
+                        'https://api.example:0', 'https://localhost', 'https://api.local', 'https://127.1',
+                        'https://[::1]/', 'https://api.example//other', 'https://api.example/%2f%2fhost', None):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    validate(bad, link)
+            for bad in (link + '?', link + '#secret', link + '\n', link + 'more', link.replace('https:', 'http:'),
+                        link.replace('v.', 'secret@v.'), link.replace('.com/', '.com.fake.example/'),
+                        'https://www.kuaishou.com/profile/secret', 'https://v.kuaishou.com/%2e%2e/',
+                        'https://v.kuaishou.com:8443/Ab_C-1/', 'https://v.kuaishou.com/', '复制 ' + link, None):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    validate(api, bad)
+
+    def test_ks_request_rejects_mixed_dns_before_connecting(self):
+        from app.ks_request import query
+        import socket
+        good = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.2.3.4', 443))
+        with mock.patch('socket.socket') as connect, mock.patch('socket.getaddrinfo') as resolve:
+            for ip in ('127.0.0.1', '10.1.2.3', '100.64.0.1', '169.254.169.254', '224.1.1.1', '0.0.0.0',
+                       '::1', 'fd00::1', 'fe80::1', 'ff02::1', '::ffff:127.0.0.1', '64:ff9b::a00:1'):
+                family = socket.AF_INET6 if ':' in ip else socket.AF_INET
+                resolve.return_value = [good, (family, socket.SOCK_STREAM, 6, '', (ip, 443))]
+                with self.subTest(ip=ip), self.assertRaises(ValueError):
+                    query('https://api.example/v1/get', 'https://v.kuaishou.com/Ab_C-1/')
+            connect.assert_not_called()
+
+    def test_ks_request_pinned_anonymous_https(self):
+        from app.ks_request import query
+        import socket
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.2.3.4', 443))]
+        with mock.patch('socket.getaddrinfo', side_effect=[addresses]) as dns, \
+                mock.patch('socket.socket') as sock, mock.patch('ssl.SSLContext.wrap_socket') as wrap, \
+                mock.patch.dict(os.environ, {'HTTPS_PROXY': 'http://secret@proxy.example'}):
+            tls = wrap.return_value
+            tls.makefile.return_value = io.BytesIO(b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n' + '图'.encode())
+            self.assertEqual(query('https://api.example/p', 'https://v.kuaishou.com/Ab_C-1/'), '图')
+            dns.assert_called_once()
+            sock.return_value.connect.assert_called_once_with(('1.2.3.4', 443))
+            self.assertEqual(wrap.call_args.kwargs['server_hostname'], 'api.example')
+            sent = b''.join(call.args[0] for call in tls.sendall.call_args_list)
+            self.assertIn(b'GET /p?url=https%3A%2F%2Fv.kuaishou.com%2FAb_C-1%2F HTTP/1.1\r\n', sent)
+            self.assertIn(b'Host: api.example\r\n', sent)
+            self.assertNotRegex(sent.lower(), rb'proxy|authorization|cookie|referer|secret')
+            tls.close.assert_called()
+
+    def test_ks_request_tls_verification_and_timeout_before_send(self):
+        from app import ks_request
+        import socket
+        import ssl
+        with mock.patch.object(sys, 'getandroidapilevel', return_value=34, create=True), \
+                mock.patch('pkgutil.get_data', return_value=b'test roots') as roots, \
+                mock.patch('ssl.SSLContext.load_verify_locations') as load:
+            context = ks_request._context()
+            roots.assert_called_once_with('certifi', 'cacert.pem')
+            load.assert_called_once_with(cadata='test roots')
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+
+        api, link = 'https://api.example/p', 'https://v.kuaishou.com/Test/'
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.2.3.4', 443))]
+        with mock.patch('socket.getaddrinfo', return_value=addresses), mock.patch('socket.socket') as sock:
+            with mock.patch('app.ks_request.threading.Thread') as worker, \
+                    mock.patch('app.ks_request.Future.result', side_effect=TimeoutError):
+                with self.assertRaisesRegex(ValueError, '超时'):
+                    ks_request.query(api, link)
+                worker.call_args.kwargs['target']()  # 等用户已经看到超时提示之后才解析完毕
+                sock.assert_not_called()
+            with mock.patch('app.ks_request.time') as clock, mock.patch('ssl.SSLContext.wrap_socket') as wrap:
+                tls = mock.Mock()
+
+                def delayed(*args, **kwargs):
+                    clock.monotonic.return_value += ks_request._TIMEOUT + 1
+                    return tls
+
+                clock.monotonic.return_value = 10
+                wrap.side_effect = delayed
+                with self.assertRaisesRegex(ValueError, '超时'):
+                    ks_request.query(api, link)
+                tls.sendall.assert_not_called()
+                tls.close.assert_called_once()
+
+    def test_ks_request_limits_and_private_errors(self):
+        from app.ks_request import query
+        import socket
+        import ssl
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.2.3.4', 443))]
+        with mock.patch('socket.getaddrinfo', return_value=addresses) as dns, \
+                mock.patch('socket.socket'), mock.patch('ssl.SSLContext.wrap_socket') as wrap:
+            api, link = 'https://api.example/secret', 'https://v.kuaishou.com/secret/'
+            limit = 2 * 1024 * 1024
+            ok = b'HTTP/1.1 200 OK\r\n'
+            for payload in (b'HTTP/1.1 302 Found\r\nLocation: https://api.example/secret\r\n\r\n',
+                            b'HTTP/1.1 403 secret\r\n\r\nsecret', ok + b'\r\n\xffsecret',
+                            ok + b'Content-Length: 99\r\n\r\nsecret',
+                            ok + b'Content-Encoding: gzip\r\n\r\nsecret', ok + b'\r\n' + b'x' * (limit + 1),
+                            ok + b'Transfer-Encoding: chunked\r\n\r\n200001\r\n' + b'x' * (limit + 1) + b'\r\n0\r\n\r\n',
+                            ok + b'Content-Length: 2097153\r\n\r\nsecret'):
+                wrap.return_value.makefile.return_value = io.BytesIO(payload)
+                with self.assertRaises(ValueError) as caught:
+                    query(api, link)
+                self.assertNotRegex(str(caught.exception), 'secret|api.example|kuaishou|https')
+            wrap.return_value.makefile.return_value = io.BytesIO(ok + b'\r\n' + b'x' * limit)
+            self.assertEqual(len(query(api, link)), limit)
+            self.assertEqual(dns.call_count, 9)
+            wrap.side_effect = ssl.SSLCertVerificationError('secret')
+            for dns_error in (None, socket.gaierror('secret'), TimeoutError('secret')):
+                dns.side_effect = dns_error
+                with self.assertRaises(ValueError) as caught:
+                    query(api, link)
+                self.assertNotRegex(str(caught.exception), 'secret|api.example|kuaishou|https')
 
     def test_two_sources_and_refresh(self):
         def post(host):
@@ -46,6 +734,262 @@ class GallerySourcesTest(unittest.TestCase):
         self.assertTrue(core.renewed_files(info, post('p3.a.yximgs.com'), compressed, compressed=True)[0][1][0]
                         .endswith('p3.a.yximgs.com/ufile/atlas/u_0.webp'))
         self.assertEqual(next(f['url'] for f in info['formats'] if f['format_id'] == 'music'), 'https://audio.example/track.m4a')
+
+    def test_share_album_with_two_variants_no_live(self):
+        # 分享页有同一图集的 JPG 和 WebP 两组，配乐与实况片段是两回事。
+        common = dict(size=[{'w': 1080, 'h': 1440}] * 31, music='/ufile/atlas/demo.m4a')
+        small = dict(common, cdn=['small.example'], list=[f'/ufile/atlas/demo_{i}.webp' for i in range(31)])
+        original = dict(common, cdnList=[{'cdn': 'images.example'}], list=[f'/ufile/atlas/demo_{i}.jpg' for i in range(31)])
+        info = self.ks({'photoType': 'HORIZONTAL_ATLAS', 'caption': '下雪实况', 'singlePicture': True,
+                        'mainMvUrls': [], 'ext_params': {'atlas': small}}, {'atlas': original})
+        self.assertEqual(core.gallery_summary(info), '31 张图片 · 网页未提供实况视频')
+        self.assertIn('静图也无法还原', core.preview_note(info))
+        self.assertNotIn('提取实况视频', core.preview_note(info))
+        self.assertFalse(core.preview_note(dict(info, vd_photo_movie=True)))
+        self.assertFalse(any(o.convert == 'photo_movie' or 'live' in o.format for o in core.build_options(info)))
+        for compact in (True, False):
+            jobs = core.gallery_files(info, compressed=compact)
+            self.assertEqual([j[0] for j in jobs], list(range(1, 32)))
+            for i, urls, _, ext, live in jobs:
+                self.assertFalse(live)
+                self.assertEqual(ext, 'webp' if compact else 'jpg')
+                self.assertEqual(urls[0], 'https://' + ('small' if compact else 'images') + f'.example/ufile/atlas/demo_{i-1}.{ext}')
+
+    def test_live_urls_belong_to_their_pages(self):
+        atlas = {'cdn': ['pic.example'], 'list': ['/0.jpg', '/1.jpg', '/2.jpg'], 'music': '/music.m4a',
+                 'videoCdnList': [{'cdn': 'movie.example'}, {'cdn': 'fallback.example'}],
+                 'videoList': ['/first.mp4?x=1', '', {'url': 'https://v.example/third.mov?token=a',
+                                                      'backupUrl': ['https://backup.example/third.mov']}]}
+        info = self.ks({'photoType': 'HORIZONTAL_ATLAS', 'ext_params': {'atlas': atlas}})
+        self.assertEqual(core.gallery_summary(info), '3 张图片 · 2 段实况')
+        self.assertIn('只有 2 张', core.preview_note(info))
+        self.assertEqual([i['live'] for i in core.gallery_items(info)], [True, False, True])
+        self.assertEqual(len([o for o in core.build_options(info) if o.kind == 'gallery']), 13)
+        jobs = core.gallery_files(info, pick=(1, 3))
+        self.assertEqual([(n, ext, live) for n, _, _, ext, live in jobs], [(1,'jpg',False),(1,'mp4',True),(3,'jpg',False),(3,'mov',True)])
+        self.assertEqual(jobs[1][1], ['https://movie.example/first.mp4?x=1', 'https://fallback.example/first.mp4?x=1'])
+        self.assertEqual(jobs[3][1], ['https://v.example/third.mov?token=a', 'https://backup.example/third.mov'])
+        self.assertEqual(len(core.gallery_files(info, False)), 3)
+        self.assertEqual(core.gallery_files(info, compressed=True)[-1], jobs[-1])
+
+    def test_separate_atlas_matches_by_photo_name(self):
+        names = ['/ufile/atlas/post_0', '/ufile/atlas/post_1']
+        small = {'cdn': ['small.example'], 'list': [n + '.webp' for n in names]}
+        large = {'cdn': ['original.example'], 'list': [n + '.jpg' for n in reversed(names)],
+                 'livePhotos': [{'videoUrl': 'https://v.example/second.mp4'}, None]}
+        info = self.ks({'photoType': 'HORIZONTAL_ATLAS', 'extParams': {'atlas': small}}, {'atlas': large})
+        self.assertEqual([i['live'] for i in core.gallery_items(info)], [False, True])
+        self.assertTrue(info['vd_gallery'][0]['url'].endswith('post_0.jpg'))
+        self.assertEqual(core.gallery_files(info)[-1][1], ['https://v.example/second.mp4'])
+
+    def test_ambiguous_or_fake_video_ignored(self):
+        atlas = {'cdn': ['p.example'], 'list': ['/0.jpg', '/1.jpg', '/2.jpg'], 'music': '/m.m4a',
+                 'livePhotos': [{'videoUrl': 'https://v.example/unknown.mp4'}],
+                 'videoList': ['/thumbnail.jpg', 'https://m.example/track.m4a', 'javascript:alert(1)']}
+        info = self.ks({'photoType': 'HORIZONTAL_ATLAS', 'ext_params': {'atlas': atlas}})
+        self.assertEqual(core.gallery_summary(info), '3 张图片')
+        self.assertFalse(any(job[-1] for job in core.gallery_files(info)))
+        atlas['livePhotos'][0]['index'] = 2
+        info = self.ks({'photoType': 'HORIZONTAL_ATLAS', 'ext_params': {'atlas': atlas}})
+        self.assertEqual([i['live'] for i in core.gallery_items(info)], [False, False, True])
+
+    def test_photo_entry_with_own_video(self):
+        item = {'url': 'https://p.example/x.jpg', 'livePhoto': {'videoUrl': 'https://media.example/frame.mp4'}}
+        post = {'photoType': 'HORIZONTAL_ATLAS', 'ext_params': {'atlas': {'list': [item], 'music': '/track.m4a'}}}
+        info = self.ks(post)
+        self.assertEqual(core.gallery_files(info)[-1][1], ['https://media.example/frame.mp4'])
+        self.assertNotIn('vd_photo_movie', info)
+        single = {'photoType': 'SINGLE_PICTURE', 'coverUrls': [{'url': item['url']}],
+                  'ext_params': {'single': {'livePhoto': item['livePhoto'], 'music': '/track.m4a'}}}
+        info = self.ks(single)
+        self.assertNotIn('vd_photo_movie', info)
+        self.assertEqual(core.gallery_files(info)[-1][1], ['https://media.example/frame.mp4'])
+
+    def test_share_url_short_id_maps_to_one_numeric_photo(self):
+        # 真分享页与地址栏用不同的编号体系，只有单条明确作品数据时可以关联。
+        data = {'photoType': 'HORIZONTAL_ATLAS', 'photoId': '5678901234567890001',
+                'ext_params': {'atlas': {'list': ['/ufile/atlas/demo_0.jpg']}}}
+        self.assertEqual(self.ks(data)['id'], '3xtest')
+        self.assertEqual(self.ks(dict(data, share_info='userId=1&photoId=3xtest'))['id'], '3xtest')
+        with self.assertRaisesRegex(core.yt().DownloadError, '未返回视频数据'):
+            self.ks(dict(data, share_info='userId=1&photoId=3xother'))
+        other = {'photo': dict(data, photoId='5678901234567890002')}
+        with self.assertRaisesRegex(core.yt().DownloadError, '未返回视频数据'):
+            ie = core.yt().extractors.KuaishouShareIE
+            page = 'window.INIT_STATE=' + json.dumps({'a': {'photo': data}, 'b': other}) + ';'
+            with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                    mock.patch.object(ie, '_download_webpage', return_value=page):
+                ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+        with self.assertRaisesRegex(core.yt().DownloadError, '未返回视频数据'):
+            self.ks(dict(data, photoId='3xother'))
+
+    def test_ks_desktop_author_belongs_to_requested_photo(self):
+        ie = core.yt().extractors.KuaishouShareIE
+        client = {'VisionVideoDetailAuthor:else': {'name': '推荐作品'},
+                  'VisionVideoDetailAuthor:this': {'name': '本篇'},
+                  'VisionVideoDetailPhoto:3xtest': {'photoUrl': 'https://v.example/movie.mp4'}}
+        for token in ('3xtest', '3xother'):
+            client['$ROOT_QUERY.visionVideoDetail({})'] = {
+                'photo': {'id': 'VisionVideoDetailPhoto:' + token},
+                'author': {'id': 'VisionVideoDetailAuthor:this'}}
+            page = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': client}) + ';'
+            with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                    mock.patch.object(ie, '_download_webpage', return_value=page):
+                info = ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+            self.assertEqual(info.get('uploader'), '本篇' if token == '3xtest' else None)
+
+    def test_only_matching_desktop_photo(self):
+        # 推荐区也可能有别人的视频，不能错当成所请求的作品。
+        client = {'VisionVideoDetailPhoto:3xother': {'photoUrl': 'https://media.example/wrong.mp4'}}
+        desktop = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': client}) + ';'
+        mobile = 'window.INIT_STATE=' + json.dumps({'a': {'photo': {'photoId': '3xtest', 'photoType': 'HORIZONTAL_ATLAS'},
+                   'atlas': {'list': ['/img.jpg'], 'size': {}, 'livePhotos': [{'videoUrl': 'https://v.example/real.mp4'}]}}}) + ';'
+        ie = core.yt().extractors.KuaishouShareIE
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_download_webpage', side_effect=[desktop, mobile]):
+            info = ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+        self.assertEqual(core.gallery_files(info)[-1][1], ['https://v.example/real.mp4'])
+
+    def test_redirect_album_keeps_first_response(self):
+        # 短链带分享上下文，转到的这一页可能是唯一给出逐张片段的一页。
+        short = 'https://v.kuaishou.com/abc'
+        target = 'https://v.m.chenzhongtech.com/fw/photo/3xtest?shareToken=private'
+        atlas = {'list': ['https://p.example/snow_0.jpg', 'https://p.example/snow_1.jpg'],
+                 'videoList': [None, 'https://v.example/snow_1.mp4']}
+        data = {'photo': {'photoId': '21', 'share_info': 'photoId=3xtest', 'photoType': 'HORIZONTAL_ATLAS'},
+                'atlas': atlas}
+        body = ('window.INIT_STATE=' + json.dumps({'x': data}) + ';').encode()
+        ie = core.yt().extractors.KuaishouShareIE
+        stream = io.BytesIO(body)
+        stream.url, stream.status = target, 200
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_request_webpage', return_value=stream), \
+                mock.patch.object(ie, '_download_webpage', return_value='') as web:
+            info = ydl.extract_info(short, download=False)
+        self.assertEqual([x['live'] for x in core.gallery_items(info)], [False, True])
+        self.assertFalse(any('gifshow' in c.args[0].url for c in web.call_args_list))
+        self.assertNotIn('private', json.dumps(info['vd_gallery']))
+        self.assertNotIn('private', info['webpage_url'])
+
+    def test_unknown_redirect_data_is_not_trusted(self):
+        ie = core.yt().extractors.KuaishouShareIE
+        page = 'window.INIT_STATE=' + json.dumps({'x': {'photo': {'photoId': '3xtest',
+                'photoType': 'HORIZONTAL_ATLAS', 'atlas': {'list': ['https://img.example/correct.jpg']}}}}) + ';'
+        for domain, pid in [('c.kuaishou.com.bad.example', '3xtest'), ('m.kuaishou.com', 'bad')]:
+            body = page.replace('3xtest', pid).replace('correct.jpg', 'wrong.jpg').encode()
+            stream = io.BytesIO(body)
+            stream.url, stream.status = f'https://{domain}/fw/photo/3xtest', 200
+            with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                    mock.patch.object(ie, '_request_webpage', return_value=stream), \
+                    mock.patch.object(ie, '_download_webpage', return_value=page):
+                info = ydl.extract_info('https://v.kuaishou.com/abc', download=False)
+            self.assertEqual(info['vd_gallery'][0]['url'], 'https://img.example/correct.jpg')
+
+    def test_atlas_has_its_own_full_video(self):
+        whole = 'https://media.example/whole.mp4'
+        data = {'caption': '动态图文', 'photoType': 'HORIZONTAL_ATLAS', 'duration': 3800,
+                'atlas': {'list': ['/a.jpg', '/b.jpg'], 'music': '/a.m4a'},
+                'mainMvUrls': [{'url': whole}]}
+        info = self.ks(data)
+        self.assertEqual(len(core.gallery_files(info)), 2)
+        self.assertFalse(any(x['live'] for x in core.gallery_items(info)))
+        self.assertNotIn('vd_photo_movie', info)
+        self.assertEqual(info['duration'], 3.8)
+        self.assertIn('作品视频', core.gallery_summary(info))
+        sys.path.insert(0, BRIDGE)
+        import android_bridge as b
+        with mock.patch.object(b, '_core', core):
+            _, phone = b._phone_options(info)
+        for options in (phone, core.build_options(info)):
+            movie, = [o for o in options if o.kind == 'video']
+            self.assertIn('作品视频', movie.label)
+            self.assertEqual(movie.format, 'main')
+            self.assertFalse(movie.convert)
+            self.assertEqual([o.format for o in options if o.kind == 'gallery'], ['gallery', 'gallery+compressed'])
+            self.assertTrue(any(o.format == 'music' for o in options))
+        self.assertFalse(any(o.kind == 'video' for o in core.build_options(self.ks(
+            dict(data, mainMvUrls=[{'url': 'https://img.example/a.jpg'}])))))
+
+    def test_desktop_video_does_not_hide_album(self):
+        post = {'photoId': '3xtest', 'photoType': 'HORIZONTAL_ATLAS', 'photoUrl': 'https://cdn.example/a.mp4'}
+        desktop = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': {'VisionVideoDetailPhoto:3xtest': post}}) + ';'
+        mobile = 'window.INIT_STATE=' + json.dumps({'a': {'photo': {'photoId': '3xtest', 'photoType': 'HORIZONTAL_ATLAS'},
+                   'atlas': {'list': ['/first.jpg', '/second.jpg'], 'livePhotos': [{'videoUrl': 'https://v.example/real.mp4'}, None]}}}) + ';'
+        ie = core.yt().extractors.KuaishouShareIE
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_download_webpage', side_effect=[desktop, mobile]):
+            info = ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+        self.assertEqual([x['live'] for x in core.gallery_items(info)], [True, False])
+        self.assertTrue({'photoUrl', 'gallery+live', 'gallery'}.issubset({o.format for o in core.build_options(info)}))
+
+    def test_partial_landing_page_does_not_discard_mobile_resources(self):
+        ie = core.yt().extractors.KuaishouShareIE
+        short = 'https://v.kuaishou.com/test'
+        def page(**data):
+            return 'window.INIT_STATE=' + json.dumps({'x': {'photo': {'photoId': '3xtest', **data}}}) + ';'
+        stream = io.BytesIO(page(photoType='HORIZONTAL_ATLAS', mainMvUrls=[]).encode())
+        stream.url, stream.status = 'https://m.gifshow.com/fw/photo/3xtest', 200
+        mobile = page(atlas={'list': ['/a.jpg'], 'videoList': ['https://v.example/real.mp4']})
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_request_webpage', return_value=stream), \
+                mock.patch.object(ie, '_download_webpage', side_effect=['', mobile]):
+            info = ydl.extract_info(short, download=False)
+        self.assertTrue(core.gallery_items(info)[0]['live'])
+
+    def test_desktop_movie_survives_empty_mobile(self):
+        post = {'photoType': 'HORIZONTAL_ATLAS', 'caption': '动态壁纸', 'photoUrl': 'https://cdn.example/wall.mp4'}
+        desktop = 'window.__APOLLO_STATE__=' + json.dumps({'defaultClient': {'VisionVideoDetailPhoto:3xtest': post}}) + ';'
+        ie = core.yt().extractors.KuaishouShareIE
+        with core.new_ydl({'quiet': True, 'logger': core._Logger()}) as ydl, \
+                mock.patch.object(ie, '_download_webpage', side_effect=[desktop, '']):
+            info = ydl.extract_info('https://www.kuaishou.com/short-video/3xtest', download=False)
+        self.assertEqual(info['title'], '动态壁纸')
+        self.assertEqual(info['url'], post['photoUrl'])
+
+    def test_duplicate_image_path_does_not_duplicate_a_clip(self):
+        first = {'list': ['/a.webp', '/a.webp', '/b.webp']}
+        second = {'list': ['/a.jpg', '/b.jpg'], 'videoList': ['https://v.example/one.mp4', 'https://v.example/two.mp4']}
+        info = self.ks({'atlas': first}, {'atlas': second})
+        self.assertEqual([item['live'] for item in core.gallery_items(info)], [False, False, True])
+
+    def test_all_three_album_sources_and_relative_paths(self):
+        small = {'cdn': ['p.example'], 'list': ['ufile/atlas/abc_0.webp', 'ufile/atlas/abc_1.webp']}
+        video = {'cdn': ['p.example'], 'list': ['/ufile/atlas/abc_1.webp', '/ufile/atlas/abc_0.webp'],
+                 'videoCdn': 'movie.example', 'livePhotos': [{'videoUrl': 'clips/snow.mp4?x=y'}, None]}
+        big = {'cdn': ['big.example'], 'list': ['/ufile/atlas/abc_0.jpg','/ufile/atlas/abc_1.jpg']}
+        post = {'photoType': 'HORIZONTAL_ATLAS', 'atlas': video, 'ext_params': {'atlas': small}}
+        for value in (post, dict(post, ext_params=json.dumps({'atlas': json.dumps(small)}))):
+            info = self.ks(value, {'atlas': big})
+            self.assertEqual(core.gallery_files(info)[0][1][0], 'https://big.example/ufile/atlas/abc_0.jpg')
+            self.assertEqual(core.gallery_files(info, compressed=True)[0][1][0], 'https://p.example/ufile/atlas/abc_0.webp')
+            self.assertEqual([i['live'] for i in core.gallery_items(info)], [False, True])
+            self.assertEqual(core.gallery_files(info)[-1][1], ['https://movie.example/clips/snow.mp4?x=y'])
+
+    def test_live_refresh_other_paths_never_cross(self):
+        posts = [self.ks({'photoType': 'HORIZONTAL_ATLAS', 'atlas': {'cdn': ['cdn.example'], 'list': [f'/{n}.jpg' for n in names],
+                         'videoList': [f'/{n}.mp4' for n in names]}}) for names in ['ab','ba']]
+        self.assertTrue(core.gallery_files(posts[0])[1][-1])
+        with self.assertRaisesRegex(core.yt().DownloadError, '重新解析'):
+            core.renewed_files(*posts, [core.gallery_files(posts[0])[1]])
+
+    def test_fast_gallery_refresh_requires_same_live_pairs(self):
+        def album(first='a_0', last='a_1', identifier='post', clip=True):
+            return {'id': identifier, 'extractor_key': 'KuaishouShare', 'vd_gallery': [
+                {'url': 'https://p1.a.yximgs.com/ufile/atlas/' + name + '.jpg',
+                 **({'live': {'url': 'https://a.example/a.mp4'}} if clip and i == 0 else {})}
+                for i, name in enumerate((first, last))]}
+        old = album()
+        missing = album(clip=False)
+        core.keep_lives(old, missing)
+        self.assertEqual(core.gallery_files(missing), core.gallery_files(old))
+        for changed in (album('a_1', 'a_0'), album(identifier='different')):
+            with self.assertRaisesRegex(core.yt().DownloadError, '重新解析'):
+                core.keep_lives(old, changed)
+            with self.assertRaisesRegex(core.yt().DownloadError, '重新解析'):
+                core.renewed_files(old, changed, core.gallery_files(old))
+        missing['vd_gallery'][0]['live'] = {'alt_urls': ['https://a.example/missing.mp4']}
+        self.assertEqual(core.gallery_summary(missing), '2 张图片')
+        self.assertFalse(any('live' in o.format for o in core.build_options(missing)))
 
     def test_atlas_absolute_and_presigned(self):
         cdn = 'https://p1.a.yximgs.com/ufile/atlas/'
@@ -179,8 +1123,13 @@ class GallerySourcesTest(unittest.TestCase):
                                           'video': {'play_addr': {'url_list': ['https://e.example/live.mp4']}}})
         post = ex.gallery_info({'id': '1', 'title': '画报'}, [first, {'url': 'https://e.example/b.png'}])
         self.assertEqual(core.gallery_files(post)[0][1][0], 'https://e.example/full.jpg')
-        self.assertEqual([o.format for o in core.build_options(post)],
-                         ['gallery+live', 'gallery', 'gallery+live+compressed', 'gallery+compressed'])
+        from app.core import gallery
+        opts = core.build_options(post)
+        self.assertEqual(len({o.format for o in opts}), 13)
+        self.assertEqual({gallery.save_parts(o.format) for o in opts},
+                         {(bool(i & 1), bool(i & 2), bool(i & 4)) for i in range(1, 8)})
+        self.assertEqual(gallery.save_label('gallery+live+motion+compressed'), '图片 + 视频 + 动态照片')
+        self.assertEqual(gallery.save_label('gallery+video'), '视频')
         jobs = core.gallery_files(post, True, (1,), compressed=True)
         self.assertEqual([(j[1][0], j[4]) for j in jobs], [('https://e.example/x.webp', False), ('https://e.example/live.mp4', True)])
         with core.new_ydl({'quiet': True}) as ydl:
@@ -639,6 +1588,115 @@ class DanmakuHintTest(unittest.TestCase):
                     self.assertIs(getattr(self.s, key), value)
 
 
+class MotionExtractTest(unittest.TestCase):
+    """用本地生成的素材拆出真实视频，不能把普通图片或只有音频的文件当作实况。"""
+
+    @staticmethod
+    def box(tag, data):
+        return (len(data) + 8).to_bytes(4) + tag + data
+
+    def clip(self, brand=b'isom', kind=b'vide'):
+        handler = self.box(b'hdlr', bytes(8) + kind + bytes(12))
+        track = self.box(b'trak', self.box(b'mdia', handler))
+        return self.box(b'ftyp', brand + bytes(4) + brand) + self.box(b'mdat', b'y' * 151) + self.box(b'moov', track)
+
+    def setUp(self):
+        from pathlib import Path
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=_TMP)))
+        self.source = self.root / 'picked'
+        self.jpeg = b'\xff\xd8\xff\xe0\0\x06JFIF\xff\xda\x00\x02aa\xff\xd9'
+
+    def read(self, data, want, ext='mp4'):
+        from app import motion_video
+        self.source.write_bytes(data)
+        out = io.BytesIO()
+        self.assertEqual(motion_video.extract(self.source, out), ext)
+        self.assertEqual(out.getvalue(), want)
+        self.assertEqual(self.source.read_bytes(), data)
+
+    def rejected(self, data):
+        from app import motion_video
+        self.source.write_bytes(data)
+        with self.assertRaises(ValueError):
+            motion_video.extract(self.source, io.BytesIO())
+        self.assertEqual(self.source.read_bytes(), data)
+
+    def test_jpeg_and_phone_trailers(self):
+        clip = self.clip()
+        for filler in (0, 65536 - len(self.jpeg) - 6, 1024 * 1024 - len(self.jpeg) - 5):
+            self.read(self.jpeg[:-2] + bytes(filler) + self.jpeg[-2:] + clip, clip)
+        self.read(self.jpeg + b'MotionPhoto_Data' + clip + b'SEFH' + bytes(24) + b'SEFT', clip)
+        self.read(self.jpeg + clip + b'v3_f0'.ljust(20) + b'0:0'.ljust(20)
+                  + f'LIVE_{len(clip) + 20}'.encode().ljust(20), clip)
+
+    def test_ks_live_download_rejects_audio_only_mp4_and_kvif(self):
+        ydl = mock.Mock()
+        replies = [io.BytesIO(body) for body in (self.clip(kind=b'soun'), self.clip(b'kvif'), self.clip())]
+        for reply in replies:
+            reply.headers = {'Content-Type': 'video/mp4'}
+        ydl.urlopen.side_effect = replies
+        out = self.root / 'page.mp4'
+        urls = [f'https://v.example/{n}.mp4' for n in range(3)]
+        core.fetch_file(ydl, urls, {'Referer': 'https://m.gifshow.com/'}, str(out))
+        self.assertEqual(ydl.urlopen.call_count, 3)
+        self.assertEqual(out.read_bytes(), self.clip())
+
+    def test_live_heic(self):
+        image = self.box(b'ftyp', b'heic' + bytes(4) + b'mif1') + self.box(b'mdat', b'cover')
+        clip = self.clip()
+        self.read(image + self.box(b'mpvd', clip), clip)
+        self.rejected(image)
+        self.rejected(image + self.box(b'mpvd', self.clip(kind=b'soun')))
+
+    def test_archive_only_one_video(self):
+        import zipfile
+
+        def pack(*items):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+                z.writestr('photo.HEIC', b'cover')
+                for name in items:
+                    z.writestr(name, self.clip(b'qt  '))
+            return stream.getvalue()
+        self.read(pack('photo.MOV'), self.clip(b'qt  '), 'mov')
+        self.rejected(pack('file.MOV', 'extra.mp4'))
+        self.rejected(pack())
+        damaged = bytearray(pack('file.MOV'))
+        pos = damaged.index(b'file.MOV') + len(b'file.MOV')
+        damaged[pos] |= 6  # 无效的 deflate 头
+        self.rejected(damaged)
+        oversized = bytearray(pack('file.MOV'))
+        oversized[-10:-6] = (2 << 20).to_bytes(4, 'little')
+        with mock.patch.object(zipfile, 'ZipFile', side_effect=AssertionError('不应加载超大的目录')):
+            self.rejected(oversized)
+        self.rejected(pack('foo.mov')[:-4])
+        self.assertEqual(list(self.root.iterdir()), [self.source])
+
+    def test_bogus_video(self):
+        for data in (self.jpeg, self.clip(), self.jpeg + self.clip(kind=b'soun'), self.jpeg + self.clip()[:-1],
+                     b'not jpg' + self.clip(), b'GIF89a', self.jpeg + b'\0\0\0\x18ftypisom' + bytes(700)):
+            with self.subTest(size=len(data)):
+                self.rejected(data)
+
+    @needs_program('ffmpeg')
+    def test_phone_roundtrip(self):
+        from app import motion_photo
+        jpg, video = self.root / 'in.jpg', self.root / 'in.mp4'
+        ff = PROGRAMS['ffmpeg']
+        for path, flags in ((jpg, ['-vframes', '1']), (video, ['-an', '-c:v', 'libx264'])):
+            subprocess.run([ff, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=80x60:rate=8:duration=1',
+                            *flags, path], check=True, timeout=12)
+        for brand in ('google', 'xiaomi', 'huawei', 'oplus'):
+            with self.subTest(brand=brand):
+                src = self.root / (brand + '.jpg')
+                motion_photo.join(str(jpg), str(video), str(src), style=brand)
+                data = src.read_bytes()
+                expected = data[data.index(b'ftyp')-4:] if brand == 'oplus' else video.read_bytes()
+                self.read(data, expected)
+                subprocess.run([ff, '-v', 'error', '-xerror', '-i', 'pipe:0', '-f', 'null', '-'],
+                               input=expected, check=True, timeout=12)
+
+
 @needs('PySide6')
 class MotionPhotoTest(unittest.TestCase):
     """照片 + 视频合成动态照片：照片还能正常打开，视频一个字节不差地接在后面，各家相册的标记都在"""
@@ -792,6 +1850,55 @@ class MotionPhotoTest(unittest.TestCase):
         self.assertEqual(data[-60:], b'v3_f0'.ljust(20) + b'0:0'.ljust(20) + f'LIVE_{n + 20}'.encode().ljust(20))
         self.assertEqual(data[-60 - n:-60], self.video)
         self.assertIn(f'Item:Semantic="MotionPhoto" Item:Length="{n + 60}"'.encode(), data)
+
+    def test_large_video_is_streamed_without_rewriting_frames(self):
+        import struct
+        from app import motion_photo
+        video, _ = self.mp4_with_moov()
+        video += struct.pack('>I4s', (2 << 20) + 8, b'free') + bytes(2 << 20)
+        with open(self.mp4, 'wb') as f:
+            f.write(video)
+        dest = os.path.join(self.dir, 'op' + motion_photo.SUFFIX)
+        reads = []
+
+        def check(path, mode, **kwargs):
+            stream = open(path, mode, **kwargs)
+            if path == self.mp4:
+                read = stream.read
+
+                def limited(n=-1):
+                    self.assertTrue(0 < n <= 1 << 20)
+                    reads.append(n)
+                    return read(n)
+                stream.read = limited
+            return stream
+
+        # 在小文件上降低门槛，覆盖 OPPO 大文件走普通动态照片标记的情况。
+        with mock.patch.object(motion_photo, '_LPEX_LIMIT', 1 << 20, create=True), \
+                mock.patch.object(motion_photo, 'open', check, create=True):
+            motion_photo.join(self.jpg, self.mp4, dest, style='oplus')
+        data = self.read(dest)
+        self.assertGreaterEqual(len(reads), 3)
+        self.assertTrue(data.endswith(video))
+        self.assertIn(b'Oplus_8388608', data)
+        self.assertNotIn(b'OpCamera', data)
+        self.assertIn(f'Item:Semantic="MotionPhoto" Item:Length="{len(video)}"'.encode(), data)
+
+    def test_motion_cancel_and_write_error_leave_both_inputs_and_previous_output(self):
+        from app import motion_photo
+        dest = os.path.join(self.dir, 'existing.jpg')
+        with open(dest, 'wb') as f:
+            f.write(b'previous')
+        jpg = self.read(self.jpg)
+        with self.assertRaises(InterruptedError):
+            motion_photo.join(self.jpg, self.mp4, dest, stopped=lambda: True)
+        with mock.patch.object(motion_photo.os, 'replace', side_effect=OSError('存储空间不足')):
+            with self.assertRaises(OSError):
+                motion_photo.join(self.jpg, self.mp4, dest)
+        self.assertEqual(self.read(dest), b'previous')
+        self.assertEqual(self.read(self.jpg), jpg)
+        self.assertEqual(self.read(self.mp4), self.video)
+        self.assertEqual(sorted(os.listdir(self.dir)), ['a.jpg', 'a.mp4', 'existing.jpg'])
 
     def test_refuse(self):
         from app import motion_photo

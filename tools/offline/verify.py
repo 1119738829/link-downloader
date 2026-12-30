@@ -606,7 +606,8 @@ class VerifiedParseTest(_Clean):
 
         def page(_ie, req, *_a, **_k):
             asked.append(getattr(req, 'url', req))
-            return '<script src="captcha.js">' if shut[0] else 'window.INIT_STATE = ' + json.dumps({'a': {'photo': photo}}) + ';'
+            current = dict(photo, photoId=asked[-1].rsplit('/', 1)[-1])
+            return '<script src="captcha.js">' if shut[0] else 'window.INIT_STATE = ' + json.dumps({'a': {'photo': current}}) + ';'
         self.enterContext(mock.patch.object(self.ex.KuaishouShareIE, '_download_webpage', page))
         self.enterContext(mock.patch.object(self.ex, '_kuaishou_pace', self.ex._Pace(1, 0, '快手')))
 

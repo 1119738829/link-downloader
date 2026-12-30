@@ -6,11 +6,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -147,14 +149,29 @@ internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
                 Text("清除已结束", color = P.text2)
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val videos = vm.tasks.toList()
+        val files = vm.pan.batches.toList()
+        val entries = remember(videos, files) { downloadEntries(videos, files) }
+        val list = rememberLazyListState()
+        // LazyColumn 默认保持当前可见项。新任务排到第一行时回到顶部，进度变化或删除记录不打断滚动。
+        val newest = entries.firstOrNull()?.addedAt
+        var previous by rememberSaveable { mutableStateOf(newest) }
+        LaunchedEffect(newest) {
+            if (newest != null && newest > (previous ?: Long.MIN_VALUE)) list.scrollToItem(0)
+            previous = newest
+        }
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val later = vm.waitingCount + vm.heldCount          // 还没轮到下载的也能在这里取消
             if (vm.tasks.isEmpty() && vm.pan.batches.isEmpty() && later == 0) item {
                 EmptyState("还没有下载任务", "在首页粘贴视频、网盘、磁力或 Telegram 链接，点「下载」；下载在后台进行，通知栏显示进度")
             }
-            items(vm.pan.batches.reversed(), key = { "b${it.id}" }) { PanBatchCard(it, vm) }
             if (later > 0 || vm.tasks.any { it.unfinished || it.status == TaskStatus.FAILED }) item(key = "videoActions") { VideoActions(vm) }
-            items(vm.tasks.reversed(), key = { "t${it.id}" }) { TaskCard(it, vm) }
+            items(entries, key = { it.listKey }) { entry ->
+                when (entry) {
+                    is DownloadTask -> TaskCard(entry, vm)
+                    is PanBatch -> PanBatchCard(entry, vm)
+                }
+            }
         }
     }
 }

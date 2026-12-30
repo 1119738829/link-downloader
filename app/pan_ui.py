@@ -2164,7 +2164,7 @@ class PanMixin:
 
     def _pan_add_line(self, b, card):
         line = PanBatchView(self, b, compact=True)
-        card.lines.addWidget(line)
+        card.lines.insertWidget(0, line)
         self.pan_lines[b.id] = line
 
     def _pan_recover_batches(self, updated):
@@ -2194,9 +2194,8 @@ class PanMixin:
         if b.id in self.pan_views:
             return
         view = PanBatchView(self, b, compact=False)
-        self.task_list.insertWidget(0, view)
+        self._insert_download_view(view)
         self.pan_views[b.id] = view
-        self.tasks_empty.hide()
 
     def _pan_drop_views(self, bid):
         for views in (self.pan_views, self.pan_lines):

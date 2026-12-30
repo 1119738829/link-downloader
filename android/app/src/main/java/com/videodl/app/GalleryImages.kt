@@ -11,12 +11,54 @@ import kotlin.math.roundToInt
 internal fun galleryTitle(title: String, option: QualityOpt) =
     if (option.compressed) "$title [压缩图]" else title
 
+/** 只选视频时绝不能回退到静图或配乐。选页、单条下载和批量下载都使用同一判断。 */
+internal fun VideoItem.gallerySelectionError(index: Int? = null, pages: Set<Int>? = pick): String {
+    if (index == null && picked.isNotEmpty() && picked != options.getOrNull(selected)?.choice && picked.isVideoOnlyChoice())
+        return "这次没有找到之前选择的实况视频，请补全实况或重新选择保存方式"
+    val option = options.getOrNull(index ?: selected) ?: return ""
+    if (option.kind != "gallery" || option.save != "视频") return ""
+    return if (images.any { it.live && (pages == null || it.i in pages) }) "" else "所选图片没有实况视频，请重新选图或改存图片"
+}
+
+/** choice 是 parse_results._choice 的稳定标识。重开后没有实况可选时仍记住「只要视频」。 */
+internal fun String.isVideoOnlyChoice() = startsWith("[") && runCatching {
+    val token = org.json.JSONArray(this)
+    token.optString(0) == "gallery" && token.optString(1) == "gallery+video"
+}.getOrDefault(false)
+
+/** 按相册实际收到的文件提示。动态照片无法合成时，照片与视频会分开保存。 */
+internal fun gallerySavedSummary(outputs: List<SavedOutput>): String {
+    val videos = outputs.count { it.role == "live" }
+    val photos = outputs.size - videos
+    if (photos == 0 && videos > 0) return "$videos 段实况视频"
+    val motion = outputs.count { it.format == "MP.jpg" }
+    val summary = when (motion) {
+        0 -> "$photos 张图片"
+        photos -> "$photos 张动态照片"
+        else -> "$photos 张图片（含 $motion 张动态照片）"
+    }
+    return if (videos == 0) summary else "${summary}和 $videos 段实况视频"
+}
+
+internal enum class GalleryPart(val label: String) { IMAGE("图片"), VIDEO("视频"), MOTION("动态照片") }
+
+internal val QualityOpt.galleryParts: Set<GalleryPart>
+    get() = if (kind != "gallery") emptySet() else GalleryPart.entries.filterTo(mutableSetOf()) { it.label in save }
+
+/** 严格按勾选组合找档，不以图集第一项或配乐代替空选项。视频本身不分原图、压缩图。 */
+internal fun galleryMode(options: List<QualityOpt>, parts: Set<GalleryPart>, compressed: Boolean): Int {
+    if (parts.isEmpty()) return -1
+    val compact = compressed && parts != setOf(GalleryPart.VIDEO)
+    return options.indexOfFirst { it.kind == "gallery" && it.compressed == compact && it.galleryParts == parts }
+}
+
 /** 切换图片质量时保留实况的存法。之前在卡片上选的是配乐，进选图界面默认选原图。 */
 internal fun galleryChoice(options: List<QualityOpt>, selected: Int, compressed: Boolean): Int {
-    val mode = options.getOrNull(selected)?.save
+    val mode = options.getOrNull(selected)
+    if (mode?.kind == "gallery" && mode.save == "视频") return selected
     val photos = options.indices.filter { options[it].kind == "gallery" && options[it].save.isNotEmpty() }
     val available = photos.filter { options[it].compressed == compressed }.ifEmpty { photos }
-    return available.firstOrNull { options[it].save == mode } ?: available.firstOrNull() ?: 0
+    return available.firstOrNull { options[it].save == mode?.save } ?: available.firstOrNull() ?: 0
 }
 
 /** 由 bridge_download 调用。一次只解码一张，编码结果先写进任务里的临时文件，由桥接层检查格式和大小。 */
@@ -53,10 +95,33 @@ internal object GalleryImages {
             second == 0x66747970 && first in 16..4096 && first <= size && first % 4 == 0 -> { // ftyp
                 val brands = ByteArray(first - 8).also(input::readFully).toString(Charsets.ISO_8859_1).chunked(4)
                 brands.any { it in setOf("avif", "heic", "heix") } &&
-                    brands.none { it in setOf("avis", "msf1", "hevc", "hevx", "hevs") }
+                    brands.none { it in setOf("avis", "msf1", "hevc", "hevx", "hevs") } &&
+                    staticHeif(input, size)
             }
             else -> false // GIF 和无法确认的格式
         }
+    }
+
+    /** HEIC / AVIF 的实况片段可能独立放在顶层 mpvd 中，文件头和普通静图相同。只读盒子头。 */
+    private fun staticHeif(input: RandomAccessFile, size: Long): Boolean {
+        repeat(1024) {
+            val start = input.filePointer
+            val remaining = size - start
+            if (remaining < 8) return false
+            val length = input.readInt().toLong() and 0xffffffffL
+            when (input.readInt()) {
+                0x6d707664, 0x6d6f6f76 -> return false // mpvd 实况、moov 视频轨或图像序列
+            }
+            val bytes = when (length) {
+                0L -> remaining
+                1L -> if (remaining >= 16) input.readLong() else return false
+                else -> length
+            }
+            if (bytes < input.filePointer - start || bytes > remaining) return false
+            if (bytes == remaining) return true
+            input.seek(start + bytes)
+        }
+        return false
     }
 
     private fun staticPng(input: RandomAccessFile, size: Long): Boolean {

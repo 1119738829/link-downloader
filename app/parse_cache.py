@@ -111,6 +111,12 @@ def _until(info, now):
         yield now + HOUR
     pictures = [info.get('thumbnail'), *(i.get(k) for i in info.get('vd_gallery') or () for k in ('url', 'thumb'))]
     pictures.extend((i.get('compressed') or {}).get('url') for i in info.get('vd_gallery') or ())
+    # 实况片段和兼容版的有效期可能比照片短。仍独立计算未给期限的图片的站点上限。
+    for image in info.get('vd_gallery') or ():
+        live = image.get('live') or {}
+        for key in ('url', 'h264'):
+            if end := _ends(live.get(key)):
+                yield end
     ends = [end for end in map(_ends, pictures) if end]
     yield from ends                                         # 过期了卡片上的图就是空白，选图片时也看不到
     site = pacing.site(info.get('webpage_url') or '')

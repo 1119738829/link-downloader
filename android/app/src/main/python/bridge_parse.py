@@ -423,6 +423,8 @@ def _video_card(key, info, options, url, col, locked, private=False):
     except Exception:  # noqa: BLE001
         pass
     series = pixiv_novel.series_url(info)
+    images = core.gallery_items(info) if core.is_gallery(info) else []
+    notice = explain.offer(core.preview_note(info))
     return {
         **({'series_url': series} if series else {}),
         'key': key, 'video_key': video_key(info),
@@ -433,7 +435,7 @@ def _video_card(key, info, options, url, col, locked, private=False):
         'duration': info.get('duration') or 0,
         'thumbnail': '' if private else _cover_url(info),
         'locked': locked,
-        'notice': explain.offer(core.preview_note(info)), 'unseen': core.unseen(info), 'gate': core.gate(info),
+        'notice': notice, 'unseen': core.unseen(info), 'gate': core.gate(info),
         'subs': subs,
         'danmaku': core.has_danmaku(info),
         'comment_count': info.get('comment_count') or 0,
@@ -442,10 +444,66 @@ def _video_card(key, info, options, url, col, locked, private=False):
         'gallery': core.gallery_summary(info) if core.is_gallery(info) else '',      # 图文帖：「17 张图片」
         'novel': core.novel_summary(info) if core.is_novel(info) else '',
         # 图文帖的每张图：[第几张, 小图地址, 有没有实况, 原图地址]（卡片上的小缩略图、选图片的网格）
-        'images': [[it['i'], it['thumb'], it['live'], it['url']] for it in core.gallery_items(info)]
-        if core.is_gallery(info) else [],
+        'images': [[it['i'], it['thumb'], it['live'], it['url']] for it in images],
         'options': bridge._option_rows(info, options),
     }
+
+
+@results.publishing
+def complete_ks_live(key, original_url, text, confirmed=False):
+    """只补这一张卡片。接口地址第一次只校验，展示两条地址后用户确认才查询。"""
+    from app import ks_live
+    info = results.video(key)[0]
+    if not info or info.get('extractor_key') != 'KuaishouShare' or not info.get('vd_gallery'):
+        return json.dumps({'error': '这张快手卡片已失效，请重新解析作品'})
+    raw = text.strip().lstrip('\ufeff')
+    share = ''
+    try:
+        if raw.lower().startswith('https://'):
+            from app import ks_request
+            raw, share = ks_request.validate(raw, ks_live.source_url(info, original_url))
+            if not confirmed:
+                return json.dumps({'endpoint': raw, 'share_url': share})
+        new, added = ks_live.supplement(info, raw, share)
+    except ValueError as exc:
+        return json.dumps({'error': str(exc)})
+    return _ks_card(key, original_url, new, added)
+
+
+def ks_settings(endpoint=None, auto=False):
+    """不传地址时只读。保存和清除都由用户单独确认，和登录、历史、卡片分开。"""
+    from app import ks_service
+    try:
+        address, enabled = ks_service.load() if endpoint is None else ks_service.save(endpoint, auto)
+    except ValueError as exc:
+        return json.dumps({'error': str(exc)})
+    return json.dumps({'endpoint': address, 'auto': enabled, 'defaultEndpoint': ks_service.default_endpoint()})
+
+
+@results.publishing
+def auto_ks_live(key, original_url, endpoint, stop):
+    """只允许首页主动提交的那一批使用，不挂到共用的 parse、recall 或下载刷新逻辑。"""
+    from app import ks_service
+    info = results.video(key)[0]
+    if (not endpoint or not info or info.get('extractor_key') != 'KuaishouShare' or info.get('vd_ks_supplemented')
+            or not any(not (img.get('live') or {}).get('url') for img in info.get('vd_gallery') or ())
+            or stop.stopped()):
+        return '{}'
+    new, added, note = ks_service.automatic(info, original_url, endpoint, stopped=stop.stopped)
+    if stop.stopped():
+        return '{}'
+    return _ks_card(key, original_url, new, added) if added else json.dumps({'note': note})
+
+
+def _ks_card(key, original_url, new, added):
+    # 新 key 不影响已排队或正在下载的旧任务。清晰度适配会给格式字典打标记。
+    if new.get('formats'):
+        new['formats'] = [dict(f) for f in new['formats']]
+    new, options = bridge._phone_options(new)
+    col = results.collection(key)
+    updated = results.remember((new, options), col)
+    card = bridge._video_card(updated, new, options, original_url, col, '')
+    return json.dumps(dict(card, added=added), ensure_ascii=False)
 
 
 def _sniff_page(url, opts, note=None):

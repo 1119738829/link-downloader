@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QVBoxLayout
 from . import comments, core, icons, ui
 from .folder_dialog import FolderDialog, TextDialog
 from .history import PAN, VIDEO
+from .task_files import signature
 from .theme import c
 from .ui import Chip, HLine
 from .fmt import fmt_ago
@@ -299,14 +300,56 @@ class HistoryPage:
         return page
 
     # ------------------------------------------------------------ 下载历史
+    def _wait_for_history(self, video):
+        return self.history and (video.platform == 'Pixiv' or core.is_gallery(video.info))
+
     def _history_of(self, video):
         if not self.history or not video:
             return []
         try:
-            return self.history.lookup(video.info, video.options)
+            recs = self.history.lookup(video.info, video.options)
+            if core.is_gallery(video.info) and video.info.get('extractor_key') != 'Pixiv':
+                self._check_gallery(video, recs)
+            return recs
         except Exception as fallback:  # noqa: BLE001
             logging.getLogger(__name__).info('读取下载历史失败：%s', type(fallback).__name__)
             return []
+
+    def _check_gallery(self, video, recs):
+        """图文的静图和带实况两档共用下载目录、历史标签，逐页核实后才知道能否跳过。"""
+        from .core.gallery import save_parts
+        tags = {o.tag: save_parts(o.format) for o in video.options if o.kind == 'gallery'}
+        rows = [r for r in recs if r['exists'] and r['quality'] in tags]
+        if not rows:
+            return
+        images = video.info['vd_gallery']
+        total = len(images)
+        live = {i for i, img in enumerate(images, 1) if (img.get('live') or {}).get('url')}
+        metas = self.history.details(r['id'] for r in rows)
+        for r in rows:
+            meta = metas.get(r['id'], {})
+            present = {(f['kind'], f['index']) for k in ('gallery_previous', 'outputs') for f in meta.get(k, ())
+                       if (stamp := signature(f['path'])) and stamp[2] and stamp == f['stamp']}
+            images, videos, motion = tags[r['quality']]
+            if motion or not images:
+                # 只要视频时不要求静图。动态照片缺片段的页仍按静图保存。
+                expected = ({('image', i) for i in range(1, total + 1) if images or (motion and i not in live)}
+                            | {('motion', i) for i in live if motion} | {('live', i) for i in live if videos})
+                found = len(expected & present)
+                r['exists'] = bool(expected) and found == len(expected)
+                r['missing_live'] = not r['exists']
+                if found and not r['exists']:
+                    r['partial'] = f"{r['quality']} · {found}/{len(expected)} 个文件"
+                continue
+            pics = sum(('image', i) in present for i in range(1, total + 1))
+            clips = sum(('live', i) in present for i in live)
+            r['exists'] = pics == total
+            r['missing_live'] = clips < len(live)
+            if pics or clips:
+                if pics < total:
+                    r['partial'] = f"{r['quality']} · {pics}/{total} 张"
+                elif r['missing_live']:
+                    r['partial'] = f"{r['quality']} · 实况 {clips}/{len(live)}"
 
     def _update_badge(self, row):
         """「已下载」标记：下载记录和文件还在不在放到后台线程去查（下载目录在慢盘上时不卡界面），查完再显示。"""
@@ -326,7 +369,7 @@ class HistoryPage:
         if row is None:
             return
         row.hist = recs
-        if row.auto_download and row.video.platform == 'Pixiv' and row.state == 'ok' and row.combo is not None:
+        if row.auto_download and row.state == 'ok' and self._wait_for_history(row.video) and row.combo is not None:
             self._autodownload_ready(row)
         badge = row.badge
         if badge is None or not shiboken6.isValid(badge):

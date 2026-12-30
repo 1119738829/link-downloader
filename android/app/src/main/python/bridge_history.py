@@ -16,6 +16,30 @@ def pixiv_gallery_tag(tag, count, numbers):
     return f'{label} · {len(pages)}/{count} 张'
 
 
+def gallery_record_tag(info, option, numbers, motion_pages):
+    """按实际交付的页码和类型标记。同一页可以同时有原图、视频和动态照片。"""
+    from app.core.gallery import save_parts
+    images = info['vd_gallery']
+    pages = {i for i in numbers if isinstance(i, int) and 1 <= i <= len(images)}
+    photos, videos, motion = save_parts(option.format)
+    available = {i for i, img in enumerate(images, 1) if (img.get('live') or {}).get('url')}
+    total = len(available) if videos and not (photos or motion) else len(images)
+    tag = option.tag
+    # 快手补全后的标签按实际保存的段数重算，选图可能只包含静图。
+    counted = re.search(r'（\d+ 段）$', tag)
+    if counted:
+        tag = tag[:counted.start()]
+    lives = pages & available
+    base = '图文 · 压缩图' if option.format.endswith('+compressed') else '图文'
+    if (motion or videos) and not lives:
+        tag = base
+    elif motion and lives - motion_pages:
+        tag = tag + '（部分已分开保存）' if lives & motion_pages else base + ' · 实况视频'
+    if counted and lives:
+        tag += f'（{len(lives)} 段）'
+    return tag if len(pages) == total else f'{tag} · 选图 {len(pages)}/{total} 张'
+
+
 def history_add(key, index, uri, size, suffix='', outputs=''):
     info, options, index = results.selection(key, index)
     if not info:
@@ -31,6 +55,9 @@ def history_add(key, index, uri, size, suffix='', outputs=''):
     if count and info.get('extractor_key') == 'Pixiv':
         pages = (row.get('number') for row in meta.get('outputs', []) if row.get('role') == 'image')
         tag = pixiv_gallery_tag(tag, count, pages)
+    elif count and outputs:
+        motion_pages = {row.get('number') for row in meta['outputs'] if row.get('format') == 'MP.jpg'}
+        tag = gallery_record_tag(info, options[index], (row.get('number') for row in meta['outputs']), motion_pages)
     return bridge._history.add_record(video_key(info), v_title, bridge._core.platform_name(info), info.get('uploader') or '',
                         info.get('webpage_url') or '', tag + suffix, uri, int(size or 0), count=count,
                         meta=meta)

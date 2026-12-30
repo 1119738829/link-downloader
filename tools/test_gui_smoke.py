@@ -1471,6 +1471,78 @@ class MenuTest(kit.Smoke):
         WIN._set_preset('best')
         WIN._set_dir(kit.SAVE)
 
+    def test_motion_video_files(self):
+        """多选实况与普通照片。保留原件、冲突文件，出错只清理自己的半成品。"""
+        WIN._plus_menu()
+        index = kit.MENU.items.index('提取实况视频…')
+        from app import motion_video
+
+        folder = pathlib.Path(kit.SAVE, '实况导出')
+        folder.mkdir()
+        originals = {name: name.encode() for name in ('春天.MP.jpg', '春天.heic', '傍晚.livp', '普通.jpeg', '损坏.avif')}
+        originals['春天.mp4'] = b'existing'
+        for name, data in originals.items():
+            (folder / name).write_bytes(data)
+        calls = []
+
+        def extract(source, output):
+            name = os.path.basename(source)
+            calls.append((name, threading.current_thread() is not threading.main_thread(), output.tell()))
+            output.write(b'video ' + originals[name])
+            if name == '普通.jpeg':
+                raise ValueError('照片里没有实况视频')
+            if name == '损坏.avif':
+                raise OSError('无法读取照片')
+            return 'mov' if name.endswith('.livp') else 'mp4'
+
+        def export():
+            kit.MENU.pick = index
+            WIN._plus_menu()
+
+        def result(d):
+            self.assertIn('3 个', d.title.text())
+            self.assertIn('2 个', d.title.text())
+            report = d.findChild(kit.QPlainTextEdit).toPlainText()
+            for text in (str(folder), '普通.jpeg', '照片里没有实况视频', '损坏.avif', '无法读取照片', '春天 (2).mp4', '傍晚.mov'):
+                self.assertIn(text, report)
+            next(b for b in kit.buttons(d) if b.text() == '打开保存目录').click()
+
+        paths = [str(folder / name) for name in originals if name != '春天.mp4']
+        with (mock.patch.object(kit.QFileDialog, 'getOpenFileNames', return_value=(paths, '')) as choose,
+              mock.patch.object(kit.QFileDialog, 'getExistingDirectory', side_effect=['', str(folder)]),
+              mock.patch.object(motion_video, 'extract', extract), mock.patch.object(WIN, 'open_dir') as opened):
+            kit.step(export)           # 取消选目录，不要创建任何文件
+            self.assertFalse(calls)
+            kit.step(export, (ui.Dialog, result))
+            opened.assert_called_once_with(str(folder))
+            for ext in ('jpg', 'jpeg', 'heic', 'heif', 'avif', 'livp'):
+                self.assertIn('*.' + ext, choose.call_args.args[3].lower())
+        self.assertEqual(calls, [(os.path.basename(p), True, 0) for p in paths])
+        expected = {**originals, '春天 (2).mp4': b'video ' + originals['春天.MP.jpg'],
+                    '春天 (3).mp4': b'video ' + originals['春天.heic'], '傍晚.mov': b'video ' + originals['傍晚.livp']}
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, expected)
+
+    def test_motion_static_photo(self):
+        from app import motion_export
+
+        folder = pathlib.Path(kit.SAVE, '静态照片')
+        folder.mkdir()
+        photo = folder / '普通照片.jpg'
+        img = QImage(28, 24, QImage.Format_RGB32)
+        img.fill(Qt.white)
+        self.assertTrue(img.save(str(photo)))
+        data = photo.read_bytes()
+
+        def rejected(d):
+            self.assertIn('未提取', d.title.text())
+            self.assertIn('实况', d.findChild(kit.QPlainTextEdit).toPlainText())
+            self.assertFalse(any(b.text() == '打开保存目录' for b in kit.buttons(d)))
+
+        with (mock.patch.object(kit.QFileDialog, 'getOpenFileNames', return_value=([str(photo)], '')),
+              mock.patch.object(kit.QFileDialog, 'getExistingDirectory', return_value=str(folder))):
+            kit.step(lambda: motion_export.pick(WIN), (ui.Dialog, rejected))
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, {photo.name: data})
+
     def test_result_menus(self):
         def error(raw=''):
             row, = kit.parse('video')
@@ -1936,6 +2008,93 @@ class CardTest(kit.Smoke):
                 kit.agree(d)
             kit.step(WIN.batch_quality_btn.click, (ui.Dialog, stale))
             verify('raw', 'hd')
+
+    def test_copy_failed_and_detail_link(self):
+        """复制的是完整网址。失败标题短按无动作，详情短按打开，长按松手不能再打开。"""
+        hints = QGuiApplication.styleHints()
+        self.addCleanup(hints.setMousePressAndHoldInterval, hints.mousePressAndHoldInterval())
+        hints.setMousePressAndHoldInterval(80)
+        clip = QGuiApplication.clipboard()
+        url = 'https://example.invalid/note?' + 'a' * 240 + '&lang=中文#photo'
+        row, = kit.parse('video')
+        row.title, row.url = '保留列表标题', url
+        kit.fail(row)
+        kit.spin()
+        title = row.card.body.findChild(QLabel, 'cardTitleDim')
+        clip.setText('不动')
+        QTest.mouseClick(title, Qt.LeftButton)
+        self.assertEqual(clip.text(), '不动')
+        next(b for b in kit.buttons(row.card) if b.text() == '复制链接').click()
+        self.assertEqual(clip.text(), url)
+        clip.setText('不动')
+        QTest.mousePress(title, Qt.LeftButton)
+        QTest.qWait(130)
+        QTest.mouseRelease(title, Qt.LeftButton)
+        self.assertEqual(clip.text(), url)
+        self.assertFalse(kit.OPENED)
+        value = library_ui._Value(url, True)
+        self.addCleanup(value.close)
+        value.resize(440, 140)
+        value.show()
+        kit.spin()
+        pos = QPoint(7, value.height() // 2)
+        QTest.mouseClick(value, Qt.LeftButton, pos=pos)
+        self.assertEqual(len(kit.OPENED), 1)
+        clip.setText('不动')
+        QTest.mousePress(value, Qt.LeftButton, pos=pos)
+        QTest.qWait(660)                 # 复制后不马上松手，松手时也不能再打开
+        QTest.mouseRelease(value, Qt.LeftButton, pos=pos)
+        self.assertEqual((clip.text(), len(kit.OPENED)), (url, 1))
+        clip.setText('不动')
+        QTest.mousePress(value, Qt.LeftButton, pos=pos)
+        QTest.mouseMove(value, pos + QPoint(90, 0))
+        QTest.qWait(130)
+        QTest.mouseRelease(value, Qt.LeftButton, pos=pos + QPoint(90, 0))
+        self.assertEqual((clip.text(), len(kit.OPENED)), ('不动', 1))
+        QTest.mouseClick(value, Qt.LeftButton, pos=pos)
+        self.assertEqual(len(kit.OPENED), 2)
+
+    def test_touch_hold_detail_link(self):
+        hints = QGuiApplication.styleHints()
+        self.addCleanup(hints.setMousePressAndHoldInterval, hints.mousePressAndHoldInterval())
+        hints.setMousePressAndHoldInterval(80)
+        clip = QGuiApplication.clipboard()
+        clip.setText('原有文字')
+        url = 'https://example.invalid/note?k=123&x=456'
+        label = library_ui._Value(url, True)
+        self.addCleanup(label.close)
+        label.resize(360, 50)
+        label.show()
+        kit.spin()
+        device = QTest.createTouchDevice()
+        pos = QPoint(8, 25)
+        QTest.touchEvent(label, device).press(1, pos, label).commit()
+        QTest.qWait(130)
+        QTest.touchEvent(label, device).release(1, pos, label).commit()
+        kit.spin()
+        self.assertEqual((clip.text(), kit.OPENED), (url, []))
+        clip.setText('原有文字')
+        QTest.touchEvent(label, device).press(1, pos, label).commit()
+        QTest.touchEvent(label, device).move(1, QPoint(68, 25), label).commit()
+        QTest.qWait(130)
+        QTest.touchEvent(label, device).release(1, QPoint(68, 25), label).commit()
+        kit.spin()
+        self.assertEqual((clip.text(), kit.OPENED), ('原有文字', []))
+        QTest.touchEvent(label, device).press(1, pos, label).commit()
+        QTest.touchEvent(label, device).release(1, pos, label).commit()
+        kit.spin()
+        self.assertEqual((clip.text(), len(kit.OPENED)), ('原有文字', 1))
+        label.close()
+        row, = kit.parse('video')
+        kit.fail(row)
+        kit.spin()
+        title = row.card.body.findChild(QLabel, 'cardTitleDim')
+        pos = title.rect().center()
+        QTest.touchEvent(title, device).press(1, pos, title).commit()
+        QTest.qWait(130)
+        QTest.touchEvent(title, device).release(1, pos, title).commit()
+        kit.spin()
+        self.assertEqual(clip.text(), row.url)
 
     def test_failed_cards(self):
         with mock.patch.object(gui.MainWindow, '_update_core_and_retry', lambda self: None):            # 真的会去跑 pip
@@ -4002,6 +4161,49 @@ class CardTest(kit.Smoke):
             self.assertTrue(WIN._download_row(token_of(row)))
         self.assertCountEqual([t.option.convert for t in WIN.manager.tasks], ['m4a', 'mp3'])
 
+    def test_new_download_visible_when_returning(self):
+        """下载页上次翻到底，添加视频或网盘任务后回来，首行直接可见。单纯刷新进度不抢走当前位置。"""
+        old = [kit.download(core.PAUSED) for _ in range(12)]
+        WIN.nav_tasks.click()
+        kit.spin()
+        area = WIN.pages['tasks'].findChild(ui.SmoothScrollArea)
+        bar = area.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        for kind, make, views in [('视频', lambda: kit.download(core.PAUSED), WIN.task_views),
+                                  ('网盘', kit.pan_batch, WIN.pan_views)]:
+            with self.subTest(kind):
+                bar.setValue(bar.maximum())
+                first = WIN.task_list.itemAt(0).widget()
+                WIN._on_task_updated(old[0])
+                WIN._go('parse')
+                WIN.nav_tasks.click()
+                kit.spin()
+                self.assertGreater(bar.value(), 0)
+                WIN._go('parse')
+                added = make()
+                WIN.nav_tasks.click()
+                kit.spin()
+                self.assertIs(WIN.task_list.itemAt(0).widget(), views[added.id])
+                self.assertIs(WIN.task_list.itemAt(1).widget(), first)
+                self.assertEqual(bar.value(), 0)
+
+    def test_compact_downloads_newest_first(self):
+        row, = kit.parse('video')
+        for option in row.video.options[:2]:
+            task = core.DownloadTask(row.video, option, kit.SAVE)
+            task.status = core.PAUSED
+            WIN.task_row[task.id] = row.token
+            WIN.manager.restore(task)
+        kit.spin()
+        self.assertEqual(row.card.tasks.count(), 2)
+        card = kit.pan_card()
+        for n in range(2):
+            batch = WIN.pan_new_batch(card, card.provider, card.link, '', '网盘附件', kit.SAVE, [ENGINE.task(f'{n}.jpg')])
+        kit.spin()
+        self.assertEqual(card.lines.count(), 2)
+        self.assertIs(card.lines.itemAt(0).widget(), WIN.pan_lines[batch.id])
+        self.assertIs(row.card.tasks.itemAt(0).widget(), WIN.task_lines[task.id])
+
     def test_download_from_card(self):
         """从卡片上点「下载」：下载页有了任务，卡片下面有了进度条；再点不重复加；下好了再点先问一声"""
         row, gal = kit.parse('video', 'gallery')
@@ -4041,6 +4243,102 @@ class CardTest(kit.Smoke):
         kit.spin(least=4)
         self.assertIn('失败：保存位置打不开', WIN.task_views[task.id].status.text())
 
+    @staticmethod
+    def _mixed_gallery():
+        images = [dict(p, live={'url': f'https://a/{n}.mp4'} if n != 2 else None)
+                  for n, p in enumerate(kit.PICTURES[:3], 1)]
+        with mock.patch.dict(kit.INFOS, mixed=dict(kit.INFOS['gallery'], vd_gallery=images)):
+            row, = kit.parse('mixed')
+        return row
+
+    def test_gallery_save_outputs(self):
+        """用三项多选覆盖所有组合。只显示当前组合的原图和压缩图，视频不压缩。"""
+        row = self._mixed_gallery()
+        labels = ['图片', '实况视频', '动态照片']
+        combinations = ((3, 'gallery+live'), (1, 'gallery'), (5, 'gallery+image+motion'),
+                        (4, 'gallery+motion'), (6, 'gallery+video+motion'), (2, 'gallery+video'),
+                        (7, 'gallery+live+motion'))
+        seen = set()
+        for mask, base in combinations:
+            kit.spin()
+
+            def tick(i):
+                return self._ks_btn(row.card.body, labels[i])
+
+            for selected in (True, False):
+                for i in range(3):    # 先勾再取消，至少留一种
+                    if bool(mask & (1 << i)) == selected and tick(i).isChecked() != selected:
+                        tick(i).click()
+            self.assertEqual([tick(i).isChecked() for i in range(3)], [bool(mask & (1 << i)) for i in range(3)])
+            if mask in (1, 2, 4):
+                tick(mask.bit_length() - 1).click()
+                self.assertTrue(tick(mask.bit_length() - 1).isChecked())
+            expected = [base] + ([base + '+compressed'] if mask != 2 else [])
+            menu = row.combo
+            formats = [menu.itemData(i).format for i in range(menu.count()) if menu.itemData(i).kind == 'gallery']
+            self.assertEqual(formats, expected)
+            if mask in (2, 7):
+                kit.look(row.card.body, 'gallery-live-outputs-' + str(mask))
+            for fmt in expected:
+                menu = row.combo
+                idx = next(i for i in range(menu.count()) if menu.itemData(i).format == fmt)
+                menu.setCurrentIndex(idx)
+                menu.activated.emit(idx)
+                WIN._render_result(row)
+                self.assertEqual(row.combo.currentData().format, fmt)
+                self.assertTrue(WIN._download_row(row.token))
+                seen.add(fmt)
+        self.assertEqual(len(seen), 13)
+        self.assertEqual(seen, {task.option.format for task in WIN.manager.tasks})
+
+    def test_gallery_save_picker(self):
+        """静图不能只存视频。取消不动卡片，确认带上精确页码、压缩和保存组合。"""
+        row = self._mixed_gallery()
+        menu = row.combo
+        i = next(i for i in range(menu.count()) if menu.itemData(i).format == 'gallery+live+compressed')
+        menu.setCurrentIndex(i)
+        menu.activated.emit(i)
+
+        def only_video(d):
+            self._ks_btn(d, '图片').click()
+            d._none()
+            d._flip(2)
+            self.assertFalse(d.ok.isEnabled())
+            d._flip(3)
+            self.assertTrue(d.ok.isEnabled())
+            self.assertIn('1 段', d.ok.text())
+
+        def with_motion(d):
+            only_video(d)
+            self._ks_btn(d, '动态照片').click()
+            small = self._ks_btn(d, '压缩图')
+            self.assertTrue(small.isChecked())
+            small.click()
+            self.assertEqual(d.choices.option().format, 'gallery+video+motion')
+            small.click()
+            kit.look(d, 'gallery-picker-motion')
+            d.ok.click()
+
+        show = lambda: gallery_ui.open_picker(WIN, row.token)  # noqa: E731
+        kit.step(show, (gallery_ui.GalleryPicker, only_video))
+        self.assertIsNone(row.pick)
+        self.assertEqual(row.picked, 'gallery+live+compressed')
+        kit.step(show, (gallery_ui.GalleryPicker, with_motion))
+        expected = ('gallery+video+motion+compressed', (2, 3))
+        self.assertEqual((row.picked, row.pick), expected)
+        task, = WIN.manager.tasks
+        self.assertEqual((task.option.format, task.pick), expected)
+        row.pick = (2,)
+        WIN._render_result(row)
+        kit.spin()
+        self._ks_btn(row.card.body, '动态照片').click()
+        self.assertEqual(row.combo.currentData().format, 'gallery+video')
+        self.assertFalse(row.dl_btn.isEnabled())
+        self.assertFalse(WIN._download_row(row.token, quiet=True))
+        self._ks_btn(row.card.body, '图片').click()
+        self.assertTrue(row.dl_btn.isEnabled())
+        self.assertEqual(row.combo.currentData().format, 'gallery+live+compressed')
+
     def test_gallery_compression_pick(self):
         """默认取原图和实况。选择压缩后改选页、重画和加入下载，保留两项选择。"""
         images = [dict(p, live={'url': 'https://a/live.mp4'}) for p in kit.PICTURES[:3]]
@@ -4048,6 +4346,9 @@ class CardTest(kit.Smoke):
             row, = kit.parse('photos')
         self.assertEqual(row.combo.currentData().format, 'gallery+live')
         for fmt in ('gallery+live+compressed', 'gallery', 'gallery+compressed'):
+            if fmt == 'gallery':
+                kit.spin()
+                self._ks_btn(row.card.body, '实况视频').click()
             index = next(i for i in range(row.combo.count()) if row.combo.itemData(i).format == fmt)
             row.combo.setCurrentIndex(index)
             row.combo.activated.emit(index)
@@ -4087,6 +4388,604 @@ class CardTest(kit.Smoke):
         self.assertEqual(row.combo.currentData().convert, 'mp3')
         WIN._set_preset('best')
         self.assertEqual(row.combo.currentData().convert, 'photo_movie')
+
+    def test_kuaishou_gallery_actions(self):
+        """缺实况时能补视频，打开作品只用官方作品编号。"""
+        static = dict(kit.PICTURES[0], live=None)
+        motion = dict(kit.PICTURES[1], live={'url': 'https://a/live.mp4'})
+        base = dict(kit.INFOS['gallery'], extractor_key='KuaishouShare', vd_gallery=[static, static],
+                    webpage_url='https://www.kuaishou.com/short-video/3aB456')
+        with mock.patch.dict(kit.INFOS, photos=base):
+            row, = kit.parse('photos')
+        show, fill, extract = '打开快手作品', '补全实况', '提取本机实况'
+
+        def buttons(**changes):
+            if changes:
+                row.video.info.update(changes)
+                WIN._render_result(row)
+                kit.spin()
+            return {b.text(): b for b in kit.buttons(row.card.body) if b.text() in (show, fill, extract)}
+
+        actions = buttons()
+        self.assertEqual(set(actions), {show, fill})
+        kit.look(row.card, 'kuaishou-actions')
+        self.assertFalse(kit.OPENED)
+        actions[show].click()
+        self.assertEqual(kit.OPENED, [('openUrl', str(QUrl('https://m.gifshow.com/fw/photo/3aB456')))])
+        buttons(title='实况动图')
+        self.assertIn('网页未提供实况视频', core.short_summary(row.video.info, row.video.options, ''))
+        self.assertFalse(any('网页未提供实况视频' in lab.text() for lab in row.card.body.findChildren(QLabel, 'meta')))
+        self.assertEqual(sum('无法还原动态内容' in lab.text() for lab in row.card.body.findChildren(QLabel, 'st_warn')), 1)
+        actions = buttons(vd_gallery=[motion, static], webpage_url='https://kuaishou.com/short-video/12345')
+        self.assertEqual(set(actions), {show, fill})
+        actions[show].click()
+        self.assertEqual(kit.OPENED[-1], ('openUrl', str(QUrl('https://m.gifshow.com/fw/photo/12345'))))
+        for bad in ('', 'https://www.kuaishou.com.evil.invalid/short-video/123', 'http://kuaishou.com/short-video/123',
+                    'https://user@www.kuaishou.com/short-video/123', 'https://v.kuaishou.com/123',
+                    'https://www.kuaishou.com/short-video/123%2F456', 'https://www.kuaishou.com/short-video/123/xyz'):
+            self.assertEqual(set(buttons(webpage_url=bad)), {fill}, bad)
+        self.assertFalse(buttons(webpage_url=base['webpage_url'], vd_gallery=[motion, motion]))
+        self.assertEqual(set(buttons(vd_gallery=[static], vd_photo_movie=True, vd_still_soundtrack=True)), {show, fill})
+        self.assertEqual(set(buttons(vd_still_soundtrack=False)), {fill})
+        self.assertFalse(buttons(vd_photo_movie=False, extractor_key='TwitterPhoto'))
+
+    @staticmethod
+    def _ks_info(single=False):
+        pictures = [dict(url=f'https://p.a.yximgs.com/ufile/atlas/x_{i}.jpg', ext='jpg', thumb=kit.PICTURES[i]['thumb'])
+                    for i in range(1 if single else 3)]
+        formats = [dict(pictures[0], format_id='gallery')]
+        if single:
+            formats.append(dict(format_id='music', url='https://a/s.m4a', ext='m4a', vcodec='none', acodec='aac'))
+        return dict(extractor_key='KuaishouShare', title='实况样例', id='3xexample', vd_ks_photo_id='01234',
+                    webpage_url='https://www.kuaishou.com/short-video/3xexample', vd_gallery=pictures,
+                    formats=formats, vd_still_soundtrack=single, vd_photo_movie=single)
+
+    def _ks_card(self, single=False):
+        url = 'https://v.kuaishou.com/X1?from=test#private'
+        info = self._ks_info(single)
+        WIN._show_results()
+        token = WIN._new_row(url)
+        WIN._on_parsed(token, core.ParsedVideo(url, info, info['title'], '快手', 0, '', core.build_options(info)))
+        kit.parsed()
+        kit.settle()
+        return WIN.rows[token]
+
+    @staticmethod
+    def _ks_btn(root, name='补全实况'):
+        return next(b for b in kit.buttons(root) if b.text() == name)
+
+    def test_kuaishou_supplement_local(self):
+        """只补当前卡片，已选页、清晰度、收藏、历史和旧任务互不干扰。"""
+        from PySide6.QtWidgets import QPlainTextEdit
+        from app import ks_request
+        from app.favorites_ui import FavoriteButton
+
+        other, = kit.parse('video')
+        body = other.card.body
+        row = self._ks_card()
+        row.card.body.findChild(FavoriteButton).click()
+        kit.settle()
+        self.assertTrue(WIN.favorites.contains(row.url))
+        row.pick = (1, 3)
+        WIN._render_result(row)
+        menu = row.combo
+        idx = next(i for i in range(menu.count()) if menu.itemData(i).format == 'gallery+compressed')
+        menu.setCurrentIndex(idx)
+        menu.activated.emit(idx)
+        self.assertTrue(WIN._download_row(row.token))
+        kit.settle()
+        old = row.video
+        before = (list(WIN.rows), WIN.history.parse_count(), WIN.history.count(), row.sid)
+        payload = {'photoId': '3xexample', 'live_photo': [{'image': 'https://p.a.kwimgs.com/ufile/atlas/x_2.webp',
+                                                         'video': 'https://v1-plat-fdl.wsukwai.com/ksc2/clip.mp4'}]}
+
+        def local(dialog):
+            editor = dialog.findChild(QPlainTextEdit)
+            editor.setPlainText('https://tool.example/lookup')
+            self._ks_btn(dialog).click()
+            self.assertTrue(kit.shown(dialog))
+            editor.setPlainText(json.dumps(dict(payload, photoId='wrong')))
+            self._ks_btn(dialog).click()
+            kit.spin(lambda: editor.isEnabled(), why='错误作品不得覆盖现有结果')
+            self.assertIn('wrong', editor.toPlainText())
+            self.assertIs(row.video, old)
+            editor.setPlainText(json.dumps(payload))
+            self._ks_btn(dialog).click()
+            kit.spin(lambda: not kit.shown(dialog), why='应用本地清单')
+
+        with mock.patch.object(ks_request, 'query') as request:
+            kit.step(self._ks_btn(row.card.body).click, (ui.Dialog, local))
+            kit.settle()
+            request.assert_not_called()
+        self.assertEqual((list(WIN.rows), WIN.history.parse_count(), WIN.history.count(), row.sid), before)
+        self.assertIs(other.card.body, body)
+        self.assertIs(WIN.manager.tasks[0].video, old)
+        self.assertFalse(any(p.get('live') for p in old.info['vd_gallery']))
+        self.assertEqual([i['live'] for i in core.gallery_items(row.video.info)], [False, False, True])
+        self.assertEqual((row.pick, row.combo.currentData().format), ((1, 3), 'gallery+compressed'))
+        self.assertIn('所选 2 张图片', row.combo.currentText())
+        self.assertEqual(row.card.body.findChild(FavoriteButton).accessibleName(), '取消收藏')
+        self.assertTrue(self._ks_btn(row.card.body).isVisible())
+        self._ks_btn(row.card.body, '实况视频').click()
+        self.assertEqual(row.combo.currentData().format, 'gallery+live+compressed')
+
+    def test_kuaishou_supplement_confirm(self):
+        """每次发送都确认目标和去参数后的短链。单图有了真视频就不再合成。"""
+        from PySide6.QtWidgets import QPlainTextEdit
+        from app import ks_request
+        self._ks_preferences()
+        row = self._ks_card(True)
+        self.assertEqual(row.combo.currentData().convert, 'photo_movie')
+        row.combo.activated.emit(row.combo.currentIndex())
+        target = 'https://tool.example/lookup'
+        short = 'https://v.kuaishou.com/X1'
+        result = json.dumps({'extra': {'aweme_id': '01234'},
+                             'live_photo': [{'video': 'https://v1-plat-fdl.wsukwai.com/ksc2/demo.mp4'}]})
+
+        def check_send(confirm):
+            fields = confirm.findChildren(QPlainTextEdit)
+            self.assertTrue(all(f.isReadOnly() for f in fields))
+            self.assertEqual([f.toPlainText() for f in fields], [target, short])
+            QTest.keyClick(confirm, Qt.Key_Return)
+            self.assertTrue(kit.shown(confirm))
+            request.assert_not_called()
+            self._ks_btn(confirm, '仅发送这一次').click()
+
+        def fill(dialog):
+            self._ks_btn(dialog, '自选接口').click()
+            kit.spin()
+            address = dialog.findChild(QLineEdit)
+            self.assertTrue(kit.shown(address))
+            self.assertFalse(self._ks_btn(dialog, '记住接口').isChecked())
+            self.assertFalse(self._ks_btn(dialog, '自动补全实况').isChecked())
+            address.setText(target+'?token=secret')
+            self._ks_btn(dialog, '下一步').click()
+            self.assertTrue(kit.shown(dialog))
+            address.setText(target)
+            kit.look(dialog, 'ks-endpoint')
+            kit.step(self._ks_btn(dialog, '下一步').click, ui.Dialog)
+            request.assert_not_called()
+            kit.step(self._ks_btn(dialog, '下一步').click, (ui.Dialog, check_send))
+            kit.spin(lambda: not kit.shown(dialog), why='应用自选接口返回的清单')
+
+        with mock.patch.object(ks_request, 'query', return_value=result) as request:
+            kit.step(self._ks_btn(row.card.body).click, (ui.Dialog, fill))
+            request.assert_called_once_with(target, short)
+        self.assertFalse(row.video.info.get('vd_photo_movie'))
+        self.assertNotIn('tool.example', json.dumps(row.video.info))
+        self.assertEqual(row.combo.currentData().format, 'gallery+live')
+        self.assertFalse(any(b.text() == '补全实况' for b in kit.buttons(row.card.body)))
+
+    def _ks_preferences(self):
+        from app import ks_service, secure_store
+        self.assertEqual(pathlib.Path(config.DATA).resolve(), pathlib.Path(kit.DATA).resolve())
+        self.enterContext(mock.patch.object(secure_store, '_backend', (lambda b: b[::-1], lambda b: b[::-1])))
+        self.addCleanup(ks_service.save, '', False)
+        ks_service.save('', False)
+        self.assertEqual(ks_service.load(), ('', False))
+
+    def test_kuaishou_supplement_default(self):
+        """初始内置地址可见。可以停用、清除，恢复必须确认。管理过程不访问接口。"""
+        from app import ks_request, ks_service, secure_store
+        self.assertEqual(pathlib.Path(config.DATA).resolve(), pathlib.Path(kit.DATA).resolve())
+        self.enterContext(mock.patch.object(secure_store, '_backend', (lambda b: b[::-1], lambda b: b[::-1])))
+        self.addCleanup(ks_service.save, '', False)
+        builtin = ks_service.default_endpoint()
+        self.assertEqual(ks_service.load(), (builtin, True))
+        WIN._open_settings('network')
+        panel = WIN.settings_panel
+        self.addCleanup(lambda: kit.shown(panel) and panel.close_panel())
+        kit.spin()
+        manage = self._ks_btn(panel, '管理接口…')
+
+        def disable(d):
+            self.assertEqual(d.findChild(QLineEdit).text(), builtin)
+            text = ' '.join(l.text() for l in d.findChildren(QLabel))
+            for word in ('第三方', 'BugPk', '普通', 'IP', '更新'):
+                self.assertIn(word, text)
+            self._ks_btn(d, '自动补全实况').click()
+            self._ks_btn(d, '保存').click()
+
+        def restore(d):
+            self._ks_btn(d, '恢复默认').click()
+            self.assertEqual(d.findChild(QLineEdit).text(), builtin)
+            self.assertTrue(self._ks_btn(d, '自动补全实况').isChecked())
+            self.assertEqual(ks_service.load(), ('', False))
+            kit.step(self._ks_btn(d, '保存').click, (ui.Dialog, lambda c: self._ks_btn(c, '保存并开启').click()))
+
+        with mock.patch.object(ks_request, 'query') as request:
+            kit.step(manage.click, (ui.Dialog, disable))
+            self.assertEqual(ks_service.load(), (builtin, False))
+            kit.step(manage.click, (ui.Dialog, lambda d: self._ks_btn(d, '清除接口').click()))
+            self.assertEqual(ks_service.load(), ('', False))
+            kit.step(manage.click, (ui.Dialog, restore))
+            self.assertEqual(ks_service.load(), (builtin, True))
+            request.assert_not_called()
+
+    def test_kuaishou_supplement_settings(self):
+        """主动记住只供手动复用；自动要再同意，换地址撤销旧授权，设置可关、可清除。"""
+        from app import ks_request, ks_service
+        self._ks_preferences()
+        address = 'https://tool.example/lookup'
+        other = 'https://next.example/path'
+        row = self._ks_card(True)
+        result = json.dumps({'photoId': '3xexample', 'live_photo': [{'video': 'https://v1-plat-fdl.wsukwai.com/ksc2/a.mp4'}]})
+
+        def choose(dialog):
+            self._ks_btn(dialog, '自选接口').click()
+            kit.spin()
+            dialog.findChild(QLineEdit).setText(address)
+            self._ks_btn(dialog, '记住接口').click()
+            self.assertFalse(self._ks_btn(dialog, '自动补全实况').isChecked())
+            kit.step(self._ks_btn(dialog, '下一步').click,
+                     (ui.Dialog, lambda d: self._ks_btn(d, '发送并记住').click()))
+            kit.spin(lambda: not kit.shown(dialog), why='记住接口')
+
+        def authorize(dialog):
+            self.assertIn('普通', dialog.text.text())
+            self.assertIn('IP', dialog.text.text())
+            self.assertIn('重试', dialog.text.text())
+            self._ks_btn(dialog, '保存并开启').click()
+
+        def allow(dialog):
+            self.assertEqual(dialog.findChild(QLineEdit).text(), address)
+            self._ks_btn(dialog, '自动补全实况').click()
+            kit.step(self._ks_btn(dialog, '保存').click, ui.Dialog)
+            self.assertEqual(ks_service.load(), (address, False))
+            kit.step(self._ks_btn(dialog, '保存').click, (ui.Dialog, authorize))
+
+        def change(dialog):
+            toggle = self._ks_btn(dialog, '自动补全实况')
+            self.assertTrue(toggle.isChecked())
+            dialog.findChild(QLineEdit).setText(other)
+            self.assertFalse(toggle.isChecked())
+            self._ks_btn(dialog, '保存').click()
+
+        with mock.patch.object(ks_request, 'query', return_value=result) as request:
+            kit.step(self._ks_btn(row.card.body).click, (ui.Dialog, choose))
+            self.assertEqual(ks_service.load(), (address, False))
+            WIN._open_settings('network')
+            panel = WIN.settings_panel
+            self.addCleanup(lambda: kit.shown(panel) and panel.close_panel())
+            kit.spin()
+            manage = self._ks_btn(panel, '管理接口…')
+            kit.step(manage.click, (ui.Dialog, allow))
+            self.assertEqual(ks_service.load(), (address, True))
+            kit.step(manage.click, (ui.Dialog, change))
+            self.assertEqual(ks_service.load(), (other, False))
+            kit.step(manage.click, (ui.Dialog, lambda d: self._ks_btn(d, '清除接口').click()))
+            self.assertEqual(ks_service.load(), ('', False))
+            self.assertEqual(request.call_count, 1)
+
+    def test_kuaishou_supplement_grant_and_revoke(self):
+        """首次勾选自动补全需确认。手动失败能重试。下一条自动处理，等待时撤销不应用旧结果。"""
+        from app import ks_request, ks_service, ks_live_ui
+        self._ks_preferences()
+        address = 'https://tool.example/lookup'
+        result = json.dumps({'photoId': '3xexample', 'live_photo': [{'video': 'https://v1-plat-fdl.wsukwai.com/ksc2/a.mp4'}]})
+        row = self._ks_card(True)
+
+        def agree(dialog):
+            self.assertIn('普通', dialog.text.text())
+            self.assertIn('IP', dialog.text.text())
+            self._ks_btn(dialog, '发送并开启自动补全').click()
+
+        def accept(dialog):
+            self._ks_btn(dialog, '自选接口').click()
+            kit.spin()
+            self._ks_btn(dialog, '自动补全实况').click()
+            dialog.findChild(QLineEdit).setText(address)
+            self.assertTrue(self._ks_btn(dialog, '自动补全实况').isChecked())
+            self.assertTrue(self._ks_btn(dialog, '记住接口').isChecked())
+            launch = self._ks_btn(dialog, '下一步')
+            kit.step(launch.click, ui.Dialog)
+            self.assertEqual(ks_service.load(), ('', False))
+            query.assert_not_called()
+            kit.step(launch.click, (ui.Dialog, agree))
+            kit.spin(launch.isEnabled, why='失败后允许手动重试')
+            self.assertEqual(query.call_count, 1)
+            self.assertEqual(ks_service.load(), (address, True))
+            self.assertEqual(dialog.findChild(QLineEdit).text(), address)
+            kit.step(launch.click, (ui.Dialog, agree))
+            kit.spin(lambda: not kit.shown(dialog), why='手动重试成功')
+
+        with mock.patch.object(ks_request, 'query', side_effect=[ValueError('暂时不可用'), result]) as query:
+            kit.step(self._ks_btn(row.card.body).click, (ui.Dialog, accept))
+            self.assertEqual(query.call_count, 2)
+        WIN._clear_results()
+        url = 'https://v.kuaishou.com/ksfront'
+        with mock.patch.dict(kit.INFOS, ksfront=self._ks_info(True)), mock.patch.object(ks_request, 'query', return_value=result) as query:
+            WIN._clip_text = url
+            WIN._parse_clip()
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertEqual(row.combo.currentData().format, 'gallery+live')
+            query.assert_called_once()
+            self.assertEqual(query.call_args.args, (address, url))
+            WIN._clear_results()
+            started, release = threading.Event(), threading.Event()
+
+            def wait(*_args, **_kwargs):
+                started.set()
+                release.wait(6)
+                return result
+
+            query.side_effect = wait
+            kit.paste(url)
+            try:
+                kit.spin(started.is_set, why='缓存命中等待自动补全')
+                ks_live_ui._store(WIN, address, False)
+            finally:
+                release.set()
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertEqual(row.combo.currentData().convert, 'photo_movie')
+            self.assertEqual(ks_service.load(), (address, False))
+            self.assertEqual(query.call_count, 2)
+
+    def test_kuaishou_supplement_once(self):
+        """临时换用新接口，不继承旧授权，也不更改已保存的接口或其自动补全设置。"""
+        from app import ks_request, ks_service
+        self._ks_preferences()
+        old, new = 'https://saved.example/lookup', 'https://once.example/lookup'
+        ks_service.save(old, True)
+        row = self._ks_card(True)
+        result = json.dumps({'photoId': '3xexample', 'live_photo': [{'video': 'https://v1-plat-fdl.wsukwai.com/ksc2/b.mp4'}]})
+
+        def choose(dialog):
+            self._ks_btn(dialog, '自选接口').click()
+            kit.spin()
+            address = dialog.findChild(QLineEdit)
+            remember = self._ks_btn(dialog, '记住接口')
+            auto = self._ks_btn(dialog, '自动补全实况')
+            self.assertEqual((address.text(), remember.isChecked(), auto.isChecked()), (old, True, True))
+            address.setText(new)
+            self.assertFalse(remember.isChecked())
+            self.assertFalse(auto.isChecked())
+            kit.step(self._ks_btn(dialog, '下一步').click,
+                     (ui.Dialog, lambda d: self._ks_btn(d, '仅发送这一次').click()))
+            kit.spin(lambda: not kit.shown(dialog), why='仅此一次调用')
+
+        with mock.patch.object(ks_request, 'query', return_value=result) as query:
+            kit.step(self._ks_btn(row.card.body).click, (ui.Dialog, choose))
+            query.assert_called_once_with(new, 'https://v.kuaishou.com/X1')
+        self.assertEqual(ks_service.load(), (old, True))
+
+    def test_kuaishou_supplement_auto(self):
+        """只有主动在首页解析才调用，缓存命中也只问一次，等待时不能误下配乐视频。"""
+        from app import ks_service
+        endpoint = 'https://tool.example/lookup'
+        url = 'https://v.kuaishou.com/ksinput'
+        start, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def automatic(info, original_url, selected, stopped=None):
+            start.set()
+            release.wait(6)
+            self.assertEqual((original_url, selected), (url, endpoint))
+            self.assertFalse(stopped())
+            image = dict(info['vd_gallery'][0], live={'url': 'https://a/motion.mp4'})
+            return dict(info, vd_gallery=[image], vd_photo_movie=False, vd_still_soundtrack=False), 1, ''
+
+        with mock.patch.dict(kit.INFOS, ksinput=self._ks_info(True)), \
+                mock.patch.object(ks_service, 'load', return_value=(endpoint, True)) as prefs, \
+                mock.patch.object(ks_service, 'automatic', side_effect=automatic) as ask:
+            kit.paste('https://example.com/video')
+            kit.parsed()
+            prefs.assert_not_called()
+            WIN._clear_results()
+            kit.paste(url, url)
+            kit.spin(start.is_set, why='提交后自动补全')
+            row, = WIN.rows.values()
+            kit.spin()
+            self.assertIn('正在补全快手实况', row.status_label.text())
+            self.assertNotEqual(row.status_label.objectName(), 'meta')
+            self.assertTrue(any('第三方' in l.text() for l in row.card.body.findChildren(QLabel)))
+            self.assertIn('补全', WIN.res_label.text())
+            kit.look(row.card, 'kuaishou-wait')
+            self.assertFalse(WIN._download_row(row.token))
+            self.assertFalse(WIN.manager.tasks)
+            release.set()
+            kit.parsed()
+            self.assertEqual(row.combo.currentData().format, 'gallery+live')
+            self.assertEqual(ask.call_count, 1)
+            WIN._clear_results()
+            kit.paste(url)
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertTrue(row.cached)
+            self.assertEqual(row.combo.currentData().format, 'gallery+live')
+            self.assertEqual(ask.call_count, 2)
+            WIN._clear_results()
+            WIN._submit_text(url, preserve=True)
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertEqual(row.combo.currentData().convert, 'photo_movie')
+            self.assertEqual(ask.call_count, 2)
+            WIN._clear_results()
+            prefs.return_value = (endpoint, False)
+            kit.paste(url)
+            prefs.return_value = (endpoint, True)
+            kit.parsed()
+            self.assertEqual(ask.call_count, 2)
+
+    def test_kuaishou_supplement_auto_failure(self):
+        """自动失败不动静图，可手工重试，不因重画或重新解析旧结果而重复发送。"""
+        from app import ks_service
+        url = 'https://v.kuaishou.com/ksalbum'
+        with mock.patch.dict(kit.INFOS, ksalbum=self._ks_info()), \
+                mock.patch.object(ks_service, 'load', return_value=('https://tool.example/lookup', True)), \
+                mock.patch.object(ks_service, 'automatic', side_effect=lambda info, *_a, **_k: (info, 0, '接口暂时不可用')) as ask:
+            kit.paste(url)
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertEqual(row.combo.currentData().format, 'gallery')
+            WIN._render_result(row)
+            kit.spin()
+            self.assertTrue(self._ks_btn(row.card.body).isEnabled())
+            self.assertTrue(any('接口暂时不可用' in label.text() for label in row.card.body.findChildren(QLabel)))
+            WIN._look_again(row.token)
+            kit.parsed()
+            ask.assert_called_once()
+
+    def test_kuaishou_supplement_stale(self):
+        """结果返回前重新解析，旧请求不能覆盖新卡片。"""
+        from PySide6.QtWidgets import QPlainTextEdit
+        from app import ks_live
+        row = self._ks_card()
+        original = row.video
+        ready, finish = threading.Event(), threading.Event()
+
+        def late(*_args):
+            ready.set()
+            finish.wait(8)
+            return dict(original.info, wrong=True), 1
+
+        def fill(dialog):
+            dialog.findChild(QPlainTextEdit).setPlainText('{}')
+            self._ks_btn(dialog).click()
+            kit.spin(ready.is_set, why='等待后台补全')
+            row.run += 1
+            finish.set()
+            kit.spin(lambda: not kit.shown(dialog), why='忽略旧卡片回调')
+
+        with mock.patch.object(ks_live, 'supplement', side_effect=late):
+            try:
+                kit.step(self._ks_btn(row.card.body).click, (ui.Dialog, fill))
+            finally:
+                finish.set()
+        self.assertIs(row.video, original)
+
+    def test_kuaishou_supplement_more(self):
+        """已下全部静图和部分实况，再次补全后「全部下载」只取新增片段。"""
+        from PySide6.QtWidgets import QPlainTextEdit
+        row = self._ks_card()
+        requests = []
+        items = row.video.info['vd_gallery']
+        clips = [f'https://v1-plat-fdl.wsukwai.com/ksc2/{i}.mp4' for i in range(3)]
+
+        def fill(indices):
+            pages = [{'image': items[i]['url'], 'video': clips[i]} for i in indices]
+
+            def paste(dialog):
+                dialog.findChild(QPlainTextEdit).setPlainText(json.dumps(dict(photoId='3xexample', live_photo=pages)))
+                self._ks_btn(dialog).click()
+                kit.spin(lambda: not kit.shown(dialog), why='应用新增实况片段')
+
+            kit.step(self._ks_btn(row.card.body).click, (ui.Dialog, paste))
+            self.assertEqual(row.combo.currentData().format, 'gallery+live')
+
+        def fetch(_ydl, urls, _headers, path, on_bytes, _stopped):
+            requests.append(urls[0])
+            pathlib.Path(path).write_bytes(b'fixture')
+            on_bytes(7)
+            return 7, path
+
+        def batch(expected):
+            requests.clear()
+            before = len(WIN.manager.tasks)
+            WIN._download_all()
+            kit.spin(lambda: not row.auto_download and all(t._settled.is_set() for t in WIN.manager.tasks), why='下载新增实况')
+            kit.settle()
+            self.assertCountEqual(requests, expected)
+            self.assertEqual(len(WIN.manager.tasks), before + bool(expected))
+
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(core.DownloadManager, '_worker', kit.WORKER):
+            fill([1])
+            batch([*(i['url'] for i in items), clips[1]])
+            batch([])
+            fill([2, 0])
+            self.assertTrue(WIN._history_of(row.video)[0]['missing_live'])
+            batch([clips[0], clips[2]])
+            batch([])
+            self.assertFalse(WIN._history_of(row.video)[0]['missing_live'])
+
+    def test_kuaishou_gallery_video(self):
+        """图集里还有整段作品视频。选页不限制视频，重画后仍能按原格式加入下载。"""
+        items = [dict(kit.PICTURES[0], live=None), dict(kit.PICTURES[1], live={'url': 'https://a/live.mp4'})]
+        whole = dict(url='https://a/whole.mp4', format_id='h264-hd', ext='mp4', vcodec='avc1', acodec='mp4a.40.2',
+                     width=1080, height=1920)
+        info = dict(kit.INFOS['gallery'], extractor_key='KuaishouShare', vd_gallery=items,
+                    webpage_url='https://www.kuaishou.com/short-video/3aB456',
+                    formats=[dict(items[0], format_id='gallery'), whole])
+        with mock.patch.dict(kit.INFOS, mixed=info):
+            row, = kit.parse('mixed')
+        self.assertEqual(row.combo.currentData().format, 'gallery+live')
+        row.pick = (1,)
+        WIN._render_result(row)
+        menu = row.combo
+        formats = [menu.itemData(i) for i in range(menu.count())]
+        self.assertTrue(any(o.kind == 'gallery' and 'live' in o.format for o in formats))
+        selected = next(i for i, o in enumerate(formats) if o.kind == 'video' and o.format == whole['format_id'])
+        self.assertIn('作品视频', menu.itemText(selected))
+        self.assertNotIn('所选', menu.itemText(selected))
+        menu.setCurrentIndex(selected)
+        menu.activated.emit(selected)
+        WIN._render_result(row)
+        self.assertEqual(row.combo.currentData().format, whole['format_id'])
+        self.assertTrue(WIN._download_row(row.token))
+        task, = WIN.manager.tasks
+        self.assertEqual(task.option.format, whole['format_id'])
+        self.assertIsNone(task.pick)
+
+    def test_bulk_gallery_completes_missing_files(self):
+        """只下过部分图片、只要过静图、后来移走了实况，都应只补缺少的文件。"""
+        images = [dict(kit.PICTURES[0], live={'url': 'https://a/live.mp4'}), kit.PICTURES[1]]
+        images = [dict(img, compressed={'url': f'https://a/{i}-small.jpg'}) for i, img in enumerate(images)]
+        info = dict(kit.INFOS['gallery'], id='ks', title='实况补下', extractor_key='KuaishouShare', vd_gallery=images)
+        with mock.patch.dict(kit.INFOS, photos=info):
+            row, = kit.parse('photos')
+        requests = []
+
+        def pick(fmt):
+            kit.spin()
+            if ('+live' in fmt) != ('+live' in row.combo.currentData().format):
+                self._ks_btn(row.card.body, '实况视频').click()
+            menu = row.combo
+            index = next(i for i in range(menu.count()) if menu.itemData(i).format == fmt)
+            menu.setCurrentIndex(index)
+            menu.activated.emit(index)
+
+        def fetch(_ydl, urls, _headers, path, on_bytes, _stopped):
+            requests.append(urls[0])
+            pathlib.Path(path).write_bytes(b'picture')
+            on_bytes(7)
+            return 7, path
+
+        def batch(expected):
+            requests.clear()
+            count = len(WIN.manager.tasks)
+            WIN._download_all()
+            kit.spin(lambda: not row.auto_download and all(t._settled.is_set() for t in WIN.manager.tasks), why='图集复核后下载')
+            kit.settle()
+            self.assertCountEqual(requests, expected)
+            self.assertEqual(len(WIN.manager.tasks), count + bool(expected))
+
+        with mock.patch.object(core, 'fetch_file', fetch), mock.patch.object(core.DownloadManager, '_worker', kit.WORKER):
+            pick('gallery')
+            row.pick = (2,)
+            batch([images[1]['url']])
+            row.pick = None
+            batch([images[0]['url']])
+            batch([])
+            pick('gallery+live')
+            batch([images[0]['live']['url']])
+            batch([])
+            record, = WIN._history_of(row.video)
+            meta = WIN.history.details([record['id']])[record['id']]
+            self.assertEqual([f['kind'] for f in meta['outputs']], ['live'])  # 上传只用这次补下的
+            movie = next(pathlib.Path(kit.SAVE).glob('实况补下*/实况补下_01.mp4'))
+            movie.unlink()
+            batch([images[0]['live']['url']])
+            batch([])
+            movie.write_bytes(b'unrelated')
+            self.assertTrue(WIN._history_of(row.video)[0]['missing_live'])
+            pick('gallery+compressed')
+            batch([img['compressed']['url'] for img in images])
+            pick('gallery+live+compressed')
+            batch([images[0]['live']['url']])
+            batch([])
+            self.assertEqual(movie.read_bytes(), b'unrelated')
 
     def test_gallery_again_after_removing(self):
         """图文有一张没下成，从列表移除以后再点「下载」：回到原来的文件夹，只补那一张。原来另开一个「(2)」整个重下"""
@@ -5381,6 +6280,47 @@ class QuitTest(kit.Smoke):
         item, = page.visible_items()
         self.assertEqual((item['url'], page.folders()[item['folder']], item['cached']), (row.url, '旅行', True))
 
+    def test_kept_first_paint(self):
+        """第一次绘制就放好问候语和返回按钮。选页、压缩和保存组合仍可恢复。"""
+        from PySide6.QtCore import QEvent, QObject
+        row = CardTest._mixed_gallery()
+        CardTest._ks_btn(row.card.body, '图片').click()
+        CardTest._ks_btn(row.card.body, '动态照片').click()
+        row.combo.setCurrentIndex(1)
+        row.combo.activated.emit(1)
+        row.pick = (1, 2)
+        WIN._update_res_label()
+        kit.settle()
+        selection = 'gallery+video+motion+compressed'
+        self.assertEqual(row.picked, selection)
+        kit.run_loop(WIN._quit)
+        positions = []
+
+        def coords(w):
+            return tuple((b.isVisibleTo(w), b.mapTo(w, QPoint()), b.size(), b.text()) for b in (w.greeting, w.back_chip))
+
+        class Watch(QObject):
+            def eventFilter(self, w, event):
+                if w is kit.WIN and event.type() == QEvent.Paint:
+                    positions.append(coords(w))
+                return False
+
+        watch = Watch()
+        kit.APP.installEventFilter(watch)
+        try:
+            self.reopen()
+        finally:
+            kit.APP.removeEventFilter(watch)
+        self.assertTrue(positions)
+        self.assertTrue(all(b[0] for b in positions[0]))
+        self.assertIn('回到上次的 1 个解析结果', WIN.back_chip.text())
+        self.assertEqual(positions[0], coords(WIN))
+        WIN.back_chip.click()
+        kit.spin(lambda: WIN.rows and not WIN._render_queue, why='恢复原来的保存组合')
+        row, = WIN.rows.values()
+        self.assertEqual((row.pick, row.combo.currentData().format), ((1, 2), selection))
+        self.assertIn('其中 1 张存成动态照片', row.combo.currentText())
+
     def test_results_are_kept(self):
         """关掉软件再打开：在首页点一下，解析结果一张张和原来一样，选过的清晰度也在；没解析完的先停着，点继续才接着来。不自己联网、不自己下载"""
         def shown():
@@ -5824,9 +6764,10 @@ class QuitTest(kit.Smoke):
         with mock.patch.dict(kit.INFOS, gif={**kit.INFOS['page'], 'vd_gif': True, 'formats': [{**kit._format(480), 'acodec': 'none'}]},
                              photos={**kit.INFOS['gallery'], 'formats': [song], 'vd_gallery': [{**p, 'live': {'url': 'https://a/live.mp4', 'ext': 'mp4'}} for p in kit.PICTURES[:3]]}):
             kit.reset()
-            for row, n in zip(kit.parse('gif', 'photos'), (2, 1)):
-                row.combo.setCurrentIndex(n)
-                row.combo.activated.emit(n)
+            gif, photos = kit.parse('gif', 'photos')
+            gif.combo.setCurrentIndex(2)
+            gif.combo.activated.emit(2)
+            CardTest._ks_btn(photos.card.body, '实况视频').click()
             mine = now()
             self.assertEqual({k: tag for k, (tag, _) in mine.items()}, {'gif': '动图', 'photos': '图文'})
             self.assertEqual(mine['photos'][1], 'gallery')

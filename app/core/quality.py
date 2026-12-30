@@ -283,10 +283,21 @@ def novel_summary(info):
 def gallery_summary(info):
     """卡片 / 解析记录上的一句话：「17 张图片」「4 张图片 · 2 段实况」"""
     imgs = (info or {}).get('vd_gallery') or []
-    if info.get('vd_photo_movie'):
+    if (info or {}).get('vd_photo_movie'):
         return '单张图片 · 可合成配乐视频'
-    lives = sum(1 for i in imgs if i.get('live'))
-    return f'{len(imgs)} 张图片' + (f' · {lives} 段实况' if lives else '')
+    lives = sum(1 for i in imgs if (i.get('live') or {}).get('url'))
+    summary = f'{len(imgs)} 张图片' + (f' · {lives} 段实况' if lives else '')
+    if _album_video(info):
+        return summary + ' · 另有作品视频'
+    if (not lives and imgs and info.get('extractor_key') == 'KuaishouShare'
+            and re.search(r'实况|动图|动态图文|动态壁纸|live\s*photo', info.get('title') or '', re.I)):
+        return f'{len(imgs)} 张图片 · 网页未提供实况视频'
+    return summary
+
+
+def _album_video(info):
+    return bool(info and info.get('extractor_key') == 'KuaishouShare' and any(
+        f.get('format_id') != 'gallery' and _is_video(f) for f in info.get('formats') or []))
 
 
 def short_summary(info, options, length=''):
@@ -410,6 +421,24 @@ def wants_more(info, options, preset):
 
 def preview_note(info):
     """下载前就要说清楚的：要会员的歌，网页只给一段试听；小说系列里有几章看不了；抖音的原片更清楚，这次没查到。别的是空的"""
+    images = (info or {}).get('vd_gallery')
+    if images and info.get('vd_still_soundtrack') and info.get('vd_photo_movie'):
+        return '快手分享页只提供了静图和配乐。「配乐视频」会把它们合成 MP4，画面保持静止。'
+    if images and info.get('extractor_key') == 'KuaishouShare' and not info.get('vd_photo_movie'):
+        # 标题和作者很长时摘要会被截断，两端都在卡片中单独说明实际可用的片段。
+        live = sum(1 for img in images if (img.get('live') or {}).get('url'))
+        if live < len(images):
+            if info.get('vd_ks_supplemented') and live:
+                missing = [str(n) for n, i in enumerate(images, 1) if not (i.get('live') or {}).get('url')]
+                pages = '第 ' + '、'.join(missing) if len(missing) <= 5 else f'另有 {len(missing)}'
+                extra = '可单独下载整段作品视频。' if _album_video(info) else ''
+                return f'快手分享页补全后，{live} 张可保存实况，{pages} 张本次只有图片。' + extra
+            why = f'快手分享页的 {len(images)} 张图片中只有 {live} 张提供了实况视频' if live else '快手分享页未提供实况视频'
+            if _album_video(info):
+                return why + '。可单独下载整段作品视频。'
+            if live:
+                return why + '。其余图片只能保存为静图。'
+            return why + '。即使在快手里能看到动图，保存的静图也无法还原动态内容。'
     if is_novel(info):
         n = _locked_chapters(info['vd_novel'])
         return f'有 {n} 章当前账号看不了（作者没有公开，或者账号没打开 R-18 显示），下载时跳过' if n else ''
@@ -431,7 +460,7 @@ def gallery_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     ext = exts[0] if exts and len(set(exts)) == 1 and info.get('extractor_key') != 'XiaoHongShuNote' else ''
     big = max(imgs, key=lambda i: (i.get('width') or 0) * (i.get('height') or 0)) if imgs else {}
     dim = f'{big["width"]}×{big["height"]}' if big.get('width') and big.get('height') else ''
-    lives = sum(1 for i in imgs if i.get('live'))
+    lives = sum(1 for i in imgs if (i.get('live') or {}).get('url'))
     pics = f'全部 {n} 张图片' if n > 1 else '图片'
     opts = []
     rest = [f for f in info.get('formats') or [] if f.get('format_id') != 'gallery']
@@ -451,8 +480,28 @@ def gallery_options(info, codec_pref='compat', merge_audio=None, hdr=True):
                                   format='gallery+live+compressed', kind='gallery', streams=[('gallery', 0)]))
     opts.append(QualityOption(label=pics + ('（不要实况视频）' if lives else '') + ' · 压缩图', tag=compact,
                               format='gallery+compressed', kind='gallery', streams=[('gallery', 0)]))
+    if lives:
+        from .gallery import save_label
+        for fmt in ('gallery+motion', 'gallery+video', 'gallery+image+motion', 'gallery+video+motion', 'gallery+live+motion'):
+            name = save_label(fmt)
+            for suffix, size, prefix in (('', '原图', GALLERY_TAG), ('+compressed', '压缩图', compact)):
+                if fmt == 'gallery+video':
+                    if suffix:
+                        continue
+                    label = f'{lives} 段实况视频 · 只要视频'
+                elif fmt == 'gallery+motion':
+                    label = (f'{pics} · 其中 {lives} 张存成动态照片' if n > 1 else '存成动态照片') + ' · ' + size
+                else:
+                    label = f'{pics} · 其中 {lives} 张存成动态照片 · {name} · {size}'
+                opts.append(QualityOption(label=label, tag=prefix + ' · ' + name, format=fmt + suffix,
+                                          kind='gallery', streams=[('gallery', 0)]))
     if rest:
         more = build_options({**info, 'formats': rest, 'vd_gallery': None}, codec_pref, merge_audio, hdr)
+        if _album_video(info):
+            for option in more:
+                if option.kind == 'video':
+                    option.label = '作品视频 · ' + option.label
+                    opts.append(option)
         opts += [o for o in more if o.kind == 'audio']
     return opts
 

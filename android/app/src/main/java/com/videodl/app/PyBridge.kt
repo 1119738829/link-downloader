@@ -10,6 +10,10 @@ fun interface ParseNote {
     fun show(text: String): Boolean
 }
 
+fun interface KsStop {
+    fun stopped(): Boolean
+}
+
 /** 调用 Python 端（android_bridge.py → 复用电脑版的解析核心）。 */
 object PyBridge {
     private val bridge by lazy { Python.getInstance().getModule("android_bridge") }
@@ -102,6 +106,15 @@ object PyBridge {
 
     fun collectionEntries(key: String): JSONObject = JSONObject(module.callAttr("collection_entries", key).toString())
 
+    fun completeKsLive(key: String, url: String, text: String, confirmed: Boolean): JSONObject =
+        JSONObject(module.callAttr("complete_ks_live", key, url, text, confirmed).toString())
+
+    fun ksSettings(): JSONObject = JSONObject(module.callAttr("ks_settings").toString())
+    fun saveKsSettings(endpoint: String, auto: Boolean): JSONObject =
+        JSONObject(module.callAttr("ks_settings", endpoint, auto).toString())
+    fun autoKsLive(key: String, url: String, endpoint: String, stop: KsStop): JSONObject =
+        JSONObject(module.callAttr("auto_ks_live", key, url, endpoint, stop).toString())
+
     /** B站 列表（UP 主主页 / 收藏夹…）的选集面板换来源：{entries, source} 或 {error} */
     fun collectionMore(key: String, source: String, cursor: String, urls: String): JSONObject =
         JSONObject(module.callAttr("collection_more", key, source, cursor, urls).toString())
@@ -123,6 +136,9 @@ object PyBridge {
         JSONObject(module.callAttr("download", key, choice, outDir, cb, wantSubs, pick).toString())
 
     fun tagMp3(key: String, path: String): String = module.callAttr("tag_mp3", key, path).toString()
+
+    internal fun extractMotionVideo(source: String, destination: String): JSONObject =
+        JSONObject(module.callAttr("extract_motion_video", source, destination).toString())
 
     fun videoResumeToken(key: String, choice: String): String =
         module.callAttr("video_resume_token", key, choice).toString()

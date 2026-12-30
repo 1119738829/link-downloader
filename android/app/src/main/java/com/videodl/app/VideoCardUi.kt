@@ -16,6 +16,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -117,7 +120,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                             Spacer(Modifier.width(6.dp))
                             Tag(if (item.isText) "小说" else if (item.platform == "Pixiv") "图片" else "图文", P.tintInfo, P.info)
                         }
-                        Text("  " + listOf(item.uploader, item.gallery.ifEmpty { fmtDuration(item.duration) })
+                        Text("  " + listOf(item.uploader, item.cardGallerySummary().ifEmpty { fmtDuration(item.duration) })
                                 .filter { it.isNotEmpty() }.joinToString(" · "),
                             color = P.text3, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -127,6 +130,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
         }
         if (item.state == "error") ErrorNote(item.error, item.errorBody, if (item.help.isEmpty()) null else ({ vm.helpTitle = item.help }))
         if (item.state == "ok") {
+            val completing = vm.ksService.busy(item)
             val canComments = (item.platform.startsWith("B站") || item.platform in setOf("YouTube", "抖音")) && commentSupported(item.pageUrl)
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -159,9 +163,19 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                     LinkTag(LineIcons.List, "${c.kind}$pos · 选集") { vm.openCollection(item) }
                 }
             }
-            if (item.images.size > 1) GalleryStrip(item) { vm.galleryItem = item }     // 图文帖：选择要哪几张
-            if (item.notice.isNotEmpty()) Text(item.notice + if (item.held) "。先不自动下载，查到了再下；就要现在这个清晰度的，点「下载」" else "",
+            if (completing) KsCompletionNotice(item, vm)
+            if (item.images.size > 1 || item.images.singleOrNull()?.live == true) GalleryStrip(item) { vm.galleryItem = item }
+            if (!completing && item.notice.isNotEmpty()) Text(item.notice + if (item.held) "。先不自动下载，查到了再下；就要现在这个清晰度的，点「下载」" else "",
                 color = P.warn, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
+            if (!completing && item.ksLiveNote.isNotEmpty()) Text(item.ksLiveNote, color = P.warn,
+                fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
+            if (item.canCompleteKsLive()) FlowRow(Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (item.showKuaishouWorkLink()) LinkTag(LineIcons.Globe, "打开快手作品") { openKuaishouWork(ctx, item, vm) }
+                if (!completing) LinkTag(LineIcons.Film, if (item.ksLiveNote.isEmpty()) "补全实况" else "重试补全实况") {
+                    vm.ksSupplement = KuaishouSupplement(item)
+                }
+            }
             if (item.unseen.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -171,7 +185,10 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             }
             Spacer(Modifier.height(10.dp))
             if (item.novel.isNotEmpty()) Text(item.novel, color = P.text2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
-            QualitySelector(item, vm)
+            val galleryError = if (completing) "" else item.gallerySelectionError()
+            if (!completing) QualitySelector(item, vm)
+            if (galleryError.isNotEmpty()) Text(galleryError, color = P.warn, fontSize = 13.sp, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 6.dp))
             // 选了 120 帧弹幕、清晰度又很高：提前说这台手机会怎么处理（查编码器能力放在后台线程）
             val hint by produceState("", item.selected, vm.wantDanmaku, vm.danmakuFps, vm.danmakuHevc, vm.danmakuPreferFps) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.danmakuHint(item) }
@@ -186,11 +203,11 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.thumbnail.isNotEmpty() && item.gallery.isEmpty() && !item.isText)
                     RoundIcon(LineIcons.Image, { vm.coverItem = item }, size = 38.dp, iconSize = 19.dp)
-                if (item.options.getOrNull(item.selected)?.kind.let { (it == "video" && item.gallery.isEmpty()) || it == "audio" })
+                if (!completing && item.options.getOrNull(item.selected)?.kind.let { (it == "video" && item.gallery.isEmpty()) || it == "audio" })
                     RoundIcon(LineIcons.Scissors, { vm.clipItem = item }, size = 38.dp, iconSize = 19.dp)
                 RoundIcon(LineIcons.X, { vm.remove(item) }, size = 38.dp, iconSize = 19.dp)
                 Spacer(Modifier.weight(1f))
-                PrimaryButton("下载", icon = LineIcons.Download) { vm.download(item) }
+                PrimaryButton("下载", icon = LineIcons.Download, enabled = !completing && galleryError.isEmpty()) { vm.download(item) }
             }
         } else if (item.state == "list") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -245,13 +262,43 @@ private fun LinkTag(icon: ImageVector, text: String, onClick: () -> Unit) {
 }
 
 @Composable
+internal fun KsCompletionNotice(item: VideoItem, vm: MainViewModel) {
+    val access = vm.ksService.saved
+    val auto = access.auto && vm.ksSupplement?.item?.videoKey != item.videoKey
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
+        .clip(RoundedCornerShape(12.dp)).background(P.tintAccent).padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(24.dp), color = P.accent, strokeWidth = 3.dp)
+        Column(Modifier.weight(1f)) {
+            Text("正在补全实况…", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = P.accent)
+            Text(if (auto) "正在通过 ${access.provider} 查询视频，完成后可选择保存方式" else "正在检查视频，完成后可选择保存方式",
+                fontSize = 13.sp, lineHeight = 18.sp, color = P.text2)
+        }
+    }
+}
+
+@Composable
 private fun QualitySelector(item: VideoItem, vm: MainViewModel) {
     val ctx = LocalContext.current
     var open by remember { mutableStateOf(false) }
+    val selected = item.options.getOrNull(item.selected)
+    val live = item.images.any { it.live }
+    val gallery = if (selected?.kind == "gallery") item.selected else item.options.indexOfFirst { it.kind == "gallery" }
+    if (live && selected?.kind == "gallery") {
+        GallerySaveControls(item, item.pick, selected.galleryParts, selected.compressed) { parts, compressed ->
+            val index = galleryMode(item.options, parts, compressed)
+            if (index >= 0) item.choose(index) else vm.toast("请至少勾选一种保存方式")
+        }
+        if (item.options.all { it.kind == "gallery" }) return
+        Spacer(Modifier.height(8.dp))
+    }
+    // 多选在卡片上直接完成。还有配乐等独立选项时，下拉菜单只放一个图集入口。
+    fun label(option: QualityOpt, short: Boolean = false) = if (live && option.kind == "gallery") "图片与实况"
+        else item.pickedLabel(option, if (short) option.short else option.label)
     Box {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(12.dp))
             .clickable { open = true }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(item.options.getOrNull(item.selected)?.let { item.pickedLabel(it, it.short) } ?: "", fontSize = 14.sp, color = P.text,
+            Text(selected?.let { label(it, true) } ?: "", fontSize = 14.sp, color = P.text,
                 maxLines = if (item.options.getOrNull(item.selected)?.kind == "audio") 3 else 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             LIcon(LineIcons.ChevronDown, P.text3, 18.dp)
@@ -269,8 +316,9 @@ private fun QualitySelector(item: VideoItem, vm: MainViewModel) {
                 }
             }
             item.options.forEachIndexed { i, o ->
+                if (live && o.kind == "gallery" && i != gallery) return@forEachIndexed
                 // 字体调得很大时一项会折成两行：上下留一点空，看得出哪两行是一项（一行的高度不变，菜单项最矮 48.dp）
-                DropdownMenuItem(text = { Text(item.pickedLabel(o, o.label), Modifier.padding(vertical = 7.dp), fontSize = 14.sp, color = P.text) },
+                DropdownMenuItem(text = { Text(label(o), Modifier.padding(vertical = 7.dp), fontSize = 14.sp, color = P.text) },
                     trailingIcon = { if (i == item.selected) LIcon(LineIcons.Check, P.accent, 18.dp) },
                     onClick = { item.choose(i); open = false })
             }

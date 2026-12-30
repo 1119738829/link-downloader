@@ -71,6 +71,37 @@ def _smaller(source, size, dest):
     return writer.write(image) and 0 < os.path.getsize(dest) < size
 
 
+def join_photo(image, video, dest, folder, stopped):
+    """Windows 用标准 JPEG 动态照片。只转换合成用的副本，原图始终保留原始字节。"""
+    from . import motion_photo
+    if stopped():
+        raise core._Stopped()
+    fmt = _static_format(image, os.path.getsize(image))
+    if not fmt or not video.lower().endswith('.mp4'):
+        raise ValueError('需要静态图片和 MP4 视频')
+    if fmt != 'jpg':
+        from PySide6.QtGui import QImageReader, QImageWriter
+        with _encode:
+            reader = QImageReader(image)
+            try:
+                reader.setAutoTransform(True)
+                size = reader.size()
+                if size.isEmpty() or size.width() * size.height() > 24_000_000 or reader.imageCount() > 1:
+                    raise ValueError('不能转换为 JPEG')
+                frame = reader.read()
+            finally:
+                del reader
+            image = os.path.join(folder, 'cover.jpg')
+            writer = QImageWriter(image, b'jpeg')
+            try:
+                writer.setQuality(95)
+                if frame.isNull() or not writer.write(frame):
+                    raise ValueError('无法写入 JPEG')
+            finally:
+                del writer
+    motion_photo.join(image, video, dest, stopped=stopped)
+
+
 def fetch_smaller(ydl, job, original, path, on_bytes, stopped, retry_expired):
     """平台压缩图过期时先刷新，实在拿不到再本机压缩。返回下载字节数、实际路径、是否保留了原图。"""
     if job[1][0] != original[1][0]:

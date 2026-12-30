@@ -108,17 +108,18 @@ def _phone_options(info, hdr=None, codec=None):
         rate = (v.get('tbr') or v.get('vbr') or 0) + (best_opus.get('abr') or best_opus.get('tbr') or 0)
         o.label = ' · '.join(parts[:2] + ([core.fmt_rate(rate)] if rate else [])
                              + [core.fmt_size(o.size) if o.size else '大小未知', 'WebM'])
-    # 实况图：在每种图片质量的「图片 + 视频」后面增加同一质量的动态照片。
+    # 两端共用图集存法。保留安卓原有的「图片 + 视频」历史标签，避免与纯图片混淆。
     imgs = info.get('vd_gallery') or []
-    n = sum(1 for i in imgs if i.get('live'))
+    n = sum(1 for i in imgs if (i.get('live') or {}).get('url'))
     if n:
-        label = f'全部 {len(imgs)} 张图片 · 其中 {n} 张存成动态照片' if len(imgs) > 1 else '存成动态照片'
-        for i in reversed(range(len(options))):
-            o = options[i]
-            if o.kind == 'gallery' and o.format in ('gallery+live', 'gallery+live+compressed'):
-                size = '压缩图' if o.format.endswith('+compressed') else '原图'
-                options.insert(i + 1, core.QualityOption(label=f'{label} · {size}', tag=o.tag,
-                               format=o.format.replace('+live', '+motion'), kind='gallery', streams=[('gallery', 0)]))
+        from app.core.gallery import save_parts
+        # 补全前可能已保存过部分实况，不能因此跳过新增的片段。原来的档位名称不变。
+        count = f'（{n} 段）' if info.get('vd_ks_supplemented') else ''
+        for o in options:
+            if o.kind == 'gallery' and any(save_parts(o.format)[1:]):
+                if o.format.removesuffix('+compressed') == 'gallery+live':
+                    o.tag += ' · 实况视频'
+                o.tag += count
     # 无损音轨：这里不转存 .flac，原样保存（MP4 容器里的 FLAC，存成 .m4a，播放器都能放）
     for o in options:
         if o.convert == 'mp3':
@@ -132,19 +133,15 @@ def _phone_options(info, hdr=None, codec=None):
     return info, [o for o in options if _usable(info, o)]
 
 
-# 图文的几种存法（选图片的页面上也能换）
-_GALLERY_SAVE = {'gallery+live': '图片 + 视频', 'gallery+motion': '动态照片', 'gallery': '只要图片'}
-
-
 def _option_rows(info, options):
     """卡片上列出来给人选的几项"""
-    from app.core import direct_media
+    from app.core import direct_media, gallery
     from parse_results import _choice
     return [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
              'original': o.original, 'premium': o.premium, 'convertMp3': o.convert == 'mp3',
              'preview': o.preview, 'streams': len(o.streams), 'direct': direct_media.candidate(info, o),
              'compressed': o.kind == 'gallery' and o.format.endswith('+compressed'),
-             'save': _GALLERY_SAVE.get(o.format.removesuffix('+compressed'), '') if o.kind == 'gallery' else ''}
+             'save': gallery.save_label(o.format) if o.kind == 'gallery' else ''}
             for o in options]
 
 

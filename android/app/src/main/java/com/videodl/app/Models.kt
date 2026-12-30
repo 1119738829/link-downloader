@@ -13,7 +13,7 @@ data class CoreInfo(val version: String, val bundled: String, val downloaded: St
     val pending get() = if (downloaded.isNotEmpty()) downloaded != version else active
 }
 
-/** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
+/** save：图文勾选的存法（图片、视频和动态照片可组合），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
                       val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false,
                       val original: Boolean = false, val premium: Boolean = false, val convertMp3: Boolean = false,
@@ -203,6 +203,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     var error by mutableStateOf("")
     var locked by mutableStateOf("")
     var notice by mutableStateOf("")               // 下载前要知道的：会员歌只有一段试听、抖音的原片更清楚这次没查到
+    internal var ksLiveNote by mutableStateOf("")   // 仅本次自动补全的提示，不进历史或缓存
     var unseen by mutableStateOf("")               // 抖音的原片更清楚、这次没查到的原因（core.unseen）：可以再查一次
     var held by mutableStateOf(false)              // 本来要自动下载，等查到了更清楚的再下
     var options by mutableStateOf(listOf<QualityOpt>())
@@ -212,7 +213,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     /** 按设置选。[keep]：重新解析的，自己挑过的那一种还在就还选它，和电脑版一样 */
     internal fun settle(default: Int, keep: Boolean = false) {
         val mine = if (keep && picked.isNotEmpty()) options.indexOfFirst { it.choice == picked } else -1
-        if (mine < 0) picked = ""
+        if (mine < 0 && !(keep && picked.isVideoOnlyChoice())) picked = ""
         selected = if (mine < 0) default else mine
     }
     var subs by mutableStateOf(listOf<String>())
@@ -303,6 +304,7 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
         if (p == null || o.kind != "gallery") return text
         val lives = images.count { it.live && it.i in p }
         return text.replace(Regex("^全部 \\d+ 张图片"), "所选 ${p.size} 张图片")
+            .replace(Regex("^\\d+ 段实况视频"), if (lives > 0) "$lives 段实况视频" else "所选图片没有实况视频")
             .replace(Regex(" \\+ \\d+ 段实况视频"), if (lives > 0) " + $lives 段实况视频" else "（都没有实况视频）")
             .replace(Regex(" · 其中 (\\d+) (张存成动态照片)")) { m ->
                 if (lives > 0) " · 其中 ${minOf(lives, m.groupValues[1].toInt())} ${m.groupValues[2]}" else "（都没有实况视频）"

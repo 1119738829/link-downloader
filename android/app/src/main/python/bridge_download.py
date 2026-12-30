@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+from contextlib import suppress
 import parse_results as results
 from parse_results import _choice
 
@@ -37,6 +38,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     if info.get('extractor_key') in ('Pixiv', 'PixivNovel'):
         return _pixiv_download(key, info, opt, index, out_dir, callback, pick)
     if opt.kind == 'gallery':
+        from bridge_history import gallery_record_tag
         chosen = tuple(int(x) for x in str(pick or '').split(',') if x.strip().isdigit()) or None
         try:
             files, numbers = _download_gallery(info, opt, out_dir, callback, chosen, renew=lambda: _refresh_gallery(key, callback))
@@ -46,10 +48,12 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             return json.dumps({'error': core.friendly_error(e)[0]}, ensure_ascii=False)
         return json.dumps({**results.file_info(info), 'files': files, 'numbers': numbers, 'gallery': True,
                            'subs': [], 'title': info.get('title') or info.get('id'), 'note': callback.extra_note,
-                           'tag': opt.tag, 'index': index, 'choice': _choice(opt), 'fallback': '', 'nodes': [],
+                           'tag': gallery_record_tag(info, opt, numbers, {i for i, path in zip(numbers, files) if path.endswith('.MP.jpg')}),
+                           'index': index, 'choice': _choice(opt),
+                           'fallback': '', 'nodes': [],
                            'ext': os.path.splitext(files[0])[1].lstrip('.') or 'jpg',
                            'count': len(info.get('vd_gallery') or []),     # 帖子里一共几张
-                           'images': len(chosen) if chosen else len(info.get('vd_gallery') or [])},
+                           'images': len(set(numbers))},
                           ensure_ascii=False)
     cands = [opt] if _fixed_quality(info) else [opt] + _fallback_options(options, opt)
     left = _halfway.pop(out_dir, None)
@@ -481,16 +485,21 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
     扩展名按文件真实格式纠正（core.fetch_file）。返回文件列表；取消抛 _Cancelled，有文件下载失败抛第一个错误。"""
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import nullcontext
+    from app.core.gallery import save_parts
 
     from yt_dlp.utils import sanitize_filename
     core = bridge._core
     should_stop = should_stop or callback.is_cancelled
     compressed = opt.format.endswith('+compressed')
-    mode = opt.format.removesuffix('+compressed')
+    images, videos, motion = save_parts(opt.format)
     # Pixiv 只允许经过账号、作品、页码校验的原图。要压缩的也先按原来的规则拿到图片。
     use_small = compressed and pixiv_ydl is None
-    jobs = core.gallery_files(info, mode in ('gallery+live', 'gallery+motion'), pick, bridge._codec_pref,
-                              compressed=use_small)
+    jobs = core.gallery_files(info, videos or motion, pick, bridge._codec_pref, compressed=use_small)
+    if videos and not (images or motion):
+        # 只选视频时，静图页直接跳过，不请求图片或配乐。
+        jobs = [job for job in jobs if job[4]]
+        if not jobs:
+            raise ValueError('所选图片没有实况视频，请重新选图或改存图片')
     if not jobs:
         raise RuntimeError('这个图文里没有找到图片')
     if pixiv_ydl is not None:
@@ -583,9 +592,13 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
     if errors:
         raise errors[0]
     local = {j[0] for i, j in enumerate(jobs) if compressed and not j[4] and i not in originals}
-    if mode == 'gallery+motion':
+    notes = []
+    if motion:
         numbers = []
-        results = _join_motion(jobs, results, numbers, local, should_stop)
+        results = _join_motion(jobs, results, numbers, local, should_stop, keep_image=images, keep_video=videos)
+        split = sum(job[4] for job in jobs) - sum(path.endswith('.MP.jpg') for path in results)
+        if split:
+            notes.append(f'{split} 组实况无法安全合成动态照片，已分开保存图片和视频')
     else:
         numbers = [job[0] for job in jobs]
     if local:
@@ -601,7 +614,9 @@ def _download_gallery(info, opt, out_dir, callback, pick=None, pixiv_ydl=None, s
                     # 已经完成压缩并检查大小，只留一份任务文件。图集页数多时也不会让缓存翻倍。
                     os.remove(path)
         if local:
-            callback.extra_note = f'{len(local)} 张图片保留原图，压缩后没有更小或无法安全转换'
+            notes.append(f'{len(local)} 张图片保留原图，压缩后没有更小或无法安全转换')
+    if notes:
+        callback.extra_note = '。'.join(notes)
     if should_stop():
         raise _Cancelled()
     return results, numbers
@@ -687,7 +702,35 @@ def _aes_cbc(data, key, iv):
     return b''.join(bytes(cipher.update(bytes(data[i:i + step]))) for i in range(0, len(data), step))
 
 
-def _join_motion(jobs, files, numbers=None, compact=None, stopped=None):
+# 写相册标记要读取整张 JPEG，OPPO 等还可能要改写视频目录。一次只合成一组。
+# 限制照片本身的文件大小，视频由 motion_photo 分块追加。
+_motion_lock = threading.Lock()
+_jpeg_limit = 32 << 20
+
+
+def extract_motion_video(source, destination):
+    """两个路径都来自本轮专属的应用缓存目录。只写新建的文件，不改动所选照片。"""
+    from app import motion_video
+    created = False
+    try:
+        with open(destination, 'xb') as target:
+            created = True
+            ext = motion_video.extract(source, target)
+        if ext not in ('mp4', 'mov') or not os.path.getsize(destination):
+            raise ValueError('没有提取到可用的实况视频')
+        created = False
+        return json.dumps({'ext': ext})
+    except ValueError as e:
+        return json.dumps({'error': str(e) or '没有找到实况视频'}, ensure_ascii=False)
+    except (OSError, MemoryError):
+        return json.dumps({'error': '读取实况照片或写入视频失败，请检查手机剩余空间'}, ensure_ascii=False)
+    finally:
+        if created:
+            with suppress(OSError):
+                os.remove(destination)
+
+
+def _join_motion(jobs, files, numbers=None, compact=None, stopped=None, *, keep_image=False, keep_video=False):
     """实况图的照片和视频合成动态照片（motion_photo.py）。实在合不成的还是两个文件，都留着"""
     from app import motion_photo
     photo, out = {}, []
@@ -698,21 +741,43 @@ def _join_motion(jobs, files, numbers=None, compact=None, stopped=None):
             photo[job[0]] = len(out)
         elif job[0] in photo:
             k = photo[job[0]]
-            dest = os.path.splitext(out[k])[0] + motion_photo.SUFFIX
-            jpg = bridge._as_jpeg(out[k], compact=True) if compact and job[0] in compact else bridge._as_jpeg(out[k])
+            source = jpg = out[k]
+            dest = os.path.splitext(source)[0] + motion_photo.SUFFIX
             try:
-                motion_photo.join(jpg, path, dest, style=motion_photo.style_for(_phone_brand()))
-            except (ValueError, OSError) as e:
-                print(f'没有合成动态照片：{e}')
-                if jpg != out[k]:
-                    os.remove(jpg)
+                with _motion_lock:
+                    if stopped and stopped():
+                        raise _Cancelled()
+                    if not path.lower().endswith('.mp4'):
+                        raise ValueError('视频格式不兼容')
+                    jpg = bridge._as_jpeg(source, compact=True) if compact and job[0] in compact else bridge._as_jpeg(source)
+                    if stopped and stopped():
+                        raise _Cancelled()
+                    if os.path.getsize(jpg) > _jpeg_limit:
+                        raise ValueError('照片文件过大')
+                    motion_photo.join(jpg, path, dest, style=motion_photo.style_for(_phone_brand()), stopped=stopped)
+            except InterruptedError:
+                raise _Cancelled() from None
+            except (ValueError, OSError, MemoryError):
+                pass  # 继续保留各自的原文件，调用方按分开的组数说明
             else:
-                if compact and jpg != out[k]:
+                if compact and jpg != source and not keep_image:
                     compact.discard(job[0])
-                for p in {jpg, out[k], path}:
-                    os.remove(p)
-                out[k] = dest
+                # 同一页只取一次图和视频；合成成功才按勾选项舍弃源文件。
+                group = []
+                for p, keep in ((source, keep_image), (path, keep_video)):
+                    if keep:
+                        group.append(p)
+                    else:
+                        with suppress(OSError):
+                            os.remove(p)
+                out[k:k + 1] = group + [dest]
+                if numbers is not None:
+                    numbers[k:k + 1] = [job[0]] * (len(group) + 1)
                 continue
+            finally:
+                if jpg != source:
+                    with suppress(OSError):
+                        os.remove(jpg)
         out.append(path)
         if numbers is not None:
             numbers.append(job[0])

@@ -34,6 +34,8 @@ class ResultRow:
         self.token = token
         self.url = url
         self.state = 'parsing'
+        self.ks_note = ''            # 只在当前卡片显示补全失败的原因，不写入历史
+        self.ks_progress = ''        # 正在自动补全时显示第三方服务名称
         self.run = 0                 # 第几次解析：又重新解析了，前一次的结果就不算数了
         self.begun = 0               # 轮到了、开始解析的是第几次（和 run 不一样 = 还在排队）
         self.held = False            # 先停着，还没解析：点了「暂停解析」，或者上次关掉软件时还没轮到（见 kept_results.py）

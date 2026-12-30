@@ -44,12 +44,13 @@ data class SavedOutput(val uri: String, val role: String, val format: String, va
 }
 
 /** 存到一半失败也保留系统已经返回的 URI。用原图序号和类型区分照片、实况视频。 */
-internal class GalleryProgress(private val cancelled: () -> Boolean = { false }) {
+internal class GalleryProgress(private val separateMotion: Boolean = false, private val cancelled: () -> Boolean = { false }) {
     private val saved = mutableMapOf<Pair<Int, String>, SavedOutput>()
 
     inline fun save(number: Int, role: String, format: String, unchanged: (SavedOutput) -> Boolean,
                     write: () -> SavedOutput): List<SavedOutput> {
-        val key = number to role
+        // 勾选多种成品时，同一页的静图、视频、动态照片是三个独立文件，重试时逐个核对。
+        val key = number to if (separateMotion && format == "MP.jpg") "motion" else role
         // 同一张实况可能上次合成了，这次却要分开保存，反过来也可能。照片总是排在配对视频前面。
         if (role == "live" && saved[number to "image"]?.format == "MP.jpg") return emptyList()
         val previous = saved[key]?.takeIf(unchanged)

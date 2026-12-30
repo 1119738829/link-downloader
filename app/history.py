@@ -195,8 +195,27 @@ class History:
             meta['pixiv_total'] = count
             if task.compressed_gallery:
                 meta['pixiv_compressed'] = True
+        elif count and task.filepath and 'outputs' in meta:
+            # 选一张时的 filepath 是图片，其余时候是目录。按作品实际占用的位置合并。
+            meta['gallery_location'] = getattr(task, '_expected_name', '') or task.filepath
         return self.add_record(video_key(v.info), v.title, v.platform, v.uploader, v.info.get('webpage_url') or v.url,
                                task.tag, task.filepath, size, count=count, meta=meta)
+
+    def _carry_gallery(self, key, quality, count, meta):
+        """电脑版同目录补下图片 / 实况，保留之前的签名供查缺。上传的 outputs 仍只含本次任务的文件。"""
+        prev = self.conn.execute('SELECT filepath, meta FROM downloads WHERE vkey=? AND quality=? AND count=?',
+                                 (key, quality, count)).fetchone()
+        if not prev:
+            return
+        path, data = prev
+        old = details.loads(data)
+        if count > 1 and any(f['path'] == path for f in old.get('outputs', ())):
+            path = os.path.dirname(path)     # 旧版只选了一张
+        if os.path.normcase(old.get('gallery_location') or path) != os.path.normcase(meta['gallery_location']):
+            return
+        new = {(f['kind'], f['index']) for f in meta['outputs']}
+        meta['gallery_previous'] = [f for k in ('gallery_previous', 'outputs') for f in old.get(k, ())
+                                    if (f['kind'], f['index']) not in new]
 
     def _merge_pixiv(self, key, folder, meta, pages):
         """同一作品同一目录多次选页，合成一条记录。页码用于查缺页，上传仍只认下载时登记的文件签名。"""
@@ -237,6 +256,8 @@ class History:
             if pages is not None:
                 quality, count, size = self._merge_pixiv(vkey, filepath, meta, pages)
             else:
+                if count and meta and meta.get('gallery_location'):
+                    self._carry_gallery(vkey, quality, count, meta)
                 # 同一视频同一清晰度只留最新一条
                 self.conn.execute('DELETE FROM downloads WHERE vkey=? AND quality=?', (vkey, quality))
             cur = self.conn.execute(

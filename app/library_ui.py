@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QCheckBox, QGridLayout, QLabel, QSizePolicy, QWidg
 from . import details, icon_motion, icons, ui
 from .config import DATA, ffmpeg_executable
 from .theme import c
-from .widgets import compose_thumb
+from .widgets import LinkPress, compose_thumb
 
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 _IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp')
@@ -418,7 +418,7 @@ class DetailsDialog(ui.Dialog):
             a.setObjectName('meta')
             a.setContentsMargins(0, 2, 0, 0)        # 字比右边的小，往下一点才齐
             self.grid.addWidget(a, i, 0, Qt.AlignTop)
-            b = _Value(value, kind == 'url')
+            b = _Value(value, kind == 'url', self.win.notify)
             b.setObjectName('rowLabel' if kind != 'long' else 'dialogText')
             self.grid.addWidget(b, i, 1)
             a.show()                # 窗口已经开着时后加的控件默认是藏着的，下面算高度会当它不存在
@@ -453,7 +453,7 @@ class _Value(QLabel):
     """详细信息里的一项内容。没有空格的长链接、长路径 QLabel 不会换行，右边会被切掉：显示时在分隔符后面、很长的一串中间
     放上零宽空格，复制时再去掉（不去掉的话，粘贴出来的路径、网址看着一样却打不开）。"""
 
-    def __init__(self, text, link=False):
+    def __init__(self, text, link=False, notify=None):
         shown = re.sub(r'([\\/?&=%_]|(?:(?![\\/?&=%_])[!-~]){24})', '\\1\u200b', text)
         super().__init__(f'<a href="{html.escape(text)}" style="color:{c("accent").name()}">{html.escape(shown)}</a>' if link else shown)
         self.value, self.link = text, link
@@ -461,7 +461,16 @@ class _Value(QLabel):
         self.setTextInteractionFlags(Qt.TextBrowserInteraction if link else Qt.TextSelectableByMouse)
         self.setWordWrap(True)
         self.setMinimumWidth(10)
-        self.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+        if link:
+            self.setToolTip('点一下打开，长按或右键复制完整链接')
+            self.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+
+            def copy_link():
+                self._copy(True)
+                if notify:
+                    notify('已复制链接')
+
+            LinkPress(self, copy_link, lambda: self.linkActivated.emit(self.value))
 
     def _copy(self, all_=False):
         QGuiApplication.clipboard().setText(self.value if all_ else self.selectedText().replace('\u200b', ''))

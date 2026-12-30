@@ -226,7 +226,7 @@ internal fun panFilePage(tasks: List<PanTask>, page: Int): List<PanTask> {
 
 /** 一次「下载」= 一个批次（网盘引擎里的一批任务）。 */
 class PanBatch(val id: Long, val provider: String, title: String, url: String, saveDir: String,
-               taskIds: List<String>, val ts: Long, state: String) {
+               taskIds: List<String>, val ts: Long, state: String, override val addedAt: Long = ts) : DownloadEntry {
     var title by mutableStateOf(title)
         private set
     var url by mutableStateOf(url)
@@ -255,12 +255,12 @@ class PanBatch(val id: Long, val provider: String, title: String, url: String, s
     }
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("provider", provider).put("title", title).put("url", url)
-        .put("saveDir", saveDir).put("taskIds", JSONArray(taskIds)).put("ts", ts).put("state", state)
+        .put("saveDir", saveDir).put("taskIds", JSONArray(taskIds)).put("ts", ts).put("state", state).put("addedAt", addedAt)
 
     companion object {
         fun from(o: JSONObject) = PanBatch(o.getLong("id"), o.optString("provider"), o.optString("title"), o.optString("url"),
             o.optString("saveDir"), o.optJSONArray("taskIds")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
-            o.optLong("ts"), o.optString("state", "active"))
+            o.optLong("ts"), o.optString("state", "active"), o.optLong("addedAt", o.optLong("ts")))
     }
 }
 

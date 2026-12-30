@@ -36,6 +36,41 @@ class GalleryImagesTest {
         assertEquals("所选 1 张图片（都没有实况视频） · 压缩图", item.pickedLabel(opt, label))
     }
 
+    @Test fun downloadingOneLivePageDoesNotCoverOtherPagesOrAllPictures() {
+        val item = VideoItem(1, "", 0).apply {
+            platform = "快手"
+            options = listOf(QualityOpt("", "图文 · 实况视频", "gallery", 0, 0, 1, "图片 + 视频", "live"),
+                QualityOpt("", "图文", "gallery", 0, 0, 1, "只要图片", "photos"))
+            images = (1..3).map { GalleryImage(it, "", it == 2, "") }
+            pick = setOf(2)
+        }
+        val page = DownloadTask(1, item, 0, false, false).apply {
+            pick = item.pick?.sorted()
+            status = TaskStatus.DONE
+        }
+        assertTrue(page.coversBatch(item))
+        item.pick = setOf(1)
+        assertFalse(page.coversBatch(item))
+        item.pick = null
+        assertFalse(page.coversBatch(item))
+        val still = DownloadTask(2, item, 1, false, false).apply { status = TaskStatus.DONE }
+        assertFalse(still.coversBatch(item))
+        val whole = DownloadTask(3, item, 0, false, false)
+        assertTrue(whole.coversBatch(item))
+        item.images = item.images + GalleryImage(4, "", true, "")
+        assertFalse(whole.coversBatch(item))
+        assertFalse(whole.duplicates(DownloadTask(4, item, 0, false, false)))
+    }
+
+    @Test fun savedSummaryCountsActualFilesIncludingMotionFallback() {
+        val photo = SavedOutput("a", "image", "jpg", 1, "")
+        val movie = SavedOutput("b", "live", "mp4", 1, "")
+        val merged = SavedOutput("c", "image", "MP.jpg", 2, "")
+        assertEquals("1 张图片", gallerySavedSummary(listOf(photo)))
+        assertEquals("1 张动态照片", gallerySavedSummary(listOf(merged)))
+        assertEquals("2 张图片（含 1 张动态照片）和 1 段实况视频", gallerySavedSummary(listOf(photo, movie, merged)))
+    }
+
     @Test fun noUpscalingNoUnboundedDecodeAndRespectTheRotatedAspectRatio() {
         assertEquals(320 to 240, GalleryImages.outputSize(320, 240, true))
         assertEquals(1600 to 1200, GalleryImages.outputSize(4000, 3000, true))
@@ -44,6 +79,34 @@ class GalleryImagesTest {
         assertEquals(3000 to 4000, GalleryImages.outputSize(3000, 4000, false))
         for (size in listOf(0 to 500, -1 to 1, 65535 to 200, 50000 to 50000, Int.MAX_VALUE to Int.MAX_VALUE)) {
             assertNull(GalleryImages.outputSize(size.first, size.second, true))
+        }
+    }
+
+    @Test fun neverFlattenHeicOrAvifWithEmbeddedVideoOrBrokenBoxLengths() {
+        val f = kotlin.io.path.createTempFile().toFile()
+        try {
+            fun allowed(data: ByteArray) = GalleryImages.safeContainer(f.apply { writeBytes(data) })
+            fun box(type: String, bytes: Int, extended: Boolean = false): ByteArray {
+                val size = bytes + if (extended) 16 else 8
+                val buffer = java.nio.ByteBuffer.allocate(size)
+                buffer.putInt(if (extended) 1 else size).put(type.toByteArray())
+                if (extended) buffer.putLong(size.toLong())
+                return buffer.array()
+            }
+            for (brand in listOf("heic", "avif", "heix")) {
+                val head = byteArrayOf(0, 0, 0, 16) + "ftyp$brand".toByteArray() + ByteArray(4)
+                val ordinary = head + box("meta", 12) + box("mdat", 16, extended = true)
+                assertTrue(allowed(ordinary))
+                assertFalse(allowed(ordinary + box("mpvd", 8)))
+                assertFalse(allowed(ordinary + box("mpvd", 8, extended = true)))
+                assertFalse(allowed(ordinary + box("moov", 0)))
+                assertFalse(allowed(ordinary + box("free", 4).dropLast(1).toByteArray()))
+                assertFalse(allowed(ordinary + box("free", 0, extended = true).apply { this[8] = 127 }))
+                assertFalse(allowed(ordinary + byteArrayOf(0, 0, 0, 1) + "free".toByteArray()))
+                assertFalse(allowed(ordinary + byteArrayOf(0, 0, 0, 0) + "mpvd".toByteArray()))
+            }
+        } finally {
+            f.delete()
         }
     }
 

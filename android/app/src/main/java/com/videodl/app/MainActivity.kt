@@ -239,7 +239,11 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         vm.loginModel.pending?.let { ConfirmSharedLogin(vm.loginModel, it) }
         if (vm.helpTitle.isNotEmpty()) HelpEntryDialog(vm.helpTitle, vm) { page = "help" }
         vm.galleryItem?.let { GalleryPicker(it, vm) }
+        vm.ksSupplement?.let { KuaishouSupplementDialog(it, vm) }
         if (vm.showQrScanner) QrScanner(vm)
+        val motion = vm.motionImport
+        if (motion.message.isNotEmpty()) VdAlert("提取实况视频", motion.message, if (motion.busy) "停止" else "知道了",
+            dismiss = null, onConfirm = motion::close, onDismiss = { if (!motion.busy) motion.close() })
         vm.diagText?.let { VdAlert("弹幕版详情", it, "知道了", onConfirm = { vm.diagText = null }, onDismiss = { vm.diagText = null }) }
         vm.renaming?.let { RenameDialog(it, vm) }
         vm.historyModel.singleDeletion?.let { plan ->

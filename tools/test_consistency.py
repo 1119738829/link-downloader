@@ -135,6 +135,7 @@ CALLBACKS = [
     ('android_bridge', '', '_js_engine', 'JsEngine', 'set_js_engine'),
     ('android_bridge', 'set_page_fetcher', 'f', 'PageFetcher', 'set_page_fetcher'),
     ('android_bridge', 'parse', 'note', 'ParseNote', 'parse'),
+    ('android_bridge', 'auto_ks_live', 'stop', 'KsStop', 'auto_ks_live'),
     ('android_bridge', '_SafeCallback', 'self._cb', 'DownloadCallback', 'download clip_prepare cover danmaku_prepare'),
     ('android_bridge', 'video_resume', 'callback', 'DownloadCallback', 'video_resume'),
     ('android_bridge', 'app_download', 'callback', 'DownloadCallback', 'app_download'),
@@ -502,6 +503,7 @@ PC_ONLY = {
     ('core/manager._cover_optional', 'ffmpeg_runner'),                    # 只有上面这个队列会叫它
     ('core/manager.DownloadManager._embed_subs', 'proc_job'),
     ('core/manager.DownloadManager._make_gif', 'gif'),
+    ('core/manager.DownloadManager._download_gallery', 'gallery_compress'),  # Windows 动态照片，安卓由 bridge_download 单独处理
     ('core/manager.DownloadManager._download_gallery.one', 'gallery_compress'),  # 电脑版用 Qt 压缩图片
     ('core/manager.DownloadManager._download_photo_movie', 'ffmpeg_runner'),  # 手机用系统 H.264 编码器和 MediaMuxer
     ('core/manager.DownloadManager._extract_audio', 'ffmpeg_runner'),  # 手机由 Muxer 取音轨
