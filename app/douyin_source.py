@@ -13,6 +13,8 @@ def unmarked(urls):
     """平台在图片模板里写 -water:，在视频入口用 playwm。签名参数不参与判断。"""
     out = []
     for url in urls:
+        if not isinstance(url, str) or not url:
+            continue
         try:
             parts = urllib.parse.urlsplit(url)
         except ValueError:
