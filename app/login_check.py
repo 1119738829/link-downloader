@@ -27,6 +27,7 @@ SITES = {
     'twitch.tv': ('Twitch', ('twitch.tv',), ('auth-token',)),
     'nicovideo.jp': ('niconico', ('nicovideo.jp',), ('user_session',)),
     'pixiv.net': ('Pixiv', ('pixiv.net',), ('PHPSESSID',)),
+    'fanqienovel.com': ('番茄小说', ('fanqienovel.com',), ('sessionid', 'sessionid_ss')),
     'weibo.com': ('微博', ('weibo.com', 'weibo.cn', 'sina.com.cn'), ('SUB',)),
     'xiaohongshu.com': ('小红书', ('xiaohongshu.com',), ('web_session',)),
     'douyin.com': ('抖音', ('douyin.com',), ('sessionid',)),
@@ -263,6 +264,18 @@ def _pixiv(net):
     return OK
 
 
+def _fanqie(net):
+    url = 'https://fanqienovel.com/api/reader/user/info'
+    status, text, final = net.get(url, {'Referer': 'https://fanqienovel.com/'})
+    if status != 200 or final != url:
+        return SAVED
+    response = _json(text)
+    user = response.get('data')
+    if response.get('code') == 0 and isinstance(user, dict) and user.get('id'):
+        return OK, '会员' if user.get('isVip') is True else ''
+    return BAD if response.get('code') == -1 and user == {} else SAVED
+
+
 def _bilibili(_net):
     from . import bilibili
     info = bilibili.account_info(TIMEOUT)
@@ -271,7 +284,7 @@ def _bilibili(_net):
 
 _ASK = {'youtube.com': _youtube, 'x.com': _x, 'tiktok.com': _tiktok, 'instagram.com': _instagram, 'vimeo.com': _vimeo,
         'facebook.com': _facebook, 'twitch.tv': _twitch, 'weibo.com': _weibo, 'xiaohongshu.com': _xiaohongshu,
-        'tencent.com': _yuanbao, 'bilibili.com': _bilibili, 'pixiv.net': _pixiv}
+        'tencent.com': _yuanbao, 'bilibili.com': _bilibili, 'pixiv.net': _pixiv, 'fanqienovel.com': _fanqie}
 
 _cache = {}             # 主域名 -> (登录信息的指纹, Login)
 _locks = {}

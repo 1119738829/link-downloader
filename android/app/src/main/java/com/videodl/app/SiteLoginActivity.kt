@@ -62,6 +62,7 @@ val KUAISHOU = LoginSite("kuaishou.com", "快手", "https://www.kuaishou.com/", 
 private val XHS = LoginSite("xiaohongshu.com", "小红书", "https://www.xiaohongshu.com/explore", listOf("xiaohongshu.com"), listOf("web_session"))
 
 val PIXIV = LoginSite("pixiv.net", "Pixiv", "https://accounts.pixiv.net/login", listOf("pixiv.net"), listOf("PHPSESSID"))
+val FANQIE = LoginSite("fanqienovel.com", "番茄小说", "https://fanqienovel.com/", listOf("fanqienovel.com"), listOf("sessionid", "sessionid_ss"))
 
 /** 网页在登录前也可能有会话。这里只取主站实际收到的唯一候选，身份由 Python 向 Pixiv 核实。 */
 internal fun pixivSession(header: String?): String? = header.orEmpty().split(';').map { it.trim() }
@@ -69,6 +70,7 @@ internal fun pixivSession(header: String?): String? = header.orEmpty().split(';'
 
 /** 常用网站。YouTube 不在这里：谷歌不允许在 App 内嵌的网页里登录，还是用「导入 cookies.txt」。 */
 val LOGIN_SITES = listOf(
+    FANQIE,
     PIXIV,
     XHS,
     LoginSite("tiktok.com", "TikTok", "https://www.tiktok.com/login", listOf("tiktok.com"), listOf("sessionid")),
@@ -277,13 +279,17 @@ class SiteLoginActivity : ComponentActivity() {
             }
             val page = r.optString("page").ifEmpty { stuck }
             look = r.optString("look")
-            // 作品、主页的网页只有电脑版的给看，后台读的也是它；分享页、快手照手机的样子打开
-            site = site.copy(url = page, desktop = android.net.Uri.parse(page).host in setOf("www.douyin.com", "www.kuaishou.com"))
+            // 番茄阅读页与抖音、快手主站使用桌面网页，分享页按移动端打开
+            site = site.copy(url = page, desktop = site.key == FANQIE.key ||
+                android.net.Uri.parse(page).host in setOf("www.douyin.com", "www.kuaishou.com"))
             show()
         }
     }
 
     private fun tip() = when {
+        look != null && site.key == FANQIE.key && site.url == "https://fanqienovel.com/bookshelf" ->
+            "请亲自完成安全验证。看到书架后，点右上角的「完成」重新读取。"
+        look != null && site.key == FANQIE.key -> "请在番茄网页上亲自完成安全验证。能正常阅读本章后，点右上角的「完成」继续下载。"
         look != null -> (if (known) "${site.name}要看看是不是真人，软件不能代替：在下面自己点一下、拖一下，做完会接着往下走。"
             else "网站要看看是不是真人，软件不能代替：在下面自己点一下、拖一下，看得到视频了会接着找。") +
             "没有弹出验证、网页能正常看的，点右上角的「完成」" + if (site.desktop) "。字太小可以用两个手指放大" else ""
@@ -291,6 +297,7 @@ class SiteLoginActivity : ComponentActivity() {
         site.key == DOUYIN.key -> "这是抖音的电脑版网页，可以用两个手指放大。点网页右上角的「登录」，用手机号登录，登录好会自动保存"
         site.key == KUAISHOU.key -> "在快手网页点「登录」，可以双指放大。登录成功后会自动保存。"
         site.key == XHS.key -> "这是小红书的电脑版网页，可以双指放大。登录后点右上角的「完成」。"
+        site.key == FANQIE.key -> "双指放大网页，点右上角的「登录」。登录后会自动核对账号，也可以点「完成」。"
         site.key == PIXIV.key -> "请在 Pixiv 网页登录，完成验证后点「完成」。核对账号后才会加密保存登录信息。"
         else -> "电脑版网页可以双指放大。" + (if (site.names.isEmpty()) "登录好后点右上角的「完成」。" else "登录好后会自动保存，也可以点「完成」。") +
             "谷歌登录的小窗口卡住时，关掉它，改用邮箱或手机号登录。"
@@ -511,7 +518,11 @@ class SiteLoginActivity : ComponentActivity() {
         onStatus("好了，正在接着往下做…")
         CookieManager.getInstance().flush()
         val cookies = collect()
-        val login = if (site.names.isEmpty()) !known && cookies.length() > 0 else (loginValues(cookies, site.names) - before).isNotEmpty()
+        val login = when {
+            site.key == FANQIE.key -> loginValues(cookies, site.names).isNotEmpty()
+            site.names.isEmpty() -> !known && cookies.length() > 0
+            else -> (loginValues(cookies, site.names) - before).isNotEmpty()
+        }
         lifecycleScope.launch {
             val bad = withContext(Dispatchers.IO) {
                 runCatching {
@@ -542,21 +553,21 @@ class SiteLoginActivity : ComponentActivity() {
             return
         }
         saving = true
-        val pixiv = site.key == PIXIV.key
-        onStatus(if (pixiv) "正在向 Pixiv 确认登录…" else "正在保存登录信息…")
+        val verifyFirst = site.key == PIXIV.key || site.key == FANQIE.key
+        onStatus(if (verifyFirst) "正在向 ${site.name} 确认登录…" else "正在保存登录信息…")
         CookieManager.getInstance().flush()
         lifecycleScope.launch(Dispatchers.IO) {
             val r = runCatching { PyBridge.saveSiteCookies(site.key, cookies.toString()) }.getOrNull()
-            val saved = r != null && !r.has("error") && (!pixiv || r.optBoolean("verified"))
-            if (saved && !pixiv && site.names.isNotEmpty()) withContext(Dispatchers.Main) { onStatus("保存好了，正在问 ${site.name} 认不认这个登录…") }
-            val test = if (saved && !pixiv) runCatching { PyBridge.loginTest(site.key) }.getOrNull() else null
+            val saved = r != null && !r.has("error") && (!verifyFirst || r.optBoolean("verified"))
+            if (saved && !verifyFirst && site.names.isNotEmpty()) withContext(Dispatchers.Main) { onStatus("保存好了，正在问 ${site.name} 认不认这个登录…") }
+            val test = if (saved && !verifyFirst) runCatching { PyBridge.loginTest(site.key) }.getOrNull() else null
             withContext(Dispatchers.Main) {
                 if (test?.optString("state") == "bad") {
                     saving = false
                     onStatus("${site.name} 说还没有登录上：看看下面是不是还要输验证码、确认身份，弄完再点右上角的「完成」")
                 } else if (saved) {
                     setResult(Activity.RESULT_OK, intent.putExtra(RESULT_SAID, when {
-                        pixiv || test?.optString("state") == "ok" -> "✓ ${site.name} 登录成功，登录信息已加密保存"
+                        verifyFirst || test?.optString("state") == "ok" -> "✓ ${site.name} 登录成功，登录信息已加密保存"
                         site.key == "x.com" -> "X 的登录信息已加密保存。" +
                             (test?.optString("detail")?.takeIf { it.isNotBlank() } ?: "登录状态未确认，请稍后重新检查")
                         test?.optBoolean("offline") == true -> "${site.name} 的登录信息已加密保存（刚才没连上它，没法确认有没有效）"

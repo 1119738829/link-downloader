@@ -554,7 +554,7 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '分片下载线程', 'HLS / DASH 视频每个任务同时下载的分片数',
                   self._spin('fragment_threads', 1, 16))
         self._section(lay, '解析与缓存')
-        self._row(lay, '批量解析间隔', '自动时，抖音超过 5 条逐步放慢。手动可设置同站链接和 Pixiv 小说章节的平均间隔（1～30 秒）。'
+        self._row(lay, '批量解析间隔', '自动时，抖音超过 5 条逐步放慢。手动可设置同站链接、番茄和 Pixiv 小说章节的平均间隔（1～30 秒）。'
                   '命中缓存不用等。间隔太短容易触发验证', self._gap_slider())
         box = QHBoxLayout()
         box.setSpacing(6)
@@ -578,8 +578,8 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '同时保存封面', '下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）',
                   self._toggle('save_cover'))
         self._row(lay, '把封面写进视频文件', '资源管理器缩略图、播放器里直接显示封面', self._toggle('embed_cover'))
-        self._row(lay, 'Pixiv 小说默认存成 EPUB', '打开后，小说默认选「EPUB（带插图）」：有封面、目录和文中的插图，要用看书的软件打开。'
-                  '关闭则默认选 TXT，只有文字。每张卡片上也可以单独换', self._toggle('novel_epub'))
+        self._row(lay, '小说默认存成 EPUB', '番茄小说和 Pixiv 小说默认选 EPUB，包含封面、目录和简介，保留文中插图。'
+                  '关闭后默认选 TXT。每本书都可以在卡片上单独改格式', self._toggle('novel_epub'))
         self._section(lay, '网盘下载')
         self.pan_spins = {}
         self._row(lay, '同时下载的文件数', '网盘分享里的文件同时下载几个', self._pan_spin('maxConcurrent', 1, 20))

@@ -262,6 +262,21 @@ def open_comment():
     kit.step(chip.click, (comment_ui.CommentDialog, douyin))
 
 
+@opens('fanqie_shelf_ui.BookshelfDialog')
+def open_fanqie_shelf():
+    from app import fanqie, fanqie_shelf_ui
+    book = dict(title='山谷', url='https://fanqienovel.com/page/100', group='小说', cover='')
+    data = dict(account='local-test', books=[book], skipped=0)
+    def play(d):
+        kit.spin(lambda: d.list.count() == 1, why='读取番茄书架')
+        d.search.setText('山谷')
+        d._toggle(d.list.item(0))
+        assert d._checked() == [0] and d.download.isEnabled()
+        d.reject()
+    with mock.patch.object(fanqie, 'bookshelf', return_value=data), mock.patch.object(fanqie, 'shelf_current', return_value=True):
+        kit.step(WIN._fanqie_shelf, (fanqie_shelf_ui.BookshelfDialog, play))
+
+
 @opens('episode_dialog.EpisodeDialog')
 def open_episodes():
     def play(d):
@@ -1967,6 +1982,139 @@ class MenuTest(kit.Smoke):
 
 @needs('PySide6')
 class CardTest(kit.Smoke):
+    def test_fanqie_login_refreshes_preview_and_logout_drops_result(self):
+        from app import fanqie, login_ui
+
+        url = 'https://fanqienovel.com/page/123'
+        member = False
+
+        def resolve(item, settings):
+            ids = ['31', '32'] if member else ['31']
+            book = dict(kind='series', id='123', count=len(ids), total=2, chapters=ids)
+            return dict(extractor_key='FanqieNovel', id='page-123', title='山中游记', webpage_url=url, vd_novel=book)
+
+        def login(win, site):
+            nonlocal member
+            self.assertEqual('fanqienovel.com', site.key)
+            member = True
+            return True
+
+        with mock.patch.object(fanqie, 'resolve', resolve), mock.patch.object(login_ui, 'login', login):
+            kit.paste(url)
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertEqual('试读 1 章 TXT', row.combo.currentText())
+            self.assertEqual('试读 1 章 EPUB（封面、目录、简介）', row.combo.itemText(1))
+            button, = [b for b in row.card.body.findChildren(ui.Chip) if b.text() == '登录番茄小说']
+            button.click()
+            kit.parsed()
+            self.assertEqual('整本 2 章 TXT', row.combo.currentText())
+            self.addCleanup(setattr, WIN.settings, 'novel_epub', False)
+            WIN.settings.novel_epub = True
+            WIN.setting_changed('novel_epub')
+            self.assertEqual('整本 2 章 EPUB（封面、目录、简介）', row.combo.currentText())
+            self.assertEqual('EPUB · 2 章', row.combo.currentData().tag)
+            self.assertFalse(any(b.text() == '登录番茄小说' for b in row.card.body.findChildren(ui.Chip)))
+            WIN.drop_fanqie_results()
+            self.assertFalse(WIN.rows)
+
+    def test_fanqie_manual_verification(self):
+        from app import login_ui, site_login
+        book = 'https://fanqienovel.com/page/123'
+        page = 'https://fanqienovel.com/reader/987'
+        cookies = [dict(domain='.fanqienovel.com', name='sessionid', value='test')]
+        done = []
+        launch = self.enterContext(mock.patch.object(browser, 'open_plain'))
+        self.enterContext(mock.patch.object(browser, 'close_plain'))
+        read = self.enterContext(mock.patch.object(browser, 'read_cookies', return_value=cookies))
+        self.enterContext(mock.patch.object(site_login, 'fanqie_session', return_value=frozenset(['test'])))
+        save = self.enterContext(mock.patch.object(site_login, 'save_fanqie_verification', return_value=2))
+
+        def verify():
+            done.append(login_ui.verify(WIN, book, page + '?omit=yes'))
+
+        def cancel(d):
+            kit.spin(lambda: d.done_btn.isEnabled(), why='官网已打开')
+            self.assertFalse(d._timer.isActive())
+            self.assertEqual(page, launch.call_args.args[0])
+            d.cancel_btn.click()
+
+        def confirm(d):
+            kit.spin(lambda: d.done_btn.isEnabled(), why='可以确认验证')
+            d.done_btn.click()
+            kit.spin(lambda: not kit.shown(d) or d.cancel_btn.isEnabled(), why='核对登录已结束')
+            if kit.shown(d):
+                self.assertIn('保留下载断点', d.status.text())
+                self.assertNotIn('secret', d.status.text())
+                d.cancel_btn.click()
+
+        self.assertFalse(login_ui.verify(WIN, book, 'https://evil.example.com/reader/123'))
+        launch.assert_not_called()
+        kit.step(verify, (login_ui.VerifyDialog, cancel))
+        read.assert_not_called()
+        save.assert_not_called()
+        save.side_effect = OSError('secret')
+        kit.step(verify, (login_ui.VerifyDialog, confirm))
+        save.side_effect = None
+        kit.step(verify, (login_ui.VerifyDialog, confirm))
+        self.assertEqual([False, False, True], done)
+        self.assertEqual(cookies, save.call_args.args[0])
+
+    def test_fanqie_parse_verify_then_retry(self):
+        from app import fanqie, login_ui
+        url = 'https://fanqienovel.com/page/123'
+        book = dict(kind='series', id='123', count=2, total=2, chapters=['31', '32'])
+        info = dict(extractor_key='FanqieNovel', id='page-123', title='山中游记', webpage_url=url, vd_novel=book)
+        with mock.patch.object(fanqie, 'resolve', side_effect=[fanqie.FanqieError('安全验证', verify_page=url), info]) as resolve, \
+                mock.patch.object(login_ui, 'verify', side_effect=[False, True]) as verify, kit.expect('解析失败'):
+            kit.paste(url)
+            kit.parsed()
+            row, = WIN.rows.values()
+            self.assertEqual(('error', 'verify', url), (row.state, row.why.act, row.why.page))
+            button, = [b for b in row.card.body.findChildren(QPushButton) if b.text() == '去验证']
+            button.click()
+            self.assertEqual(1, resolve.call_count)
+            button.click()
+            kit.parsed()
+            self.assertEqual(2, resolve.call_count)
+            self.assertEqual('ok', row.state)
+            self.assertEqual((url, url), verify.call_args.args[1:3])
+
+    def test_fanqie_resume_status(self):
+        url = 'https://fanqienovel.com/page/123'
+        book = dict(kind='series', id='123', count=419, total=419, chapters=[str(i + 1) for i in range(419)])
+        info = dict(extractor_key='FanqieNovel', id='page-123', title='山中游记', webpage_url=url, vd_novel=book)
+        video = core.ParsedVideo(url, info, info['title'], '番茄小说', 0, '作者', core.build_options(info))
+        token = WIN._new_row(url)
+        WIN._on_parsed(token, video)
+        kit.parsed()
+        self.assertTrue(WIN._download_row(token))
+        task, = WIN.manager.tasks
+        kit.spin(lambda: task.id in WIN.task_lines and task.id in WIN.task_views, why='显示番茄下载任务')
+        task.progress = 152 / 419
+        for view in (WIN.task_lines[task.id], WIN.task_views[task.id]):
+            task.status = core.PAUSED
+            view.refresh()
+            self.assertEqual('已暂停，从第 153 章继续', view.status.text())
+            task.status, task.error = core.FAILED, '连接失败'
+            view.refresh()
+            self.assertIn('重试时从第 153 章继续', view.status.text())
+            self.assertTrue(view.verify.isHidden())
+            task.error = '第 153 章未保存，番茄小说要求安全验证'
+            task.verify_page = 'https://fanqienovel.com/reader/153'
+            view.refresh()
+            self.assertFalse(view.verify.isHidden())
+            cache = task.novel_cache
+            with mock.patch('app.login_ui.verify', side_effect=[False, True]) as verify, mock.patch.object(WIN.manager, 'resume') as resume:
+                view.verify.click()
+                resume.assert_not_called()
+                view.verify.click()
+                resume.assert_called_once_with(task)
+                self.assertEqual((url, task.verify_page), verify.call_args.args[1:3])
+                self.assertIs(cache, task.novel_cache)
+                self.assertEqual(152 / 419, task.progress)
+            task.verify_page = ''
+
     @staticmethod
     def _pixiv_book(count=1):
         chapter = count == 1
@@ -7844,6 +7992,28 @@ class ParsedAgainTest(kit.Smoke):
             self.assertEqual([c.kwargs['line'] for c in submit.call_args_list], [('example.com', 2)] * 2)
             WIN._hold_queued()
             kit.spin(lambda: self.rows()[0].state == 'ok', why='点了「暂停解析」，留着的照样出来')
+
+    def test_shelf_reuses_full_directory_and_selects_novel_format(self):
+        from app import fanqie
+        url = 'https://fanqienovel.com/page/8392'
+        info = dict(extractor_key='FanqieNovel', id='page-8392', title='山中游记', webpage_url=url,
+                    vd_novel=dict(kind='series', id='8392', count=2, total=2, chapters=['31', '32']))
+        self.addCleanup(setattr, WIN.settings, 'novel_epub', WIN.settings.novel_epub)
+        with mock.patch.object(fanqie, 'resolve', return_value=info) as fetch:
+            WIN._submit_urls([url], from_collection=True)
+            kit.parsed()
+            kit.spin(lambda: WIN._parsed.has(url, False), why='等待写入整本目录缓存')
+            for ext in ('epub', 'txt'):
+                before = {t.id for t in WIN.manager.tasks}
+                WIN.settings.novel_epub = ext == 'epub'
+                self.assertEqual(1, WIN._submit_urls([url], from_collection=True, auto_download=True))
+                kit.parsed()
+                row, = WIN.rows.values()
+                self.assertGreater(row.cached, 0)
+                created = [t for t in WIN.manager.tasks if t.id not in before]
+                self.assertEqual([ext], [t.option.format for t in created])
+                WIN._clear_results()
+            self.assertEqual(1, fetch.call_count)
 
     def test_download_right_away(self):
         """解析完自动下载的，视频地址得还没过期：过期了就重新去问。只是看看的照样能用"""

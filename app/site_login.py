@@ -47,6 +47,7 @@ SITES = [Site(key, login_check.SITES[key][0], url, *login_check.SITES[key][1:], 
     ('twitch.tv', 'https://www.twitch.tv/login', ''),
     ('nicovideo.jp', 'https://account.nicovideo.jp/login', ''),
     ('pixiv.net', 'https://accounts.pixiv.net/login', ''),
+    ('fanqienovel.com', 'https://fanqienovel.com/', ''),
     ('weibo.com', 'https://weibo.com/login.php', ''),
     ('xiaohongshu.com', 'https://www.xiaohongshu.com/explore', ''),
     ('douyin.com', 'https://www.douyin.com/', '作者主页、收藏夹和评论'),
@@ -56,7 +57,7 @@ SITES = [Site(key, login_check.SITES[key][0], url, *login_check.SITES[key][1:], 
     ('tencent.com', 'https://yuanbao.tencent.com/', '解析视频号用'),
 )]
 _CHANNELS_RE = re.compile(r'https?://(?:weixin\.qq\.com/sph/|channels\.weixin\.qq\.com/)', re.I)
-COMMON = ('douyin.com', 'kuaishou.com', 'youtube.com', 'tiktok.com', 'x.com', 'instagram.com', 'vimeo.com', 'tencent.com')      # 设置页里固定列出的
+COMMON = ('douyin.com', 'kuaishou.com', 'youtube.com', 'tiktok.com', 'x.com', 'instagram.com', 'vimeo.com', 'tencent.com', 'fanqienovel.com')      # 设置页里固定列出的
 _BY_KEY = {s.key: s for s in SITES}
 _lock = threading.RLock()
 _refresh_lock = threading.Lock()     # 同时只让一个线程去读浏览器，其余的等它读完（读完就是新的了，不用再读）
@@ -173,15 +174,61 @@ def has_login(site, cookies):
     return any(c.get('name') in site.names and c.get('value') and _match(c.get('domain'), site.key) for c in cookies)
 
 
-def validate_pixiv_login(site, cookies, settings):
-    """Pixiv 未登录也会发会话 Cookie。只把本次登录窗口的候选交给网站验证。"""
-    from . import core, pixiv
+def _candidate(site, cookies, settings):
+    """只使用本次登录窗口的候选，避免旧账号让新登录验证误通过。"""
+    from . import core
     opts = {'quiet': True, 'logger': core._Logger()}
     if settings.proxy.strip():
         opts['proxy'] = settings.proxy.strip()
-    with core.yt().YoutubeDL(opts, auto_init=False) as ydl:
-        for cookie in of_site(site, cookies):
-            ydl.cookiejar.set_cookie(_to_cookie(cookie))
+    ydl = core.yt().YoutubeDL(opts, auto_init=False)
+    for cookie in of_site(site, cookies):
+        ydl.cookiejar.set_cookie(_to_cookie(cookie))
+    return ydl
+
+
+def check_fanqie_login(site, cookies, settings):
+    with _candidate(site, cookies, settings) as ydl:
+        return login_check.check(site.key, settings, saved=True, force=True, net=login_check._Net(ydl=ydl))
+
+
+class VerificationError(Exception):
+    """验证窗口的登录信息不能取代之前的登录。"""
+
+
+def fanqie_session():
+    """仅在验证期间比较登录身份，不写入任务或日志。"""
+    key = 'fanqienovel.com'
+    with _lock:
+        cookies = secure_store.load_cookies(path_of(key))
+        return frozenset(c.value for c in login_check.login_cookies(key, cookies))
+
+
+def save_fanqie_verification(cookies, settings, browser_name, previous, active):
+    """只接受官网对当前会话的更新。游客验证不标记为已登录，不能覆盖原账号。"""
+    site = get('fanqienovel.com')
+    mine = [c for c in of_site(site, cookies) if not _to_cookie(c).is_expired()]
+    if not mine:
+        raise VerificationError('没有读到番茄小说的验证结果，请确认网页能正常阅读后再试。')
+    current = frozenset(c['value'] for c in mine if c.get('name') in site.names and c.get('value'))
+    if previous and previous != current:
+        raise VerificationError('验证窗口与原登录不一致。请先在「网络与登录」里重新登录番茄小说。')
+    if current and check_fanqie_login(site, mine, settings).state != login_check.OK:
+        raise VerificationError('番茄小说没有确认登录有效。请稍后重试，或在「网络与登录」里重新登录。')
+    with _lock:
+        if not active() or previous != fanqie_session():
+            raise VerificationError('登录状态已变化，请重新验证。')
+        if current:
+            return save(site, mine, browser_name)
+        if logged_in(site.key):
+            raise VerificationError('没有确认原登录，请先在「网络与登录」里重新登录番茄小说。')
+        secure_store.save_cookies(path_of(site.key), [_to_cookie(c) for c in mine])
+        return len(mine)
+
+
+def validate_pixiv_login(site, cookies, settings):
+    """Pixiv 未登录也会发会话 Cookie。"""
+    from . import pixiv
+    with _candidate(site, cookies, settings) as ydl:
         try:
             pixiv.verify_login(ydl)
         except pixiv.PixivLoginRequired:
@@ -245,11 +292,11 @@ def refresh(force=False):
                 new = read.get(name) or ()
                 if not site or not of_site(site, new):
                     continue                        # 浏览器里已经没有这个网站的 Cookie（被清掉了）：保留上次的，不清空
-                if key == 'pixiv.net':
+                if key in ('pixiv.net', 'fanqienovel.com'):
                     # 浏览器中切换账号或成了游客不能覆盖应用已验证的登录。换账号需主动重新登录。
                     old = login_check.login_cookies(key, secure_store.load_cookies(path_of(key)))
                     if not old or {c.value for c in old} != {v.get('value') for v in of_site(site, new)
-                                                            if v.get('name') == 'PHPSESSID'}:
+                                                            if v.get('name') in site.names}:
                         continue
                 if site.names and not has_login(site, new) and login_check.login_cookies(key, secure_store.load_cookies(path_of(key))):
                     continue                        # 只是登录的那一条没了：上次的可能还有效，也留着（真的失效了 login_check 会说）

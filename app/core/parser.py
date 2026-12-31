@@ -249,6 +249,27 @@ class Parser:
             return
         if not extra and 'pixiv.net' in url.lower() and self._pixiv(url, settings, lambda video: done([video]), on_expand, on_error, on_status, wanted):
             return
+        if not extra and 'fanqienovel.com' in url.lower():
+            from .. import fanqie
+            if item := fanqie.match(url):
+                if on_status:
+                    on_status(url, '正在读取番茄小说和阅读权限…')
+                core.site_cookies_fresh(url, self.log)
+                try:
+                    info = pacing.request(lambda: fanqie.resolve(item, settings))
+                except fanqie.LoginRequired as e:
+                    action = explain.AGAIN if core.login_saved(fanqie.DOMAIN) else explain.LOGIN
+                    on_error(url, explain.Why(str(e), '请在软件里登录番茄小说后重试。', action, fanqie.DOMAIN), str(e))
+                except fanqie.FanqieError as e:
+                    why = explain.Why(str(e))
+                    if e.verify_page:
+                        why = explain.Why('番茄小说要求安全验证', '点「去验证」，在官网完成验证后点「完成」，软件会重新解析。',
+                                          explain.VERIFY, fanqie.DOMAIN, e.verify_page)
+                    on_error(url, why, str(e))
+                else:
+                    if not wanted or wanted():
+                        done([self._make(url, info, settings)])
+                return
         core.ensure_js_runtime(url, settings, (lambda text: on_status(url, text)) if on_status else None, self.log)
         core.site_cookies_fresh(url, self.log)       # 用内置浏览器登录过这个网站：Cookie 有一阵没读了就先刷新
         if cache is not None:

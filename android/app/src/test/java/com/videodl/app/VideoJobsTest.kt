@@ -10,9 +10,89 @@ import java.util.UUID
 class VideoJobsTest {
     private val hash = "a".repeat(64)
     private val token = """[1, 42, "$hash", "$hash"]"""
+    @Test fun fanqieChaptersSurviveRestartWithoutCountingBytes() {
+        for (tag in listOf("TXT", "EPUB")) {
+            val row = VideoJob(token = token, platform = "番茄小说", kind = "text", tag = tag, chapters = 152,
+                chapterCount = 419, state = TaskStatus.FAILED)
+            val task = VideoJob.parse(row.json()).pausedTask(1)
+            assertTrue(task.canResume)
+            assertEquals("从第 153 章继续", task.chapterHint)
+            task.stage = "核对目录和阅读权限"
+            task.report(0, 419000, 0, "已读取 0/419 章 · 正在读取封面和简介")
+            assertEquals("核对目录和阅读权限", task.stage)
+            assertEquals(152f / 419, task.progress, 0.0001f)
+            task.report(153000, 419000, 0, "已读取 153/419 章")
+            assertEquals("从第 154 章继续", task.chapterHint)
+            assertEquals(0L, task.done)
+            assertEquals(0L, task.total)
+            assertTrue(row.withoutWork().pausedTask(2).chapterHint.isEmpty())
+        }
+    }
+
+    @Test fun fanqieSavesChapterMilestonesWithoutRewritingSnapshotsDuringAssembly() {
+        for (tag in listOf("TXT", "EPUB")) {
+            val task = VideoJob(token = token, platform = "番茄小说", kind = "text", tag = tag).pausedTask(1)
+            assertFalse(task.report(0, 10000, 0, "核对目录和阅读权限", 1))
+            assertTrue(task.report(1000, 10000, 0, "已读取 1/10 章", 2))
+            assertFalse(task.report(2000, 10000, 0, "已读取 2/10 章", 100_000_000))
+            assertEquals("从第 3 章继续", task.chapterHint)
+            assertTrue(task.report(9000, 10000, 0, "已读取 9/10 章", 2_100_000_000))
+            assertTrue(task.report(10000, 10000, 0, "已读取 10/10 章", 2_200_000_000))
+            assertFalse(task.report(10000, 10000, 0, "正在生成 $tag · 5/10 章", 5_000_000_000))
+            assertEquals("正在生成 $tag · 5/10 章", task.stage)
+            assertEquals(1f, task.progress)
+            assertEquals("章节已齐，继续生成文件", task.chapterHint)
+            assertTrue(task.report(0, 10000, 0, "正在修复第 1 章", 5_100_000_000))
+            assertEquals(0, task.chapters)
+            assertEquals(0f, task.progress)
+        }
+    }
+
     private fun isolated(run: (File, VideoJobs) -> Unit) {
         val base = kotlin.io.path.createTempDirectory().toFile()
         try { run(base, VideoJobs(base)) } finally { base.deleteRecursively() }
+    }
+
+    @Test fun fanqieCanRegenerateAfterPublishFailureWithoutLosingChapters() = isolated { base, jobs ->
+        for (tag in listOf("TXT", "EPUB")) {
+            val row = jobs.fresh(VideoJob(token = token, platform = "番茄小说", kind = "text", tag = tag))
+            val work = jobs.owned(row)!!
+            val running = jobs.beginAttempt(row, work)!!
+            val parts = File(work, "chapters").apply { mkdir() }
+            val chapter = File(parts, "1.part").apply { writeText("cached") }
+            val meta = File(parts, "meta.json").apply { writeText("metadata") }
+            val failed = jobs.finishAttempt(running).copy(state = TaskStatus.FAILED, chapters = 1, chapterCount = 1)
+            jobs.write(failed)
+            val restart = VideoJobs(base)
+            val saved = restart.load().single()
+            val task = saved.pausedTask(1)
+            assertTrue(task.canResume)
+            assertEquals("章节已齐，继续生成文件", task.chapterHint)
+            val next = restart.beginAttempt(saved, work, checkedByDownload = task.fanqieBook)!!
+            assertEquals("cached", chapter.readText())
+            assertEquals("metadata", meta.readText())
+            assertTrue(restart.clearWork(restart.finishAttempt(next)))
+            assertFalse(parts.exists())
+            restart.forget(next)
+        }
+    }
+
+    @Test fun longFanqieBookResumesWithChapterChecksBeyondTheFileListLimit() = isolated { _, jobs ->
+        val row = jobs.fresh(VideoJob(token = token, platform = "番茄小说", kind = "text", tag = "EPUB"))
+        val work = jobs.owned(row)!!
+        val running = jobs.beginAttempt(row, work)!!
+        val parts = File(work, "chapters").apply { mkdir() }
+        repeat(800) { File(parts, "$it.part").createNewFile() }
+        val paused = jobs.finishAttempt(running).copy(state = TaskStatus.PAUSED, chapters = 800, chapterCount = 805)
+        jobs.write(paused)
+        val restored = jobs.load().single()
+        val task = restored.pausedTask(2)
+        assertEquals("从第 801 章继续", task.chapterHint)
+        val next = jobs.beginAttempt(restored, jobs.workspace(restored, false).let { jobs.owned(it)!! },
+            checkedByDownload = task.fanqieBook)!!
+        assertEquals(800, parts.list()!!.size)
+        assertTrue(jobs.clearWork(jobs.finishAttempt(next)))
+        assertFalse(parts.exists())
     }
 
     @Test fun removeStoppedTaskNeverReusesChangedFilesAndDropsItsWorkspace() = isolated { base, jobs ->

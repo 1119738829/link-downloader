@@ -69,6 +69,10 @@ def slim_info(info, option):
             out['vd_pixiv_uid'] = info['vd_pixiv_uid']
         if core.is_novel(info):
             out['vd_novel'] = _clean(info['vd_novel'], _BOOK)
+    elif info.get('extractor_key') == 'FanqieNovel' and core.is_novel(info):
+        book = info['vd_novel']
+        out['vd_novel'] = _clean(book, _BOOK)
+        out['vd_novel']['chapters'] = [n for n in book.get('chapters', []) if isinstance(n, str) and n.isdecimal()]
     ids = {fid for fid, _ in option.streams or []}
     formats = info.get('formats') or []
     keep = [f for f in formats if f.get('format_id') in ids] or formats
@@ -121,6 +125,8 @@ def _snapshot(tasks):
             'save_danmaku': t.save_danmaku, 'overwrite': t.overwrite, 'section': t.section, 'precise': t.precise,
             'cloud': t.cloud, 'cloud_account': t.cloud_account if t.cloud else '',
             'expected_name': t._expected_name, 'files': t.files.dump(),
+            **({'novel_cache': t.novel_cache.token} if t.novel_cache else {}),
+            **({'verify_page': page} if (page := t.fanqie_gate()) else {}),
             'pick': list(t.pick) if t.pick else None,
             'progress': t.progress, 'downloaded': t.downloaded, 'total': t.total,
             'skipped': t._frag.dump(),              # 跳过了哪几片：下完以后要告诉用户缺了多少
@@ -324,8 +330,13 @@ def load():
                 t.pick = tuple(pick)
             t._expected_name = get(it, 'expected_name', '')
             t.files.restore(it.get('files'))
+            if t.novel_cache and it.get('novel_cache'):
+                from .fanqie import ChapterCache
+                t.novel_cache = ChapterCache(get(it, 'novel_cache', ''))
             if get(it, 'canceled', False):
                 t.files.cleanup()
+                if t.novel_cache:
+                    t.novel_cache.clear()
                 continue
             t._frag.load(it.get('skipped'))
             # 在单条任务的保护范围里试做快照，避免加载成功后阻断整批保存。
@@ -337,6 +348,9 @@ def load():
                 t.status = core.FAILED
                 t.error = logsafe.redact(get(it, 'error', '')) or '上次未完成，请重试'
                 t.error_raw = logsafe.redact(get(it, 'detail', ''))
+                if info.get('extractor_key') == 'FanqieNovel':
+                    t.verify_page = get(it, 'verify_page', '')
+                    t.verify_page = t.fanqie_gate()
             rec = it.get('recovery')
             if rec:
                 if (not isinstance(rec, dict) or rec.get('step') not in ('fix', 'gif', 'extras', 'burn', 'embed', 'publish')

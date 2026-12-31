@@ -99,6 +99,20 @@ def _parse(url, probe, note, playlet, private_pick, more, again):
         if not explain.passing(why, raw):           # 作品没有了、看不了了：以前留着的也不能再用
             bridge.drop_parsed([url])
         return why
+    if not private_pick and 'fanqienovel.com' in url.lower():
+        from app import fanqie
+        from bridge_login import _cookie_path
+        if item := fanqie.match(url):
+            settings = bridge._settings()
+            try:
+                info = pacing.request(lambda: fanqie.resolve(item, settings, cookie_path=_cookie_path(fanqie.DOMAIN)))
+                result = _video_result(info, url, settings, core._Logger(), probe=False,
+                                       done=lambda _: keep([(info, [])]))
+            except fanqie.LoginRequired as exc:
+                result = dict(error=str(exc), act='login', site=fanqie.DOMAIN)
+            except fanqie.FanqieError as exc:
+                result = dict(error=str(exc))
+            return json.dumps(result, ensure_ascii=False)
     for ours, read in ((private_pick or 'pixiv.net' in url.lower(), lambda: _pixiv_result(url, private_pick, keep)), (True, lambda: _bili_list_result(url))):
         if ours and (value := read()) is not None:          # 自己读的，不经过解析内核
             if value.get('error'):
@@ -424,6 +438,25 @@ def bili_favorites():
     except Exception as e:  # noqa: BLE001
         return json.dumps({'error': _bili_error(e)}, ensure_ascii=False)
     return json.dumps({'playlist': _list_sheet(col)}, ensure_ascii=False)
+
+
+def fanqie_shelf(refresh=False):
+    from app import fanqie
+    from bridge_login import _cookie_path
+    try:
+        shelf = fanqie.bookshelf(bridge._settings(), cookie_path=_cookie_path(fanqie.DOMAIN), refresh=refresh)
+    except fanqie.FanqieError as exc:
+        shelf = dict(error=str(exc), login=isinstance(exc, fanqie.LoginRequired),
+                     verify=exc.verify_page == 'https://fanqienovel.com/bookshelf')
+    except Exception:
+        shelf = dict(error='没有读到番茄书架，请检查网络后重试')
+    return json.dumps(shelf, ensure_ascii=False)
+
+
+def fanqie_shelf_current(account):
+    from app import fanqie
+    from bridge_login import _cookie_path
+    return fanqie.shelf_current(account, cookie_path=_cookie_path(fanqie.DOMAIN))
 
 
 def _douyin_error(exc):

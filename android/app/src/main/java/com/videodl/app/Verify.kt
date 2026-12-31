@@ -21,9 +21,14 @@ internal fun verifySite(url: String, key: String): LoginSite? = VERIFY_SITES.fir
 /** 下载失败是因为哪个网站要人机验证；是别的原因，返回 null */
 internal fun verifyAsked(error: String): LoginSite? = VERIFY_SITES.firstOrNull { "${it.name}要求人机验证" in error }
 
+/** 只打开应用已核对过的书籍页或章节页，不使用错误正文里的外部链接。 */
+internal fun fanqieGate(page: String): LoginSite? =
+    if (Regex("https://fanqienovel\\.com/(?:page|reader)/[1-9][0-9]{0,19}").matches(page))
+        FANQIE.copy(url = page) else null
+
 /** 这个下载停在哪个网站的人机验证上，不是因为这个停的，是 null。重开以后接着下要重新解析一次，那时候才碰到的，停着，原因写在说明里 */
 internal val DownloadTask.gate: LoginSite? get() = when (status) {
-    TaskStatus.FAILED -> verifyAsked(error)
+    TaskStatus.FAILED -> if (fanqieBook) fanqieGate(verificationPage) else verifyAsked(error)
     TaskStatus.PAUSED -> verifyAsked(note)
     else -> null
 }
@@ -40,6 +45,7 @@ internal fun unseenNow(r: JSONObject): String = if (gateOf(r).isNotEmpty()) "ver
 
 /** 登录或导入了 [sites] 以后，这张没解析成的、因为这个网站停住的，要不要跟着重试。停在别的网站的人机验证上的不用：登录了这个，那边照样过不去 */
 internal fun VideoItem.afterLogin(sites: Collection<String>) = sites.any(::waitsFor) ||
+    state == "ok" && platform == FANQIE.name && (FANQIE.key in sites || FANQIE.name in sites) ||
     state == "error" && !dead && (act != "verify" || loginSite in sites)
 
 /** 网页里登录着的那几条 Cookie（[names]）现在的内容，没登录的是空的。[cookies]：{域名: {名字: 值}} */

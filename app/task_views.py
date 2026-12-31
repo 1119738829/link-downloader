@@ -37,7 +37,7 @@ class TaskView(Card):
         self.note = label('', 'st_warn', wrap=True)         # 下完以后的说明，单独一行、完整显示
         self.note.hide()
         self.hint = None                                    # 第一次下到弹幕版、字幕时的说明（见 TaskHint）
-        self.verify = button('去验证', lambda: win.verify_for_url(self.task.video.url), 'link', explain.VERIFY_TIP, 'user')     # 因为要人机验证才失败的
+        self.verify = button('去验证', self._verify, 'link', explain.VERIFY_TIP, 'user')     # 因为要人机验证才失败的
         self.verify.hide()
         self.name = None
         self.cover = None
@@ -105,6 +105,15 @@ class TaskView(Card):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(lambda pos: win._task_menu(self.task, self.mapToGlobal(pos)))
         self.refresh()
+
+    def _verify(self):
+        task = self.task
+        if task.status != core.FAILED:
+            return
+        if page := task.fanqie_gate():
+            self.win.verify_for_url(task.video.url, page, task=task)
+        elif human_check.asked(task.error, task.video.url):
+            self.win.verify_for_url(task.video.url)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -210,6 +219,12 @@ class TaskView(Card):
             self.detail.set_full_text(detail, raw or None, more)
 
         status = core.STATUS_TEXT.get(s, s)
+        resume = ''
+        if task.novel_cache and s in (core.PAUSED, core.FAILED):
+            count = task.video.info['vd_novel']['count']
+            saved = round(task.progress * count)
+            if saved:
+                resume = f'从第 {saved + 1} 章继续' if saved < count else '章节已齐，继续生成文件'
         if clip_wait:
             status = '正在下载片段…'
         elif rec:
@@ -218,12 +233,17 @@ class TaskView(Card):
             stage = '正在停下来…' if task._stop else task.retry or task.stage
             status = f'{task.progress * 100:.0f}%' + (f' · {stage}' if stage else '')
         elif s == core.PAUSED and task.option.kind == 'text':
-            status = '已暂停，继续时从头下'         # 小说每次都要重新核对目录、整本重写
+            if resume:
+                status = '已暂停，' + resume
+            elif not task.novel_cache:
+                status = '已暂停，继续时从头下'
         elif s == core.MERGING and task.stage:
             status = '正在停下来…' if task._stop else task.stage + (ffprog.post_text(post, task.post_eta) or '…')
         if s == core.FAILED and task.error:
             status = f'失败：{explain.offer(logsafe.redact(task.error))}'
-            if task.recovery and task.filepath:
+            if resume:
+                status += f'（重试时{resume}）'
+            elif task.recovery and task.filepath:
                 status += '（右键打开所在文件夹查看原文件，重试只继续处理）'
             elif task.downloaded and task.files.has_temp() and task.error != core.NO_PLACE:
                 # 有人点开里面的半成品，以为下到的视频没有声音
@@ -243,7 +263,7 @@ class TaskView(Card):
             self.status.setWordWrap(failed)
             self.detail.setVisible(not failed)
             self._line.setStretchFactor(self.status, 1 if failed else 0)
-        if changed('verify', failed and bool(human_check.asked(task.error, task.video.url))):
+        if changed('verify', failed and bool(task.fanqie_gate() or human_check.asked(task.error, task.video.url))):
             self.verify.setVisible(seen['verify'])
 
         done = s in (core.DONE, core.EXISTS)

@@ -389,10 +389,10 @@ class History:
                 r['exists'] = bool(present) and r['quality'] == tag
                 if present and not r['exists'] and len(present) < total:
                     r['partial'] = tag
-        elif info.get('extractor_key') == 'PixivNovel' and (info.get('vd_novel') or {}).get('kind') == 'series':
+        elif info.get('extractor_key') in ('PixivNovel', 'FanqieNovel') and (info.get('vd_novel') or {}).get('kind') == 'series':
             # 连载增加章节后仍可在历史中打开旧版，不能据此跳过新版。
-            from .core import novel_tag
-            now = [novel_tag(info['vd_novel'], ext) for ext in ('txt', 'epub')]
+            from .core import build_options
+            now = [o.tag for o in build_options(info)]
             for r in recs:
                 r['exists'] = r['exists'] and r['quality'] in now
         elif (info.get('extractor_key') or '').startswith('Douyin'):

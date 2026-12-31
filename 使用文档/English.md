@@ -48,6 +48,10 @@ If you changed the destination, check **设置 → 下载** (Settings → Downlo
 - **External downloaders.** **其他应用打开** sends a magnet link to another app. On Windows, use the default app or choose an installed download client's `.exe` for this link only. On Android, pick an app from the system list.
 - **Telegram.** Sign in within the app, including for public channels. Private messages and groups require access through your own account. Attachments in channels, groups and bot chats can be downloaded whenever your account can view them. In one-to-one chats, if the other person has protected the whole chat, the app says it cannot be saved. If only some messages are protected, those are marked **受保护**: you can see the details but not save them. Messages set to auto-delete are not listed.
 
+## Fanqie novels
+
+Paste a book or chapter link from Fanqie. To select multiple books, open **+ → 我的番茄书架** and sign in. Choose TXT for plain text or EPUB for a table of contents and inline illustrations. Only chapters available to your account on the website can be saved. Keep the original task and parsing history to resume after an interruption.
+
 ## Pixiv
 
 Paste a Pixiv link on Windows or Android. Follow the sign-in prompt, finish verification on the Pixiv page and select **完成** (Done). After switching accounts, paste the link again. Open **详细信息** (Details) on a work's card to see its tags and description when available.
@@ -58,7 +62,7 @@ Paste a Pixiv link on Windows or Android. Follow the sign-in prompt, finish veri
 
 **Private bookmarks.** Open your own profile to see **我的私密画作收藏** (My private artwork bookmarks) and **我的私密小说收藏** (My private novel bookmarks). Entering, switching between or leaving these lists clears the current selection. Automatic downloads are off by default here. Switching accounts clears the previous account's private lists.
 
-**Novels.** A work link saves one story or one chapter. For a full series, select **解析整本** (Load full series) on a chapter card or paste the series link. On the series card select **下载**. The app combines the published chapters in reading order into one file, with the tags and description when available. Pick the format on the card: **TXT** is plain UTF-8 text with markers or links where the illustrations go, and **EPUB（带插图）** is an e-book with a cover, a table of contents and the illustrations in place. To make EPUB the default, turn on **Pixiv 小说默认存成 EPUB** in Settings. Only free, public text is supported. Chapters your account cannot open (private, friends-only or hidden R-18 works) are skipped. The card shows how many, and the saved book marks where they belong. A lost connection, an expired sign-in or a changed chapter list stops the download without saving an incomplete book.
+**Novels.** A work link saves one story or one chapter. For a full series, select **解析整本** (Load full series) on a chapter card or paste the series link. On the series card select **下载**. The app combines the published chapters in reading order into one file, with the tags and description when available. Pick the format on the card: **TXT** is plain UTF-8 text with markers or links where the illustrations go, and **EPUB（带插图）** is an e-book with a cover, a table of contents and the illustrations in place. To make EPUB the default, turn on **小说默认存成 EPUB** in Settings. Only free, public text is supported. Chapters your account cannot open (private, friends-only or hidden R-18 works) are skipped. The card shows how many, and the saved book marks where they belong. A lost connection, an expired sign-in or a changed chapter list stops the download without saving an incomplete book.
 
 ## What's new in 2.9.9
 

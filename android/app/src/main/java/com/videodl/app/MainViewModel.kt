@@ -106,6 +106,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onVerified(data: android.content.Intent?) {
         val key = data?.getStringExtra("key").orEmpty()
         if (key == "douyin.com") closeDouyinFavorites()
+        if (key == FANQIE.key) fanqieShelf = null
         stops.verified(key)
         kept.whenShown {
             val cards = items.filter { it.afterVerify(key) }
@@ -137,6 +138,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             shownSheet = value
         }
     var loadingEpisodes by mutableStateOf(false)
+    internal var fanqieShelf by mutableStateOf<FanqieShelf?>(null)
     /** 解析好的卡片，再去读时碰到了人机验证 */
     internal var stuckCard by mutableStateOf<StuckCard?>(null)
     var duplicate by mutableStateOf<Pair<VideoItem, HistoryHit>?>(null)
@@ -725,10 +727,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 上次没解析成功的又粘贴一次（登录好了、开了代理再分享过来）：重新解析，不是只说一句「已经在列表里了」。
         // 主页和列表也是：从头再读，看看有没有新的
         val asked = urls.toSet()
-        val again = items.filter { it.url in asked && (it.state in setOf("error", "paused", "list") || it.canReloadPixiv(fromCollection)) }
+        fun shelfDownload(item: VideoItem) = fromCollection && autoRes != null && item.url.startsWith("https://fanqienovel.com/page/")
+        val again = items.filter { it.url in asked && (it.state in setOf("error", "paused", "list") ||
+            it.canReloadPixiv(fromCollection) || it.state == "ok" && shelfDownload(it)) }
         val anew = if (renew) items.filter { it.url in asked && it.state == "ok" && it.privatePick == privatePick } - again.toSet() else emptyList()
         again.forEach {
             if (it.state != "ok") it.keepForNow()
+            if (shelfDownload(it)) it.picked = ""
             it.setOrigin(fromCollection, episodes[it.url], privatePick, autoRes)
         }
         // 新解析的放在最上面；一次加入多个时保持原来的先后顺序
@@ -740,7 +745,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val n = submittedUrls(fresh, (again + anew).map { it.url })
         val seq = toastSeq
-        val reuse = if (renew || privatePick.isNotEmpty()) emptyList() else added
+        val reuse = if (renew || privatePick.isNotEmpty()) emptyList() else
+            added + again.filter { it.state == "ok" && shelfDownload(it) }
         fun announce(hits: Int) {
             if (quiet || seq != toastSeq || batch != batchNo) return
             if (report != null) report(n, hits)

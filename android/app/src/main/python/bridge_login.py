@@ -355,7 +355,7 @@ def cookies_import(src_path):
         return _commit_import(by_site)
 
 
-def _verify_pixiv(cookies):
+def _verify_site(site, cookies):
     """只用这一次提交的登录，避免上次保存的会话让未登录的网页通过验证。"""
     from app import pixiv
     opts = {'quiet': True, 'logger': bridge._core._Logger(), 'socket_timeout': 12}
@@ -366,13 +366,16 @@ def _verify_pixiv(cookies):
         with bridge._core.yt().YoutubeDL(opts, auto_init=False) as ydl:
             for cookie in cookies:
                 ydl.cookiejar.set_cookie(cookie)
+            if site == 'fanqienovel.com':
+                checked = _sites.check(site, bridge._settings(), saved=True, force=True, net=_sites._Net(ydl=ydl))
+                return '' if checked.state == _sites.OK else '未能确认番茄小说登录，请完成网页登录后重试'
             uid = pixiv.verify_login(ydl)
             if not isinstance(uid, str) or not re.fullmatch('[1-9][0-9]*', uid):
                 return '还没有登录 Pixiv，请完成验证后重试'
     except pixiv.PixivLoginRequired:
         return '还没有登录 Pixiv，请完成验证后重试'
     except Exception:  # noqa: BLE001 - 异常可能含登录信息
-        return '暂时无法确认 Pixiv 登录，请检查网络后重试'
+        return f'暂时无法确认 {_sites.name_of(site)} 登录，请检查网络后重试'
     return ''
 
 
@@ -412,21 +415,27 @@ def site_cookies_save(site, cookies_json):
         if not isinstance(session, str) or not re.fullmatch(r'[^;\s\x00-\x1f\x7f]{1,4096}', session):
             return json.dumps({'error': '请先在下方登录 Pixiv'}, ensure_ascii=False)
         by_domain = {site: {'PHPSESSID': session}}
+    if site == 'fanqienovel.com':
+        pairs = by_domain.get(site) if isinstance(by_domain, dict) else None
+        if not isinstance(pairs, dict) or not any(pairs.get(k) for k in ('sessionid', 'sessionid_ss')):
+            return json.dumps({'error': '请先在下方登录番茄小说'}, ensure_ascii=False)
+        by_domain = {site: pairs}
     cookies = _from_page(by_domain)
     if not cookies:
         return json.dumps({'error': '没有拿到登录信息，请确认已经登录成功'}, ensure_ascii=False)
     site = re.sub(r'[^\w.-]+', '_', site)[:80] or 'site'
-    if site == 'pixiv.net':
+    verify = site in ('pixiv.net', 'fanqienovel.com')
+    if verify:
         with _store_lock:
             revision = _store_revision
-        error = _verify_pixiv(cookies)
+        error = _verify_site(site, cookies)
         if error:
             return json.dumps({'error': error}, ensure_ascii=False)
     with _store_lock:
-        if site == 'pixiv.net' and revision != _store_revision:
+        if verify and revision != _store_revision:
             return json.dumps({'error': '登录信息已变化，请重新确认'}, ensure_ascii=False)
         _save_site(site, cookies)
-        if site == 'pixiv.net':
+        if verify:
             _sites.forget(site)
             return json.dumps(dict(json.loads(cookies_status()), verified=True), ensure_ascii=False)
         return cookies_status()

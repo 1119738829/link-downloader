@@ -58,12 +58,18 @@ internal fun VideoJob.pausedTask(nextId: Long): DownloadTask {
         it.done = done
         it.total = total
         it.progress = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
+        if (it.fanqieBook && chapterCount > 0) {
+            it.chapterCount = chapterCount
+            it.chapters = chapters.coerceIn(0, chapterCount)
+            it.progress = it.chapters.toFloat() / chapterCount
+        }
         it.unsupported = token.isEmpty()
         it.needsRestart = state == TaskStatus.SAVING || state == TaskStatus.FINISHING || state == VideoJob.REVIEW
         it.note = when {
             it.unsupported -> "无法核实原链接，请重新解析后下载。"
             state == VideoJob.REVIEW -> "原来的缓存无法安全续用，请确认是否从头下载。"
             it.needsRestart -> "上次正在保存，可能已有文件。请先检查，再决定是否重新下载。"
+            it.fanqieBook -> "继续时会核对目录和阅读权限，只下载缺少的章节。"
             state == TaskStatus.FAILED -> "上次下载失败，继续时会联网核对来源和已下载内容，可能额外消耗流量。"
             else -> "继续时会联网核对来源、清晰度和已下载内容，可能额外消耗流量。"
         }
@@ -96,10 +102,13 @@ internal data class VideoJob(
     val mime: String = "",
     val nameRules: FileNaming = FileNaming.OLD,
     val episode: String = "",
+    val chapters: Int = 0,
+    val chapterCount: Int = 0,
 ) {
     fun json(): JSONObject {
         val row = JSONObject().put("v", 1).put("id", id).put("created", created)
         if (history > 0) return row.put("history", history).put("mime", mime)
+        if (chapterCount > 0) row.put("chapters", chapters).put("chapterCount", chapterCount)
         return row.put("token", safeToken(token)).put("source", source)
             .put("title", display(title)).put("platform", display(platform)).put("kind", kind).put("tag", display(tag))
             .put("duration", duration).put("from", section?.first).put("to", section?.second)
@@ -111,7 +120,7 @@ internal data class VideoJob(
     }
 
     /** 缓存已由应用清掉，任务不再引用原来的工作目录，进度从零算。之后重试或继续直接用新目录。 */
-    fun withoutWork() = copy(work = "", identity = "", workFiles = null, done = 0)
+    fun withoutWork() = copy(work = "", identity = "", workFiles = null, done = 0, chapters = 0, chapterCount = 0)
 
     companion object {
         const val REVIEW = "review"
@@ -147,7 +156,8 @@ internal data class VideoJob(
                 row.optDouble("duration", 0.0), section, picks, row.optInt("images"), row.optBoolean("burn"),
                 row.optBoolean("cover"), row.getLong("done").coerceAtLeast(0), row.getLong("total").coerceAtLeast(0),
                 row.getString("state"), row.optString("work"), row.optString("identity"), files,
-                nameRules = FileNaming.read(row.optString("naming")), episode = row.optString("episode"))
+                nameRules = FileNaming.read(row.optString("naming")), episode = row.optString("episode"),
+                chapters = row.optInt("chapters"), chapterCount = row.optInt("chapterCount"))
         }
     }
 }
@@ -226,7 +236,8 @@ internal class VideoJobs(base: File) {
         check(target.mkdir())
         created += work
         File(target, OWNER).writeText(UUID.randomUUID().toString())
-        return job.copy(work = work, identity = identity(target), workFiles = emptySet(), done = 0, state = TaskStatus.PAUSED)
+        return job.copy(work = work, identity = identity(target), workFiles = emptySet(), done = 0,
+            chapters = 0, chapterCount = 0, state = TaskStatus.PAUSED)
     }
 
     /** 选出这一轮要用的工作目录。旧缓存不能直接续用时抛 [StaleWork]，用户确认从头下载后带 approved 再来。 */

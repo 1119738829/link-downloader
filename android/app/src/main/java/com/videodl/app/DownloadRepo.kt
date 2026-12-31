@@ -39,13 +39,22 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
     internal val episode = item.episode
     internal var subtitleFolder = Storage.SUBS_FOLDER
     internal var job: VideoJob? = null // 仅由后台存盘队列更新
-    internal var lastProgressSave = 0L
+    private var lastProgressSave = 0L
     internal var historyId = 0L
     internal var needsRestart by mutableStateOf(false)
     internal var restartApproved = false
     internal var unsupported = false
     internal val canResume get() = status == TaskStatus.PAUSED && !unsupported && !needsRestart
     val platform = item.platform
+    internal val fanqieBook get() = platform == FANQIE.name && option.kind == "text"
+    internal var verificationPage by mutableStateOf("")
+    internal var chapters by mutableStateOf(0)
+    internal var chapterCount by mutableStateOf(0)
+    internal val chapterHint get() = when {
+        !fanqieBook || chapters <= 0 || needsRestart -> ""
+        chapters < chapterCount -> "从第 ${chapters + 1} 章继续"
+        else -> "章节已齐，继续生成文件"
+    }
     val thumbnail = item.thumbnail
     val duration = item.duration
     var imageCount = item.images.size
@@ -156,15 +165,32 @@ class DownloadTask(val id: Long, item: VideoItem, optIndex: Int, val burn: Boole
 
     internal fun accepts(cb: DownloadCallback) = callback === cb && !cb.cancelled && status == TaskStatus.RUNNING
 
-    /** 正在下载的报上来的进度 */
-    internal fun report(d: Long, t: Long, sp: Long, st: String) {
+    /** 更新界面，返回是否需要写任务快照。章节本身由下载器逐章落盘。 */
+    internal fun report(d: Long, t: Long, sp: Long, st: String, now: Long = System.nanoTime()): Boolean {
         val p = if (t > 0) (d.toFloat() / t).coerceIn(0f, 1f) else 0f
+        // 旧内核读取封面时会报告 0。只有发现损坏、要从首章修复时才能清零。
+        if (fanqieBook && d == 0L && chapters > 0 && !st.startsWith("正在修复")) return false
         stage = st
-        if (option.kind == "text") { progress = p; return }         // 小说报的是读到第几章，不是字节：只用来画进度
-        // HLS / DASH 的总大小是边下边估的，算出来的百分比会来回跳：数据没变少就不往回退（从头重下时数据会变少，照实写）
-        progress = if (d >= done) maxOf(p, progress) else p
-        // 只下一段时，定位好才知道要下多少（这之前 t 是 0）：先不写总大小，按时长估的那个常常比已经下的还小
-        done = d; if (t > 0 || section != null) total = t; speed = sp
+        var saveNow = false
+        if (option.kind == "text") {
+            progress = p
+            if (fanqieBook) {
+                val previous = chapters
+                chapters = (d / 1000).toInt()
+                chapterCount = (t / 1000).toInt()
+                // 生成文件时只有说明在变化。首章、修复回退和全部读完立即保存。
+                if (chapters == previous) return false
+                saveNow = previous == 0 || chapters < previous || chapters == chapterCount
+            }
+        } else {
+            // HLS / DASH 的总大小是边下边估的，算出来的百分比会来回跳：数据没变少就不往回退（从头重下时数据会变少，照实写）
+            progress = if (d >= done) maxOf(p, progress) else p
+            // 只下一段时，定位好才知道要下多少（这之前 t 是 0）：先不写总大小，按时长估的那个常常比已经下的还小
+            done = d; if (t > 0 || section != null) total = t; speed = sp
+        }
+        if (!saveNow && lastProgressSave != 0L && now - lastProgressSave < 2_000_000_000L) return false
+        lastProgressSave = now
+        return true
     }
 
     internal fun stopped() {
@@ -389,7 +415,8 @@ object DownloadRepo {
             onMessage?.invoke("相同任务已在下载列表中")
             return
         }
-        task.status = TaskStatus.QUEUED; task.error = ""; task.note = ""; task.stage = ""; task.progress = 0f; task.done = 0; task.speed = 0
+        if (!task.fanqieBook) task.progress = 0f
+        task.status = TaskStatus.QUEUED; task.error = ""; task.note = ""; task.stage = ""; task.done = 0; task.speed = 0
         start(task)
     }
 
@@ -477,6 +504,13 @@ object DownloadRepo {
 
     private fun checkpoint(task: DownloadTask, clear: Boolean = false, remove: Boolean = false): kotlinx.coroutines.Job {
         val status = task.status
+        if (clear && task.fanqieBook) {
+            task.chapters = 0
+            task.chapterCount = 0
+            if (status != TaskStatus.DONE) task.progress = 0f
+        }
+        val chapters = task.chapters
+        val chapterCount = task.chapterCount
         val bytes = task.done
         val total = task.total
         val historyId = task.historyId
@@ -484,7 +518,8 @@ object DownloadRepo {
         val review = task.needsRestart
         return scope.launch(disk) {
             val before = task.job ?: return@launch
-            var row = before.copy(done = bytes, total = total, state = if (review) VideoJob.REVIEW else status)
+            var row = before.copy(done = bytes, total = total, chapters = chapters, chapterCount = chapterCount,
+                state = if (review) VideoJob.REVIEW else status)
             if (clear) {
                 val cleared = runCatching { jobs.clearWork(before) }.getOrDefault(false)
                 if (!cleared) scope.launch(Dispatchers.Main) {
@@ -529,7 +564,7 @@ object DownloadRepo {
             var choice = task.option.choice
             if (task.parseKey.isEmpty()) {
                 if (row.token.isEmpty()) throw RestoreError("无法核实原链接，请重新解析。")
-                withContext(Dispatchers.Main) { task.stage = "核对原链接和清晰度" }
+                withContext(Dispatchers.Main) { task.stage = if (task.fanqieBook) "核对目录和阅读权限" else "核对原链接和清晰度" }
                 val result = runCatching { PyBridge.videoResume(row.token, original.absolutePath, cb) }.getOrNull()
                 key = result?.optString("key").orEmpty()
                 if (cb.cancelled || result?.optBoolean("cancelled") == true) throw CancellationException("已取消")
@@ -541,7 +576,8 @@ object DownloadRepo {
                     throw RestoreError("原来的缓存无法安全续用，需要从头下载。", true)
             }
             val work = withContext(disk) {
-                task.job = jobs.beginAttempt(row, original, checkedByDownload = key.isNotEmpty())
+                // 长篇小说的缓存可能多于工作目录清单上限。番茄在生成文件时逐章核对书号和章节号。
+                task.job = jobs.beginAttempt(row, original, checkedByDownload = key.isNotEmpty() || task.fanqieBook)
                     ?: throw RestoreError("缓存已变更，不能继续使用。", true)
                 original
             }
@@ -552,11 +588,11 @@ object DownloadRepo {
                     task.parseKey = key
                     key = ""
                 }
-                if (approved) { task.done = 0; task.progress = 0f }
+                if (approved) { task.done = 0; task.progress = 0f; task.chapters = 0; task.chapterCount = 0 }
                 task.needsRestart = false
                 task.restartApproved = false
                 task.note = ""
-                task.stage = ""
+                task.stage = if (task.fanqieBook) "核对目录和阅读权限" else ""
             }
             return work
         } finally {
@@ -574,12 +610,7 @@ object DownloadRepo {
                 cb = DownloadCallback { d, t, sp, st ->
                     scope.launch(Dispatchers.Main) progress@{
                         if (!task.accepts(cb)) return@progress
-                        task.report(d, t, sp, st)
-                        val now = System.nanoTime()
-                        if (task.lastProgressSave == 0L || now - task.lastProgressSave >= 2_000_000_000L) {
-                            task.lastProgressSave = now
-                            checkpoint(task)
-                        }
+                        if (task.report(d, t, sp, st)) checkpoint(task)
                     }
                 }
                 val claimed = withContext(Dispatchers.Main) {
@@ -604,7 +635,7 @@ object DownloadRepo {
                         if (cb.cancelled || r.optBoolean("cancelled")) throw CancellationException("已取消")
                         keep = !r.optBoolean("login_changed")
                         finishAttempt(task)
-                        setStatus(task, TaskStatus.FAILED, r.getString("error"))
+                        setStatus(task, TaskStatus.FAILED, r.getString("error"), r.optString("verifyPage"))
                         Notifier.failed(app, task)
                         return@withPermit
                     }
@@ -849,6 +880,7 @@ object DownloadRepo {
                         task.speed = 0
                     }
                 } catch (e: Exception) {
+                    if (task.fanqieBook) keep = true
                     finishAttempt(task)
                     setStatus(task, TaskStatus.FAILED, storageFull(e) ?: e.message ?: e.javaClass.simpleName)
                     Notifier.failed(app, task)
@@ -1025,10 +1057,11 @@ object DownloadRepo {
         }
     }
 
-    private suspend fun setStatus(task: DownloadTask, status: String, error: String = "") =
+    private suspend fun setStatus(task: DownloadTask, status: String, error: String = "", verifyPage: String = "") =
         withContext(Dispatchers.Main) {
             task.status = status
             task.error = error
+            task.verificationPage = verifyPage
             task.postProgress = 0f; task.postLeft = -1
             if (status != TaskStatus.RUNNING) task.speed = 0
             if (status == TaskStatus.SAVING) checkpoint(task).join()

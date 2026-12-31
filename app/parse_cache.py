@@ -2,7 +2,7 @@
 
 一个链接一行，放在 parsed.db 里。和 results.db 分开：那一份跟着首页的卡片走，卡片移除了就没有了。留多久在设置里选，到时间自己清掉。
 - 认错比多解析一次糟得多：说得准是统计、分享用的参数才去掉，拿不准的算两个链接（link_key）。
-- 没解析成的、过一会儿就不一样的（直播、小说）、没查全的都不留，下次重新解析（_lasting）。刚发布的、图片地址快过期的，少留一会儿（_until）。
+- 没解析成的、直播、没查全的都不留。番茄只留整本目录，下载前再向网站核对章节和权限。
 - 登录、退出、换账号以后，那个网站的不算数了：一起记着是哪份登录解析的，取的时候对一下。不存登录内容、私密收藏、带着账号密码的网址，和 result_store.py 一样。
 - 存的是网站给的原样：清晰度列表、下载过没有，用的时候按当时的设置重新算。软件、解析内核换了版本，以前的全不要。
 """
@@ -25,6 +25,7 @@ MOST = 30 << 20                 # 最多占多大，超了从最早的开始清
 
 # 是哪个作品全写在路径里的网址，后面的参数只留真正管用的，别的都是从哪里点开的、谁分享的：(域名, 路径, 留哪些参数)
 _EXACT = [(domain, re.compile(path), frozenset(keep.split())) for domain, path, keep in (
+    ('fanqienovel.com', r'/page/[1-9][0-9]{0,19}', ''),
     ('bilibili.com', r'/video/\w+', 'p t'), ('bilibili.com', r'/bangumi/play/ep\d+', 't'), ('b23.tv', r'/\w+', 'p t'), ('bili2233.cn', r'/\w+', 'p t'),
     ('youtube.com', r'/watch', 'v list t start end'), ('youtube.com', r'/(?:shorts|live|embed)/[\w-]{11}', 'list t start end'), ('youtu.be', r'/[\w-]{11}', 'list t'),
     ('douyin.com', r'/(?:share/)?(?:video|note|slides)/\d+', ''), ('iesdouyin.com', r'/share/(?:video|note|slides)/\d+', ''), ('v.douyin.com', r'/[\w-]+', ''),
@@ -95,7 +96,11 @@ class _Row(NamedTuple):
 
 def _lasting(info):
     """过一会儿就不一样的、没查全的、从网页里找到的，不留"""
-    return not (info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming', 'post_live') or info.get('vd_novel')
+    book = info.get('vd_novel')
+    if book and not (info.get('extractor_key') == 'FanqieNovel' and book.get('kind') == 'series'
+                     and book.get('chapters') and len(book['chapters']) == book.get('count') == book.get('total')):
+        return False
+    return not (info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming', 'post_live')
                 or core.unseen(info) or info.get('vd_partial') or str(info.get('id') or '').startswith('sniff_'))
 
 
@@ -107,6 +112,8 @@ def _ends(url):
 
 def _until(info, now):
     """最多能用到什么时候：[时刻]"""
+    if info.get('extractor_key') == 'FanqieNovel':
+        yield now + 7 * DAY
     if now - (info.get('timestamp') or 0) < DAY:            # 刚发布的，更清楚的几档网站常常过几个小时才转好
         yield now + HOUR
     pictures = [info.get('thumbnail'), *(i.get(k) for i in info.get('vd_gallery') or () for k in ('url', 'thumb'))]

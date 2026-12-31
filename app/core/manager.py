@@ -284,7 +284,7 @@ class DownloadManager:
         with self._lock:
             if task.status not in (core.PAUSED, core.FAILED, core.CANCELED) or not task._settled.is_set():
                 return
-            self._transition(task, core.QUEUED, _stop=None, error='', error_raw='')
+            self._transition(task, core.QUEUED, _stop=None, error='', error_raw='', verify_page='')
         self.on_update(task)
         self._schedule()
 
@@ -308,10 +308,12 @@ class DownloadManager:
 
     def remove(self, task):
         with self._lock:
-            if task in self.tasks and task.status not in (core.RUNNING, core.MERGING):
-                self.tasks.remove(task)
-                return True
-        return False
+            if task not in self.tasks or task.status in (core.RUNNING, core.MERGING):
+                return False
+            self.tasks.remove(task)
+        if task.novel_cache:
+            task.novel_cache.clear()
+        return True
 
     def _schedule(self):
         limit = self.get_settings().max_concurrent
@@ -612,7 +614,8 @@ class DownloadManager:
         except OSError:
             if not task._stop:
                 raise
-            self._stopped(task)         # 等网络盘回话的时候点了暂停、取消
+            if self._stopped(task) and task.novel_cache:  # 等网络盘回话的时候点了取消
+                task.novel_cache.clear()
             return
         if task.option.convert == 'photo_movie':
             return self._download_photo_movie(task)
@@ -948,13 +951,20 @@ class DownloadManager:
 
     def _download_novel(self, task):
         """整本只发布一个校验过目录的成品。不把未完成的正文交给历史、转码或上传。"""
-        from .. import pixiv, pixiv_novel
+        from functools import partial
+        from .. import fanqie, pixiv, pixiv_novel
         settings, info, ext = self.get_settings(), task.video.info, task.option.format
         temp = ''
 
         def progress(done, total, more=''):
-            task.progress, task.downloaded = done / total, stream.tell()
-            task.stage = f'正在保存小说 · {int(done)}/{total} 章' + (more and f' · {more}')
+            if not task.novel_cache or done or not more or more.startswith('正在修复'):
+                task.progress, task.downloaded = done / total, stream.tell()
+            elif task.progress:
+                done = round(task.progress * total)
+            if task.novel_cache and more.startswith(('正在生成', '正在修复')):
+                task.stage = more
+            else:
+                task.stage = f'正在保存小说 · {int(done)}/{total} 章' + (more and f' · {more}')
             self.on_update(task)
 
         try:
@@ -962,28 +972,37 @@ class DownloadManager:
                 raise pixiv.PixivError('小说任务缺少书目信息，请重新解析')
             if task._stop:
                 raise InterruptedError
-            # 整本每次重读，先清理退出时登记且未变动的半成品。保留外部修改的文件。
+            # 每次重新生成成品。番茄的章节断点独立保留到发布成功。
             task.files.cleanup()
-            task.progress, task.downloaded, task.total = 0.0, 0, 0
-            task.stage = '正在核对小说和登录账号'
+            if not task.novel_cache:
+                task.progress, task.downloaded, task.total = 0.0, 0, 0
+            is_fanqie = info['extractor_key'] == 'FanqieNovel'
+            task.stage = '正在核对番茄小说目录和阅读权限' if is_fanqie else '正在核对小说和登录账号'
             self.on_update(task)
             core.site_cookies_fresh(task.video.url, self.log)
-            with pixiv.PixivClient(settings, should_stop=lambda: bool(task._stop)) as client:
-                if client.uid != info.get('vd_pixiv_uid'):
-                    raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新解析')
+            with contextlib.ExitStack() as stack:
+                if is_fanqie:
+                    # 只借用文件名处理，避免加载浏览器或其他站点的登录信息。
+                    ydl = stack.enter_context(core.yt().YoutubeDL({'quiet': True, 'windowsfilenames': True}, auto_init=False))
+                    save = partial(fanqie.save, settings, cache=task.novel_cache)
+                else:
+                    client = stack.enter_context(pixiv.PixivClient(settings, should_stop=lambda: bool(task._stop)))
+                    if client.uid != info.get('vd_pixiv_uid'):
+                        raise pixiv.PixivLoginRequired('Pixiv 登录账号已更换，请重新解析')
+                    ydl = client.ydl
+                    save = partial(pixiv_novel.save, client)
                 if task._stop:
                     raise InterruptedError
 
                 def stem():
-                    name = client.ydl.prepare_filename({**info, 'ext': ext}, outtmpl=self._outtmpl(task, settings))
+                    name = ydl.prepare_filename({**info, 'ext': ext}, outtmpl=self._outtmpl(task, settings))
                     return os.path.splitext(name)[0]
                 temp = task.files.temp(f'{stem()}.{ext}')
                 stamp = None
                 try:
                     with open(temp, 'xb') as stream:
                         stamp = os.fstat(stream.fileno())
-                        skipped, note = pixiv_novel.save(client, info, stream, ext, progress=progress,
-                                                         should_stop=lambda: bool(task._stop))
+                        skipped, note = save(info, stream, ext, progress=progress, should_stop=lambda: bool(task._stop))
                         stream.flush()
                         os.fsync(stream.fileno())
                 finally:
@@ -1004,16 +1023,22 @@ class DownloadManager:
             task.note = note
             task.filepath = temp
             task.files.publish(task, temp, name)
+            if task.novel_cache:
+                task.novel_cache.clear()
         except Exception as exc:
-            task.progress, task.downloaded, task.total = 0.0, 0, 0
+            if not task.novel_cache:
+                task.progress, task.downloaded, task.total = 0.0, 0, 0
             if temp:
                 task.filepath = ''
                 task.files.cleanup()
             if task._stop:
-                self._stopped(task)
+                if self._stopped(task):
+                    self._cleanup_partial(task)
             else:
-                msg, raw = (str(exc), '') if isinstance(exc, pixiv.PixivError) else core.friendly_error(exc, task.video.url)
-                self._fail_task(task, error=msg, error_raw=raw)
+                known = isinstance(exc, (fanqie.FanqieError, pixiv.PixivError))
+                msg, raw = (str(exc), '') if known else core.friendly_error(exc, task.video.url)
+                page = exc.verify_page if isinstance(exc, fanqie.FanqieError) else ''
+                self._fail_task(task, error=msg, error_raw=raw, verify_page=page)
             return
         self._finish(task)
 
@@ -1939,6 +1964,9 @@ class DownloadManager:
     @staticmethod
     def _cleanup_partial(task):
         task.files.cleanup()
+        if task.novel_cache:
+            task.novel_cache.clear()
+            task.progress, task.downloaded = 0.0, 0
         task.recovery = {}
 
     def _drop_old_partials(self, task, old_name):

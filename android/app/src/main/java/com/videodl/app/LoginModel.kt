@@ -125,6 +125,7 @@ internal class LoginModel(private val vm: MainViewModel) {
                 val names = r.optJSONArray("imported")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
                 if (PIXIV.name in names || PIXIV.key in names) vm.clearPixivResults()
                 if (DOUYIN.name in names || DOUYIN.key in names) vm.closeDouyinFavorites()
+                if (FANQIE.name in names || FANQIE.key in names) vm.fanqieShelf = null
                 retryAfterLogin("已导入 ${if (names.size > 3) "${names.size} 个网站" else names.joinToString("、")} 的登录信息",
                     r.optJSONArray("added")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty())
                 checkLogins(force = true)
@@ -139,6 +140,7 @@ internal class LoginModel(private val vm: MainViewModel) {
                 r?.let { cookieSites = parseCookies(it) }
                 if (site.site == PIXIV.key) vm.clearPixivResults()
                 if (site.site == DOUYIN.key) vm.closeDouyinFavorites()
+                if (site.site == FANQIE.key) vm.fanqieShelf = null
                 // App 里网页登录留下的登录状态也清掉（下次登录从头来）
                 CookieManager.getInstance().removeAllCookies(null)
                 CookieManager.getInstance().flush()
@@ -151,6 +153,7 @@ internal class LoginModel(private val vm: MainViewModel) {
     fun onSiteLoggedIn(said: String, site: String) {
         if (site == PIXIV.key) vm.clearPixivResults()
         if (site == DOUYIN.key) vm.closeDouyinFavorites()
+        if (site == FANQIE.key) vm.fanqieShelf = null
         refreshCookies()
         loginStates.clear()
         if (checkingLogins) checkAfterSave = true else if (showCookieManager) checkLogins()

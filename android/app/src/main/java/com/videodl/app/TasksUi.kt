@@ -47,10 +47,11 @@ private fun taskStatus(task: DownloadTask): Pair<String, Color> =
     TaskStatus.PAUSED -> when {
         task.waitingForNetwork -> "等待确认网络 · 可点继续重试"
         task.heldByNet -> "已暂停 · 等连上 Wi-Fi"
-        task.option.kind == "text" -> "已暂停，继续时从头下"         // 小说每次都要重新核对目录、整本重写
+        task.fanqieBook -> if (task.chapterHint.isEmpty()) "已暂停" else "已暂停，" + task.chapterHint
+        task.option.kind == "text" -> "已暂停，继续时从头下"
         else -> "已暂停"
     } to P.warn
-    else -> "下载失败" to P.err
+    else -> (if (task.chapterHint.isEmpty()) "下载失败" else "失败，重试时" + task.chapterHint) to P.err
 }
 
 internal fun subtitleHint(folder: String, outputs: List<SavedOutput>): String {
@@ -79,7 +80,9 @@ private fun TaskMessage(task: DownloadTask) {
 private fun TaskVerify(task: DownloadTask, vm: MainViewModel) {
     val site = task.gate ?: return
     val verify = rememberVerify(vm)
-    OutlineButton("去验证", Modifier.padding(top = 8.dp), icon = LineIcons.User) { verify(site, site.url, "") }
+    OutlineButton("去验证", Modifier.padding(top = 8.dp), icon = LineIcons.User) {
+        verify(site, site.url, if (site.key == FANQIE.key) site.url else "")
+    }
 }
 
 @Composable
@@ -190,7 +193,7 @@ internal fun TasksScreen(vm: MainViewModel, back: () -> Unit) {
 private fun VideoActions(vm: MainViewModel) {
     var ask by remember { mutableStateOf<CancelAsk?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (vm.tasks.isEmpty()) "${vm.waitingCount + vm.heldCount} 个还没开始下载" else if (vm.tasks.any { it.platform == "Pixiv" }) "作品任务" else "视频任务",
+        Text(if (vm.tasks.isEmpty()) "${vm.waitingCount + vm.heldCount} 个还没开始下载" else if (vm.tasks.any { it.platform == "Pixiv" || it.fanqieBook }) "作品任务" else "视频任务",
             color = P.text2, fontSize = 14.sp)
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
             if (vm.tasks.any { it.pausable }) TextButton(onClick = { vm.pauseVideos() }) { Text("全部暂停", color = P.brand) }

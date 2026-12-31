@@ -441,6 +441,7 @@ private fun ResultList(vm: MainViewModel, list: LazyListState) {
                     val total = vm.items.size - lists
                     val galleries = vm.items.count { it.state == "ok" && it.gallery.isNotEmpty() }
                     val unit = when {
+                        vm.items.any { it.platform == FANQIE.name || it.loginSite == FANQIE.key } -> "个作品"
                         vm.items.any { it.platform == "Pixiv" || it.loginSite == PIXIV.key } -> "个作品"
                         galleries == 0 -> "个视频"
                         galleries == total -> "篇图文"
@@ -557,6 +558,7 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                         MenuItem(LineIcons.Globe, "网站登录信息") { plusMenu = false; vm.showCookieManager = true }
                         MenuItem(LineIcons.BrandTelegram, "我的 Telegram 对话") { plusMenu = false; vm.tg.openPicker() }
                         MenuItem(LineIcons.BrandDouyin, "我的抖音收藏夹") { plusMenu = false; vm.openFavorites(douyin = true) }
+                        MenuItem(LineIcons.Book, "我的番茄书架") { plusMenu = false; vm.openFanqieShelf() }
                         MenuItem(LineIcons.BrandKuaishou, "导入快手选集清单") {
                             plusMenu = false
                             runCatching { pickKsCatalog.launch(arrayOf("text/plain")) }

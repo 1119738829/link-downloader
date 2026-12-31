@@ -35,6 +35,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     if opt.convert == 'photo_movie' and not info.get('vd_photo_movie'):
         return json.dumps({'error': GONE}, ensure_ascii=False)
     os.makedirs(out_dir, exist_ok=True)
+    if info.get('extractor_key') == 'FanqieNovel':
+        return _fanqie_download(info, opt, index, out_dir, callback)
     if info.get('extractor_key') in ('Pixiv', 'PixivNovel'):
         return _pixiv_download(key, info, opt, index, out_dir, callback, pick)
     if opt.kind == 'gallery':
@@ -181,6 +183,48 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
 
 
+def _book_progress(callback, *, fanqie=False):
+    def say(done, total, more=''):
+        stage = f'已读取 {int(done)}/{total} 章' + (more and f' · {more}')
+        if fanqie and more and done in (0, total):
+            stage = more
+        callback.on_progress(done * 1000, total * 1000, 0, stage)
+    return say
+
+
+def _fanqie_download(info, opt, index, out_dir, callback):
+    from app import fanqie
+    from bridge_login import _cookie_path
+    import tempfile
+    tmp = None
+    try:
+        cache = fanqie.ChapterCache(workspace=out_dir) if info['vd_novel']['kind'] == 'series' else None
+        with tempfile.NamedTemporaryFile(mode='wb', suffix=f'.{opt.format}.part', dir=out_dir, delete=False) as file:
+            tmp = file.name
+            _, note = fanqie.save(bridge._settings(), info, file, opt.format, cache=cache,
+                                  cookie_path=_cookie_path(fanqie.DOMAIN), should_stop=callback.is_cancelled,
+                                  progress=_book_progress(callback, fanqie=True))
+        if callback.is_cancelled():
+            raise InterruptedError
+        path = tmp.removesuffix('.part')
+        os.replace(tmp, path)
+        tmp = None
+        core = bridge._core
+        return json.dumps(dict(results.file_info(info), title=info['title'], tag=opt.tag, label=opt.label,
+                               index=index, choice=_choice(opt), fallback='', nodes=[], subs=[], cover=False,
+                               novel=core.novel_summary(info), note=note, notice=core.preview_note(info),
+                               options=bridge._option_rows(info, core.build_options(info)), ext=opt.format,
+                               files=[path]), ensure_ascii=False)
+    except InterruptedError:
+        return json.dumps(dict(error='已取消', cancelled=True))
+    except fanqie.FanqieError as exc:
+        return json.dumps(dict(error=str(exc), verifyPage=exc.verify_page), ensure_ascii=False)
+    finally:
+        if tmp:
+            with suppress(OSError):
+                os.remove(tmp)
+
+
 def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
     """会话只在下载时持有，不把身份、正文或带权限的链接交给任务快照。"""
     from app import pixiv, pixiv_novel
@@ -203,12 +247,9 @@ def _pixiv_download(key, info, opt, index, out_dir, callback, pick):
             result = dict(results.file_info(info), title=info.get('title') or info['id'], tag=opt.tag, index=index,
                           choice=_choice(opt), fallback='', nodes=[], subs=[], cover=False)
             if opt.kind == 'text' and info.get('vd_novel'):
-                def say(done, total, more=''):          # 前两个数只用来画进度条：读到第几章，不是字节（DownloadRepo.kt）
-                    callback.on_progress(done * 1000, total * 1000, 0, f'已读取 {int(done)}/{total} 章' + (more and f' · {more}'))
-
                 with tempfile.NamedTemporaryFile(mode='wb', suffix=f'.{opt.format}.part', dir=out_dir, delete=False) as file:
                     tmp = file.name
-                    skipped, note = pixiv_novel.save(client, info, file, opt.format, should_stop=stopped, progress=say)
+                    skipped, note = pixiv_novel.save(client, info, file, opt.format, should_stop=stopped, progress=_book_progress(callback))
                     if not file.tell():
                         raise pixiv.PixivError('Pixiv 没有返回小说正文，请重新解析')
                     core = bridge._core

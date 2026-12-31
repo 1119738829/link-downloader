@@ -234,6 +234,7 @@ fun App(vm: MainViewModel, activity: ComponentActivity) {
         vm.avatarEdit?.let { AvatarEditorScreen(it, onCancel = { vm.avatarEdit = null }, onPickOther = chooseAvatar,
             onSave = vm::saveAvatar) }
         vm.episodeSheet?.let { EpisodeDialog(it, vm) }
+        vm.fanqieShelf?.let { FanqieShelfDialog(it, vm) }
         vm.commentJob?.takeIf { it.shown }?.let { CommentScreen(it, vm) }
         vm.duplicate?.let { (item, hit) -> DuplicateDialog(item, hit, vm) }
         vm.stuckCard?.let { StuckCardDialog(it, vm) }

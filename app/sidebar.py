@@ -359,6 +359,7 @@ class SidebarMixin:
         a.setShortcut(QKeySequence('Ctrl+,'))
         a.setShortcutVisibleInContextMenu(True)
         m.addAction(icons.icon('brand_douyin', c('text2')), '我的抖音收藏夹…', self._douyin_favorites)
+        m.addAction(icons.icon('book', c('text2')), '我的番茄书架…', self._fanqie_shelf)
         if logged:
             m.addAction(icons.icon('star', c('text2')), '我的 B站 收藏夹…', self._bili_favorites)
             m.addAction(icons.icon('tv', c('text2')), '重新扫码登录 B站', lambda: self._bili_login(True))

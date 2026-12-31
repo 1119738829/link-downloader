@@ -14,6 +14,17 @@ import org.junit.Test
 /** 一张表逐行比：错了会说是哪一行 */
 private fun <A, B> table(vararg rows: Pair<A, B>, what: (A) -> B) = rows.forEach { (input, want) -> assertEquals("$input", want, what(input)) }
 
+class FanqieGateTest {
+    @Test fun opensOnlyAnOfficialBookOrChapter() {
+        val chapter = "https://fanqienovel.com/reader/123"
+        assertEquals(chapter, fanqieGate(chapter)?.url)
+        assertEquals(FANQIE.key, fanqieGate("https://fanqienovel.com/page/12")?.key)
+        for (invalid in listOf("", "http://fanqienovel.com/reader/12", chapter + "?next=abc",
+                chapter + "/abc", "https://fanqienovel.com.example.org/reader/123"))
+            assertEquals(null, fanqieGate(invalid))
+    }
+}
+
 class StorageTest {
     @Test
     fun fileNames() = table(

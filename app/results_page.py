@@ -13,6 +13,7 @@ from .favorites_ui import favorite_heading
 from . import collection, comments, details, logsafe, explain, bilibili, core, greetings, human_check, icons, pacing, pan, ui
 from .core import direct_media
 from .episode_dialog import EpisodeDialog
+from .fanqie_shelf_ui import BookshelfDialog
 from .quality_dialog import choose_quality
 from .history import VIDEO, video_key
 from .section_dialog import SectionDialog
@@ -427,6 +428,7 @@ class ResultsPage:
         m.addAction(icons.icon('globe', c('text2')), '从网页里找视频…', lambda: self.sniff_prompt())
         m.addAction(icons.icon('brand_telegram', c('text2')), '我的 Telegram 对话…', self.tg_pick_channel)
         m.addAction(icons.icon('brand_douyin', c('text2')), '我的抖音收藏夹…', self._douyin_favorites)
+        m.addAction(icons.icon('book', c('text2')), '我的番茄书架…', self._fanqie_shelf)
         m.addSeparator()
         m.addAction(icons.icon('sliders', c('text2')), '下载选项…', lambda: self._open_settings('download'))
         m.addAction(icons.icon('user', c('text2')), '网盘账号…', lambda: self._open_settings('network'))
@@ -640,12 +642,16 @@ class ResultsPage:
             self.fresh = False
         existing = {(r.url, r.private_pick): r for r in sorted(self.rows.values(), key=lambda r: r.state != 'error')}
         tokens, again = [], []
+        shelf_downloads = set()
         for url in urls:
             private = url in private_urls
             row = existing.get((url, private))
             if not force and row is not None:
                 # 没解析成的、先停着的、主页和列表（从头再读，看看有没有新的）、连载小说：又粘贴一次就是要重新解析，还用原来那张卡片
-                if not (row.held or row.state in ('error', 'list') or row.state == 'ok' and row.video and row.video.platform == 'Pixiv' and
+                if (from_collection and auto_download and row.state == 'ok' and row.video
+                        and row.video.info.get('extractor_key') == 'FanqieNovel'):
+                    shelf_downloads.add(row.token)
+                elif not (row.held or row.state in ('error', 'list') or row.state == 'ok' and row.video and row.video.platform == 'Pixiv' and
                         (from_collection or core.is_novel(row.video.info))):
                     if renew:
                         self._look_again(*[t for t, r in self.rows.items() if r.url == url and r.state == 'ok' and r.private_pick == private])
@@ -668,7 +674,8 @@ class ResultsPage:
             tokens.append(token)
         self._fresh(*{pacing.site(self.rows[t].url) for t in again})        # 和点「重试」一样
         core.try_now([self.rows[t].url for t in again])
-        self._start_many(tokens, [t for t in tokens if t not in again and not renew and not self.rows[t].private_pick], notice)
+        self._start_many(tokens, [t for t in tokens if (t not in again or t in shelf_downloads)
+                                  and not renew and not self.rows[t].private_pick], notice)
         if tokens:
             self._go('parse')
             card = self.rows[tokens[0]].card if len(again) == len(tokens) else None
@@ -1021,6 +1028,23 @@ class ResultsPage:
         if dialog := self._dy_fav_dialog:
             dialog.reject()
 
+    def _fanqie_shelf(self):
+        dialog = BookshelfDialog(self)
+        if not dialog.exec() or not dialog.selected:
+            return
+        n = self._submit_urls(dialog.selected, auto_download=dialog.auto_download, from_collection=True)
+        if n:
+            tip = '，解析后自动下载' if dialog.auto_download else ''
+            skipped = len(dialog.selected) - n
+            self.notify(f'已加入 {n} 本小说{tip}' + (f'，另有 {skipped} 本已在列表中' if skipped else ''), 'ok')
+        else:
+            self.notify('所选小说已在解析结果中，请在结果卡片上下载')
+
+    def _close_fanqie_shelf(self):
+        for dialog in self.findChildren(BookshelfDialog):
+            if dialog.isVisible():
+                dialog.reject()
+
     def _douyin_favorites(self):
         if self._dy_fav_loading is not None or self._dy_fav_dialog is not None:
             return
@@ -1295,6 +1319,10 @@ class ResultsPage:
             line.addWidget(t)
         elif novel:
             from .pixiv_novel import series_url
+            if v.info.get('extractor_key') == 'FanqieNovel' and core.preview_note(v.info):
+                cb = Chip('登录番茄小说', 'user', height=24, font_px=12, tip='登录后重新核对可读章节')
+                cb.clicked.connect(lambda: self._login_for_row(token))
+                line.addWidget(cb)
             if series_url(v.info):
                 cb = Chip('解析整本', 'list', height=24, font_px=12,
                           tip='读取本章所属系列，下载时按章节顺序合成一本')
@@ -1633,12 +1661,20 @@ class ResultsPage:
         elif self.settings_panel is not None:
             self.settings_panel.refresh_sites()
 
-    def verify_for_url(self, url, page='', then=None, host=None):
+    def verify_for_url(self, url, page='', then=None, host=None, *, task=None):
         """网站要人机验证（page：是哪个网页要的）：把那个网页打开给用户自己做。做完了：停在验证上的卡片、下载都接着来，再做 then"""
-        from . import login_ui
+        from . import fanqie, login_ui
         if not login_ui.verify(self, url, page, host):
             return
         key, site = human_check.key_of(url), pacing.site(url)
+        if fanqie.match(url):
+            self._forget_parsed(fanqie.DOMAIN)
+            if task is not None:
+                # 对话框打开时任务可能已被删除、取消或重试。同站的其他下载留给用户决定。
+                if task in self.manager.tasks and task.fanqie_gate() == page:
+                    self.manager.resume(task)
+            else:
+                key = fanqie.DOMAIN
         self._fresh(site)
         self._look_again(*[token for token, row in self.rows.items() if site and row.gate == site or key and self._at_gate(row, key)])
         if key:
@@ -1663,9 +1699,21 @@ class ResultsPage:
         self._forget_parsed(site.key)
         again = [token for token, row in self.rows.items()
                  if row.gate == site.key or row.state == 'error' and not row.why.dead and site.key in (row.why.site, login_check.key_of(row.url))]
+        if site.key == 'fanqienovel.com':
+            self._close_fanqie_shelf()
+            again.extend(token for token, row in self.rows.items() if row.state == 'ok' and row.video
+                         and row.video.info.get('extractor_key') == 'FanqieNovel' and token not in again)
         self._look_again(*again)
         if self.settings_panel is not None:
             self.settings_panel.refresh_sites()
+
+    def drop_fanqie_results(self):
+        """退出登录后移除仍显示会员阅读权限的卡片。"""
+        from . import fanqie
+        self._close_fanqie_shelf()
+        for token, row in list(self.rows.items()):
+            if fanqie.match(row.url):
+                self._remove_result(token)
 
     def drop_pixiv_results(self, keep_login=False):
         """登录变化时关闭旧选集、丢弃在途结果。刚登录时保留等着重新解析的登录提示卡片。"""

@@ -6,7 +6,7 @@ import unittest
 
 from offline import comments, tasks, fast, stall, login, errors, media, render, sites, ui, phone, fragments, ffmpeg, packing, updates, boundaries, verify, results, parse_cache
 from offline import author_lists, favorites, pixiv_android, pixiv_epub, pixiv_history, pixiv_lists, pixiv_novel, pixiv_works, quality
-from offline import ks_lists
+from offline import fanqie, ks_lists, shelf
 
 # 保留原命令的按类名、方法名和 -k 筛选。只登记每个文件自己定义的测试。
 
@@ -24,6 +24,8 @@ for module in (comments, tasks, fast, stall, login, errors, media, render, sites
     _register(module)
 
 _register(ks_lists)
+_register(fanqie)
+_register(shelf)
 
 if __name__ == '__main__':
     from testkit import CheckedRunner

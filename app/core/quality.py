@@ -250,7 +250,7 @@ def is_gallery(info):
 
 
 def is_novel(info):
-    return (info or {}).get('extractor_key') == 'PixivNovel' and bool(info.get('vd_novel'))
+    return (info or {}).get('extractor_key') in ('PixivNovel', 'FanqieNovel') and bool(info.get('vd_novel'))
 
 
 def _locked_chapters(novel):
@@ -277,6 +277,12 @@ def novel_saved(info, skipped):
 
 def novel_summary(info):
     novel = info['vd_novel']
+    if info['extractor_key'] == 'FanqieNovel':
+        if novel['kind'] == 'series':
+            if _locked_chapters(novel):
+                return f'试读 {novel["count"]} 章，共 {novel["total"]} 章'
+            return f'整本 · {novel["count"]} 章'
+        return '小说 · 单章'
     if novel['kind'] == 'series':
         state = '已完结' if novel.get('is_concluded') else '连载中'
         part = f'能看 {novel["count"]} 章，共 {novel["total"]} 章' if _locked_chapters(novel) else f'{novel["count"]} 章'
@@ -445,6 +451,8 @@ def preview_note(info):
             return why + '。即使在快手里能看到动图，保存的静图也无法还原动态内容。'
     if is_novel(info):
         n = _locked_chapters(info['vd_novel'])
+        if info['extractor_key'] == 'FanqieNovel':
+            return f'其余 {n} 章暂不可读。已开通会员可登录番茄小说后重新解析。' if n else ''
         return f'有 {n} 章当前账号看不了（作者没有公开，或者账号没打开 R-18 显示），下载时跳过' if n else ''
     if why := unseen(info):
         return f'作者传的是 {_res_name(short_side({"height": info.get("vd_source_side")}))}，' + (
@@ -533,6 +541,13 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
     hdr=False：不列 HDR / 杜比视界版本（设置里关掉「显示 HDR / 杜比视界版本」）。"""
     if is_novel(info):
         book = info['vd_novel']
+        if info['extractor_key'] == 'FanqieNovel':
+            scope = f'整本 {book["count"]} 章' if book['kind'] == 'series' else '单章'
+            prefix = ''
+            if _locked_chapters(book):
+                scope, prefix = f'试读 {book["count"]} 章', '试读 '
+            return [QualityOption(label=scope + name, tag=prefix + novel_tag(book, ext), format=ext, kind='text')
+                    for ext, name in (('txt', ' TXT'), ('epub', ' EPUB（封面、目录、简介）'))]
         scope = '单章' if book.get('series_id') else '单篇'
         if book['kind'] == 'series':
             scope = f'能看的 {book["count"]} 章' if _locked_chapters(book) else '整本'

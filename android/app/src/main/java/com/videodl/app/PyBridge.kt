@@ -139,6 +139,8 @@ object PyBridge {
     fun biliFavorites(): JSONObject = JSONObject(module.callAttr("bili_favorites").toString())
     fun importKsCatalog(text: String): JSONObject = JSONObject(module.callAttr("import_ks_catalog", text).toString())
     fun douyinFavorites(): JSONObject = JSONObject(module.callAttr("douyin_favorites").toString())
+    fun fanqieShelf(refresh: Boolean): JSONObject = JSONObject(module.callAttr("fanqie_shelf", refresh).toString())
+    fun fanqieShelfCurrent(account: String): Boolean = module.callAttr("fanqie_shelf_current", account).toBoolean()
     fun verifyDouyinFavorites(key: String): JSONObject = JSONObject(module.callAttr("verify_douyin_favorites", key).toString())
 
     /** 新手帮助（app/help_guide.py，和电脑版共用）：{qq, qq_text, tour, usage, faq}，每条是 [标题, 正文] */

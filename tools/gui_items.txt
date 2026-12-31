@@ -242,7 +242,7 @@ MainWindow	文字	没有解析成功
 SettingsPanel	下拉	firefox ¦ edge ¦ chrome ¦ brave ¦ opera ¦ vivaldi ¦ chromium
 SettingsPanel	下拉	不使用 ¦ 从浏览器读取 ¦ cookies.txt 文件
 SettingsPanel	下拉	自动（Edge） ¦ Edge ¦ Chrome
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 长效登录 ¦ 网页登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 长效登录 ¦ 网页登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
 SettingsPanel	文字	B站账号
 SettingsPanel	文字	Instagram
 SettingsPanel	文字	Mega
@@ -277,6 +277,7 @@ SettingsPanel	文字	未登录。使用独立的迅雷官网窗口，登录状�
 SettingsPanel	文字	未登录。登录信息加密保存在本机（只有当前 Windows 用户能解开）
 SettingsPanel	文字	点下面的「登录」时打开哪个浏览器。支持 Edge、Chrome、Brave；软件用的是单独的配置，和你平时用的互不影响。…
 SettingsPanel	文字	版本 {APP_VERSION}
+SettingsPanel	文字	番茄小说
 SettingsPanel	文字	登录后解锁 NP 高码率 / NK 等大会员画质。长效登录约 N 天，网页登录约 N 天 未登录。登录信息加密保存在本机
 SettingsPanel	文字	登录有效：小明 · SVIP
 SettingsPanel	文字	登录检查
@@ -300,6 +301,11 @@ VerifyDialog	文字	人机验证 · example.com
 VerifyDialog	文字	等你在那个窗口里做完验证…
 VerifyDialog	文字	网站要看看是不是真人，软件不能代替。已经在 Edge 窗口里打开 example.com 的网页，在那里自己点一下、拖一…
 VerifyDialog	文字	这个 Edge 窗口用的是本软件自己的配置，和你平时用的浏览器互不影响。
+
+[CardTest.test_fanqie_manual_verification]
+VerifyDialog	文字	人机验证 · 番茄小说
+VerifyDialog	文字	请在 Edge 打开的番茄小说官网亲自完成验证，确认书页或章节能正常打开，再回到这里点「完成」。请保持原账号登录。软件会…
+VerifyDialog	文字	请在官网完成验证，再回到这里点「完成」。
 
 [CardTest.test_gallery_save_outputs]
 QWidget	下拉	N 段实况视频 · 只要视频
@@ -498,6 +504,8 @@ DetailsDialog	文字	平台
 DetailsDialog	文字	抖音
 DetailsDialog	文字	数据
 DetailsDialog	文字	时长
+DetailsDialog	文字	标题
+DetailsDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标…
 DetailsDialog	文字	标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长标题很长…
 DetailsDialog	文字	评论 N
 MainWindow	下拉	Np · 原画未确认 · H.N · N kbps · N.N MB ¦ Np · H.N · N kbps · N.N MB ¦ 仅音频 · 提取 MNA · 需下载视频 N.N MB ¦ 仅音频 · 转为 MPN
@@ -870,6 +878,7 @@ DetailsDialog	文字	N-N-N N:N
 DetailsDialog	文字	N.N GB
 DetailsDialog	文字	N.N Mbps
 DetailsDialog	文字	N×N · N 帧
+DetailsDialog	文字	N、今天去了一趟山里，路上下着小雨，雾很大，走到半山腰的时候太阳突然…
 DetailsDialog	文字	N、今天去了一趟山里，路上下着小雨，雾很大，走到半山腰的时候太阳突然出来了。 N、今天去了一趟山里，路上下着小雨，雾很大…
 DetailsDialog	文字	YouTube
 DetailsDialog	文字	[NP]
@@ -880,13 +889,13 @@ DetailsDialog	文字	下载的是
 DetailsDialog	文字	分辨率
 DetailsDialog	文字	声音编码
 DetailsDialog	文字	大小
+DetailsDialog	文字	字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字…
 DetailsDialog	文字	字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字…
 DetailsDialog	文字	总码率
 DetailsDialog	文字	文件不在了
 DetailsDialog	文字	文件位置
 DetailsDialog	文字	文案
 DetailsDialog	文字	旧视频
-DetailsDialog	文字	标题
 DetailsDialog	文字	画面编码
 DetailsDialog	文字	简介
 DetailsDialog	文字	这条是旧版本下载的：那时没有记发布时间、简介这些，只有文件本身的信息。
@@ -903,6 +912,13 @@ EpisodeDialog	文字	合集名字 · 合集 （N 集，展开分P后共 N 个视
 EpisodeDialog	文字	已读 N / N · 抖音主页要求人机验证，已停止读取
 EpisodeDialog	文字	已读 N / N · 验证做好了。前面读到的可以先勾选下载；要接着往下读，点卡片上的「重新解析」
 EpisodeDialog	文字	已选 N 个，共 N:N
+
+[DialogTest.test_open_fanqie_shelf]
+BookshelfDialog	按钮	刷新 ¦ 清空选择 [灰] ¦ 加入解析 [灰] ¦ 下载 TXT [灰]
+BookshelfDialog	文字	共 N 本
+BookshelfDialog	文字	已选 N 本
+BookshelfDialog	文字	我的番茄书架
+BookshelfDialog	输入	搜索书名或分组…
 
 [DialogTest.test_open_filename]
 FilenameDialog	下拉	标题 ¦ 标题 [清晰度] ¦ 标题 [作品 ID] ¦ 作者 - 标题 ¦ 自定义组合
@@ -1077,17 +1093,19 @@ XunleiLoginDialog	文字	登录迅雷云盘
 XunleiLoginDialog	文字	请在新打开的迅雷官网窗口选择登录方式。登录成功后，软件会自动关闭这个独立窗口。退出登录会清除此窗口的登录信息。
 
 [MenuTest.test_account_menu]
+BookshelfDialog	按钮	登录番茄小说 ¦ 重试 ¦ 清空选择 [灰] ¦ 加入解析 [灰] ¦ 下载 TXT [灰]
+BookshelfDialog	文字	请先登录番茄小说，再打开书架
 Dialog	按钮	取消 ¦ 退出登录
 Dialog	文字	本机保存的 B站登录信息会被删除。
 Dialog	文字	退出 B站登录？
-MotionMenu	菜单	B站 · 小明 [灰] ¦ 设置头像… ¦ 设置 ¦ 我的抖音收藏夹… ¦ 我的 B站 收藏夹… ¦ 重新扫码登录 B站 ¦ 退出 B站登录 ¦ 网盘账号… ¦ 检查解析内核更新 ¦ 查看日志 ¦ 打开下载文件夹 ¦ 新手帮助 ¦ 关于 ¦ 退出程序
-MotionMenu	菜单	未登录 B站 [灰] ¦ 设置头像… ¦ 设置 ¦ 我的抖音收藏夹… ¦ B站长效登录（电视端扫码，约 N 天） ¦ B站网页扫码登录（约 N 天） ¦ 网盘账号… ¦ 检查解析内核更新 ¦ 查看日志 ¦ 打开下载文件夹 ¦ 新手帮助 ¦ 关于 ¦ 退出程序
+MotionMenu	菜单	B站 · 小明 [灰] ¦ 设置头像… ¦ 设置 ¦ 我的抖音收藏夹… ¦ 我的番茄书架… ¦ 我的 B站 收藏夹… ¦ 重新扫码登录 B站 ¦ 退出 B站登录 ¦ 网盘账号… ¦ 检查解析内核更新 ¦ 查看日志 ¦ 打开下载文件夹 ¦ 新手帮助 ¦ 关于 ¦ 退出程序
+MotionMenu	菜单	未登录 B站 [灰] ¦ 设置头像… ¦ 设置 ¦ 我的抖音收藏夹… ¦ 我的番茄书架… ¦ B站长效登录（电视端扫码，约 N 天） ¦ B站网页扫码登录（约 N 天） ¦ 网盘账号… ¦ 检查解析内核更新 ¦ 查看日志 ¦ 打开下载文件夹 ¦ 新手帮助 ¦ 关于 ¦ 退出程序
 MotionMenu	菜单	长效登录（电视端扫码，约 N 天，推荐） ¦ 网页扫码登录（约 N 天）
 SettingsPanel	下拉	稳定版 ¦ 预览版
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 原图、压缩图和快手配乐照片 ¦ 怎么保存快手实况图的视频 ¦ 图文帖：只下其中几张图片 ¦ Pixiv 插画、漫画和小说 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音和快手作者主页与短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ 用迅雷云盘或其他应用打开磁力链接 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件怎么命名、按平台和作者分类 ¦ 文件存在哪 ¦ 如何导入旧版数据 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 同一个链接再解析，直接用上次的结果 ¦ 收藏夹 ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 提示「要求人机验证」/ 抖音一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导 ¦ 解析失败怎么办？ ¦ 登录过了，为什么还说要登录？怎么知道登录成功没有？ ¦ 提示「连不上 YouTube / X」「网络连接失败」 ¦ X（推特）提示没有找到视频 / 要登录 ¦ 哪些内容下不了？ ¦ 第一次用：复制 → 粘贴 → 选清晰度 → 下载 ¦ 能下载哪些网站、哪些文件 ¦ 选清晰度、只要音频、只下一段 ¦ 录直播 ¦ 原图、压缩图和快手配乐照片 ¦ 怎么保存快手实况图的视频 ¦ 图文帖：只下其中几张图片 ¦ 番茄小说下载为 TXT 或 EPUB ¦ Pixiv 插画、漫画和小说 ¦ X（推特）的动图（GIF） ¦ 微信视频号 ¦ 字幕、弹幕、封面 ¦ 把评论区存下来（B站、YouTube、抖音） ¦ 合集、分P、UP 主主页、收藏夹、播放列表、抖音和快手作者主页与短剧 ¦ B站：登录和大会员画质 ¦ 网盘分享：百度网盘、夸克网盘、N云盘、UC网盘、迅雷云盘、Mega、PikPak ¦ PikPak：哪些要登录、怎么登录 ¦ 网盘分享的二维码（海报、截图） ¦ 磁力链接、种子 ¦ 用迅雷云盘或其他应用打开磁力链接 ¦ Telegram 频道、群组、机器人和私聊 ¦ 网盘或 Telegram 提示这批文件已经加入下载列表 ¦ 网站登录和 Cookie（YouTube、X、TikTok 等） ¦ 文件怎么命名、按平台和作者分类 ¦ 文件存在哪 ¦ 如何导入旧版数据 ¦ 移除任务后，文件还在吗 ¦ 后台下载、锁屏、关掉窗口 ¦ 国内要开代理（VPN）的网站 ¦ 解析内核更新（网站改版后解析不了时） ¦ 同一个链接再解析，直接用上次的结果 ¦ 收藏夹 ¦ 历史记录、分区、搜索 ¦ 谷歌云盘备份 ¦ 让 AI 工具帮你下载（Codex、Claude Code） ¦ YouTube 提示人机验证（not a bot）/ 要登录 / 只有 Np ¦ YouTube 以前能下，突然所有视频都解析失败 ¦ 提示「要求人机验证」/ 抖音一直写着「排队中」 ¦ B站 只有 NP / NK 选不了 / 会员专享下不了 ¦ B站 视频带不带弹幕，在哪里改？ ¦ 下载等很久才开始 / 进度走一段停一段 ¦ 视频下载很慢 ¦ 下载停在 N%～N% 不动 / 重试也下不完 ¦ 下载时显示的大小和最后的文件不一样 ¦ 合并音视频时提示 ffmpeg 无法启动或没有安装 ¦ 下载的时候电脑变卡 ¦ 网盘下载很慢 / 被限速 ¦ 百度、夸克提示「网盘剩余空间不足」 ¦ 百度网盘的大文件为什么要先转存、下得这么慢 ¦ PikPak 提示「不给没登录的人下」「只给前 N%」「网盘剩余空间不足」 ¦ 网盘要我输入验证码 ¦ 种子一直 N% / 很慢 ¦ 下载好了找不到文件 ¦ 下载的字幕在播放器里不显示 ¦ 下载的片段在播放器里放不了 / 显示的总长不对 ¦ 更新软件：在哪里更新？下载很慢、打不开怎么办？ ¦ Windows 提示「已保护你的电脑」/ 杀毒软件拦截 / 打开就闪退 ¦ 我的账号、Cookie 安全吗？ ¦ 软件收费吗？ ¦ 这个软件和 yt-dlp、IDM、FDM、直接让 AI 帮我下载有什么不同？ ¦ 出了问题怎么反馈？
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 查看或收起 ¦ 复制群号 ¦ 打开 ¦ 检查更新 ¦ 打开 ¦ 导入旧版数据… ¦ GitHub 项目主页 ¦ 打开程序文件夹
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 检查并更新 ¦ 下载 Deno
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
 SettingsPanel	文字	B站、X、YouTube、抖音、快手、视频号、百度网盘、夸克网盘、N云盘、Mega、PikPak 的 logo 是各自的…
 SettingsPanel	文字	FFmpeg
 SettingsPanel	文字	Hanken Grotesk、Source Serif N
@@ -1143,7 +1161,7 @@ Dialog	按钮	取消 ¦ 清空记录
 Dialog	文字	只清空记录，当前保存位置、文件夹和文件都不变。
 Dialog	文字	清空最近位置记录？
 MotionMenu	菜单	<路径> [灰] ¦ 打开文件夹 ¦ 更改保存位置… ¦ 最近位置 [灰] ¦ N <路径> ¦ 移除单条记录 ¦ 清空最近位置记录
-MotionMenu	菜单	粘贴剪贴板里的链接并解析 ¦ 从文本文件导入链接… ¦ 打开种子文件（.torrent）… ¦ 识别图片里的二维码… ¦ 提取实况视频… ¦ 从网页里找视频… ¦ 我的 Telegram 对话… ¦ 我的抖音收藏夹… ¦ 下载选项… ¦ 网盘账号…
+MotionMenu	菜单	粘贴剪贴板里的链接并解析 ¦ 从文本文件导入链接… ¦ 打开种子文件（.torrent）… ¦ 识别图片里的二维码… ¦ 提取实况视频… ¦ 从网页里找视频… ¦ 我的 Telegram 对话… ¦ 我的抖音收藏夹… ¦ 我的番茄书架… ¦ 下载选项… ¦ 网盘账号…
 MotionMenu	菜单	逐个选择 每个视频默认最高画质，可在卡片里单独改 ¦ 全部最高画质 ¦ 全部 Np NK，没有时取更低一档 ¦ 全部 Np NK，没有时取更低一档 ¦ 全部 Np 没有时取更低一档 ¦ 全部 Np ¦ 全部 Np ¦ 全部 Np ¦ 全部仅音频 只列出音频：无损、杜比全景声、Opus、AAC…，默认选音质最好的 ¦ 全部转为 MPN 只列出音频，默认选转为 MPN
 QMenu	菜单	N <路径>
 SettingsPanel	下拉	不分文件夹 ¦ 按平台 ¦ 按平台 + 作者
@@ -1153,7 +1171,6 @@ SettingsPanel	下拉	原画优先 ¦ 省流优先
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 打开 ¦ 更改… ¦ 组合与排序… ¦ 清空
 SettingsPanel	文字	<路径>
 SettingsPanel	文字	HLS / DASH 视频每个任务同时下载的分片数
-SettingsPanel	文字	Pixiv 小说默认存成 EPUB
 SettingsPanel	文字	下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）
 SettingsPanel	文字	下载速度
 SettingsPanel	文字	今天过得好舒服 [Np].mpN
@@ -1168,7 +1185,7 @@ SettingsPanel	文字	同时保存封面
 SettingsPanel	文字	多条连接一起下，能跑满带宽（百度网盘非会员会自动只用 N 条，避免被限速）
 SettingsPanel	文字	多条连接可以分段下载。网络不稳或经常失败时调小
 SettingsPanel	文字	失败后自动重试
-SettingsPanel	文字	打开后，小说默认选「EPUB（带插图）」：有封面、目录和文中的插图，要用看书的软件打开。关闭则默认选 TXT，只有文字。…
+SettingsPanel	文字	小说默认存成 EPUB
 SettingsPanel	文字	打开后，清晰度列表里会多出 HDR、杜比视界版本（任何电脑都能下载；在支持 HDR 的屏幕上看颜色更鲜艳，普通屏幕上可能…
 SettingsPanel	文字	批量解析间隔
 SettingsPanel	文字	把封面写进视频文件
@@ -1180,6 +1197,7 @@ SettingsPanel	文字	有效期内，同一链接直接用上次的结果。想�
 SettingsPanel	文字	格式与封面
 SettingsPanel	文字	每个文件的连接数
 SettingsPanel	文字	画质偏好
+SettingsPanel	文字	番茄小说和 Pixiv 小说默认选 EPUB，包含封面、目录和简介，保留文中插图。关闭后默认选 TXT。每本书都可以在卡…
 SettingsPanel	文字	直接保存到下载目录
 SettingsPanel	文字	编码偏好
 SettingsPanel	文字	网盘、种子、Telegram 下载加起来的速度上限（视频不算在内）；N = 不限速
@@ -1188,7 +1206,7 @@ SettingsPanel	文字	网盘分享里的文件同时下载几个
 SettingsPanel	文字	网络断了、下载地址过期等情况自动重试的次数
 SettingsPanel	文字	网速一般时，建议同时下 N～N 个
 SettingsPanel	文字	自动分文件夹
-SettingsPanel	文字	自动时，抖音超过 N 条逐步放慢。手动可设置同站链接和 Pixiv 小说章节的平均间隔（N～N 秒）。命中缓存不用等。间…
+SettingsPanel	文字	自动时，抖音超过 N 条逐步放慢。手动可设置同站链接、番茄和 Pixiv 小说章节的平均间隔（N～N 秒）。命中缓存不用…
 SettingsPanel	文字	自动（默认）
 SettingsPanel	文字	解析与缓存
 SettingsPanel	文字	解析结果留多久
@@ -1221,17 +1239,17 @@ MotionMenu	菜单	重新解析 ¦ 复制链接 ¦ 在浏览器中打开 ¦ 复�
 Dialog	按钮	取消 ¦ 删除分区
 Dialog	文字	删除分区「自己的分区」？
 Dialog	文字	里面的记录和文件不会被删除，会回到所属平台的分区。
+MotionMenu	菜单	B站 ¦ X ¦ YouTube（当前） [灰] ¦ 抖音 ¦ 快手 ¦ 视频号 ¦ 自己的分区 ¦ 新建分区… ¦ 移出分区
+MotionMenu	菜单	B站（当前） [灰] ¦ X ¦ YouTube ¦ 抖音 ¦ 快手 ¦ 视频号 ¦ 自己的分区 ¦ 新建分区… ¦ 移出分区
 MotionMenu	菜单	打开 [灰] ¦ 打开所在文件夹 [灰] ¦ 详细信息… ¦ 重命名… ¦ 移至分区 ¦ 重新解析 ¦ 复制原链接 ¦ 从历史中删除
 MotionMenu	菜单	打开 ¦ 打开所在文件夹 ¦ 详细信息… ¦ 重命名… ¦ 移至分区 ¦ 重新解析 ¦ 复制原链接 ¦ 从历史中删除
 MotionMenu	菜单	新建网盘分区…
 MotionMenu	菜单	新建视频分区… ¦ 移除过的分区（点一下放回侧边栏） [灰] ¦ B站
 MotionMenu	菜单	查看全部（N） ¦ 编辑分区… ¦ 删除分区
 MotionMenu	菜单	查看全部（N） ¦ 重命名分区… ¦ 从侧边栏移除 ¦ B站 的视频下载后会自动放进来 [灰]
+MotionMenu	菜单	百度网盘 ¦ 夸克网盘（当前） [灰] ¦ N云盘 ¦ Mega ¦ Telegram ¦ BT 种子 ¦ PikPak ¦ UC网盘 ¦ 迅雷云盘 ¦ 新建分区… ¦ 移出分区
 MotionMenu	菜单	重新解析 ¦ 复制链接 ¦ 重命名… ¦ 删除这条记录
 MotionMenu	菜单	重新解析 ¦ 复制链接 ¦ 重命名… ¦ 移至分区 ¦ 删除这条记录
-MotionMenu	菜单	B站 ¦ X ¦ YouTube（当前） [灰] ¦ 抖音 ¦ 快手 ¦ 视频号 ¦ 自己的分区 ¦ 新建分区… ¦ 移出分区
-MotionMenu	菜单	B站（当前） [灰] ¦ X ¦ YouTube ¦ 抖音 ¦ 快手 ¦ 视频号 ¦ 自己的分区 ¦ 新建分区… ¦ 移出分区
-MotionMenu	菜单	百度网盘 ¦ 夸克网盘（当前） [灰] ¦ N云盘 ¦ Mega ¦ Telegram ¦ BT 种子 ¦ PikPak ¦ UC网盘 ¦ 迅雷云盘 ¦ 新建分区… ¦ 移出分区
 TextDialog	文字	只改软件里显示的名字。留空 = 恢复成网盘分享原来的标题。
 TextDialog	输入	文件不在了
 TextDialog	输入	解析过的分享
@@ -1267,6 +1285,7 @@ HistoryRow	文字	[NP] · N.N GB · 刚刚 · 文件已不在原位置
 HistoryRow	文字	任务 vN
 HistoryRow	文字	文件不在了
 HistoryRow	文字	旧视频
+MotionMenu	菜单	B站 ¦ X ¦ YouTube ¦ 抖音 ¦ 快手 ¦ 视频号 ¦ 自己的分区（当前） [灰] ¦ 新建分区… ¦ 移出分区
 MotionMenu	菜单	打开 ¦ 打开所在文件夹 ¦ 详细信息… ¦ 重命名… ¦ 移至分区 ¦ 重新解析 ¦ 复制原链接 ¦ 抓取评论… ¦ 从历史中删除
 PanBatchView	按钮	查看每个文件 ¦ 打开 ¦ 从列表移除（不删文件） ¦ 打开所在文件夹
 ParseRow	按钮	重新解析 ¦ 复制链接 ¦ 删除这条记录 ¦ 重命名、移至分区…
@@ -1274,7 +1293,6 @@ ParseRow	文字	网盘分享 · N 个文件 · 刚刚
 ParseRow	文字	视频 · N 种画质 · 刚刚
 ParseRow	文字	解析过的分享
 ParseRow	文字	解析过的视频
-MotionMenu	菜单	B站 ¦ X ¦ YouTube ¦ 抖音 ¦ 快手 ¦ 视频号 ¦ 自己的分区（当前） [灰] ¦ 新建分区… ¦ 移出分区
 SideHeader	按钮	新建网盘分区
 SideHeader	按钮	新建视频分区
 VideoCard	按钮	打开所在文件夹、详细信息、重命名…
@@ -1360,10 +1378,12 @@ LoginDialog	文字	登录 Vimeo
 LoginDialog	文字	登录 X
 LoginDialog	文字	登录 快手
 LoginDialog	文字	登录 抖音
+LoginDialog	文字	登录 番茄小说
 LoginDialog	文字	登录 腾讯元宝
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 长效登录 ¦ 网页登录 ¦ 扫码登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
-SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 长效登录 ¦ 网页登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
+LoginDialog	文字	请在 Edge 打开的番茄小说官网右上角点击「登录」，用开通会员的账号登录。看到头像后关闭该窗口，或回到这里点「完成」。…
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 长效登录 ¦ 网页登录 ¦ 扫码登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
+SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 管理接口… ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 登录 ¦ 重新检查 ¦ 登录 ¦ 长效登录 ¦ 网页登录 ¦ 重新扫码 ¦ 退出登录 ¦ 扫码登录 ¦ 重新登录 ¦ 退出登录 ¦ 登录 ¦ 重新扫码 ¦ 退出登录 ¦ 登录 ¦ 我的对话… ¦ 退出登录 ¦ 打开文件夹 ¦ 浏览…
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 重新导入… ¦ 断开 ¦ 在浏览器中打开 ¦ 查看教程
 SettingsPanel	文字	上传
 SettingsPanel	文字	上传后保留本地文件
@@ -1429,9 +1449,9 @@ SettingsPanel	下拉	N 帧 ¦ N 帧（高刷屏更顺，文件更大）
 SettingsPanel	下拉	N%（更小） ¦ N% ¦ N%（默认） ¦ N% ¦ N% ¦ N% ¦ N% ¦ N% ¦ N%（最大）
 SettingsPanel	下拉	中文 + 原语言（推荐） ¦ 只要中文（没有中文时用原语言） ¦ 全部人工字幕
 SettingsPanel	下拉	最上面一小条（N%） ¦ N/N 屏 ¦ 半屏 ¦ N/N 屏（默认） ¦ 全屏
-SettingsPanel	下拉	默认（VDSans，开源） ¦ VDSans ¦ VDSerif
-SettingsPanel	下拉	默认（VDSerif，开源） ¦ VDSans ¦ VDSerif
-SettingsPanel	下拉	默认（微软雅黑）
+SettingsPanel	下拉	默认（VDSans，开源） ¦ Agency FB ¦ Algerian ¦ Arial ¦ Arial Rounded MT Bold ¦ Bahnschrift ¦ Baskerville Old Face ¦ Bauhaus N ¦ Bell MT ¦ Berlin Sans FB ¦ Berlin Sans FB Demi ¦ Bernard MT Condensed ¦ Blackadder ITC ¦ Bodoni MT ¦ Book Antiqua ¦ Bookman Old Style ¦ Bookshelf Symbol N ¦ Bradley Hand ITC ¦ Britannic Bold ¦ Broadway ¦ Brush Script MT ¦ Calibri ¦ Californian FB ¦ Calisto MT ¦ Cambria ¦ Candara ¦ Castellar ¦ Centaur ¦ Century ¦ Century Gothic ¦ Century Schoolbook ¦ Chiller ¦ Colonna MT ¦ Comic Sans MS ¦ Consolas ¦ Constantia ¦ Cooper Black ¦ Copperplate Gothic Bold ¦ Copperplate Gothic Light ¦ Corbel ¦ Courier New ¦ Curlz MT ¦ DengXian ¦ Dubai ¦ Ebrima ¦ Edwardian Script ITC ¦ Elephant ¦ Engravers MT ¦ Eras Bold ITC ¦ Eras Demi ITC ¦ Eras Light ITC ¦ Eras Medium ITC ¦ FZShuTi ¦ FZYaoTi ¦ FangSong ¦ Felix Titling ¦ Footlight MT Light ¦ Forte ¦ Franklin Gothic Book ¦ Franklin Gothic Demi ¦ Franklin Gothic Demi Cond ¦ Franklin Gothic Heavy ¦ Franklin Gothic Medium ¦ Franklin Gothic Medium Cond ¦ Freestyle Script ¦ French Script MT ¦ Gabriola ¦ Gadugi ¦ Garamond ¦ Georgia ¦ Gigi ¦ Gill Sans MT ¦ Gill Sans MT Condensed ¦ Gill Sans MT Ext Condensed Bold ¦ Gill Sans Ultra Bold ¦ Gill Sans Ultra Bold Condensed ¦ Gloucester MT Extra Condensed ¦ Goudy Old Style ¦ Goudy Stout ¦ Haettenschweiler ¦ Harlow Solid Italic ¦ Harrington ¦ High Tower Text ¦ Impact ¦ Imprint MT Shadow ¦ Informal Roman ¦ Ink Free ¦ Javanese Text ¦ Jokerman ¦ Juice ITC ¦ KaiTi ¦ Kristen ITC ¦ Kunstler Script ¦ Leelawadee ¦ Leelawadee UI ¦ LiSu ¦ Lucida Bright ¦ Lucida Calligraphy ¦ Lucida Console ¦ Lucida Fax ¦ Lucida Handwriting ¦ Lucida Sans ¦ Lucida Sans Typewriter ¦ Lucida Sans Unicode ¦ MS Outlook ¦ MS Reference Sans Serif ¦ MS Reference Specialty ¦ MT Extra ¦ MV Boli ¦ Magneto ¦ Maiandra GD ¦ Malgun Gothic ¦ Marlett ¦ Matura MT Script Capitals ¦ Microsoft Himalaya ¦ Microsoft New Tai Lue ¦ Microsoft PhagsPa ¦ Microsoft Sans Serif ¦ Microsoft Tai Le ¦ Microsoft Uighur ¦ Microsoft Yi Baiti ¦ Mistral ¦ Modern No. N ¦ Mongolian Baiti ¦ Monotype Corsiva ¦ Myanmar Text ¦ Niagara Engraved ¦ Niagara Solid ¦ Noto Sans SC ¦ Noto Serif SC ¦ OCR A Extended ¦ Old English Text MT ¦ Onyx ¦ Palace Script MT ¦ Palatino Linotype ¦ Papyrus ¦ Parchment ¦ Perpetua ¦ Perpetua Titling MT ¦ Playbill ¦ Poor Richard ¦ Pristina ¦ Rage Italic ¦ Ravie ¦ Rockwell ¦ Rockwell Condensed ¦ Rockwell Extra Bold ¦ STCaiyun ¦ STFangsong ¦ STHupo ¦ STKaiti ¦ STLiti ¦ STSong ¦ STXihei ¦ STXingkai ¦ STXinwei ¦ STZhongsong ¦ Sans Serif Collection ¦ Script MT Bold ¦ Segoe Fluent Icons ¦ Segoe MDLN Assets ¦ Segoe Print ¦ Segoe Script ¦ Segoe UI ¦ Segoe UI Emoji ¦ Segoe UI Historic ¦ Segoe UI Symbol ¦ Segoe UI Variable ¦ Showcard Gothic ¦ SimHei ¦ SimSun-ExtB ¦ SimSun-ExtG ¦ Sitka ¦ Snap ITC ¦ Stencil ¦ Sylfaen ¦ Symbol ¦ Tahoma ¦ Tempus Sans ITC ¦ Times New Roman ¦ Trebuchet MS ¦ Tw Cen MT ¦ Tw Cen MT Condensed ¦ Tw Cen MT Condensed Extra Bold ¦ Unispace ¦ VDSans ¦ VDSerif ¦ Verdana ¦ Viner Hand ITC ¦ Vivaldi ¦ Vladimir Script ¦ Webdings ¦ Wide Latin ¦ Wingdings ¦ Wingdings N ¦ Wingdings N ¦ YouYuan
+SettingsPanel	下拉	默认（VDSerif，开源） ¦ Agency FB ¦ Algerian ¦ Arial ¦ Arial Rounded MT Bold ¦ Bahnschrift ¦ Baskerville Old Face ¦ Bauhaus N ¦ Bell MT ¦ Berlin Sans FB ¦ Berlin Sans FB Demi ¦ Bernard MT Condensed ¦ Blackadder ITC ¦ Bodoni MT ¦ Book Antiqua ¦ Bookman Old Style ¦ Bookshelf Symbol N ¦ Bradley Hand ITC ¦ Britannic Bold ¦ Broadway ¦ Brush Script MT ¦ Calibri ¦ Californian FB ¦ Calisto MT ¦ Cambria ¦ Candara ¦ Castellar ¦ Centaur ¦ Century ¦ Century Gothic ¦ Century Schoolbook ¦ Chiller ¦ Colonna MT ¦ Comic Sans MS ¦ Consolas ¦ Constantia ¦ Cooper Black ¦ Copperplate Gothic Bold ¦ Copperplate Gothic Light ¦ Corbel ¦ Courier New ¦ Curlz MT ¦ DengXian ¦ Dubai ¦ Ebrima ¦ Edwardian Script ITC ¦ Elephant ¦ Engravers MT ¦ Eras Bold ITC ¦ Eras Demi ITC ¦ Eras Light ITC ¦ Eras Medium ITC ¦ FZShuTi ¦ FZYaoTi ¦ FangSong ¦ Felix Titling ¦ Footlight MT Light ¦ Forte ¦ Franklin Gothic Book ¦ Franklin Gothic Demi ¦ Franklin Gothic Demi Cond ¦ Franklin Gothic Heavy ¦ Franklin Gothic Medium ¦ Franklin Gothic Medium Cond ¦ Freestyle Script ¦ French Script MT ¦ Gabriola ¦ Gadugi ¦ Garamond ¦ Georgia ¦ Gigi ¦ Gill Sans MT ¦ Gill Sans MT Condensed ¦ Gill Sans MT Ext Condensed Bold ¦ Gill Sans Ultra Bold ¦ Gill Sans Ultra Bold Condensed ¦ Gloucester MT Extra Condensed ¦ Goudy Old Style ¦ Goudy Stout ¦ Haettenschweiler ¦ Harlow Solid Italic ¦ Harrington ¦ High Tower Text ¦ Impact ¦ Imprint MT Shadow ¦ Informal Roman ¦ Ink Free ¦ Javanese Text ¦ Jokerman ¦ Juice ITC ¦ KaiTi ¦ Kristen ITC ¦ Kunstler Script ¦ Leelawadee ¦ Leelawadee UI ¦ LiSu ¦ Lucida Bright ¦ Lucida Calligraphy ¦ Lucida Console ¦ Lucida Fax ¦ Lucida Handwriting ¦ Lucida Sans ¦ Lucida Sans Typewriter ¦ Lucida Sans Unicode ¦ MS Outlook ¦ MS Reference Sans Serif ¦ MS Reference Specialty ¦ MT Extra ¦ MV Boli ¦ Magneto ¦ Maiandra GD ¦ Malgun Gothic ¦ Marlett ¦ Matura MT Script Capitals ¦ Microsoft Himalaya ¦ Microsoft New Tai Lue ¦ Microsoft PhagsPa ¦ Microsoft Sans Serif ¦ Microsoft Tai Le ¦ Microsoft Uighur ¦ Microsoft Yi Baiti ¦ Mistral ¦ Modern No. N ¦ Mongolian Baiti ¦ Monotype Corsiva ¦ Myanmar Text ¦ Niagara Engraved ¦ Niagara Solid ¦ Noto Sans SC ¦ Noto Serif SC ¦ OCR A Extended ¦ Old English Text MT ¦ Onyx ¦ Palace Script MT ¦ Palatino Linotype ¦ Papyrus ¦ Parchment ¦ Perpetua ¦ Perpetua Titling MT ¦ Playbill ¦ Poor Richard ¦ Pristina ¦ Rage Italic ¦ Ravie ¦ Rockwell ¦ Rockwell Condensed ¦ Rockwell Extra Bold ¦ STCaiyun ¦ STFangsong ¦ STHupo ¦ STKaiti ¦ STLiti ¦ STSong ¦ STXihei ¦ STXingkai ¦ STXinwei ¦ STZhongsong ¦ Sans Serif Collection ¦ Script MT Bold ¦ Segoe Fluent Icons ¦ Segoe MDLN Assets ¦ Segoe Print ¦ Segoe Script ¦ Segoe UI ¦ Segoe UI Emoji ¦ Segoe UI Historic ¦ Segoe UI Symbol ¦ Segoe UI Variable ¦ Showcard Gothic ¦ SimHei ¦ SimSun-ExtB ¦ SimSun-ExtG ¦ Sitka ¦ Snap ITC ¦ Stencil ¦ Sylfaen ¦ Symbol ¦ Tahoma ¦ Tempus Sans ITC ¦ Times New Roman ¦ Trebuchet MS ¦ Tw Cen MT ¦ Tw Cen MT Condensed ¦ Tw Cen MT Condensed Extra Bold ¦ Unispace ¦ VDSans ¦ VDSerif ¦ Verdana ¦ Viner Hand ITC ¦ Vivaldi ¦ Vladimir Script ¦ Webdings ¦ Wide Latin ¦ Wingdings ¦ Wingdings N ¦ Wingdings N ¦ YouYuan
+SettingsPanel	下拉	默认（微软雅黑） ¦ DengXian ¦ FZShuTi ¦ FZYaoTi ¦ FangSong ¦ KaiTi ¦ LiSu ¦ Malgun Gothic ¦ Noto Sans SC ¦ Noto Serif SC ¦ STCaiyun ¦ STFangsong ¦ STHupo ¦ STKaiti ¦ STLiti ¦ STSong ¦ STXihei ¦ STXingkai ¦ STXinwei ¦ STZhongsong ¦ SimHei ¦ SimSun-ExtB ¦ SimSun-ExtG ¦ YouYuan
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 复制群号 ¦ 再看一遍新手引导
 SettingsPanel	按钮	关闭（Esc） ¦ 常规 ¦ 字体 ¦ 下载 ¦ 字幕与弹幕 ¦ 通知 ¦ 网络与登录 ¦ 解析内核 ¦ AI 助手 ¦ 谷歌云盘 ¦ 新手帮助 ¦ 关于 ¦ 导入密钥文件… ¦ 连接 [灰] ¦ 在浏览器中打开 [灰] ¦ 查看教程

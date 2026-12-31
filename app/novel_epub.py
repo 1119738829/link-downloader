@@ -1,4 +1,4 @@
-"""Pixiv 小说存成 EPUB：封面、目录、分页、注音和文中插图都在，用看书的软件打开。电脑、手机共用（X-195）。
+"""小说存成 EPUB。番茄提供纯文本段落，Pixiv 另有分页、注音和文中插图。
 
 按 EPUB 3 写，另带一份 EPUB 2 的目录（toc.ncx），老的看书软件也认。写完一章就进压缩包，插图一张一张下，
 不把整本书留在内存里。插图没拿到的在原来的位置写明，不为了一张图让整本失败。"""
@@ -38,6 +38,15 @@ em.dot { font-style: normal; -webkit-text-emphasis-style: dot; text-emphasis-sty
 .pic img { max-width: 100%; max-height: 100%; }
 .gap { color: #888; margin: 1em 0; }
 '''
+_TEXT_CSS = '''.cover { text-align: center; margin: 0; }
+.cover img { width: 100%; max-width: 32em; max-height: 95vh; object-fit: contain; }
+.intro p { margin: .45em 0; }
+.intro .byline { font-size: .9em; margin-bottom: 1.6em; }
+.prose p { text-indent: 2em; margin: .35em 0; line-height: 1.8; }
+nav ol { list-style: none; padding: 0; }
+nav li { margin-bottom: .55em; }
+nav a { display: block; line-height: 1.6; text-decoration: none; }
+'''
 
 
 def _xml(text):
@@ -73,9 +82,9 @@ def _paired(m):
 
 
 class Epub:
-    """写一本书。和 pixiv_novel._Txt 一样，由 pixiv_novel._save 按 begin、chapter / gap、end 的次序调用。client 用来取插图"""
+    """逐章写入书页，最后按阅读顺序生成目录和清单。client 仅用于获取 Pixiv 插图。"""
 
-    def __init__(self, file, client, should_stop=None):
+    def __init__(self, file, client=None, should_stop=None):
         self.client, self.should_stop = client, should_stop
         self._lost, self._no_cover = 0, False       # 几张插图没拿到；有封面，没拿到
         self._pics, self._works = {}, {}    # {图的名字: 书里的路径，空的 = 没拿到}；{作品编号: 各页的地址}
@@ -87,7 +96,6 @@ class Epub:
         self._put('mimetype', 'application/epub+zip', zipfile.ZIP_STORED)       # 规定要放在最前面，而且不压缩
         self._put('META-INF/container.xml', '<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
                   '<rootfiles><rootfile full-path="book/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>\n')
-        self._add('style.css', _CSS, 'text/css')
         return self
 
     def __exit__(self, *_):
@@ -108,8 +116,44 @@ class Epub:
         self._toc.append((title, name, heads))
 
     # ------------------------------------------------------------ 一页一页写
+    def begin_text(self, title, author, description, url, cover, note):
+        """中文纯文本小说的扉页。书架缩略图和封面页共用一张内嵌图片。"""
+        self._add('style.css', _CSS + _TEXT_CSS, 'text/css')
+        self.title, self.author, self.description, self.url = title, author, description, url
+        self.lang, self.tags = 'zh-Hans', ()
+        if cover:
+            data, ext = cover
+            src = f'img/cover.{ext}'
+            self._add(src, data, _MEDIA[ext], ' properties="cover-image"')
+            self._pics['cover'] = src
+            self._page('cover.xhtml', '封面', f'<div class="cover"><img src="{src}" alt="{_xml(title)}封面"/></div>')
+        body = [f'<h1>{_xml(title)}</h1>', f'<p class="byline">{_xml(author)}　著</p>' if author else '',
+                f'<p>{_xml(note)}</p>']
+        if description:
+            body.append('<h2>作品简介</h2>')
+            body.extend(f'<p>{_xml(p.strip())}</p>' for p in description.splitlines() if p.strip())
+        body.append(f'<p>{_link(url, "在番茄小说中阅读")}</p>')
+        self._page('info.xhtml', '作品简介', '<div class="intro">' + '\n'.join(body) + '</div>')
+        self._spine.append('nav')
+
+    def text_chapter(self, number, title, content, pictures=None):
+        """插图按非空行从零编号。保留没有对应图片的占位文字和原文中的 Pixiv 标记。"""
+        blocks = []
+        lines = (line for line in content.splitlines() if line.strip())
+        for index, line in enumerate(lines):
+            if pictures and index in pictures and line.strip() == '［插图］':
+                data, ext = pictures[index]
+                src = f'img/c{number:04}-{index}.{ext}'
+                self._add(src, data, _MEDIA[ext])
+                blocks.append(f'<div class="pic"><img src="{src}" alt="插图"/></div>')
+            else:
+                blocks.append(f'<p>{_xml(line)}</p>')
+        paragraphs = '\n'.join(blocks)
+        self._page(f'c{number:04}.xhtml', title, f'<div class="prose"><h1>{_xml(title)}</h1>\n{paragraphs}</div>')
+
     def begin(self, title, lines, url, say, *, author, tags, description, covers, lang):
         """第一页：封面、书名和网站上写的说明。say(在做什么, 这一章做了几分之几)：告诉界面"""
+        self._add('style.css', _CSS, 'text/css')
         self.title, self.author, self.tags, self.description, self.url = title, author, tags, description, url
         self.lang = _tag(lang) or 'ja'
         self._tell = lambda why: say(f'封面 · {why}，过一会儿再试')

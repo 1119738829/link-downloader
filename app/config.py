@@ -199,7 +199,7 @@ class Settings:
     parse_gap: int = 0            # 一次解析很多个时，同一个网站平均隔几秒解析一个（pacing.py）。0 = 自动
     keep_parsed: int = 1440       # 解析结果留多久，几分钟（KEEP_PARSED）。0 = 不留
     bili_vip: bool = False        # 上次查到的，登录的 B站 账号是不是大会员
-    novel_epub: bool = False      # Pixiv 小说默认选 EPUB（带插图），不然选 TXT
+    novel_epub: bool = False      # 小说默认选 EPUB，不然选 TXT
     filename_template: str = 'title'
     codec_preference: str = 'compat'
     save_data: bool = False       # 同分辨率优先普通版，只有原画时不降档

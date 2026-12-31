@@ -89,6 +89,7 @@ def checks(race=False, net=False, bare=False, no_ffmpeg=False):
         '内核接口和自动退回': test('kernel'),
         '主窗口冒烟测试': test('gui_smoke'),
         '界面细节：图标动效和输入框': test('icon_motion'),
+        '界面细节：番茄书架': test('fanqie_shelf'),
         '界面细节：侧栏最近下载': test('recent_ui'),
         '界面细节：设置面板拖动': test('settings_drag'),
         'AI 助手测试': test('agent'),

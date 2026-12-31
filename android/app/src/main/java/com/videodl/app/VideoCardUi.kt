@@ -202,6 +202,8 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
             }
             Spacer(Modifier.height(10.dp))
             if (item.novel.isNotEmpty()) Text(item.novel, color = P.text2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
+            if (!completing && item.platform == FANQIE.name && item.notice.isNotEmpty())
+                OutlineButton("登录番茄小说", Modifier.padding(bottom = 8.dp), icon = LineIcons.User) { doors.login(FANQIE) }
             val galleryError = if (completing) "" else item.gallerySelectionError()
             if (!completing) QualitySelector(item, vm)
             if (galleryError.isNotEmpty()) Text(galleryError, color = P.warn, fontSize = 13.sp, lineHeight = 18.sp,

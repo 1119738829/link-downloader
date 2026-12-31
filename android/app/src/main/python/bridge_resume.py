@@ -13,6 +13,8 @@ def _hash(value):
 
 
 def _signature(info, opt):
+    if info.get('extractor_key') == 'FanqieNovel':
+        return _hash([results._choice(opt), info['vd_novel']])
     fmts = {f.get('format_id'): f for f in info.get('formats', [])}
     keys = ('width', 'height', 'vcodec', 'acodec', 'ext', 'language', 'dynamic_range')
     if info.get('extractor_key') == 'DouyinShare':
@@ -26,7 +28,9 @@ def _signature(info, opt):
 def video_resume_token(key, choice):
     from app.history import video_key
     info, opts, idx = results.selection(key, choice)
-    if not info or info.get('is_live') or opts[idx].kind in ('gallery', 'text'):
+    if not info or info.get('is_live') or opts[idx].kind == 'gallery':
+        return ''
+    if opts[idx].kind == 'text' and info.get('extractor_key') != 'FanqieNovel':
         return ''
     row = bridge._history.video_source(key=video_key(info))
     if not row or not row[2]:
@@ -153,6 +157,21 @@ def video_resume(token, out_dir, callback):
     except (ValueError, TypeError, OverflowError):
         return gone
     try:
+        if 'fanqienovel.com' in row[2].lower():
+            from app import fanqie
+            from bridge_login import _cookie_path
+            if item := fanqie.match(row[2]):
+                try:
+                    info = fanqie.resolve(item, bridge._settings(), cookie_path=_cookie_path(fanqie.DOMAIN))
+                except fanqie.FanqieError as exc:
+                    return json.dumps(dict(error=str(exc)), ensure_ascii=False)
+                if callback.is_cancelled():
+                    return cancelled
+                options = core.build_options(info)
+                opt = next((o for o in options if _signature(info, o) == signature), None)
+                if not opt or video_key(info) != row[1]:
+                    return json.dumps(dict(error='番茄小说目录或阅读权限已变化，请检查登录或重新解析。原进度已保留。'), ensure_ascii=False)
+                return json.dumps(dict(key=results.remember((info, options)), choice=results._choice(opt), restart=False))
         opts = dict(core.base_options(bridge._settings(), core._Logger()), writesubtitles=True, extract_flat='in_playlist', vd_reparse_stop=callback.is_cancelled, vd_want=dict.fromkeys(want[0]) if want else {})
         raw = fastdl.cancellable(lambda: core.extract(opts, row[2], again=lambda _: not callback.is_cancelled()), callback.is_cancelled)
         info = core.yt().YoutubeDL.sanitize_info(core.same_one(raw, row[1]), True)

@@ -542,6 +542,102 @@ class SniffReadLimitTest(unittest.TestCase):
             srv.close()
 
 
+class FanqieVerificationTest(unittest.TestCase):
+    def test_same_site_and_session_only(self):
+        from app import login_check, secure_store, site_login
+        old = dict(name='sessionid', value='original', domain='.fanqienovel.com')
+        fresh = dict(name='verif', value='new', domain='.fanqienovel.com')
+        other = dict(fresh, domain='fanqienovel.com.example.com')
+        expired = dict(fresh, expires=123456789)
+        previous = frozenset(['original'])
+        loaded = self.enterContext(mock.patch.object(secure_store, 'load_cookies', return_value=[site_login._to_cookie(old)]))
+        save = self.enterContext(mock.patch.object(site_login, 'save', return_value=2))
+        save_guest = self.enterContext(mock.patch.object(secure_store, 'save_cookies'))
+        check = self.enterContext(mock.patch.object(site_login, 'check_fanqie_login'))
+        check.return_value.state = login_check.OK
+
+        def accept(items, before=previous, active=True):
+            return site_login.save_fanqie_verification(items, core_settings(), 'Edge', before, lambda: active)
+
+        for bad in ([], [other], [fresh], [dict(old, value='changed')], [dict(old, expires=123456789)]):
+            with self.subTest(bad), self.assertRaises(site_login.VerificationError):
+                accept(bad)
+        check.assert_not_called()
+        for state in (login_check.SAVED, login_check.BAD):
+            check.return_value.state = state
+            with self.assertRaises(site_login.VerificationError):
+                accept([old, fresh])
+        check.return_value.state = login_check.OK
+        with self.assertRaises(site_login.VerificationError):
+            accept([old, fresh], active=False)
+        save.assert_not_called()
+        save_guest.assert_not_called()
+        self.assertEqual(2, accept([old, other, fresh, expired]))
+        self.assertEqual([old, fresh], check.call_args.args[1])
+        save.assert_called_once_with(site_login.get('fanqienovel.com'), [old, fresh], 'Edge')
+        loaded.return_value = []
+        with self.assertRaises(site_login.VerificationError):
+            accept([old, fresh])
+        with mock.patch.object(site_login, 'logged_in', return_value=False):
+            self.assertEqual(1, accept([other, fresh], frozenset()))
+        self.assertEqual(['verif'], [c.name for c in save_guest.call_args.args[1]])
+        self.assertEqual(1, save.call_count)
+
+    def test_verified_task_restores_real_chapter_in_both_formats(self):
+        from app import task_store
+        from .fanqie import FanqieTest
+        pages = FanqieTest()
+        self.addCleanup(pages.doCleanups)
+        pages.setUp()
+        url = 'https://fanqienovel.com/reader/12'
+
+        def challenge(link, **kwargs):
+            if link == url:
+                return types.SimpleNamespace(status_code=200, content='<title>安全验证</title>'.encode())
+            return pages.read(link, **kwargs)
+
+        for ext in ('txt', 'epub'):
+            with self.subTest(ext):
+                task = pages.task(ext=ext)
+                with mock.patch('requests.Session.get', side_effect=challenge):
+                    pages.manager._download(task)
+                self.assertEqual(core.FAILED, task.status)
+                self.assertEqual(url, task.verify_page)
+                self.assertEqual(1, task_store.save([task]))
+                restored, = task_store.load()
+                self.assertEqual(url, restored.fanqie_gate())
+                self.assertEqual(task.novel_cache.token, restored.novel_cache.token)
+                self.assertIsNotNone(restored.novel_cache.read('100', '21'))
+                pages.urls.clear()
+                pages.resume(restored)
+                self.assertEqual('', restored.verify_page)
+                self.assertEqual([url], [u for u in pages.urls if '/reader/' in u])
+                self.assertTrue(os.path.isfile(restored.filepath))
+                self.assertTrue(restored.filepath.endswith('.' + ext))
+
+    def test_old_failure_restores_chapter_by_index_and_keeps_progress(self):
+        from app import task_store
+        from .fanqie import FanqieTest
+        pages = FanqieTest()
+        self.addCleanup(pages.doCleanups)
+        pages.setUp()
+        task = pages.task()
+        chapters = [str(309000 + n) for n in range(900)]
+        task.video.info['vd_novel'].update(chapters=chapters, count=900, total=900)
+        task.status, task.progress = core.FAILED, 835 / 900
+        task.error = '第 836 章未保存，未读到番茄小说页面，请确认网页能正常阅读，且没有登录或验证提示'
+        rows = task_store._snapshot([task])
+        rows[0].pop('verify_page', None)
+        for target in ('', 'https://fanqienovel.com.example.org/reader/666', 'https://fanqienovel.com@evil.test/reader/777'):
+            if target:
+                rows[0]['verify_page'] = target
+            with mock.patch.object(task_store.config, 'read_json', return_value=rows):
+                restored, = task_store.load()
+            self.assertEqual('https://fanqienovel.com/reader/' + chapters[835], restored.fanqie_gate())
+            self.assertEqual(task.progress, restored.progress)
+            self.assertEqual(task.novel_cache.token, restored.novel_cache.token)
+
+
 class LoginCheckTest(unittest.TestCase):
     """登录还有没有效：带着登录信息去问网站。没连上、说不准的不能说成「失效」"""
 
@@ -575,6 +671,11 @@ class LoginCheckTest(unittest.TestCase):
 
     def test_answers(self):
         for key, answer, want in (
+                ('fanqienovel.com', (200, '{"code":0,"data":{"id":"123","isVip":true}}'), ('ok', '会员')),
+                ('fanqienovel.com', (200, '{"code":0,"data":{"id":"123","isVip":false}}'), ('ok', '')),
+                ('fanqienovel.com', (200, '{"code":-1,"data":{}}'), ('bad', '')),
+                ('fanqienovel.com', (429, '{}'), ('saved', '')),
+                ('fanqienovel.com', (200, '{"code":0,"data":{"id":"123"}}', 'https://example.com/'), ('saved', '')),
                 ('youtube.com', (200, '{"LOGGED_IN":true}'), ('ok', '')), ('youtube.com', (200, '{"LOGGED_IN": false}'), ('bad', '')), ('youtube.com', (200, '请同意条款'), ('saved', '')),
                 ('x.com', (200, '{"users":[{"screen_name":"abc"}]}'), ('ok', '@abc')), ('x.com', (401, '{"errors":[{"code":32}]}'), ('bad', '')), ('x.com', (404, ''), ('saved', '')),
                 ('tiktok.com', (200, '{"data":{"user_id_str":"1","username":"abc"},"message":"success"}'), ('ok', '@abc')),

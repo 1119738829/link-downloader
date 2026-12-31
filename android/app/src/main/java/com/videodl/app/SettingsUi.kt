@@ -119,8 +119,8 @@ private fun ExtraOptionRows(vm: MainViewModel) {
         subtitleIsTip = true) {
         Switch(vm.preferMp3, { vm.toggleMp3(it) })
     }
-    SettingsRow(LineIcons.Book, "Pixiv 小说默认存成 EPUB", if (vm.novelEpub) "开：有封面、目录和文中的插图，要用看书的软件打开。卡片上也可以单独换成 TXT"
-                else "关：默认存成 TXT，只有文字。卡片上也可以单独换成带插图的 EPUB", subtitleIsTip = true) {
+    SettingsRow(LineIcons.Book, "小说默认存成 EPUB", if (vm.novelEpub) "番茄和 Pixiv 小说默认保存 EPUB，含封面、简介和目录。卡片上也可以选 TXT"
+                else "番茄和 Pixiv 小说默认保存 TXT，只有文字。卡片上也可以选 EPUB", subtitleIsTip = true) {
         Switch(vm.novelEpub, { vm.toggleNovelEpub(it) })
     }
     if (vm.cloud.loggedIn) {
@@ -182,7 +182,7 @@ private fun ParseGapRow(vm: MainViewModel) {
     var at by remember(vm.parseGap) { mutableFloatStateOf(vm.parseGap.toFloat()) }
     val seconds = at.roundToInt()
     val said = if (seconds == 0) "自动" else "$seconds 秒"
-    SettingsRow(LineIcons.Clock, "批量解析间隔", "抖音超过 5 条时默认放慢。手动可设同站链接和 Pixiv 小说章节的平均间隔（1～$MAX_PARSE_GAP\u00a0秒）。命中缓存不用等",
+    SettingsRow(LineIcons.Clock, "批量解析间隔", "番茄小说选自动可加快逐章下载，遇网站限速会放慢。抖音超过 5 条时默认放慢。手动可设同站链接、番茄和 Pixiv 小说章节的平均间隔（1～$MAX_PARSE_GAP\u00a0秒）。命中缓存不用等",
         divider = false, subtitleIsTip = true) {
         // 为两位数和单位留足固定宽度，切换自动和手动时滑块不跳动。
         Box(Modifier.width(with(LocalDensity.current) { 48.sp.toDp() }), contentAlignment = Alignment.CenterEnd) {

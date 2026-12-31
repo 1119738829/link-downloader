@@ -75,7 +75,10 @@ class LoginDialog(ui.Dialog):
         return f'\n想用 {" / ".join(other)} 登录：设置 → 网络与登录 → 登录用的浏览器。' if other else ''
 
     def _explain(self, site, name):
-        if site.key == 'tencent.com':
+        if site.key == 'fanqienovel.com':
+            self.set_text(f'请在 {name} 打开的番茄小说官网右上角点击「登录」，用开通会员的账号登录。'
+                          '看到头像后关闭该窗口，或回到这里点「完成」。软件会重新读取目录，只保存网页版允许阅读的章节。')
+        elif site.key == 'tencent.com':
             self.set_text('微信不在网页上放视频号的视频，要借腾讯元宝的网页来解析，所以要登录一次元宝。\n'
                           f'已经在 {name} 窗口里打开元宝的网页：弹出了登录框，就登录一下（微信扫码、QQ、手机号都行）；'
                           f'没有弹出来，说明不用登录。然后关掉那个 {name} 窗口，或者回到这里点「完成」。')
@@ -121,11 +124,17 @@ class LoginDialog(ui.Dialog):
         try:
             cookies = self._read()
             logged = site_login.has_login(self.site, cookies) if self.site.names else True
+            if logged and self.site.key == 'fanqienovel.com':
+                self.sig.say.emit('正在向番茄小说确认登录状态…')
+                self.login = site_login.check_fanqie_login(self.site, cookies, self.settings)
+                logged = self.login.state == login_check.OK
+                if self.login.state == login_check.SAVED:
+                    raise RuntimeError('番茄小说暂时无法确认登录，请稍后重试，原登录信息已保留')
             if logged and self.site.key == 'pixiv.net':
                 self.sig.say.emit('正在向 Pixiv 确认本次登录…')
                 logged = site_login.validate_pixiv_login(self.site, cookies, self.settings)
             n = site_login.save(self.site, cookies, self.browser) if logged else 0
-            if n:
+            if n and self.login is None:
                 self.sig.say.emit(f'登录信息保存好了，正在问 {self.site.name} 认不认这个登录…')
                 self.login = login_check.check(self.site.key, self.settings, saved=True, force=True)
             self.sig.saved.emit(n, logged, '')
@@ -208,14 +217,22 @@ class VerifyDialog(LoginDialog):
     def __init__(self, host, site, settings, url):
         self.url, self.pids, self.shown = url, [], False
         self.gate, self.clear, self.blank, self.asked = False, 0, 0, False      # 看到过验证那一页没有；之后连着几次看，它都不在了；连着几次没有标题；问过「真的做完了吗」
+        self.fanqie = site.key == 'fanqienovel.com'
         self.ours = site.key in human_check.SITES           # 有专门解析器的：结果只放在内存里。别的网站和登录一样存下来
-        self.proxy = browser.proxy_arg(settings.proxy) if self.ours else ''     # 抖音、快手是软件自己去要的，走同一个代理。别的网站由后台的浏览器去找，它用电脑自己的网络
+        self.proxy = browser.proxy_arg(settings.proxy) if self.ours or self.fanqie else ''
         super().__init__(host, site, settings, site_login.browser_of(site.key))
 
     def _others(self):
         return ''
 
     def _explain(self, site, name):
+        if self.fanqie and self.url == 'https://fanqienovel.com/bookshelf':
+            self.set_text(f'请在 {name} 中用原账号完成番茄小说验证。能看到书架后，回到这里点「完成」刷新书架。')
+            return
+        if self.fanqie:
+            self.set_text(f'请在 {name} 打开的番茄小说官网亲自完成验证，确认书页或章节能正常打开，再回到这里点「完成」。'
+                          '请保持原账号登录。软件会继续原来的解析或下载，已保存的章节不会重下。取消后仍保留断点。')
+            return
         self.set_text(f'网站要看看是不是真人，软件不能代替。已经在 {name} 窗口里打开 {site.name} 的网页，在那里自己点一下、拖一下。\n'
                       '做完以后窗口会自己收起来，接着往下走。没有弹出验证、网页能正常看的，或者做完了窗口还在：'
                       f'关掉那个 {name} 窗口，或者回到这里点「完成」。' +
@@ -223,8 +240,18 @@ class VerifyDialog(LoginDialog):
                        if self.ours and self.settings.proxy.strip() and not self.proxy else ''))
 
     def _launch(self):
+        if self.fanqie:
+            self.previous_session = site_login.fanqie_session()
         self.since = time.monotonic()
         browser.open_plain(self.url, self.browser, app=True, proxy=self.proxy)
+
+    def _on_opened(self, error):
+        # 番茄验证可能盖在正文上，标题不一定变。等用户明确确认，不根据网页标题自动提交。
+        if self.fanqie and not error and not self._ended:
+            self._say('请在官网完成验证，再回到这里点「完成」。')
+            self.done_btn.setEnabled(True)
+        else:
+            super()._on_opened(error)
 
     def _poll_work(self):
         titles, self.pids = browser.plain_titles(self.pids)
@@ -262,6 +289,12 @@ class VerifyDialog(LoginDialog):
     def _save_work(self):
         try:
             cookies = self._read()
+            if self.fanqie:
+                self.sig.say.emit('正在确认番茄小说的验证结果和登录状态…')
+                n = site_login.save_fanqie_verification(cookies, self.settings, self.browser, self.previous_session,
+                                                       lambda: not self._ended)
+                self.sig.saved.emit(n, True, '')
+                return
             logged = site_login.has_login(self.site, cookies)
             if self.ours:
                 n = core.verified(self.site.key, [site_login._to_cookie(c) for c in cookies], logged, self.url)
@@ -271,7 +304,11 @@ class VerifyDialog(LoginDialog):
                 site_login.save(self.site, cookies, self.browser)
             self.sig.saved.emit(n, True, '')
         except Exception as e:  # noqa: BLE001
-            self.sig.saved.emit(0, False, str(e) or type(e).__name__)
+            if self.fanqie:
+                reason = str(e) if isinstance(e, site_login.VerificationError) else '无法确认番茄小说的验证结果，请稍后再试。'
+                self.sig.saved.emit(0, False, reason + ' 已保留下载断点。')
+            else:
+                self.sig.saved.emit(0, False, str(e) or type(e).__name__)
 
     def _on_saved(self, n, logged, error):
         if n or error:
@@ -287,6 +324,14 @@ def verify(win, url, page='', host=None):
     site = (site_login.get(key) or site_login.Site(key, login_check.name_of(key), url, human_check.SITES[key])) if key else site_login.guess(url)
     if site is None:
         return False
+    if site.key == 'fanqienovel.com' and not (url == page == 'https://fanqienovel.com/bookshelf'):
+        from . import fanqie
+        # 除固定的书架入口外，任务和卡片的地址必须核对后重建。
+        item = fanqie.match(page or url)
+        if not item or not fanqie.match(url):
+            win.notify('无法确认番茄小说的验证页面，请重新解析原链接。', 'error')
+            return False
+        page = f'https://{fanqie.DOMAIN}/{item[0]}/{item[1]}'
     if not browser.available():
         ui.alert(host or win, '没有找到能用的浏览器', '人机验证要在浏览器窗口里做，这台电脑上没有找到 Edge、Chrome 或 Brave。\n'
                                      f'可以过一个小时左右，或者{explain.elsewhere()}再试。')
@@ -350,6 +395,8 @@ def logout(win, site, done=None):
             win.bridge.ui_call.emit(lambda: win._forget_parsed(site.key))
             if site.key == 'pixiv.net':
                 win.bridge.ui_call.emit(win.drop_pixiv_results)
+            if site.key == 'fanqienovel.com':
+                win.bridge.ui_call.emit(win.drop_fanqie_results)
             if done:
                 win.bridge.ui_call.emit(done)
     threading.Thread(target=work, daemon=True).start()
