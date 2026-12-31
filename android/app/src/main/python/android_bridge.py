@@ -190,8 +190,8 @@ _page_watch = None                   # 后台打开网页、自动播放，看�
 def set_page_fetcher(f):
     """App 启动时由 Kotlin 传入 PageFetcher：用隐藏的网页组件打开网页，拿源码（抖音实况图）、找视频地址（没有专门解析器的网站）"""
     global _page_watch
-    from app import douyin_posts, sniffer
-    douyin_posts.phone = f
+    from app import douyin_posts, ks_lists, sniffer
+    douyin_posts.phone = ks_lists.phone = f
     _core.page_fetch = lambda url, marks: f.fetch(url, '\n'.join(marks)) or None
     _page_watch = lambda url, note=None: json.loads(f.watch(url, sniffer.autoplay_js(), 25000, note))
 
@@ -262,8 +262,13 @@ _list_sheet = _part_parse._list_sheet
 mark_unseen = _part_parse.mark_unseen
 collection_switch = _part_parse.collection_switch
 collection_more = _part_parse.collection_more
+accept_sources = _part_parse.accept_sources
+accept_series_page = _part_parse.accept_series_page
 pixiv_verify_private = _part_parse.pixiv_verify_private
 bili_favorites = _part_parse.bili_favorites
+import_ks_catalog = _part_parse.import_ks_catalog
+douyin_favorites = _part_parse.douyin_favorites
+verify_douyin_favorites = _part_parse.verify_douyin_favorites
 _playlist_result = _part_parse._playlist_result
 _video_result = _part_parse._video_result
 _shown = _part_parse._shown

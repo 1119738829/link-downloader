@@ -30,6 +30,77 @@ class TgLinkKeyTest {
         assertNotEquals(waiting("t.me/+Code_abC"), waiting("t.me/+CODE_ABC"))
     }
 
+    @Test fun cachedRowsSurviveContinuationAndExpireWithAccount() {
+        val s = TgShare(1, JSONObject().put("url", "https://t.me/example"), 1)
+        val scan = TgScan()
+        s.scans["video"] = scan
+        assertEquals(false, s.accountBound)
+        scan.update(JSONObject().put("scanned", 300).put("total", 350).put("cached", true))
+        assertEquals(300, scan.cached)
+        assertEquals(false, scan.done)
+        assertEquals(true, s.accountBound)
+        scan.update(JSONObject().put("scanned", 350).put("total", 350).put("done", true))
+        assertEquals(350, scan.loaded)
+        assertEquals(300, scan.cached)
+        assertEquals(true, scan.done)
+        assertEquals(true, s.accountBound)
+    }
+
+    @Test fun pendingFirstReplyIsBoundToThePreviousAccount() {
+        val s = TgShare(1, JSONObject().put("url", "https://t.me/example"), 1)
+        s.req = 21L
+        assertEquals(true, s.accountBound)
+        s.req = 0L
+        s.res = JSONObject().put("username", "example").put("kind", "channel")
+        s.scanReq = 22L
+        assertEquals(true, s.accountBound)
+    }
+
+    @Test fun revokedShareDropsRowsSelectionsAndIdentity() {
+        val s = TgShare(1, JSONObject().put("token", "choose-this"), 1)
+        s.res = JSONObject().put("title", "旧对话")
+        s.title = "旧对话"
+        s.state = "list"
+        val it = s.mergeItem(JSONObject().put("id", "2").put("name", "旧文件.mp4"))
+        it.checked = true
+        s.items["video"] = androidx.compose.runtime.mutableStateListOf(it)
+        s.counts["video"] = 2
+        s.scans["video"] = TgScan()
+        s.filter = "旧"
+        s.discard()
+        assertEquals(false, it.checked)
+        assertEquals(false, s.readyForBatch)
+        assertEquals(true, s.items.isEmpty() && s.byId.isEmpty() && s.counts.isEmpty() && s.scans.isEmpty())
+        assertEquals(null, s.res)
+        assertEquals("", s.filter)
+        assertEquals("", s.token)
+        assertEquals(false, s.link.has("token"))
+        assertNotEquals("旧对话", s.title)
+        assertNotEquals("list", s.state)
+    }
+
+    @Test fun refreshKeepsSelectionByPeerAndReflectsNewPins() {
+        fun channel(id: Int, name: String, pinned: Boolean = false) = JSONObject().put("kind", "channel")
+            .put("id", id).put("url", "https://t.me/$name").put("pinned", pinned)
+        val p = TgPicker()
+        p.load(JSONArray().put(channel(1, "first")).put(channel(2, "left")))
+        p.checked.addAll(listOf("https://t.me/first", "https://t.me/left"))
+        p.search = "next"
+        p.load(JSONArray().put(channel(3, "left", true)).put(channel(1, "next")))
+        assertEquals(3, p.dialogs?.first()?.getInt("id"))
+        assertEquals(true, p.dialogs?.first()?.getBoolean("pinned"))
+        assertEquals("next", p.search)
+        assertEquals(listOf("https://t.me/next"), p.checked.toList())
+
+        val personal = TgPicker(true)
+        fun chat(id: String) = JSONObject().put("kind", "private").put("token", id)
+        personal.load(JSONArray().put(chat("one")))
+        personal.checked.add("one")
+        personal.load(JSONArray().put(chat("two")).put(chat("one")))
+        assertEquals(listOf("two", "one"), personal.dialogs?.map { personal.value(it) })
+        assertEquals(listOf("one"), personal.checked.toList())
+    }
+
     @Test fun protectedRowsAreVisibleButNotPicked() {
         val s = TgShare(1, JSONObject().put("url", "https://t.me/example_bot"), 1)
         s.state = "list"

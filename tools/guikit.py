@@ -587,7 +587,10 @@ class FakeEngine:
     def do_tgClose(self, sessionId):
         pass
 
-    def do_tgScan(self, sessionId, kind, limit):
+    def do_tgClearCache(self):
+        pass
+
+    def do_tgScan(self, sessionId, kind, limit, force=False):
         n = 8 if kind == 'video' else 3
         items = [{'id': f'{kind}{i}', 'name': f'{kind}_{i}.mp4', 'title': f'说明 {i}', 'caption': f'说明 {i}', 'size': i << 20, 'kind': kind,
                   'msgId': i, 'thumb': data_uri(32, 18) if i < 3 else ''} for i in range(1, n + 1)]

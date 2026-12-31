@@ -291,6 +291,8 @@ def verify(win, url, page='', host=None):
         ui.alert(host or win, '没有找到能用的浏览器', '人机验证要在浏览器窗口里做，这台电脑上没有找到 Edge、Chrome 或 Brave。\n'
                                      f'可以过一个小时左右，或者{explain.elsewhere()}再试。')
         return False
+    if key == 'douyin.com':
+        win.drop_douyin_favorites()
     res = VerifyDialog(host or win.central, site, win.settings, page or human_check.page(key, url)).exec()
     if res in ('none', 'empty'):
         win.notify('验证还没有做完，窗口就关了。要接着做，再点一次「去验证」' if res == 'none' else
@@ -306,6 +308,8 @@ def login(win, site):
                  '可以改用 cookies.txt：在平时用的浏览器里装扩展「Get cookies.txt LOCALLY」，登录网站后导出，'
                  '放进 设置 → 网络与登录 → 高级 里的 cookies 文件夹。')
         return False
+    if site.key == 'douyin.com':
+        win.drop_douyin_favorites()
     dlg = LoginDialog(win.central, site, win.settings)
     res, got = dlg.exec(), dlg.login
     if res == 'ok' and got.state != login_check.BAD:
@@ -335,6 +339,9 @@ def logout(win, site, done=None):
     if not ui.confirm(win, f'退出 {site.name}', f'删除本机保存的 {site.name} 登录信息？软件用的浏览器配置里也会退出这个网站。',
                       ok='退出登录', danger=True):
         return
+
+    if site.key == 'douyin.com':
+        win.drop_douyin_favorites()
 
     def work():
         try:

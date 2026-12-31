@@ -1,4 +1,4 @@
-"""菜单图标的单次悬停动效，使用 icons.py 的 24×24 坐标和原始线宽。"""
+"""一部分菜单图标的单次悬停动效，使用 icons.py 的 24×24 坐标和原始线宽。其余的在 common_glyphs.py、section_glyphs.py。"""
 import math
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
@@ -8,8 +8,7 @@ from . import icons
 
 
 SUPPORTED = frozenset({
-    'clipboard', 'file_text', 'magnet', 'qr', 'globe', 'brand_telegram',
-    'settings', 'user', 'tv', 'cube', 'help', 'info', 'log_out',
+    'clipboard', 'file_text', 'qr', 'brand_telegram', 'tv', 'cube', 'info', 'log_out',
 })
 
 
@@ -18,12 +17,6 @@ def _pulse(t, start=0., end=1.):
     if start < t < end:
         return math.sin(math.pi * (t - start) / (end - start)) ** 2
     return 0.
-
-
-def _rotate(p, angle):
-    p.translate(12, 12)
-    p.rotate(angle)
-    p.translate(-12, -12)
 
 
 def _original(p, name, color, width):
@@ -86,11 +79,6 @@ def paint(p, name, t, color, width):
         _original(p, name, color, width)
     elif name in ('clipboard', 'file_text'):
         _paper(p, t, name == 'clipboard')
-    elif name == 'magnet':
-        # 磁铁先蓄力、再向上吸，轻摆回正。
-        p.translate(0, 1.6 * _pulse(t, 0, .4) - 1.35 * _pulse(t, .28, .84))
-        _rotate(p, 11 * _pulse(t, 0, .44) - 7 * _pulse(t, .33, .88))
-        _original(p, name, color, width)
     elif name == 'qr':
         intensity = min(1., 6 * min(t, 1 - t))
         p.save()
@@ -100,39 +88,18 @@ def paint(p, name, t, color, width):
         p.setOpacity(p.opacity() * intensity)
         y = 3 + 18 * t
         p.drawLine(QLineF(2, y, 22, y))
-    elif name == 'globe':
-        # 赤道、两极固定，经线绕球面移动。
-        shift = 4.5 * _pulse(t, 0, .78) - 1.3 * _pulse(t, .68, 1)
-        p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
-        p.drawLine(QLineF(3.5, 12, 20.5, 12))
-        arc = QPainterPath(QPointF(12, 3.5))
-        a = .7 * shift
-        arc.cubicTo(14.4 + a, 6, 15.4 + shift, 8.8, 15.4 + shift, 12)
-        arc.cubicTo(15.4 + shift, 15.2, 14.4 + a, 18, 12, 20.5)
-        arc.cubicTo(9.6 + a, 18, 8.6 + shift, 15.2, 8.6 + shift, 12)
-        arc.cubicTo(8.6 + shift, 8.8, 9.6 + a, 6, 12, 3.5)
-        arc.closeSubpath()
-        p.drawPath(arc)
     elif name == 'brand_telegram':
         # 保持圆形外沿不动，在裁剪区内起飞。1.06 与 icons._brand_svg 的留白相同。
         flight = 1.42 * _pulse(t, .2, .93) - .85 * _pulse(t, 0, .38)
         disc = QPainterPath()
         disc.addEllipse(QPointF(12, 12), 12 / 1.06, 12 / 1.06)
         p.setClipPath(disc, Qt.IntersectClip)
-        scale = 1.05 + .14 * abs(flight)
+        scale = 1 + .05 * min(1., 7 * t, 7 * (1 - t)) + .14 * abs(flight)
         p.translate(12 + flight, 12 - .8 * flight)
         p.rotate(-6 * flight)
         p.scale(scale, scale)
         p.translate(-12, -12)
         _original(p, name, color, width)
-    elif name == 'settings':
-        _rotate(p, 63 * _pulse(t, 0, .8) - 8 * _pulse(t, .73, 1))
-        _original(p, name, color, width)
-    elif name == 'user':
-        # 头像稍稍探出，肩部滞后跟随。
-        tilt = _pulse(t, 0, .84) - .2 * _pulse(t, .74, 1)
-        p.drawEllipse(QPointF(12 + 2 * tilt, 8.5 - 1.8 * tilt), 3.5, 3.5)
-        p.drawArc(QRectF(5.5, 13 - _pulse(t, .2, 1), 13, 13), 0, 180 * 16)
     elif name == 'tv':
         blink = _pulse(t, .21, .76)
         flick = 1.9 * _pulse(t, 0, .58) - .8 * _pulse(t, .48, 1)
@@ -146,9 +113,6 @@ def paint(p, name, t, color, width):
             p.drawRoundedRect(QRectF(x - w / 2, 13 - h / 2, w, h), width / 2, width / 2)
     elif name == 'cube':
         _cube(p, t)
-    elif name == 'help':
-        _rotate(p, -27 * _pulse(t, 0, .7) + 12 * _pulse(t, .55, 1))
-        _original(p, name, color, width)
     elif name == 'info':
         press = _pulse(t, 0, .38) + .5 * _pulse(t, .67, 1)
         p.drawEllipse(QPointF(12, 12), 8.5, 8.5)

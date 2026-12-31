@@ -257,14 +257,57 @@ def _list_sheet(col):
     # 关闭面板后不保留私密收藏。切回该来源时重新验证当前使用者，再读取新的一页。
     key = results.remember(col=dict(col, entries=[], posts=None) if col.get('private') else col)
     from app import collection
-    from app.result_store import secret
     return {'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': -1,
+            'note': col.get('note') or '', 'episodes': col.get('episodes') or 0, 'local_catalog': bool(col.get('local_catalog')),
+            'avatar': col.get('avatar') or '', 'private': bool(col.get('private')),
             'posts': _phone_posts(col),
             'platform': col.get('platform') or '', 'uploader': col.get('uploader') or '',
             'label': collection.kind_label(col), 'summary': collection.summary(col),
             'entries': col.get('entries') or [], 'source': col.get('source') or '',
-            'sources': [{'key': x['key'], 'label': x.get('label') or x.get('title') or '', 'count': x.get('count') or 0, 'secret': secret(x)}
-                        for x in col.get('sources') or []]}
+            'sources': _phone_sources(col)}
+
+
+def _phone_sources(col):
+    from app.result_store import secret
+    return [{'key': x['key'], 'kind': x.get('kind') or '', 'label': x.get('label') or x.get('title') or '',
+             'count': x.get('count') or 0, 'secret': secret(x)} for x in col.get('sources') or []]
+
+
+def accept_sources(key, source, items):
+    """仅在手机确认仍在读这一页时登记新目录。网络返回本身不会修改选集。"""
+    from app import collection
+    col = results.collection(key)
+    if not col or col.get('kind') not in collection.PROFILES or col.get('private'):
+        return '[]'
+    src = next((s for s in col['sources'] if s['key'] == source), None)
+    if not src:
+        return '[]'
+    rows = json.loads(items)
+    if src['kind'] == '作者作品':
+        collection.merge_sources(col, rows)
+    elif col['platform'] == '抖音' and source.startswith(('dymix:', 'dyplaylet:')) and len(rows) == 1:
+        item = rows[0]
+        if item.get('key') != source or item.get('kind') not in ('合集', '短剧') or not item.get('title'):
+            return '[]'
+        src.update(kind=item['kind'], title=item['title'], label=f"{item['kind']} · {item['title']}",
+                   count=item['count'], resolved=True)
+    else:
+        return '[]'
+    return json.dumps(_phone_sources(col), ensure_ascii=False)
+
+
+def accept_series_page(key, source, previous, result):
+    """单集卡的选集每次打开都会重建，只把界面接受的增量留在这张卡上。"""
+    col = results.collection(key)
+    if not col or not col.get('ks_series') or source != col.get('source') or previous != (col.get('posts') or {}).get('next'):
+        return False
+    page = json.loads(result)
+    state = page['posts']
+    if state.get('session') != col['posts'].get('session'):
+        return False
+    col.update(entries=col['entries'] + page['entries'], posts=state, note=state.get('note') or '',
+               episodes=state.get('total', col.get('episodes')))
+    return True
 
 
 def _phone_posts(col):
@@ -300,7 +343,7 @@ def collection_switch(key, source):
     col = results.collection(key)
     if not col:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
-    from app import bili_lists
+    from app import collection
     try:
         snapshot = dict(col, sources=[dict(src) for src in col['sources']])
         if col.get('platform') == 'Pixiv':
@@ -312,12 +355,19 @@ def collection_switch(key, source):
             entries = pixiv_lists.switch(snapshot, source, bridge._settings())
             with pixiv_result(revision):
                 return json.dumps({'entries': entries, 'source': source, 'posts': _phone_posts(snapshot)}, ensure_ascii=False)
-        entries = bili_lists.switch(snapshot, source, bridge._settings().proxy)
+        entries = collection.switch(snapshot, source, bridge._settings())
     except Exception as e:  # noqa: BLE001
         if col.get('platform') == 'Pixiv':
             return _pixiv_list_error(e)
+        if col.get('platform') == '抖音' and col.get('private'):
+            return _douyin_error(e)
         return json.dumps({'error': _bili_error(e)}, ensure_ascii=False)
-    return json.dumps({'entries': entries, 'source': source, 'posts': _phone_posts(snapshot)}, ensure_ascii=False)
+    data = {'entries': entries, 'source': source, 'posts': _phone_posts(snapshot), 'note': snapshot.get('note') or ''}
+    if snapshot.get('kind') == '抖音主页':
+        src = next(s for s in snapshot['sources'] if s['key'] == source)
+        if src.get('resolved'):
+            data['resolved'] = [{k: src[k] for k in ('key', 'kind', 'title', 'count')}]
+    return json.dumps(data, ensure_ascii=False)
 
 
 def collection_more(key, source, cursor, urls):
@@ -337,14 +387,32 @@ def collection_more(key, source, cursor, urls):
                 return json.dumps({'entries': entries, 'posts': state}, ensure_ascii=False)
         except Exception as exc:  # noqa: BLE001
             return _pixiv_list_error(exc)
-    src = next((s for s in col.get('sources', []) if s['key'] == source and s.get('kind') in (*bili_lists.POST_KINDS, '作者作品')), None)
+    src = next((s for s in col.get('sources', []) if s['key'] == source and
+                (s.get('kind') in (*bili_lists.POST_KINDS, '作者作品') or col.get('platform') in ('抖音', '快手'))), None)
     if not src:
         return json.dumps({'error': '列表已过期，请重新解析'}, ensure_ascii=False)
     try:
+        if col.get('platform') == '抖音' and col.get('private'):
+            _verify_douyin(col)
         entries, state = collection.post_page(src, json.loads(cursor), set(urls.splitlines()), proxy=bridge._settings().proxy)
     except Exception as e:  # noqa: BLE001
+        if col.get('platform') == '抖音' and col.get('private'):
+            return _douyin_error(e)
         return json.dumps({'error': _bili_error(e)}, ensure_ascii=False)
     return json.dumps({'entries': entries, 'posts': state}, ensure_ascii=False)
+
+
+@results.publishing
+def import_ks_catalog(text):
+    """仅在用户主动选择本机文件后调用。"""
+    from app import ks_catalog
+    try:
+        col = ks_catalog.install(text)
+    except ValueError as exc:
+        return json.dumps({'error': str(exc)}, ensure_ascii=False)
+    except OSError:
+        return json.dumps({'error': '无法保存本机选集清单，请检查可用空间'}, ensure_ascii=False)
+    return json.dumps({'playlist': _list_sheet(col)}, ensure_ascii=False)
 
 
 @results.publishing
@@ -356,6 +424,44 @@ def bili_favorites():
     except Exception as e:  # noqa: BLE001
         return json.dumps({'error': _bili_error(e)}, ensure_ascii=False)
     return json.dumps({'playlist': _list_sheet(col)}, ensure_ascii=False)
+
+
+def _douyin_error(exc):
+    from app import douyin_lists
+    return json.dumps({'error': str(exc) if isinstance(exc, RuntimeError) else '读取抖音收藏夹失败，请重试',
+                       'login_changed': isinstance(exc, douyin_lists.LoginRequired)}, ensure_ascii=False)
+
+
+def _verify_douyin(col):
+    from app import douyin_lists
+    if not col or col.get('platform') != '抖音' or not col.get('private'):
+        raise douyin_lists.LoginRequired('收藏夹已关闭，请重新打开')
+    douyin_lists.verify_mine(col, bridge._settings())
+
+
+def verify_douyin_favorites(key):
+    try:
+        _verify_douyin(results.collection(key))
+        return json.dumps({'ok': True})
+    except Exception as exc:  # noqa: BLE001
+        return _douyin_error(exc)
+
+
+@results.publishing
+def _publish_douyin(col):
+    return json.dumps({'playlist': _list_sheet(col)}, ensure_ascii=False)
+
+
+def douyin_favorites():
+    from app import douyin_lists
+    try:
+        col = douyin_lists.mine(bridge._settings())
+    except Exception as exc:  # noqa: BLE001
+        return _douyin_error(exc)
+    try:
+        return _publish_douyin(col)
+    except Exception:  # noqa: BLE001 - 已释放未送达的选集，不显示任何私人数据
+        return json.dumps({'error': '读取抖音收藏夹失败，请重试'}, ensure_ascii=False)
 
 
 def _playlist_result(raw_info, url, s, logger, keep=None):
@@ -373,11 +479,11 @@ def _playlist_result(raw_info, url, s, logger, keep=None):
             first_error = first_error or r
         else:
             videos.append(r)
-    col = collection.from_playlist(dict(raw_info, entries=refs)) if refs else None
+    col = collection.from_playlist(dict(raw_info, entries=refs)) if refs or raw_info.get('vd_sources') else None
     if col:
-        col['platform'] = bridge._core.platform_name(raw_info)
+        col.setdefault('platform', bridge._core.platform_name(raw_info))
         _list_record(col, url)
-        if col.get('posts'):
+        if col.get('posts') or col.get('sources'):
             return {'playlist': _list_sheet(col)}
         col['label'], col['summary'] = collection.kind_label(col), collection.summary(col)
     out = {}
@@ -623,17 +729,23 @@ def collection_entries(key):
 
     def flat(u, quick=False):
         return bridge._core.Parser._flat(u, bridge._settings(), quick)
-    if collection.outdated(col):
-        collection.renew(col, results.video(key)[0], lambda u: flat(u, True))
+    if col.get('ks_series') and col.get('entries') is not None:
+        from app import ks_lists
+        ks_lists.reopen(col, bridge._settings())
+    elif collection.outdated(col):
+        collection.renew(col, results.video(key)[0], lambda u: flat(u, True), bridge._settings())
     if col.get('entries') is None:
         try:
-            collection.load_lazy(col, flat)
+            collection.load_lazy(col, flat, bridge._settings())
         except Exception as e:  # noqa: BLE001
             text = bridge._core.friendly_error(e)[0]
             site = human_check.asked(text, col['lazy'])
             return json.dumps({'error': text, 'site': site, 'page': site and human_check.page(site, col['lazy'])}, ensure_ascii=False)
-    return json.dumps({'kind': col['kind'], 'title': col.get('title') or '', 'current': col.get('current', -1),
-                       'entries': col['entries'], 'episodes': col.get('episodes') or 0}, ensure_ascii=False)
+    return json.dumps({'key': key, 'kind': col['kind'], 'title': col.get('title') or '', 'current': col.get('current', -1),
+                       'sources': _phone_sources(col), 'source': col.get('source') or '', 'posts': _phone_posts(col),
+                       'platform': '快手' if col.get('ks_series') else col.get('platform') or '',
+                       'local_catalog': bool(col.get('local_catalog')),
+                       'entries': col['entries'], 'note': col.get('note') or '', 'episodes': col.get('episodes') or 0}, ensure_ascii=False)
 
 
 def _cover_url(info):

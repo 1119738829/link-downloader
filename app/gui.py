@@ -226,6 +226,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.tg_status: dict
         self._tg_proxy: str
         self._tg_picker: ui.Modal | None
+        self._dy_fav_loading: object | None = None
+        self._dy_fav_dialog: ui.Modal | None = None
         self.cloud: object | None
         self.cloud_drive: object | None
         self.chip_cloud: Chip | None
@@ -1241,7 +1243,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self._sync_danmaku()
         elif key == 'keep_parsed':
             self._clean_parsed()
-        elif key in ('cookie_browser', 'cookie_file'):      # 换了登录信息的来源，哪些网站变了说不准
+        elif key in ('cookie_mode', 'cookie_browser', 'cookie_file'):      # 换了登录信息的来源，哪些网站变了说不准
+            self.drop_douyin_favorites()
             self._forget_parsed()
         elif key == 'max_concurrent':
             self.manager._schedule()

@@ -62,6 +62,7 @@ type Item struct {
 
 	doc       *tg.Document
 	photo     *tg.Photo
+	cachedID  int64 // 缓存行只保留附件身份，下载和预览需要重新核对消息
 	photoSize string
 	fileArg   string // 文档里的文件名
 	ttl       int    // 对话开了自动删除：发出多少秒后整条消息会没
@@ -85,8 +86,8 @@ func (it *Item) due(p Peer, now time.Time) int64 {
 
 // guarded：只有和真人的一对一私聊，按对方设的「禁止保存」「自动删除」和访问限制来。
 // 频道、群组、机器人发的，账号看得到就能列出来、能下载：不少频道开着内容保护、定时清旧帖或者带访问限制说明，
-// 2.9.7 按这几个标记拦，整个频道都解析不出东西。
-func (p Peer) guarded() bool { return p.Kind == kindDirect }
+// 缓存只保存允许长期保留的结果，读回后要再次确认这些条件仍然成立。
+func (p Peer) guarded() bool { return p.Kind == kindDirect || p.FromCache }
 
 // protected 说明这条消息的附件为什么不能存，能存是 nil。
 func protected(p Peer, msg *tg.Message) error {
@@ -267,6 +268,7 @@ var (
 func captionTitle(caption string) string {
 	for _, line := range strings.Split(caption, "\n") {
 		line = urlRe.ReplaceAllString(line, "")
+		line = linkRe.ReplaceAllString(line, "")
 		line = strings.TrimSpace(spaceRe.ReplaceAllString(line, " "))
 		line = strings.Trim(line, "#@|·-—_=*~ ")
 		if utf8.RuneCountInString(line) >= 2 {
@@ -346,7 +348,8 @@ func fileNameID(it *Item, albumCaption, channelTitle, id string) string {
 	if base == "" {
 		base = channelTitle
 	}
-	base = limitRunes(strings.TrimSpace(base), 80)
+	// 先去掉裸写的 Telegram 链接。文件名替换斜杠后就认不出其中的邀请码或机器人参数了。
+	base = limitRunes(strings.TrimSpace(linkRe.ReplaceAllString(base, "")), 80)
 	name := fmt.Sprintf("%s [%s]%s", base, id, ext)
 	return fsutil.SanitizeName(name)
 }

@@ -125,9 +125,10 @@ data class CollectionInfo(val kind: String, val title: String, val current: Int,
 data class Episode(val index: Int, val url: String, val title: String, val duration: Double, val invalid: Boolean = false,
                    val group: String = "", val no: Int = 0, val p: Int = 0, val playlet: String = "",
                    val thumbnail: String = "", val date: String = "", val image: Boolean = false,
-                   val privatePixiv: Boolean = false, val paid: Boolean = false, val episode: String = "") {
-    /** 灰着显示、不能勾的 */
-    val off get() = invalid || paid
+                   val privatePixiv: Boolean = false, val paid: Boolean = false, val episode: String = "",
+                   val subtitle: String = "", val metadataOnly: Boolean = false, val id: String = "") {
+    val seenKey get() = url.ifEmpty { id }
+    val off get() = invalid || paid || metadataOnly || url.isEmpty()
 }
 
 /** 列表里哪几集是付费内容：「第 6～73 集」，挨着的连起来写。不知道是第几集的、太零散的只说有几个。没有的是空的。见 app/collection.py 的 paid_part */
@@ -143,7 +144,7 @@ internal fun paidPart(rows: List<Episode>): String {
 }
 
 /** B站 主页 / 我的收藏夹 的一个来源（投稿视频、某个收藏夹、合集…），选集面板顶上可以切换。[secret]：只有自己看得到（稍后再看、私密收藏夹） */
-data class EpisodeSource(val key: String, val label: String, val count: Int, val secret: Boolean = false)
+data class EpisodeSource(val key: String, val label: String, val count: Int, val secret: Boolean = false, val kind: String = "")
 
 /** 一个链接里的好几个视频（一条推文）[all]，要显示哪几个：已经在列表里的（[others]）不重复加。
  *  [mine]：重新解析的是其中一张卡片，只给它自己的那一个，不把别的又加出来；没有了的，照新的来。和电脑版一样 */
@@ -332,44 +333,116 @@ class VideoItem(val id: Long, val url: String, override val batch: Int,
     }
 }
 
+internal enum class PostReadMode { PAGE, QUICK, ALL }
+
 /** 选集窗口的内容。key / sources：B站 主页、收藏夹这类有好几个来源的列表（换来源时 episodes 跟着换） */
 class EpisodeSheet(val kind: String, val title: String, val current: Int, episodes: List<Episode>,
-                   val key: String = "", val sources: List<EpisodeSource> = emptyList(), source: String = "",
-                   val episodeCount: Int = 0) {      // B站 合集一共几集（有分P展开时和 episodes 的个数不一样）
+                   val key: String = "", sources: List<EpisodeSource> = emptyList(), source: String = "",
+                   val episodeCount: Int = 0, val platform: String = "", val avatar: String = "",
+                   val personal: Boolean = false, note: String = "", val localCatalog: Boolean = false) {
+    var sources by mutableStateOf(sources)
+        internal set
+    var note by mutableStateOf(note)
     var episodes by mutableStateOf(episodes)
     var source by mutableStateOf(source)
         private set
     val hasOpus = sources.any { it.key.startsWith("opus:") }
     val isOpus get() = source.startsWith("opus:")
-    val isDouyin get() = source.startsWith("douyin:")
+    val isDouyin = platform == "抖音" || kind == "抖音主页" || source.startsWith("douyin:")
+    val isKuaishou = platform == "快手" || kind == "快手主页"
+    val isProfile = kind == "抖音主页" || kind == "快手主页"
+    val myDouyin = isDouyin && personal
+    val canSelectFollowing get() = current >= 0 && (localCatalog || !(isKuaishou && kind == "短剧"))
+    val activeSource get() = sources.firstOrNull { it.key == source }
+    val personalTabs get() = if (myDouyin) sources.groupBy { it.kind } else emptyMap()
+    val options get() = if (myDouyin) personalTabs[rowKind].orEmpty() else sources
+    val rowKind get() = activeSource?.kind?.ifEmpty { null } ?: kind
     val isPixiv = source.startsWith("pixiv:") || sources.any { it.key.startsWith("pixiv:") }
     val isPrivatePixiv get() = isPixiv && source.endsWith(":private")
     internal fun canSubmitPrivate(rows: List<Episode>) = isPrivatePixiv && rows.isNotEmpty() &&
         rows.all { it.privatePixiv && !it.invalid && episodes.getOrNull(it.index) === it }
-    val isPosts get() = isDouyin || isOpus || source.startsWith("up:") || isPixiv
+    val isPosts get() = posts != null && (isKuaishou || isDouyin || isOpus || source.startsWith("up:") || isPixiv)
     internal var loading by mutableStateOf<Any?>(null)
     val switching get() = loading != null
     internal var posts by mutableStateOf<JSONObject?>(null)
-    /** 换来源以前已经翻出来的：{来源: 作品和翻到第几页}。没有私密收藏 */
+    internal val progressTotal: Int get() {
+        val cursor = posts ?: return 0
+        val numbered = cursor.optInt("numbered")
+        return if (numbered in 1 until episodes.size) 0 else cursor.optInt("total")
+    }
+    /** 切换前已读的作品和页码。抖音的个人收藏只在本次打开期间保留。 */
     internal val pages = mutableMapOf<String, Pair<List<Episode>, JSONObject>>()
     internal var postMessage by mutableStateOf("")
     internal var reader by mutableStateOf<kotlinx.coroutines.Job?>(null)
+    internal val isKuaishouSeries get() = isKuaishou && source.startsWith("ksseries:")
+    // 快手短剧的网络间隔由解析器控制，已缓存的批次只需给界面留出响应停止按钮的时间。
+    internal val postDelayMillis get() = when {
+        isKuaishouSeries -> 50L
+        isDouyin -> 4000L
+        else -> 500L
+    }
+
+    internal fun showSeriesProgress() {
+        if (!isKuaishouSeries || reader != null || postMessage.isNotEmpty()) return
+        val cursor = posts ?: return
+        val progress = cursor.optString("note")
+        if (cursor.optInt("next") > 2 && "继续读取" !in progress)
+            postMessage = listOf(progress, "上次进度已保留，可继续读取").filter { it.isNotBlank() }.joinToString("。")
+    }
+
+    // 只检查刚接收的一页。续读时旧页的暂停标记不能阻止下一次请求。
+    internal fun pauseQuickSearch(mode: PostReadMode, elapsedMillis: Long): Boolean {
+        if (mode != PostReadMode.QUICK || !isKuaishouSeries) return false
+        val page = posts ?: return false
+        if (page.optInt("next") <= 0 || (elapsedMillis < 180_000L && !page.optBoolean("quick_pause"))) return false
+        postMessage = listOf(page.optString("note"), "快速查找已暂停，可再次快速查找或点「读取剩余全部」")
+            .filter { it.isNotBlank() }.joinToString("。")
+        return true
+    }
+
+    internal fun acceptSeriesPage(previous: Int, page: JSONObject, commit: () -> Boolean): Boolean {
+        val next = page.optInt("next")
+        if (next != 0 && next <= previous) {
+            postMessage = "快手未返回新的一页，已保留读到的作品，请稍后重试"
+            return false
+        }
+        if (!isProfile && !commit()) {
+            postMessage = "选集进度已变化，已保留读到的作品，请重新打开选集"
+            return false
+        }
+        return true
+    }
+
     internal fun selectSource(key: String, rows: List<Episode>, cursor: JSONObject?) {
         if (!isPrivatePixiv) posts?.let { pages[source] = episodes to it }
         source = key
         episodes = rows
+        note = if (isKuaishou) cursor?.optString("note").orEmpty() else ""
         posts = cursor
         postMessage = ""
     }
     internal fun restorePosts(key: String): Boolean {
         val (rows, cursor) = pages.remove(key) ?: return false
         selectSource(key, rows, cursor)
+        showSeriesProgress()
         return true
     }
     internal fun summary(): String {
         if (isPrivatePixiv) return "私密收藏"
+        if (myDouyin) return activeSource?.label ?: "我的收藏"
         if (isPixiv && source.isEmpty()) return "选择列表"
-        if (!isPosts) return "${sources.firstOrNull { it.key == source }?.label.orEmpty()} ${episodes.size} 个 · 共 ${sources.size} 个列表"
+        if (isProfile) {
+            val total = progressTotal
+            val progress = if (isPosts) "已读 ${episodes.size}" + (if (total > 0) " / $total" else "") else " ${episodes.size}"
+            return buildList {
+                add("${activeSource?.label ?: "作品"}$progress 个")
+                for (type in listOf("合集", "短剧", "收藏夹")) {
+                    val n = sources.count { it.kind == type }
+                    if (n > 0) add("$type $n")
+                }
+            }.joinToString(" · ")
+        }
+        if (!isPosts) return "${activeSource?.label.orEmpty()} ${episodes.size} 个 · 共 ${sources.size} 个列表"
         val what = when {
             isPixiv -> sources.firstOrNull { it.key == source }?.label ?: "作品"
             isDouyin -> "作品"
@@ -394,7 +467,14 @@ class EpisodeSheet(val kind: String, val title: String, val current: Int, episod
         stopReading()
         loading = null
         postMessage = ""
-        if (isPrivatePixiv) {
+        if (myDouyin) {
+            episodes = emptyList()
+            sources = emptyList()
+            source = ""
+            note = ""
+            posts = null
+            pages.clear()
+        } else if (isPrivatePixiv) {
             // 先前看过公开列表就回到那里。直接打开的私密链接关掉后不再自动读取私密收藏。
             val previous = pages.keys.lastOrNull()
             if (previous == null || !restorePosts(previous)) selectSource("", emptyList(), null)

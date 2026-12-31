@@ -345,6 +345,8 @@ class AppUpdateTest {
     /** a 比 b 新吗 */
     @Test
     fun newer() = table(
+        ("2.9.9.2-preview.1" to "2.9.9.1") to true, ("2.9.9.1" to "2.9.9.2-preview.1") to false,
+        ("2.9.9.2" to "2.9.9.2-preview.1") to true, ("2.9.9.2-preview.1" to "2.9.9.2") to false,
         ("2.9.8-preview.1" to "2.9.7") to true, ("2.9.7" to "2.9.8-preview.1") to false,
         ("2.9.8" to "2.9.8-preview.1") to true, ("2.9.8-preview.1" to "2.9.8") to false,
         ("2.9.8-preview.10" to "2.9.8-preview.2") to true, ("2.9.8-preview.1" to "2.9.8-preview.1") to false,

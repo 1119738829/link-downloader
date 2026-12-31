@@ -105,6 +105,147 @@ func TestDialogsListBotsAndSaved(t *testing.T) {
 	}
 }
 
+func TestDialogsRefreshPinnedAndPrivate(t *testing.T) {
+	m := testManager(t)
+	ds := fakeDialogs()
+	ds.Dialogs[2].(*tg.Dialog).Pinned = true
+	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {
+		req := in.(*tg.MessagesGetDialogsRequest)
+		if req.OffsetID != 0 || req.ExcludePinned || req.Hash != 0 {
+			t.Fatal("打开或刷新时应从置顶对话开始重新读取")
+		}
+		return ds, nil
+	}}
+	api := tg.NewClient(srv)
+	read := func(private bool) []Dialog {
+		t.Helper()
+		rows, err := m.dialogsFor(t.Context(), api, private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	first := read(false)
+	if len(first) != 3 || first[1].Title != fakeChannel.Title {
+		t.Fatalf("收藏夹后应先列出置顶的对话，实际 %v", first)
+	}
+	before := read(true)
+	if len(before) != 1 || before[0].Token == "" {
+		t.Fatal("应只显示已有私聊")
+	}
+	ds.Dialogs[2].(*tg.Dialog).Pinned = false
+	left := *fakeChannel
+	left.Left = true
+	joined := &tg.Channel{ID: 333, AccessHash: 111, Title: "刚加入", Broadcast: true, Photo: &tg.ChatPhotoEmpty{}}
+	ds.Chats = []tg.ChatClass{&left, joined}
+	ds.Users = append(ds.Users, &tg.User{ID: 5, AccessHash: 55, FirstName: "新私聊"})
+	ds.Dialogs = append(ds.Dialogs, &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 333}, Pinned: true},
+		&tg.Dialog{Peer: &tg.PeerUser{UserID: 5}, Pinned: true})
+	after := read(false)
+	if len(after) != 3 || after[1].ID != 333 || after[2].Kind != kindBot {
+		t.Fatalf("重新读取时应移除已退出频道，显示新加入和新置顶的频道，实际 %v", after)
+	}
+	now := read(true)
+	if len(now) != 2 || now[0].Title != "新私聊" || now[1].Token != before[0].Token || now[0].Token == now[1].Token {
+		t.Fatalf("私聊应更新顺序并保留未过期的选择，实际 %v", now)
+	}
+}
+
+func TestDialogsShortPageAndPinCursor(t *testing.T) {
+	m := testManager(t)
+	page := 0
+	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {
+		page++
+		req := in.(*tg.MessagesGetDialogsRequest)
+		d := fakeDialogs()
+		switch page {
+		case 1:
+			// 第一页不足 100 个，置顶频道的最后发言比普通对话更早，不能拿它当翻页位置。
+			d.Dialogs[2].(*tg.Dialog).Pinned = true
+			return &tg.MessagesDialogsSlice{Count: 4, Dialogs: d.Dialogs[1:3], Users: d.Users, Chats: d.Chats, Messages: d.Messages}, nil
+		case 2:
+			peer, ok := req.OffsetPeer.(*tg.InputPeerUser)
+			if !ok || !req.ExcludePinned || peer.UserID != fakeBot.ID || req.OffsetID != 11 || req.OffsetDate != 1001 {
+				t.Fatalf("下一页应跳过置顶且按最近的普通对话继续，得到 %+v", req)
+			}
+			return d, nil // 跨页重复
+		}
+		t.Fatal("应在完整页停止")
+		return nil, nil
+	}}
+	got, err := m.dialogsFor(t.Context(), tg.NewClient(srv), true)
+	if err != nil || len(got) != 1 || got[0].Title != fakeFriend.FirstName || page != 2 {
+		t.Fatalf("首屏没有私聊时也要继续翻页，得到 %#v，%v", got, err)
+	}
+}
+
+func TestDialogsDiscardPreviousAccount(t *testing.T) {
+	m := testManager(t)
+	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {
+		if err := m.store.setUser(&User{ID: 10}); err != nil {
+			t.Fatal(err)
+		}
+		return fakeDialogs(), nil
+	}}
+	rows, err := m.dialogs(t.Context(), tg.NewClient(srv))
+	if err == nil || len(rows) != 0 || len(m.store.st.Peers) > 0 {
+		t.Fatal("换号后的旧响应不能返回或进入新账号的频道索引")
+	}
+}
+
+func TestDialogsMultiplePagesKeepPinOrder(t *testing.T) {
+	m := testManager(t)
+	page := 0
+	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {
+		page++
+		req := in.(*tg.MessagesGetDialogsRequest)
+		first, last, count := 1, 100, 121
+		if page == 2 {
+			peer, ok := req.OffsetPeer.(*tg.InputPeerChannel)
+			if !ok || !req.ExcludePinned || peer.ChannelID != 100 || req.OffsetDate != 900 || req.OffsetID != 11 {
+				t.Fatalf("下一页位置错误：%+v", req)
+			}
+			first, last, count = 100, 121, 119 // 边界重复一条，第二页不含两条置顶
+		} else if page > 2 {
+			t.Fatal("已读完整个列表，不能重复翻页")
+		}
+		part := &tg.MessagesDialogsSlice{Count: count}
+		for i := first; i <= last; i++ {
+			id := int64(i)
+			peer := &tg.PeerChannel{ChannelID: id}
+			part.Chats = append(part.Chats, &tg.Channel{ID: id, AccessHash: id + 200, Broadcast: true, Title: fmt.Sprintf("频道 %d", i), Photo: &tg.ChatPhotoEmpty{}})
+			part.Dialogs = append(part.Dialogs, &tg.Dialog{Peer: peer, Pinned: i == 4 || i == 9, TopMessage: 11})
+			part.Messages = append(part.Messages, &tg.Message{PeerID: peer, ID: 11, Date: 1000 - i})
+		}
+		return part, nil
+	}}
+	rows, err := m.dialogs(t.Context(), tg.NewClient(srv))
+	if err != nil || len(rows) != 122 || !rows[1].Pinned || rows[1].ID != 4 || rows[2].ID != 9 ||
+		rows[3].ID != 1 || rows[100].ID != 100 || rows[121].ID != 121 || page != 2 {
+		t.Fatalf("多页对话应保持置顶顺序并去重，得到 %d 条，%v", len(rows), err)
+	}
+}
+
+func TestResolveReassignedUsername(t *testing.T) {
+	m := testManager(t)
+	m.store.putPeers(m.store.currentLogin(), Peer{Kind: kindChannel, ID: 15, Hash: 44, Username: "channel_name"})
+	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {
+		old := &tg.Channel{ID: 15, AccessHash: 44, Username: "renamed", Photo: &tg.ChatPhotoEmpty{}}
+		current := &tg.Channel{ID: 18, AccessHash: 55, Username: "channel_name", Photo: &tg.ChatPhotoEmpty{}}
+		switch in.(type) {
+		case *tg.ChannelsGetChannelsRequest:
+			return &tg.MessagesChats{Chats: []tg.ChatClass{old}}, nil
+		case *tg.ContactsResolveUsernameRequest:
+			return &tg.ContactsResolvedPeer{Peer: &tg.PeerChannel{ChannelID: 18}, Chats: []tg.ChatClass{current}}, nil
+		}
+		return nil, fmt.Errorf("意外请求 %T", in)
+	}}
+	res, err := m.resolveUsername(t.Context(), tg.NewClient(srv), "channel_name")
+	if err != nil || res.ID != 18 {
+		t.Fatal("原用户名已被新频道使用，不应继续打开旧频道")
+	}
+}
+
 func TestResolveBotAndUser(t *testing.T) {
 	m := testManager(t)
 	srv := &fakeTG{answer: func(in bin.Encoder) (bin.Encoder, error) {

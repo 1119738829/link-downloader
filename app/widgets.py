@@ -190,6 +190,11 @@ class CoverView(QWidget):
         self.setCursor(Qt.PointingHandCursor if pm else Qt.ArrowCursor)
         self.update()
 
+    def set_avatar(self, pm):
+        if pm and not pm.isNull():
+            side = min(pm.width(), pm.height())
+            self.set_pixmap(pm.copy((pm.width() - side) // 2, (pm.height() - side) // 2, side, side))
+
     def set_placeholder(self, text):
         self._text = text
         self.update()

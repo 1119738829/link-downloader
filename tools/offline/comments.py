@@ -1396,7 +1396,7 @@ class DouyinPhoneTest(unittest.TestCase):
 class PostsTabTest(unittest.TestCase):
     """后台网页（抖音主页、评论）：假的浏览器连接，不开浏览器"""
 
-    def tab(self, cookies=(), watch=('/comment/list/',), body=None):
+    def tab(self, cookies=(), watch=('/comment/list/',), body=None, url='https://www.douyin.com/video/812'):
         from app import webpage
         sent, handlers = [], {}
 
@@ -1411,9 +1411,22 @@ class PostsTabTest(unittest.TestCase):
             return {'browserContextId': 'c', 'targetId': 't', 'sessionId': 's'}
         cdp = SimpleNamespace(call=call, on=handlers.__setitem__, off=lambda name, fn: handlers.pop(name, None), closed=False)
         with mock.patch.object(webpage, '_get', lambda: SimpleNamespace(cdp=cdp)):
-            tab = webpage.PostsTab('https://www.douyin.com/video/812', cookies, watch=watch)
+            tab = webpage.PostsTab(url, cookies, watch=watch)
         self.addCleanup(webpage._posts.discard, tab.context)
         return tab, sent, handlers
+
+    def test_profiles_use_only_matching_cookies(self):
+        cookies = [_cookie('dy'), _cookie('ks', '1', '.kuaishou.com'), _cookie('other', '2', '.gifshow.com')]
+        for url, names in (('https://www.kuaishou.com/profile/3x', ['ks']),
+                           ('https://www.kuaishou.com/short-video/xy', ['ks']),
+                           ('https://www.douyin.com/user/self?showTab=favorite_collection', ['dy']),
+                           ('https://www.kuaishou.com@other.invalid/profile/3x', []),
+                           ('https://www.kuaishou.com/other', []),
+                           ('http://www.kuaishou.com/profile/3x', [])):
+            with self.subTest(url=url):
+                _, sent, _ = self.tab(cookies, url=url)
+                self.assertEqual([c['name'] for method, params in sent if method == 'Storage.setCookies'
+                                  for c in params['cookies']], names)
 
     def test_cookie_without_name(self):
         """#70：没有名字的 Cookie（网站只写了内容）。存下来再读是 name=内容、value=None，照样交给浏览器的话整批都会被退回"""

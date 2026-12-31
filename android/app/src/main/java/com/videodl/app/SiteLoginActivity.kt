@@ -54,7 +54,9 @@ data class LoginSite(val key: String, val name: String, val url: String, val dom
 val YUANBAO = LoginSite("tencent.com", "腾讯元宝", "https://yuanbao.tencent.com/", listOf("tencent.com"), listOf("hy_token"), "解析视频号用")
 
 /** 下载不用登录。手机版网页只会叫人打开抖音，没有登录的地方 */
-val DOUYIN = LoginSite("douyin.com", "抖音", "https://www.douyin.com/", listOf("douyin.com"), listOf("sessionid"), "看评论、作者主页用")
+val DOUYIN = LoginSite("douyin.com", "抖音", "https://www.douyin.com/", listOf("douyin.com"), listOf("sessionid"), "作者主页、收藏夹和评论")
+val KUAISHOU = LoginSite("kuaishou.com", "快手", "https://www.kuaishou.com/", listOf("kuaishou.com"),
+    listOf("kuaishou.server.webday7_st", "kuaishou.server.web_st"), "作者主页和公开收藏夹")
 
 /** 裸域名和分享页可能只给「打开 App」。和电脑版、登录有效性检查走同一个入口。 */
 private val XHS = LoginSite("xiaohongshu.com", "小红书", "https://www.xiaohongshu.com/explore", listOf("xiaohongshu.com"), listOf("web_session"))
@@ -74,6 +76,7 @@ val LOGIN_SITES = listOf(
     LoginSite("instagram.com", "Instagram", "https://www.instagram.com/accounts/login/", listOf("instagram.com"), listOf("sessionid")),
     LoginSite("vimeo.com", "Vimeo", "https://vimeo.com/log_in", listOf("vimeo.com"), listOf("vimeo")),
     DOUYIN,
+    KUAISHOU,
     YUANBAO,
 )
 
@@ -275,7 +278,7 @@ class SiteLoginActivity : ComponentActivity() {
             val page = r.optString("page").ifEmpty { stuck }
             look = r.optString("look")
             // 作品、主页的网页只有电脑版的给看，后台读的也是它；分享页、快手照手机的样子打开
-            site = site.copy(url = page, desktop = android.net.Uri.parse(page).host == "www.douyin.com")
+            site = site.copy(url = page, desktop = android.net.Uri.parse(page).host in setOf("www.douyin.com", "www.kuaishou.com"))
             show()
         }
     }
@@ -286,6 +289,7 @@ class SiteLoginActivity : ComponentActivity() {
             "没有弹出验证、网页能正常看的，点右上角的「完成」" + if (site.desktop) "。字太小可以用两个手指放大" else ""
         site.key == YUANBAO.key -> "微信不在网页上放视频号的视频，要借腾讯元宝的网页来解析。用手机号或 QQ 登录一次，登录好会自动保存"
         site.key == DOUYIN.key -> "这是抖音的电脑版网页，可以用两个手指放大。点网页右上角的「登录」，用手机号登录，登录好会自动保存"
+        site.key == KUAISHOU.key -> "在快手网页点「登录」，可以双指放大。登录成功后会自动保存。"
         site.key == XHS.key -> "这是小红书的电脑版网页，可以双指放大。登录后点右上角的「完成」。"
         site.key == PIXIV.key -> "请在 Pixiv 网页登录，完成验证后点「完成」。核对账号后才会加密保存登录信息。"
         else -> "电脑版网页可以双指放大。" + (if (site.names.isEmpty()) "登录好后点右上角的「完成」。" else "登录好后会自动保存，也可以点「完成」。") +

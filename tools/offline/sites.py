@@ -2076,8 +2076,8 @@ class ShareLinkTest(unittest.TestCase):
                                     ('KuaishouShare', 'http://v.kuaishou.com/AbC', {'stuck': 'https://v.kuaishou.com/AbC/'}, 'Read timed out'),        # 短链自己就连不上：是网络的问题
                                     ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'stuck': 'http://v.kuaishouapp.com/DefGhi'}, 'Read timed out'),            # 停在中间那一跳，也是
                                     ('BilibiliShare', 'https://b23.tv/AbC', {'stuck': self.W + 'video/' + self.BV}, 'Read timed out'),
-                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'to': 'https://www.kuaishou.com/profile/3x'}, '快手的个人主页.*打开想下载的那个视频'),
-                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'stuck': 'https://www.kuaishou.com/profile/3x'}, '快手的个人主页'),          # 主页打不开也知道是主页
+                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'to': 'https://www.kuaishou.com/user/3x'}, '快手的个人主页.*打开想下载的那个视频'),
+                                    ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'stuck': 'https://www.kuaishou.com/user/3x'}, '快手的个人主页'),
                                     ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'to': login + 'user%2Fprofile%2F' + self.NOTE}, '小红书的个人主页'),
                                     ('KuaishouShare', 'https://v.kuaishou.com/AbC', {'to': 'https://www.kuaishou.com/samecity/1'}, '不是作品'),
                                     ('XiaoHongShuNote', 'http://xhslink.com/a/AbC', {'to': f'https://www.xiaohongshu.com/user/profile/{self.NOTE}?a=1'}, '小红书的个人主页'),
@@ -2458,6 +2458,60 @@ class DouyinPostsTest(unittest.TestCase):
                     self.HOME.replace('www.', 'other.'), 'https://www.douyin.com/video/812']:
             self.assertFalse(ie.suitable(url))
 
+    def test_reserved_self_never_opens_a_public_profile(self):
+        from app import douyin_posts as posts
+        ex = self.ex
+        with mock.patch.object(posts, 'first', return_value=([], {})) as read, mock.patch.object(ex, '_look_around'), \
+                mock.patch.object(ex.human_check, 'sent'), core.yt().YoutubeDL({'quiet': True}, auto_init=False) as ydl:
+            for url in ('https://www.douyin.com/user/self', 'https://www.douyin.com/user/self?showTab=favorite_collection',
+                        'https://www.iesdouyin.com/share/user/SeLf/?from=share'):
+                self.assertTrue(ex.DouyinUserIE.suitable(url))  # 由专属提取器解释，不让通用解析器接手
+                with self.assertRaisesRegex(ex.ExtractorError, '我的抖音收藏夹'):
+                    ex.DouyinUserIE(ydl)._real_extract(url)
+                with mock.patch.object(ex.DouyinShareIE, '_land', return_value=(None, '<html>', url)), \
+                        self.assertRaisesRegex(ex.ExtractorError, '我的抖音收藏夹'):
+                    ex.DouyinShareIE(ydl)._real_extract('https://v.douyin.com/test')
+            read.assert_not_called()
+            self.assertEqual(ex.DouyinUserIE.canonical('https://www.douyin.com/user/self_writer'),
+                             'https://www.douyin.com/user/self_writer')
+            self.assertEqual(ex.DouyinShareIE.work_id('https://www.douyin.com/user/self?modal_id=765'), '765')
+
+    @needs_program('node')
+    def test_self_redirect_or_changed_author_never_reads_private_dom(self):
+        from app import douyin_posts as posts
+        js = r"""
+        global.location = {hostname:'www.douyin.com', pathname:'/user/self', origin:'https://www.douyin.com'};
+        global.self = global.top = global.window = global;
+        global.performance = {now:()=>9000};
+        global.XMLHttpRequest = class { send() {} };
+        let reads=0;
+        const root={innerText:'',querySelectorAll(){
+          reads++;
+          return [{href:'https://www.douyin.com/video/123',innerText:'个人作品',querySelector:()=>null}];
+        }};
+        global.document={title:'',body:{innerText:''},querySelector:q=>q.includes('post-list')?root:null};
+        OBSERVE;
+        const poll=()=>JSON.parse(POLL || '{}');
+        const armed=!!window.__ldPosts, redirected=poll();
+        delete window.__ldPosts;
+        location.pathname='/user/SeLf/';
+        const dom=poll();
+        location.pathname='/user/another';
+        window.__ldPosts={uid:'another',pages:[]};
+        const wrong=poll();
+        location.pathname='/user/self';
+        window.__ldPosts={uid:'writer',pages:[{items:[{id:'3'}],at:0}]};
+        const jumped=poll();
+        console.log(JSON.stringify({armed,reads,redirected,dom,wrong,jumped}));
+        """.replace('OBSERVE', posts.OBSERVE).replace('POLL', posts._page_script('writer', 1))
+        out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual((data['armed'], data['reads']), (False, 0))
+        for key in ('redirected', 'dom', 'jumped'):
+            self.assertEqual(data[key], {'block': 'self'})
+        self.assertEqual(data['wrong'], {'block': 'expired'})
+
     @staticmethod
     def row(i, image=False):
         return dict(id=str(i), author='fake_writer', title='作品 ' + str(i), image=image,
@@ -2498,6 +2552,231 @@ class DouyinPostsTest(unittest.TestCase):
         info = core.extract(opts, self.HOME)
         return collection.from_playlist(info)
 
+    def test_profile_collections_and_avatar(self):
+        from app import douyin_posts as posts
+        avatar = 'https://p3.douyinpic.com/test-thumbnail'
+        mixes = [dict(route='mix', id='77', title='教学', count=6), dict(route='mix', id='77', title='重复'),
+                 dict(route='playlet', id='55', title='短剧 · 一天', count=9), dict(route='mix', id='../bad', title='错误')]
+        page = dict(name='作者', items=[self.row(1)], collections=mixes, avatar=avatar)
+        with mock.patch.object(posts, 'read', return_value=page):
+            info = core.extract(dict(quiet=True, extract_flat='in_playlist', logger=core._Logger()), self.HOME)
+        self.assertEqual(info.get('vd_avatar'), avatar)
+        self.assertEqual([(s['key'], s['label'], s['count']) for s in info['vd_sources']],
+                         [('dymix:77', '合集 · 教学', 6), ('dyplaylet:55', '短剧 · 一天', 9)])
+        for bad in ('javascript:alert(1)', 'https://127.0.0.1/a', 'https://douyinpic.com@bad.invalid/a',
+                    'https://douyinpic.com.invalid/a', 'https://[bad'):
+            with mock.patch.object(posts, 'read', return_value=dict(page, avatar=bad)):
+                info = core.extract(dict(quiet=True, extract_flat='in_playlist', logger=core._Logger()), self.HOME)
+            self.assertFalse(info.get('vd_avatar'))
+
+    def test_same_mix_and_series_appear_once_in_profile(self):
+        from app import douyin_posts as posts
+        rows = [dict(route='mix', id='12', title='教学', count=20), dict(route='mix', id='34', title='教学', count=9),
+                dict(route='playlet', id='12', title='合集 · 教学', type=10, count=20),
+                dict(route='playlet', id='59', title='节目', type=10, count=41)]
+        for mixes in (rows, list(reversed(rows))):
+            with mock.patch.object(posts, 'read', return_value=dict(items=[self.row(1)], collections=mixes)):
+                info = core.extract(dict(quiet=True, extract_flat='in_playlist', logger=core._Logger()), self.HOME)
+            self.assertEqual(sorted((s['key'], s['label']) for s in info['vd_sources']),
+                             [('dymix:34', '合集 · 教学'), ('dyplaylet:12', '合集 · 教学'), ('dyplaylet:59', '合集 · 节目')])
+
+    def test_new_collections_travel_with_their_page(self):
+        from app import douyin_posts as posts
+        cursor = {'next': 2, 'total': 66, 'session': 'fake'}
+        mix = dict(route='mix', id='43', title='专题', count=12)
+        with mock.patch.object(posts, 'read', return_value=dict(items=[self.row(8)], collections=[mix, mix], more=True)):
+            rows, second = posts.more('fake_writer', cursor, set())
+        self.assertEqual(rows[0]['id'], '8')
+        self.assertEqual(second.get('sources'), [dict(key='dymix:43', kind='合集', title='专题', label='合集 · 专题', count=12)])
+        self.assertNotIn('sources', cursor)
+
+    @needs_program('node')
+    def test_profile_reads_only_authors_lists(self):
+        from app import douyin_posts as posts
+        js = r"""
+        global.location = {hostname:'www.douyin.com', pathname:'/user/writer'};
+        global.self = global.top = global.window = global;
+        global.document = {title:'', body:{innerText:''}, querySelector: () => null};
+        global.performance = {now: () => 8000};
+        global.XMLHttpRequest = class {
+          addEventListener(name, fn) { this.read = fn; }
+          send() {}
+        };
+        OBSERVE;
+        function give(path, data, who='writer') {
+          const x = new XMLHttpRequest();
+          x.responseURL = 'https://www-hj.douyin.com/aweme/v1/web/' + path + '/?sec_user_id=' + who;
+          Object.assign(x, {status:200, responseType:'json', response:{status_code:0, ...data}});
+          x.send(); x.read();
+        }
+        const user = {sec_uid:'writer', nickname:'作者', aweme_count:8, avatar_thumb:{url_list:['https://p3.douyinpic.com/author']}};
+        give('user/profile/other', {user});
+        give('user/profile/other', {user:{sec_uid:'other',nickname:'不相干',avatar_medium:{url_list:['https://p3.douyinpic.com/other']}}}, 'other');
+        give('aweme/post', {aweme_list:[
+          {author:user, aweme_id:'21', mix_info:{mix_id:'7',mix_name:'演示',statis:{updated_to_episode:8}}},
+          {author:user, aweme_id:'22', series_info:{series_id:'18',series_name:'合集 · 教学',series_type:10,stats:{total_episode:14}}},
+          {author:user, aweme_id:'26', mix_info:{mix_id:'29',mix_name:'同步',statis:{updated_to_episode:5}},
+            series_info:{series_id:'29',series_type:10}},
+          {author:user, aweme_id:'27', video:{bit_rate:[{format:'mp4'}]},
+            series_info:{series_id:'63',series_name:'不相干的系列',author:{sec_uid:'other'},stats:{total_episode:5}}},
+          {author:user, aweme_id:'28', video:{bit_rate:[{format:'mp4'}]},
+            playlet_info:{playlet_id:'64',playlet_name:'不相干的短剧',author:{sec_uid:'other'}},
+            mix_info:{mix_id:'65',mix_name:'不相干的合集',author:{sec_uid:'other'}}},
+          {author:{sec_uid:'other'}, aweme_id:'23', mix_info:{mix_id:'66',mix_name:'不相干'}},
+          {author:user, status:{private_status:1}, aweme_id:'24', mix_info:{mix_id:'67',mix_name:'隐藏'}},
+          {author:user, status:{part_see:true}, aweme_id:'25', mix_info:{mix_id:'61',mix_name:'部分可见'}}
+        ]});
+        __ldPosts.pages[0].at = 0;
+        const first = POLL;
+        console.log(first);
+        """.replace('OBSERVE', posts.OBSERVE).replace('POLL', posts._page_script('writer', 1))
+        out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        page = json.loads(out.stdout)
+        self.assertEqual((page['name'], page.get('avatar')), ('作者', 'https://p3.douyinpic.com/author'))
+        self.assertEqual([(m['id'], m['count']) for m in page['collections']], [('7', 8), ('18', 14), ('29', 5)])
+        self.assertEqual((page['collections'][2]['title'], page['collections'][2]['route']), ('同步', 'playlet'))
+        self.assertNotIn('不相干', out.stdout)
+        self.assertNotIn('隐藏', out.stdout)
+
+    @needs_program('node')
+    def test_profile_reports_changed_and_late_sources_once(self):
+        from app import douyin_lists, douyin_posts as posts
+        js = r"""
+        global.location = {hostname:'www.douyin.com', pathname:'/user/writer'};
+        global.self = global.top = global.window = global;
+        global.document = {title:'', body:{innerText:''}, querySelector:()=>null};
+        global.XMLHttpRequest = class {
+          addEventListener(name, fn) { this.read = fn; }
+          send() {}
+        };
+        OBSERVE;
+        const author = {sec_uid:'writer'}, mix_info={mix_id:'7',mix_name:'旧名称'};
+        const series_info={series_id:'7',series_name:'短剧 · 八集',series_type:1,stats:{total_episode:8},author};
+        const late={series_id:'9',series_name:'合集 · 课程',series_type:10,stats:{total_episode:4},author};
+        function post(id, item) {
+          __ldPosts.accept({has_more:1,aweme_list:[{author,aweme_id:id,...item}]});
+          __ldPosts.pages.at(-1).at=0;
+        }
+        function poll(pageNumber) { return JSON.parse(POLL); }
+        post('10', {mix_info});
+        const first = poll(1);
+        post('11', {mix_info,series_info});
+        // 网站提前拿到了作品第二页，随后才收到目录，界面此时还没取第二页。
+        const x = new XMLHttpRequest();
+        x.responseURL = 'https://www.douyin.com/aweme/v1/web/series/list/?sec_user_id=writer';
+        Object.assign(x, {status:200,responseType:'json',response:{status_code:0,series_infos:[late]}});
+        x.send(); x.read();
+        const second=poll(2), replay=poll(2);
+        post('12', {series_info:late});
+        const third=poll(3);
+        // 从目录回到作品时，重复的页面仍可能更新已有目录的集数。
+        __ldPosts.replay = new Set(['12']);
+        post('12', {series_info:{...late,stats:{total_episode:5}}});
+        post('13', {mix_info,series_info});
+        console.log(JSON.stringify([first,second,replay,third,poll(4)]));
+        """.replace('OBSERVE', posts.OBSERVE).replace('POLL', posts._page_script('writer', 'pageNumber'))
+        out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        pages = json.loads(out.stdout)
+        self.assertEqual(pages[-1]['items'][0]['id'], '13')
+        first, second, replay, third, fourth = [douyin_lists.profile_sources(page) for page in pages]
+        self.assertEqual([s['key'] for s in first], ['dymix:7'])
+        self.assertEqual([(s['key'], s['kind'], s['count']) for s in second],
+                         [('dyplaylet:7', '短剧', 8), ('dyplaylet:9', '合集', 4)])
+        self.assertEqual(second, replay)
+        self.assertEqual(third, [])
+        self.assertEqual([(s['key'], s['count']) for s in fourth], [('dyplaylet:9', 5)])
+
+    @needs_program('node')
+    def test_profile_checks_visible_tabs_then_restores_works(self):
+        from app import douyin_posts as posts
+        js = r"""
+        global.location = {hostname:'www.douyin.com', pathname:'/user/writer'};
+        global.self = global.top = global.window = global;
+        let time = 0, cover = false;
+        Date.now = () => time;
+        global.performance = {now: () => time};
+        global.getComputedStyle = () => ({visibility:'visible'});
+        global.XMLHttpRequest = class {
+          addEventListener(name, fn) { this.read = fn; }
+          send() {}
+        };
+        OBSERVE;
+        function give(path, data, who='writer') {
+          const x = new XMLHttpRequest();
+          x.responseURL = 'https://www.douyin.com/aweme/v1/web/' + path + '/?sec_user_id=' + who;
+          Object.assign(x, {status:200, responseType:'json', response:{status_code:0, ...data}});
+          x.send(); x.read();
+        }
+        const author = {sec_uid:'writer',nickname:'作者',aweme_count:16,mix_count:2,series_count:1};
+        const works = () => {
+          // 作品栏会提前载入第二页。切回作品时网页又拉取相同的两页。
+          for (const id of ['21','22']) give('aweme/post', {has_more:1,aweme_list:[{aweme_id:id,author}]});
+        };
+        const actions = [], labels = ['作品','合集','短剧'], menu={innerText:labels.join('\n')};
+        const tabs = labels.map((innerText,i) => ({
+          innerText, parentElement:{parentElement:{parentElement:menu}}, closest:()=>null,
+          getClientRects:()=>[{}], getBoundingClientRect:()=>({left:i,top:0,width:0,height:0}),
+          contains(x){return this===x},
+          click(){
+            actions.push(innerText);
+            if(i===0) works();
+            if(i===1) {
+              give('mix/list', {mix_infos:[{mix_id:'999',mix_name:'另一人'}]}, 'other');
+              give('mix/list', {mix_infos:[{mix_id:'43',mix_name:'主题一'}, {mix_id:'45',mix_name:'主题二'}]});
+            }
+            if(i===2) give('series/list', {series_infos:[{series_id:'46',series_name:'短剧 · 演示',series_type:1}]});
+          }
+        }));
+        menu.children = tabs;
+        global.document = {title:'',body:{innerText:''}, querySelector:()=>null,querySelectorAll:()=>tabs,
+          elementFromPoint:index=>cover===true || cover==='loading' && time<5000 || cover==='return' && index===0 && time<5500 ? {} : tabs[index]};
+        works();
+        let result;
+        const poll=()=>POLL;
+        for (let i=0; i<14 && !result; i++){
+          time+=1000;
+          if(i===1) give('user/profile/other', {user:author});
+          result=poll();
+        }
+        console.log(JSON.stringify({actions, page:JSON.parse(result), pages:__ldPosts.pages.length}));
+        """.replace('OBSERVE', posts.OBSERVE).replace('POLL', posts._page_script('writer', 1))
+        for covered in (False, True, 'loading', 'return'):
+            test = js.replace('cover = false', 'cover = ' + json.dumps(covered))
+            out = subprocess.run([PROGRAMS['node'], '-'], input=test, capture_output=True, encoding='utf-8', timeout=30)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            result = json.loads(out.stdout)
+            self.assertEqual(result['actions'], [] if covered is True else ['合集', '短剧', '作品'], covered)
+            self.assertEqual(result['pages'], 2)
+            self.assertEqual([x['id'] for x in result['page']['collections']], [] if covered is True else ['43', '45', '46'])
+            self.assertTrue(result['page']['more'])
+
+    def test_open_collection_keeps_posts_and_episode_numbers(self):
+        from app import douyin_posts as posts, douyin_lists
+        with mock.patch.object(posts, 'read', return_value=dict(name='作者', items=[self.row(1)], more=True)):
+            col = self.home()
+        home = col['sources'][0]
+        home.update(post_entries=col['entries'], posts=col['posts'])
+        before = col['entries'], col['posts']
+        src = dict(key='dyplaylet:55', kind='短剧', label='短剧 · 一天', title='一天', count=110)
+        col['sources'].append(src)
+        flat = dict(id='55', vd_kind='短剧', playlist_count=110,
+                    entries=[dict(id='123', title='标题', episode_number=7, url='https://www.douyin.com/video/123'),
+                             dict(id='456', title='付费', episode_number=8, vd_paid=True, url='https://www.douyin.com/video/456')])
+        with mock.patch.object(core.Parser, '_flat', return_value=flat) as get:
+            chosen = douyin_lists.switch(col, src['key'], core_settings())
+            self.assertEqual(get.call_args.args[0], 'https://www.iesdouyin.com/share/playlet/detail/55/')
+            self.assertEqual((chosen[0]['episode'], chosen[1]['paid']), ('第007集', True))
+            self.assertIsNone(col.get('posts'))
+            self.assertEqual(col['source'], src['key'])
+            douyin_lists.switch(col, home['key'], core_settings())
+            self.assertEqual((col['entries'], col['posts']), before)
+            self.assertEqual(get.call_count, 1)
+            with self.assertRaises(RuntimeError):
+                douyin_lists.switch(col, 'dyplaylet:42', core_settings())
+            self.assertEqual(get.call_count, 1)
+
     @staticmethod
     def full(aid, **kw):
         """作者主页的列表里，一个视频原来的样子（只写用得到的，加上几个用不到的）"""
@@ -2531,7 +2810,7 @@ class DouyinPostsTest(unittest.TestCase):
           const first = poll();
           window.__ldPosts.block = 'verify';
           const after = poll();
-          console.log(JSON.stringify([before.block, before.early, first, after.block, after.early]));""".replace('POLL', posts.POLL.replace('__PAGE__', '2').replace('__GLIDE__', 'instant').strip())
+          console.log(JSON.stringify([before.block, before.early, first, after.block, after.early]));""".replace('POLL', posts._page_script('fake_writer', 2))
         out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
         self.assertEqual((out.stderr, json.loads(out.stdout or '0')), ('', ['verify', True, '', 'verify', False]))
 
@@ -2737,10 +3016,308 @@ class DouyinPostsTest(unittest.TestCase):
 
 
 @needs('yt_dlp')
+class DouyinFavoritesTest(unittest.TestCase):
+    def setUp(self):
+        from app import douyin_posts as posts, douyin_lists
+        from .support import _cookie
+        self.api = douyin_lists
+        self.settings = core_settings()
+        self.phone = mock.Mock()
+        self.cookies = [_cookie('sessionid', 'first_test_login', '.douyin.com')]
+        self.enterContext(mock.patch.object(posts, 'phone', self.phone))
+        self.enterContext(mock.patch.object(core, 'folder_cookies', side_effect=lambda: list(self.cookies)))
+        self.enterContext(mock.patch.object(core.yt().extractors, '_douyin_pace', core.yt().extractors._Pace(20, 0)))
+        self.first = dict(key='dyfav:all', more=True, items=[dict(id='1', title='视频'), dict(id='2', title='相册', image=True)],
+                          folders=[dict(id='91', title='音乐', count=3), dict(id='92', title='学习', count=5),
+                                   dict(id='../', title='非法'), dict(id='91', title='重复')])
+
+    def read(self, *pages):
+        self.phone.readPosts.side_effect = [json.dumps(p) for p in (self.first, *pages)]
+        col = self.api.mine(self.settings)
+        self.addCleanup(self.api.close, col)
+        return col
+
+    def test_login_required_before_opening(self):
+        self.cookies.clear()
+        with self.assertRaisesRegex(RuntimeError, '登录'):
+            self.api.mine(self.settings)
+        self.phone.openPosts.assert_not_called()
+
+    def test_verification_is_local_and_does_not_rewrite_login(self):
+        with mock.patch.object(core, 'new_ydl', side_effect=AssertionError('不应为了核对本地登录打开下载会话')):
+            col = self.read()
+            self.assertTrue(self.api.verify_mine(col, self.settings))
+        self.phone.openPosts.assert_called_once()
+        self.phone.readPosts.assert_called_once()
+
+    def test_cached_favorites_require_same_webview_account(self):
+        col = self.read()
+        self.phone.verifyFavoriteLogin.return_value = False
+        with self.assertRaises(self.api.LoginRequired):
+            self.api.verify_mine(col, self.settings)
+        self.phone.closePosts.assert_called_once()
+        self.phone.readPosts.assert_called_once()
+
+    def test_conflicting_host_and_parent_login_rejected_before_requests(self):
+        from .support import _cookie
+        self.cookies.append(_cookie('sessionid', 'another_test_login', 'www.douyin.com'))
+        with self.assertRaisesRegex(self.api.LoginRequired, '多个|不一致'):
+            self.api.mine(self.settings)
+        self.phone.openPosts.assert_not_called()
+        self.cookies[1].value = self.cookies[0].value
+        col = self.read()
+        self.assertTrue(self.api.verify_mine(col, self.settings))
+        self.cookies[1].value = 'different'
+        with self.assertRaises(self.api.LoginRequired):
+            self.api.verify_mine(col, self.settings)
+        self.phone.closePosts.assert_called_once()
+
+    def test_browser_error_keeps_login_and_page_private(self):
+        self.phone.readPosts.side_effect = RuntimeError('不应回显的网页内容')
+        with self.assertRaises(RuntimeError) as failure:
+            self.api.mine(self.settings)
+        self.assertNotIn('不应回显', str(failure.exception))
+        self.phone.closePosts.assert_called_once()
+
+    def test_folders_paging_and_no_login_in_results(self):
+        col = self.read(dict(key='dyfolder:92', items=[dict(id='26', title='课程', fee={'is_charge_series': True})], more=True),
+                        dict(key='dyfolder:92', items=[dict(id='26'), dict(id='27', title='公开课')], more=False))
+        self.assertTrue(col['private'])
+        self.assertEqual((col['platform'], col['source']), ('抖音', 'dyfav:all'))
+        self.assertEqual(col['sources'][0]['kind'], '视频')
+        self.assertIn('showTab=favorite_collection', self.phone.openPosts.call_args.args[1])
+        self.assertEqual([s['key'] for s in col['sources']], ['dyfav:all', 'dyfolder:91', 'dyfolder:92'])
+        self.assertEqual([r['url'] for r in col['entries']], ['https://www.douyin.com/video/1', 'https://www.douyin.com/note/2'])
+        self.assertNotIn('first_test_login', json.dumps(col))
+        selected = self.api.switch(col, 'dyfolder:92', self.settings)
+        self.assertEqual((selected[0]['id'], selected[0]['paid']), ('26', True))
+        self.assertNotIn('private', selected[0])
+        page = col['posts']
+        src = col['sources'][2]
+        rows, cursor = self.api.post_page(src, page, {selected[0]['url']})
+        self.assertEqual(([r['id'] for r in rows], cursor['next']), (['27'], 0))
+        self.assertEqual(self.api.post_page(src, page, {selected[0]['url']}), (rows, cursor))
+        self.assertEqual(self.phone.readPosts.call_count, 3)
+        self.assertEqual(page['next'], 2)
+        self.assertTrue(self.api.verify_mine(col, self.settings))
+
+    def test_switched_settings_checked_before_a_new_folder_request(self):
+        from .support import _cookie
+        col = self.read(dict(key='dyfolder:91', items=[dict(id='9')]))
+        changed = core_settings()
+        changed.cookie_mode = 'browser'
+        with mock.patch.object(core, 'browser_mode_cookies', return_value=[_cookie('sessionid', 'other', 'www.douyin.com')]):
+            with self.assertRaises(self.api.LoginRequired):
+                self.api.switch(col, 'dyfolder:91', changed)
+        self.assertEqual(self.phone.readPosts.call_count, 1)
+
+    def test_category_rows_keep_music_text_only_and_official_collection_links(self):
+        self.first['categories'] = ['music', 'mix', 'series', 'unknown', 'music']
+        music = dict(id='123', title='示例曲', subtitle='示例人', play_url='https://example.test/never.mp3')
+        col = self.read(dict(key='dyfav:music', items=[music], more=True),
+                        dict(key='dyfav:music', items=[music, dict(id='456', title='另一首')], more=False),
+                        dict(key='dyfav:mix', items=[dict(id='987', title='播放列表', subtitle='作者'), dict(id='../')]),
+                        dict(key='dyfav:series', items=[dict(id='654', title='短剧 · 连续剧')]))
+        self.assertEqual([s['kind'] for s in col['sources']], ['视频', '收藏夹', '收藏夹', '音乐', '合集', '短剧'])
+        rows = self.api.switch(col, 'dyfav:music', self.settings)
+        self.assertEqual(rows, [dict(id='123', title='示例曲', subtitle='示例人', metadata_only=True, url='')])
+        page, _ = self.api.post_page(col['sources'][3], col['posts'], {'123'})
+        self.assertEqual([r['id'] for r in page], ['456'])
+        for key, path, title in [('dyfav:mix', 'mix/detail/987/', '播放列表'), ('dyfav:series', 'playlet/detail/654/', '连续剧')]:
+            rows = self.api.switch(col, key, self.settings)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['title'], title)
+            self.assertEqual(rows[0]['url'], 'https://www.iesdouyin.com/share/' + path)
+            self.assertTrue(core.yt().extractors.DouyinMixIE.suitable(rows[0]['url']))
+            self.assertFalse(rows[0].get('metadata_only'))
+            self.assertNotIn('private', rows[0])
+
+    def test_different_login_or_closed_discards_results(self):
+        col = self.read()
+        self.cookies[0].value = 'second_test_login'
+        with self.assertRaisesRegex(RuntimeError, '登录'):
+            self.api.verify_mine(col, self.settings)
+        self.phone.closePosts.assert_called_once()
+        with self.assertRaises(RuntimeError):
+            self.api.switch(col, 'dyfolder:91', self.settings)
+        self.assertEqual(self.phone.readPosts.call_count, 1)
+
+    def test_closing_prevents_late_page(self):
+        col = self.read()
+        src, cursor = col['sources'][0], col['posts']
+        self.api.close(col)
+        self.api.close(col)
+        self.phone.closePosts.assert_called_once()
+        with self.assertRaises(RuntimeError):
+            self.api.post_page(src, cursor, set())
+        self.assertEqual(self.phone.readPosts.call_count, 1)
+
+    def test_close_drops_private_cache_even_if_webview_is_gone(self):
+        col = self.read()
+        page = self.api._session(col['session'])
+        self.phone.closePosts.side_effect = RuntimeError('不可回显的网页状态')
+        self.api.close(col)
+        self.assertFalse(page.mark or page.pages or page.sources)
+        with self.assertRaises(self.api.LoginRequired):
+            self.api.verify_mine(col, self.settings)
+
+    def test_folder_cannot_reuse_another_cursor(self):
+        col = self.read(dict(key='dyfolder:91', items=[dict(id='26')]))
+        with self.assertRaisesRegex(RuntimeError, '收藏夹'):
+            self.api.post_page(col['sources'][1], col['posts'], set())
+        self.assertEqual(self.phone.readPosts.call_count, 1)
+
+    def test_stale_response_must_not_escape(self):
+        col = self.read()
+        def switch_login(*_args):
+            self.cookies.clear()
+            return json.dumps(dict(key='dyfolder:91', items=[dict(id='24')]))
+        self.phone.readPosts.side_effect = switch_login
+        with self.assertRaisesRegex(RuntimeError, '登录'):
+            self.api.switch(col, 'dyfolder:91', self.settings)
+        self.assertEqual(col['source'], 'dyfav:all')
+        self.phone.closePosts.assert_called_once()
+
+    def test_private_entries_do_not_prime_the_shared_detail_cache(self):
+        ex = core.yt().extractors
+        self.first['items'] = [dict(id='19', raw=self.__class__.__name__, fee={'is_charge_series': True})]
+        with mock.patch.dict(ex._douyin_paid, clear=True), mock.patch.dict(ex._douyin_items, clear=True):
+            col = self.read()
+            self.assertTrue(col['entries'][0]['paid'])
+            self.assertFalse(ex._known_paid('19'))
+            self.assertIsNone(ex._known_douyin_item('19'))
+
+    def test_folder_switch_after_paging_and_back(self):
+        col = self.read(dict(key='dyfav:all', items=[dict(id='3')], more=False),
+                        dict(key='dyfolder:91', items=[dict(id='8')], more=False))
+        self.api.post_page(col['sources'][0], col['posts'], {r['url'] for r in col['entries']})
+        self.api.switch(col, 'dyfolder:91', self.settings)
+        self.assertEqual([r['id'] for r in self.api.switch(col, 'dyfav:all', self.settings)], ['1', '2'])
+        self.assertEqual(self.phone.readPosts.call_count, 3)
+
+    @needs_program('node')
+    def test_favorite_menu_switches_only_visible_readonly_tabs(self):
+        js = r"""
+        global.location = {hostname:'www.douyin.com', pathname:'/user/self'};
+        global.self = global.top = global.window = global;
+        global.performance = {now: () => 14000};
+        global.XMLHttpRequest = class {
+          addEventListener(name, fn) { this.read = fn; }
+          send() {}
+        };
+        const log = [];
+        const group = (...names) => {
+          const parent = {children:[]};
+          parent.children = names.map(text => ({
+            innerText:text, parentElement:parent,
+            getAttribute:() => text===names[0]?'true':'false',
+            getClientRects:() => [1], getBoundingClientRect:()=>({top:1, left:1, width:5, height:5}),
+            closest:()=>null, contains(other){return other===this}, click(){log.push(text)}
+          }));
+          return parent.children;
+        };
+        const tabs=[...group('收藏', '作品', '喜欢'), ...group('视频','收藏夹','音乐','合集','短剧')];
+        global.innerHeight=1024;
+        global.getComputedStyle=()=>({visibility:'visible'});
+        global.document={title:'', body:{innerText:''}, querySelector:()=>null,querySelectorAll:()=>tabs,
+          elementFromPoint:()=>null};
+        OBSERVE;
+        function give(path, data) {
+          const x=new XMLHttpRequest();
+          Object.assign(x, {responseURL:'https://www.douyin.com/aweme/v1/web/'+path+'/',
+            status:200, responseType:'json', response:{status_code:0,...data}});
+          x.send(); x.read();
+        }
+        give('aweme/listcollection', {aweme_list:[{aweme_id:'10'}]});
+        const blocked=READ;
+        const never=log.length;
+        document.elementFromPoint=()=>tabs[4];
+        const still=READ;
+        give('collects/list', {collects_list:[]});
+        const ready=READ;
+        give('series/collections', {series_infos:null,series_info:{}});
+        const empty=DRAMA;
+        document.body.innerText='请完成人机验证';
+        const stop=READ;
+        console.log(JSON.stringify([log, never, blocked, still, ready, empty, stop]));
+        """
+        poll = self.api.FAVORITE_PAGE.replace('__PAGE__', '1')
+        js = js.replace('OBSERVE', self.api.FAVORITES).replace('READ', poll.replace('__KEY__', '"dyfav:all"'))
+        js = js.replace('DRAMA', poll.replace('__KEY__', '"dyfav:series"'))
+        out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        log, never, blocked, still, ready, empty, stop = json.loads(out.stdout)
+        self.assertEqual((log, never, blocked, still), (['收藏夹'], 0, '', ''))
+        self.assertEqual(set(json.loads(ready)['categories']), {'all', 'folder', 'music', 'mix', 'series'})
+        self.assertEqual(json.loads(empty)['items'], [])
+        self.assertEqual(json.loads(stop), dict(block='verify'))
+
+    @needs_program('node')
+    def test_favorites_only_read_the_selected_collection(self):
+        js = r"""
+        global.location = {hostname:'www.douyin.com', pathname:'/user/self'};
+        global.self = global.top = global.window = global;
+        global.document = {title:'', body:{innerText:''}, querySelector: () => null,querySelectorAll: () => []};
+        global.performance = {now: () => 14000};
+        global.XMLHttpRequest = class {
+          addEventListener(name, fn) { this.read = fn; }
+          send() {}
+        };
+        OBSERVE;
+        function give(path, data, suffix='', host='www-hj.douyin.com', body=null) {
+          const x = new XMLHttpRequest();
+          x.responseURL = 'https://' + host + '/aweme/v1/web/' + path + '/?' + suffix;
+          Object.assign(x, {status:200, responseType:'json', response:{status_code:0, ...data}});
+          x.send(body); x.read();
+        }
+        give('collects/list', {collects_list:[{collects_id:'91',collects_name:'学习',total_number:2},
+          {collects_id:9007199254740999,collects_id_str:'9007199254740999',collects_name:'阅读',total_number:3}]});
+        give('aweme/listcollection', {aweme_list:[{aweme_id:'31',desc:'全部作品'}],has_more:1});
+        give('aweme/listcollection', {aweme_list:[{aweme_id:'32',desc:'第二页'}]},'','www.douyin.com','count=20&cursor=20');
+        give('aweme/listcollection', {aweme_list:[{aweme_id:'33',desc:'重复游标'}]},'','www.douyin.com','count=20&cursor=20');
+        give('aweme/favorite', {aweme_list:[{aweme_id:'34',desc:'喜欢不是收藏'}]});
+        give('collects/video/list', {aweme_list:[{aweme_id:'41',desc:'别的分类'}]}, 'collects_id=92');
+        give('collects/video/list', {aweme_list:[{aweme_id:'42',desc:'错误网站'}]}, 'collects_id=91','douyin.com.invalid');
+        give('collects/video/list', {aweme_list:[{aweme_id:'43',desc:'摘录',images:[{url_list:[]}]},
+          {aweme_id:'44',desc:'已隐藏',status:{private_status:1}}]}, 'collects_id=91');
+        give('music/listcollection', {mc_list:[{music:{id_str:'15',title:'标注',author:'作者',play_url:'never'}}]});
+        give('mix/listcollection', {mix_infos:[{mix_id:'19',mix_name:'班级',author:{nickname:'教师'}}]});
+        give('series/collections', {series_infos:[{series_id:'60',series_name:'专场'}]});
+        const all=FIRST;
+        const page=SECOND;
+        const folder=FOLDER;
+        const music=SONGS;
+        const mix=MIXES;
+        const series=SERIES;
+        global.location.pathname='/user/other';
+        const gone=FIRST;
+        console.log(JSON.stringify([all,folder,gone,page,music,mix,series]));
+        """
+        poll = self.api.FAVORITE_PAGE.replace('__PAGE__', '1')
+        js = js.replace('OBSERVE', self.api.FAVORITES).replace('FIRST', poll.replace('__KEY__', '"dyfav:all"'))
+        js = js.replace('FOLDER', poll.replace('__KEY__', '"dyfolder:91"'))
+        js = js.replace('SECOND', self.api.FAVORITE_PAGE.replace('__KEY__', '"dyfav:all"').replace('__PAGE__', '2'))
+        for keyword, category in [('SONGS', 'music'), ('MIXES', 'mix'), ('SERIES', 'series')]:
+            js = js.replace(keyword, poll.replace('__KEY__', '"dyfav:' + category + '"'))
+        out = subprocess.run([PROGRAMS['node'], '-'], input=js, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        all_items, folder, gone, page, music, mix, series = [json.loads(x or '{}') for x in json.loads(out.stdout)]
+        self.assertEqual([x['id'] for x in all_items['items']], ['31'])
+        self.assertEqual([x['id'] for x in folder['items']], ['43'])
+        self.assertTrue(folder['items'][0]['image'])
+        self.assertEqual([x['id'] for x in all_items['folders']], ['91', '9007199254740999'])
+        self.assertEqual([x['id'] for x in page['items']], ['32'])
+        self.assertEqual(music['items'], [dict(id='15', title='标注', subtitle='作者')])
+        self.assertEqual(mix['items'], [dict(id='19', title='班级', subtitle='教师')])
+        self.assertEqual(series['items'][0]['id'], '60')
+        self.assertFalse(gone.get('items'))
+
+
+@needs('yt_dlp')
 class DouyinMixTest(unittest.TestCase):
     """抖音合集 / 短剧（3-4）：模拟接口返回，不联网"""
 
-    def _ie(self, pages):
+    def _ie(self, pages, playlet_name='短剧 · 丝丝小课堂'):
         from app.extractors import DouyinMixIE
         import yt_dlp
         ie = DouyinMixIE(yt_dlp.YoutubeDL({'quiet': True}))
@@ -2752,7 +3329,7 @@ class DouyinMixTest(unittest.TestCase):
                 return {'mix_info': {'mix_name': '求生之路版', 'desc': '简介', 'author': {'nickname': '作者'},
                                      'statis': {'updated_to_episode': 3}}}
             if url.endswith('/playlet/detail/'):
-                return {'playlet_info': {'playlet_name': '合集 · 丝丝小课堂', 'total_episode': 2}}
+                return {'playlet_info': {'playlet_name': playlet_name, 'total_episode': 2}} if playlet_name else {}
             return pages[int((query or {}).get('cursor', 0))]
         ie._download_json = fake_json
         return ie, calls
@@ -2779,11 +3356,36 @@ class DouyinMixTest(unittest.TestCase):
     def test_playlet_and_cursor_guard(self):
         pages = {0: {'aweme_list': [{'aweme_id': '5', 'desc': 'x', 'playlet_info': {'statis': {'current_episode': 1}}}],
                      'cursor': 0, 'has_more': True}}       # 游标不前进：不能死循环
-        ie, calls = self._ie(pages)
+        for name, kind in (('合集 · 丝丝小课堂', '合集'), ('短剧 · 丝丝小课堂', '短剧')):
+            with self.subTest(name=name):
+                ie, calls = self._ie(pages, name)
+                info = ie._real_extract('https://www.iesdouyin.com/share/playlet/detail/99/')
+                self.assertEqual((info['title'], info['vd_kind'], len(info['entries'])), ('丝丝小课堂', kind, 1))
+                self.assertEqual(info['entries'][0]['episode_number'], 1)
+                self.assertEqual(len([u for u, q in calls if 'item/list' in u]), 1)
+
+    def test_playlet_title_from_matching_episode(self):
+        items = [{'aweme_id': aid, 'playlet_info': {'playlet_id': pid, 'playlet_name': name, 'type': 10,
+                                                     'statis': {'current_episode': 3}, 'total_episode': 26}}
+                 for aid, pid, name in [('1', '98', '短剧 · 其他系列'), ('2', '99', '合集 · 第一课')]]
+        ie, _ = self._ie({0: {'aweme_list': items}}, '')
         info = ie._real_extract('https://www.iesdouyin.com/share/playlet/detail/99/')
-        self.assertEqual((info['title'], info['vd_kind'], len(info['entries'])), ('丝丝小课堂', '短剧', 1))
-        self.assertEqual(info['entries'][0]['episode_number'], 1)
-        self.assertEqual(len([u for u, q in calls if 'item/list' in u]), 1)
+        self.assertEqual((info['title'], info['vd_kind'], info['playlist_count']), ('第一课', '合集', 26))
+        self.assertEqual([e['id'] for e in info['entries']], ['2'])
+
+    def test_playlet_type_also_works_without_a_name(self):
+        rows = [dict(aweme_id='702', playlet_info=dict(playlet_id='99', type=10, total_episode=26))]
+        ie, _ = self._ie({0: {'aweme_list': rows}}, '')
+        info = ie._real_extract(self.LINKS['短剧'])
+        self.assertEqual((info['vd_kind'], info['playlist_count']), ('合集', 26))
+
+    def test_mix_keeps_unique_public_items_from_selected_list(self):
+        rows = [dict(aweme_id='21', mix_info={'mix_id':'76'}), dict(aweme_id=21), dict(aweme_id='../77'),
+                dict(aweme_id='32', mix_info={'mix_id':'91'}), dict(aweme_id='40', status={'private_status': 1}),
+                dict(aweme_id='44', status={'part_see': True}), dict(aweme_id='55')]
+        ie, _ = self._ie({0: {'aweme_list': rows}})
+        info = ie._real_extract(self.LINKS['合集'])
+        self.assertEqual([e['id'] for e in info['entries']], ['21', '55'])
 
     def drama(self):
         from app import collection
@@ -2925,6 +3527,27 @@ class DouyinMixTest(unittest.TestCase):
             ie._fetch_item = lambda *_: dict(aweme_id=aid, desc='原文', playlet_info={
                 'statis': {'current_episode': no}, 'total_episode': 85})
             self.assertEqual(ie._real_extract('https://www.douyin.com/video/701')['title'], expected)
+
+    def test_single_selects_matching_playlet(self):
+        from app.extractors import DouyinShareIE
+        import yt_dlp
+        ie = DouyinShareIE(yt_dlp.YoutubeDL({'quiet': True}))
+        ie._extract_formats = lambda *a: []
+        for name, kind, title in [('合集 · 课程', '合集', '原文'), ('短剧 · 课程', '短剧', '第02集 原文')]:
+            ie._fetch_item = lambda *_: dict(aweme_id='701', desc='原文', mix_info={'mix_id': '8'},
+                                             playlet_info={'playlet_id': '92', 'playlet_name': name, 'total_episode': 26,
+                                                           'statis': {'current_episode': 2}})
+            item = ie._real_extract('https://www.douyin.com/video/701')
+            self.assertEqual(item['title'], title)
+            self.assertEqual(item['douyin_mix'], dict(route='playlet', kind=kind, title='课程', no=2, total=26, id='92'))
+        for bad in ('0', '../43', None):
+            ie._fetch_item = lambda *_: dict(aweme_id='701', desc='原文', mix_info={'mix_id': '8'},
+                                             playlet_info={'playlet_id': bad, 'total_episode': 26})
+            item = ie._real_extract('https://www.douyin.com/video/701')
+            self.assertEqual([item['douyin_mix'].get(k) for k in ('id', 'route', 'kind')], ['8', 'mix', '合集'])
+        for aid, mid in [('701', '../1'), ('702', '8')]:
+            ie._fetch_item = lambda *_: dict(aweme_id=aid, desc='原文', mix_info={'mix_id':mid})
+            self.assertNotIn('douyin_mix', ie._real_extract('https://www.douyin.com/video/701'))
 
     @needs('PySide6')
     def test_choose_playlet(self):

@@ -79,6 +79,18 @@ class ParseRelease(unittest.TestCase):
         self.assertIsNone(app_update.parse_release(release(version='2.9.8-preview.1'), 'windows', '2.9.7'))
         self.assertLess(app_update._norm('2.9.8-preview.2'), app_update._norm('2.9.8-preview.10'))
 
+    def test_four_part_preview_accepts_the_stable_release(self):
+        old, preview, stable = '2.9.9.1', '2.9.9.2-preview.1', '2.9.9.2'
+        self.assertLess(app_update._norm(old), app_update._norm(preview))
+        for platform, suffix in (('windows', 'windows-setup.exe'), ('android', 'android.apk')):
+            with self.subTest(platform=platform):
+                def check(target, current):
+                    return app_update.parse_release(
+                        {'assets': [{'name': f'LinkDownloader-{target}-{suffix}'}]}, platform, current)
+                self.assertIsNone(check(preview, old))
+                self.assertIsNone(check(old, preview))
+                self.assertEqual(stable, check(stable, preview)['version'])
+
     def test_no_digest(self):
         self.assertEqual(app_update.parse_release(release(digest=None), 'windows', '1.0')['digest'], '')
 

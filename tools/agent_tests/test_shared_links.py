@@ -147,12 +147,21 @@ class SharedLinks(TestCase):
 
     def test_page_we_do_not_know(self):
         """跳到的不是作品页，或者没有跳：提取器自己认得这种分享链接的，照原来的交给它，由它去找、去说为什么不行"""
-        for target in ('https://www.kuaishou.com/profile/3xabc', 'https://share.example.org/fw/photo/3xabc', ''):
+        for target in ('https://www.kuaishou.com/user/3xabc', 'https://share.example.org/fw/photo/3xabc', ''):
             inspector, wire = self.start()
             wire.jump(target) if target else wire.queue(data=b'<html></html>')
             with self.subTest(target), mock.patch.object(Reader, 'read', side_effect=Problem('test', '')) as read, self.assertRaises(Problem):
                 inspector.link('https://v.kuaishou.com/Abc')
             self.assertEqual((read.call_args.args[0], len(wire.asked)), ('https://v.kuaishou.com/Abc', 1))
+
+    def test_kuaishou_profile_never_opens_a_browser_in_reader(self):
+        """桌面版认识主页，助手读单篇时仍只走自己的网络策略。"""
+        inspector, wire = self.start()
+        wire.jump('https://www.kuaishou.com/profile/3xabc')
+        with mock.patch('app.ks_lists.first') as profile, self.assertRaises(Problem):
+            inspector.link('https://v.kuaishou.com/Abc')
+        profile.assert_not_called()
+        self.assertEqual(wire.asked, ['https://v.kuaishou.com/Abc'])
 
     def test_share_page_that_wants_a_login(self):
         """分享链接没有跳，给的是登录页、验证页：链接是好的，不能说成失效。这个网站别的链接也先不去要"""

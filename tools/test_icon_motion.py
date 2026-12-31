@@ -6,10 +6,11 @@ import guikit as kit
 from testkit import needs
 
 if kit.HAVE_QT:
-    from PySide6.QtCore import QAbstractAnimation, QPoint, QRectF, QSize
+    from PySide6.QtCore import QAbstractAnimation, QPoint, QRectF, QSize, Qt
+    from PySide6.QtGui import QColor, QImage, QPainter, QPen
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QScrollArea, QStyle, QStyleOptionMenuItem, QVBoxLayout, QWidget
-    from app import icon_motion, icons, theme, ui
+    from app import icon_motion, icons, search_panel, theme, titlebar, ui
 
 
 @needs('PySide6')
@@ -70,10 +71,10 @@ class MotionTest(unittest.TestCase):
 
     def test_exclusions(self):
         w = self.win
-        for item in (w.nav_new, w.composer.plus, w.side_spark):
+        for item in (w.nav_new, w.composer.plus, w.sec_headers['video'].plus):
             kit.hover(item)
             self.assertIsNone(getattr(item, '_glyph_motion', None))
-        self.assertFalse(w.side_spark._busy)
+        self.assertFalse({'plus', 'folder_plus', 'zoom_in'} & icon_motion.SUPPORTED)
         w._open_settings('general')
         kit.spin()
         for item in w.settings_panel.navs.values():
@@ -91,7 +92,8 @@ class MotionTest(unittest.TestCase):
             kit.spin()
             kit.hover(row)
             row._fade.setCurrentTime(row._fade.duration())
-            self.assertIsNone(getattr(row, '_glyph_motion', None))
+            self.assertEqual(row._glyph_motion.name, row._icon)
+            row._glyph_motion.stop()
             shot = row.grab().toImage()
             colors = {shot.pixelColor(x, y).name() for x in range(int(34 * shot.devicePixelRatioF()))
                       for y in range(shot.height())}
@@ -106,6 +108,88 @@ class MotionTest(unittest.TestCase):
             pulse.setCurrentTime(pulse.duration())
             self.assertEqual(pulse.state(), QAbstractAnimation.Stopped)
             self.assertNotEqual(changing, item.grab().toImage())
+
+    def test_every_section_icon_moves(self):
+        """自建分区能选的、内置分区的，移上去都有自己的动效"""
+        from app.history import BUILTIN_SECTIONS
+        names = set(icons.SECTION_ICONS) | {icon for _, _, icon, _ in BUILTIN_SECTIONS}
+        self.assertEqual(names - icon_motion.SUPPORTED, set())
+
+    def test_no_jump(self):
+        """每个动效开头、结尾都要和静止的图标对得上，中间要真的在动"""
+        def frame(name, t=None):
+            im = QImage(48, 48, QImage.Format_Grayscale8)
+            im.fill(Qt.white)
+            p = QPainter(im)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.scale(2, 2)
+            black = QColor('#000000')
+            if t is None:
+                icons._renderer(name, black.name(), 1.75).render(p, QRectF(0, 0, 24, 24))
+            else:
+                p.setPen(QPen(black, 1.75, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                icon_motion.draw(p, name, t, black, 1.75)
+            p.end()
+            return bytes(im.constBits())
+
+        def apart(a, b):
+            return sum(abs(x - y) for x, y in zip(a, b)) / 255
+
+        for name in sorted(icon_motion.SUPPORTED - {'check'}):          # 对勾是从无到有画出来的
+            with self.subTest(name):
+                still = frame(name)
+                near = 26 if name == 'brand_telegram' else 15       # 圆边在动的时候是裁出来的，没有抗锯齿
+                self.assertLess(apart(still, frame(name, .001)), near)
+                self.assertLess(apart(still, frame(name, .999)), near)
+                self.assertGreater(max(apart(still, frame(name, t / 10)) for t in range(1, 10)), 15)
+
+    def test_spark(self):
+        """星芒：侧边栏和首页的移上去动一次；解析时转着的、别处的不接鼠标"""
+        w = self.win
+        for spark in (w.side_spark, w.hero_spark):
+            still = spark.grab().toImage()
+            kit.hover(spark)
+            anim = spark._glyph_motion
+            self.assertEqual(anim.name, icon_motion.SPARK)
+            for ms in (150, 900):
+                anim.setCurrentTime(ms)
+                self.assertNotEqual(still, spark.grab().toImage())
+            kit.hover(spark)
+            self.assertGreaterEqual(anim.currentTime(), 900)            # 指针来回蹭，不从头再来
+            anim.setCurrentTime(anim.duration())
+            self.assertEqual(still, spark.grab().toImage())
+        self.assertIs(w.childAt(w.side_spark.mapTo(w, QPoint(12, 12))), w.side_spark)
+        self.assertTrue(titlebar._interactive(w.side_spark, w))         # 不然系统当成标题栏，收不到鼠标
+        self.assertFalse(titlebar._interactive(w.brand, w))
+        self.assertTrue(ui.Spark(22).testAttribute(Qt.WA_TransparentForMouseEvents))
+        for t in (0, icon_motion.SPARK_MS / 1000):
+            rays, dip = ui.spark_hover(t)
+            self.assertAlmostEqual(dip, 0, 4)
+            self.assertEqual({round(k, 4) for k in rays}, {1})
+
+    def test_submenu(self):
+        """「移至分区」自己这一行、里面的每一个分区都会动"""
+        m = ui.popup_menu(self.win)
+        self.addCleanup(m.deleteLater)
+        sub = m.addMenu(icons.icon('folder_move', theme.c('text2')), '移至分区')
+        self.assertEqual((sub.title(), sub.icon().isNull()), ('移至分区', False))
+        item = sub.addAction(icons.icon('heart', theme.c('text2')), '喜欢的')
+        for menu, action, name, x in ((m, sub.menuAction(), 'folder_move', 40), (sub, item, 'heart', 400)):
+            menu.popup(QPoint(x, x))
+            kit.spin()
+            QTest.mouseMove(menu, menu.actionGeometry(action).center())
+            kit.spin()
+            self.assertEqual(menu._glyph_motion.name, name)
+            menu.hide()
+
+    def test_search_row(self):
+        row = search_panel._Row('film', '灯塔亮起以前', '')
+        self.addCleanup(row.deleteLater)
+        row.setParent(self.win)
+        row.show()
+        kit.spin()
+        kit.hover(row)
+        self.assertEqual(row.icon._glyph_motion.name, 'film')
 
     def test_only_what_you_see(self):
         """「全部暂停」上千个任务时，滚动区域外面看不见的不放动画，直接是最后的样子"""

@@ -204,7 +204,7 @@ class ResultsPage:
         greet = QHBoxLayout()
         greet.setSpacing(16)
         greet.addStretch(1)
-        self.hero_spark = Spark(42)
+        self.hero_spark = Spark(42, lively=True)
         greet.addWidget(self.hero_spark)
         self.greeting = _Greeting()
         self._new_greeting()
@@ -426,6 +426,7 @@ class ResultsPage:
         m.addAction(icons.icon('film', c('text2')), '提取实况视频…', lambda: motion_export.pick(self))
         m.addAction(icons.icon('globe', c('text2')), '从网页里找视频…', lambda: self.sniff_prompt())
         m.addAction(icons.icon('brand_telegram', c('text2')), '我的 Telegram 对话…', self.tg_pick_channel)
+        m.addAction(icons.icon('brand_douyin', c('text2')), '我的抖音收藏夹…', self._douyin_favorites)
         m.addSeparator()
         m.addAction(icons.icon('sliders', c('text2')), '下载选项…', lambda: self._open_settings('download'))
         m.addAction(icons.icon('user', c('text2')), '网盘账号…', lambda: self._open_settings('network'))
@@ -568,6 +569,7 @@ class ResultsPage:
         self._submit_text(text, submitted)
 
     def _import_links(self):
+        from . import ks_catalog
         path, _ = QFileDialog.getOpenFileName(self, '从文本文件导入链接', '', '文本文件 (*.txt *.csv *.md);;所有文件 (*)')
         if not path:
             return
@@ -576,6 +578,18 @@ class ResultsPage:
                 text = f.read()
         except OSError as e:
             self.notify(f'读取失败：{e}', 'error')
+            return
+
+        if text.lstrip('\ufeff').startswith('快手选集清单'):
+            try:
+                col = ks_catalog.install(text)
+            except ValueError as exc:
+                self.notify(str(exc), 'error')
+                return
+            except OSError:
+                self.notify('无法保存本机选集清单，请检查可用空间', 'error')
+                return
+            self._choose_episodes(col)
             return
 
         def submitted(res):
@@ -1002,35 +1016,81 @@ class ResultsPage:
             if row.collection is not col or look() != before or row.kept is None:
                 self._keep_again(row)       # 又读了几页、换了来源
 
+    def drop_douyin_favorites(self):
+        self._dy_fav_loading = None
+        if dialog := self._dy_fav_dialog:
+            dialog.reject()
+
+    def _douyin_favorites(self):
+        if self._dy_fav_loading is not None or self._dy_fav_dialog is not None:
+            return
+        token = self._dy_fav_loading = object()
+        self.notify('正在读取我的抖音收藏夹…')
+
+        def work():
+            from . import douyin_lists
+            try:
+                col, error = douyin_lists.mine(self.settings), ''
+            except Exception as exc:  # noqa: BLE001
+                col, error = None, str(exc) if isinstance(exc, RuntimeError) else '请检查抖音登录后重试'
+
+            def done():
+                if self._dy_fav_loading is not token:
+                    if col:
+                        threading.Thread(target=douyin_lists.close, args=(col,), daemon=True).start()
+                    return
+                self._dy_fav_loading = None
+                if not col:
+                    self.notify(f'读取收藏夹失败：{error}', 'error')
+                    return
+                try:
+                    self._choose_episodes(col)
+                finally:
+                    threading.Thread(target=douyin_lists.close, args=(col,), daemon=True).start()
+            self.bridge.ui_call.emit(done)
+        threading.Thread(target=work, daemon=True).start()
+
     def _choose_episodes(self, col):
         pixiv = col.get('platform') == 'Pixiv'
+        mine = col.get('platform') == '抖音' and col.get('private')
         if col.get('sources'):
-            if pixiv:
-                from . import pixiv_lists as lists
-            else:
-                from . import bili_lists as lists
             proxy = self.settings if pixiv else self.settings.proxy
 
             def loader(c, key):
-                return lists.switch(c, key, proxy)
+                return collection.switch(c, key, self.settings)
 
             def post_loader(source, cursor, seen):
+                if mine:
+                    from . import douyin_lists
+                    douyin_lists.verify_mine(col, self.settings)
                 return collection.post_page(source, cursor, seen, proxy=proxy)
         else:
             loader = post_loader = None
         existing = {r.url for r in self.rows.values() if not pixiv or r.state == 'parsing'}
         extra = {'pixiv_settings': self.settings} if pixiv else {'verify': self.verify_for_url}
         dlg = EpisodeDialog(col, existing, self, loader=loader, post_loader=post_loader, **extra)
-        if not dlg.exec() or not dlg.selected:
-            return
+        if mine:
+            self._dy_fav_dialog = dlg
+        try:
+            if not dlg.exec() or not dlg.selected:
+                return
+        finally:
+            if mine:
+                self._dy_fav_dialog = None
         n = self._submit_urls([e['url'] for e in dlg.selected], auto_download=dlg.auto_download, from_collection=True,
                               private_urls={e['url']: e.get('private_account', '') for e in dlg.selected if e.get('private')},
                               playlets={e['url']: e['playlet'] for e in dlg.selected if e.get('playlet')},
                               episodes={e['url']: e['episode'] for e in dlg.selected if e.get('episode')})
         tip = '，解析完自动下载' if dlg.auto_download else ''
-        what = '作品' if pixiv or col['kind'] in ('抖音主页', 'UP 主') else '视频'
+        what = '作品' if pixiv or mine or col['kind'] in (*collection.PROFILES, 'UP 主') else '视频'
         part = collection.paid_part(col['entries'])
         self.notify(f'已加入 {n} 个{what}{tip}' + (f'。{part}是付费内容，跳过了' if part else '') if n else f'选中的{what}都已经在列表里了', 'ok' if n else 'info')
+
+    def _choose_video_list(self, row, col):
+        earlier = col.get('posts')
+        self._choose_episodes(col)
+        if col.get('ks_series') and earlier is not col.get('posts') and row.state == 'ok' and row.video and row.video.collection is col:
+            self._keep_again(row)
 
     def _open_collection(self, token):
         row = self.rows.get(token)
@@ -1038,8 +1098,8 @@ class ResultsPage:
             return
         col, info = row.video.collection, row.video.info
         old = collection.outdated(col)
-        if col.get('entries') is not None and not old:
-            self._choose_episodes(col)
+        if col.get('entries') is not None and not old and not col.get('ks_series'):
+            self._choose_video_list(row, col)
             return
         if col.get('loading'):
             return
@@ -1048,7 +1108,17 @@ class ResultsPage:
 
         def work():
             try:
-                (collection.renew if old else collection.load_lazy)(col, *([info] if old else []), lambda u: core.Parser._flat(u, self.settings, quick=old))
+                def flat(url):
+                    return core.Parser._flat(url, self.settings, quick=old)
+                if col.get('ks_series') and col.get('entries') is not None:
+                    from . import ks_lists
+                    ks_lists.reopen(col, self.settings)
+                    if col.get('entries') is None:
+                        collection.load_lazy(col, flat, self.settings)
+                elif old:
+                    collection.renew(col, info, flat, self.settings)
+                else:
+                    collection.load_lazy(col, flat, self.settings)
                 self.bridge.collection_loaded.emit(token, col, '')
             except Exception as e:  # noqa: BLE001
                 self.bridge.collection_loaded.emit(token, col, core.friendly_error(e)[0])
@@ -1071,7 +1141,7 @@ class ResultsPage:
         if row.state == 'ok':
             self._render_result(row)
             self._keep_again(row)
-        self._choose_episodes(col)
+        self._choose_video_list(row, col)
 
     def _follow(self, task):
         """下载时才知道的，卡片跟着变：小说能看的章数和解析时不一样了；抖音的地址过期、重新解析，这次查到了更高的清晰度。
@@ -1104,8 +1174,12 @@ class ResultsPage:
         h = QHBoxLayout(body)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(16)
-        cover = CoverView(176, 99, radius=10)
-        cover.clicked.connect(lambda: self._preview_cover(token))
+        if row.state == 'list' and (row.collection or {}).get('avatar'):
+            cover = CoverView(88, 88, radius=44)
+            cover.clicked.connect(lambda: self._open_list(token))
+        else:
+            cover = CoverView(176, 99, radius=10)
+            cover.clicked.connect(lambda: self._preview_cover(token))
         row.cover, row.combo, row.badge, row.dl_btn, row.spark, row.dm_tag = cover, None, None, None, None, None
         row.status_label = None
         h.addWidget(cover, 0, Qt.AlignTop)
@@ -1385,6 +1459,9 @@ class ResultsPage:
         lst = row.collection or {}
         platform = lst.get('platform') or ''
         cover.set_placeholder(platform)
+        if url := lst.get('avatar'):
+            cover.set_avatar(self.thumbs.get(url))
+            self.thumbs.request(url, 'https://www.kuaishou.com/' if platform == '快手' else 'https://www.douyin.com/')
         name = lst.get('title') or row.url
         title = ElidedLabel(name, 'cardTitle')
         title.set_full_text(name, f'{name}\n{row.url}')
@@ -1406,7 +1483,7 @@ class ResultsPage:
         act.addWidget(button('移除', lambda: self._remove_result(token), 'ghost'))
         act.addWidget(button('继续解析' if row.again else '重新解析', lambda: self._look_again(token), '',
                              '从头再读一遍，看看有没有新的。没读成的话，原来读到的还在', 'play' if row.again else 'refresh'))
-        act.addWidget(button('选择作品…' if lst.get('kind') in ('UP 主', 'Pixiv 主页') else '选择视频…', lambda: self._open_list(token), 'primary',
+        act.addWidget(button('选择作品…' if lst.get('kind') in ('UP 主', 'Pixiv 主页', *collection.PROFILES) else '选择视频…', lambda: self._open_list(token), 'primary',
                              '打开列表，勾选要下载的作品（可以换列表、全选）', 'list'))
         col.addLayout(act)
 
@@ -1713,6 +1790,8 @@ class ResultsPage:
     def _on_thumb_loaded(self, url):
         pm = self.thumbs.get(url)
         for row in self.rows.values():
+            if row.state == 'list' and (row.collection or {}).get('avatar') == url and row.cover is not None and shiboken6.isValid(row.cover):
+                row.cover.set_avatar(pm)
             if row.state == 'ok' and row.cover_url == url and row.cover is not None and shiboken6.isValid(row.cover):
                 if pm:
                     row.cover.set_pixmap(pm)

@@ -6,9 +6,23 @@ from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from . import icons, ui
+from . import icon_motion, icons, ui
 from .theme import c
 from .widgets import ElidedLabel
+
+
+class _Glyph(QWidget):
+    """结果左边的图标：指针移到这一行上时动一次"""
+
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+        self.setFixedSize(20, 20)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        icon_motion.paint(self, p, self.name, QRectF(self.rect()), c('text2'))
 
 
 class _Row(QWidget):
@@ -21,12 +35,10 @@ class _Row(QWidget):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(54)
         self.selected = False
-        self.icon_name = icon
         h = QHBoxLayout(self)
         h.setContentsMargins(14, 6, 14, 6)
         h.setSpacing(12)
-        self.icon = QLabel()
-        self.icon.setFixedSize(20, 20)
+        self.icon = _Glyph(icon)
         h.addWidget(self.icon)
         col = QVBoxLayout()
         col.setSpacing(1)
@@ -35,10 +47,10 @@ class _Row(QWidget):
         if meta:
             col.addWidget(ElidedLabel(meta, 'meta'))
         h.addLayout(col, 1)
-        self.refresh_icon()
 
-    def refresh_icon(self):
-        self.icon.setPixmap(icons.pixmap(self.icon_name, c('text2'), 20))
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        icon_motion.start(self.icon, self.icon.name)
 
     def set_selected(self, on):
         self.selected = on

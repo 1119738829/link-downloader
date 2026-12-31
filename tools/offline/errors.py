@@ -146,7 +146,7 @@ class ExplainTest(unittest.TestCase):
             w = self.why('https://www.instagram.com/share/reel/abc', f'Unsupported URL: https://www.instagram.com/accounts/{page}/?next=x')
             self.assertEqual((w.act, w.site), (e.LOGIN, 'instagram.com'), page)
         # 转到个人主页的，和直接粘贴主页一样：不给「重试」「从网页里找视频」
-        home = e.wrong_page('https://www.kuaishou.com/profile/3x')
+        home = e.wrong_page('https://www.kuaishou.com/user/3x')
         self.assertEqual(self.why('https://v.kuaishou.com/abc', f'[kuaishou:share] {home.head}：{home.body}'), home)
 
     def test_douyin_paid(self):
@@ -213,12 +213,12 @@ class ExplainTest(unittest.TestCase):
             raise RuntimeError('联网了')
         with mock.patch.object(core.yt().YoutubeDL, 'extract_info', offline), mock.patch.object(core, 'folder_cookies', lambda: []):
             for url in ('https://x.com/NASA', 'https://x.com/', 'https://twitter.com/elonmusk/media', 'https://www.douyin.com/',
-                        'https://www.kuaishou.com/profile/3x', 'https://www.xiaohongshu.com/explore', 'https://www.xiaohongshu.com/user/profile/65f0', 'https://www.bilibili.com/'):
+                        'https://www.kuaishou.com/user/3x', 'https://www.xiaohongshu.com/explore', 'https://www.xiaohongshu.com/user/profile/65f0', 'https://www.bilibili.com/'):
                 with self.assertRaisesRegex(Exception, 'Unsupported URL') as got:
                     core.extract(opts, url)
                 self.assertTrue(self.why(url, str(got.exception)).dead, url)
             for url in ('https://x.com/a/status/1', 'https://weibo.com/u/2066652961', 'https://www.youtube.com/', 'https://space.bilibili.com/1', 'https://abc.com/',
-                        'https://www.douyin.com/user/MS4'):
+                        'https://www.douyin.com/user/MS4', 'https://www.kuaishou.com/profile/3x', 'https://c.kuaishou.com/fw/user/3x'):
                 with self.assertRaisesRegex(RuntimeError, '联网了'):
                     core.extract(opts, url)
 

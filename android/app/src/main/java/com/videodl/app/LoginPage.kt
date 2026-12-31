@@ -226,7 +226,7 @@ internal class PageLoad(home: String?, private val allowed: (String) -> Boolean 
 /** 这个网站在国内要不要开 VPN；用户自己填的网站不知道，是 null */
 internal fun needsVpn(site: String): Boolean? = when (site) {
     "pixiv.net", "tiktok.com", "x.com", "instagram.com", "vimeo.com" -> true
-    "douyin.com", "xiaohongshu.com", "tencent.com", "bilibili.com", "uc.cn", "xunlei.com" -> false
+    "douyin.com", "kuaishou.com", "xiaohongshu.com", "tencent.com", "bilibili.com", "uc.cn", "xunlei.com" -> false
     else -> null
 }
 

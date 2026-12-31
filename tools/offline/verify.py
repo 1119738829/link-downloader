@@ -150,9 +150,10 @@ class HumanCheckTest(_Clean):
         self.assertEqual(human_check.page('kuaishou.com', 'https://v.kuaishou.com/a'), 'https://v.kuaishou.com/a')
 
     def test_not_a_login(self):
-        """像是登录的一条都不接：快手没有专门的登录标志，在网页里顺手登录了也认不出来；清除了登录，不能从这里又冒出来"""
+        """验证窗口只收访客 Cookie，清除的网站登录不能从验证记录里又冒出来"""
         visitor = [('did', 'web_1'), ('kpf', 'PC_WEB'), ('clientid', '3'), ('kwssectoken', 'x')]
-        login = [('userId', '1'), ('passToken', 'x'), ('kuaishou.web.cp.api_st', 'x'), ('kuaishou.server.web_st', 'x'), ('kuaishou.server.web_ph', 'x')]
+        login = [('userId', '1'), ('passToken', 'x'), ('kuaishou.web.cp.api_st', 'x'), ('kuaishou.server.web_st', 'x'),
+                 ('kuaishou.server.webday7_st', 'x'), ('kuaishou.server.web_ph', 'x')]
         human_check.passed('kuaishou.com', [_cookie(k, v, '.kuaishou.com') for k, v in visitor + login])
         self.assertEqual([(c.name, c.value) for c in human_check.cookies()], visitor)
         self.assertEqual(self.names(*(_cookie(k, 'x', '.douyin.com') for k in ('ttwid', 'sessionid_ss', 'sid_guard', 'sid_tt', 'uid_tt', 'ssid_ucp_v1',

@@ -51,7 +51,7 @@ func TestPrivateChoiceIsExplicitAndEphemeral(t *testing.T) {
 		if err != nil || p.url() != "" || login.user != 1 || p.Hash == 0 || p.Title != d.Title {
 			t.Fatalf("私聊入口已失效：%v", err)
 		}
-		m.store.putPeers(p)
+		m.store.putPeers(login, p)
 	}
 	if _, _, err = m.store.choice(fakeFriend.Username); err == nil {
 		t.Fatal("不能直接用用户名打开")
@@ -73,6 +73,29 @@ func TestPrivateChoiceIsExplicitAndEphemeral(t *testing.T) {
 	m.store.expireChoices(time.Now().Add(sessionTTL + time.Minute))
 	if _, _, err = m.store.choice(ds[0].Token); !errors.Is(err, errChooseAgain) {
 		t.Fatal("过期私聊仍可打开")
+	}
+}
+
+func TestPrivateChoiceDiscardedAcrossLogins(t *testing.T) {
+	m := testManager(t)
+	old := m.store.currentLogin()
+	first, ok := m.store.rememberChoice(old, fakeFriend)
+	if !ok {
+		t.Fatal("原登录应可选私聊")
+	}
+	for _, id := range []int64{3, 1} {
+		if err := m.store.setUser(&User{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := m.store.choice(first.Token); !errors.Is(err, errChooseAgain) {
+			t.Fatal("旧登录的私聊标识不应继续有效")
+		}
+		if _, ok := m.store.rememberChoice(old, fakeFriend); ok {
+			t.Fatal("上一次登录的迟到回复不能重新生成私聊入口")
+		}
+		if current, ok := m.store.rememberChoice(m.store.currentLogin(), fakeFriend); !ok || current.Token == first.Token {
+			t.Fatal("重新登录后私聊必须重新生成选择标识")
+		}
 	}
 }
 

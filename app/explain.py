@@ -89,6 +89,10 @@ def page_kind(url):
     host, path, query = _split(url)
     if _PICKED_RE.search(query):
         return ''
+    if match(host, 'kuaishou.com'):
+        from .ks_lists import profile_id
+        if profile_id(url):
+            return ''
     for domain, home, user, _what in _PAGES:
         if match(host, domain) or domain == 'x.com' and match(host, 'twitter.com'):
             if re.fullmatch(home, path, re.I):

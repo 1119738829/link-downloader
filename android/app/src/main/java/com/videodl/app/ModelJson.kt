@@ -16,13 +16,15 @@ internal fun parseCookies(st: JSONObject): List<CookieSite> {
     }
 }
 
+internal fun episodeSources(src: org.json.JSONArray?) = List(src?.length() ?: 0) { i -> src!!.getJSONObject(i).let {
+    EpisodeSource(it.optString("key"), it.optString("label"), it.optInt("count"), it.optBoolean("secret"), it.optString("kind"))
+} }
+
 internal fun sheetOf(o: JSONObject): EpisodeSheet {
-    val src = o.optJSONArray("sources")
     return EpisodeSheet(o.optString("kind", "播放列表"), o.optString("title"), o.optInt("current", -1),
         episodesOf(o.getJSONArray("entries")), o.optString("key"),
-        List(src?.length() ?: 0) { i -> src!!.getJSONObject(i).let {
-            EpisodeSource(it.optString("key"), it.optString("label"), it.optInt("count"), it.optBoolean("secret"))
-        } }, o.optString("source"), o.optInt("episodes")).apply {
+        episodeSources(o.optJSONArray("sources")), o.optString("source"), o.optInt("episodes"), o.optString("platform"), o.optString("avatar"),
+        o.optBoolean("private"), o.optString("note"), o.optBoolean("local_catalog")).apply {
             posts = o.optJSONObject("posts")
             o.optJSONObject("pages")?.let { p -> for (k in p.keys()) p.getJSONObject(k).let { pages[k] = episodesOf(it.getJSONArray("entries")) to it.getJSONObject("posts") } }
         }
@@ -32,7 +34,7 @@ internal fun episodesOf(arr: org.json.JSONArray, offset: Int = 0) = List(arr.len
     Episode(i + offset, it.getString("url"), it.optString("title"), it.optDouble("duration", 0.0), it.optBoolean("invalid"),
         it.optString("group"), it.optInt("no"), it.optInt("p"), it.optJSONObject("playlet")?.toString().orEmpty(),
         it.optString("thumbnail"), it.optString("date"), it.optBoolean("image"), it.optBoolean("private"), it.optBoolean("paid"),
-        it.optString("episode"))
+        it.optString("episode"), it.optString("subtitle"), it.optBoolean("metadata_only"), it.optString("id"))
 } }
 
 /** 存起来的样子，和 [episodesOf] 对得上。私密收藏的不会存 */
@@ -88,9 +90,10 @@ internal fun VideoItem.fillList(p: JSONObject) {
     key = p.optString("key")
     title = p.optString("title").ifEmpty { url }
     platform = p.optString("platform")
+    thumbnail = p.optString("avatar")
     uploader = p.optString("uploader").takeIf { it != title } ?: ""
     listLabel = p.optString("label").ifEmpty { p.optString("kind", "播放列表") }
-    listInfo = sheet?.takeIf { it.isPixiv }?.summary() ?: p.optString("summary")
+    listInfo = sheet?.takeIf { it.isPixiv || it.isProfile }?.summary() ?: p.optString("summary")
 }
 
 /** 片段的清晰度记成「1080P] [片段 1m23s-2m05s」（拼进文件名时两边正好各有一个方括号），显示时换成间隔点 */

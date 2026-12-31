@@ -88,7 +88,7 @@ _YT_LOGIN_NAMES = {'SID', 'SAPISID', 'LOGIN_INFO', '__Secure-1PSID', '__Secure-3
 # 这些域名只是登录的「附属」（YouTube 的登录 cookie 在 google.com 上），不单独算一个网站
 _AUX_DOMAINS = {'google.com', 'gstatic.com', 'googleusercontent.com'}
 _SITE_NAMES = {key: site[0] for key, site in _sites.SITES.items()}
-_SITE_NAMES.update({'twitter.com': 'X', 'kuaishou.com': '快手'})
+_SITE_NAMES['twitter.com'] = 'X'
 
 
 def _site_of(domain):

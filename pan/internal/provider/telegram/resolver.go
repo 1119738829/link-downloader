@@ -57,6 +57,9 @@ func (it *Item) source(peer Peer, owner int64) taskSource {
 		src.DocID, src.DocHash, src.FileRef, src.DC, src.Photo = p.ID, p.AccessHash, p.FileReference, p.DCID, it.photoSize
 	} else if d := it.doc; d != nil {
 		src.DocID, src.DocHash, src.FileRef, src.DC = d.ID, d.AccessHash, d.FileReference, d.DCID
+	} else if it.cachedID != 0 {
+		src.DocID, src.Photo = it.cachedID, it.photoSize
+		src.Peer.FromCache = true
 	}
 	return src
 }
@@ -111,7 +114,7 @@ func (m *Manager) TaskRequests(sessionID string, ids []string, saveDir string) (
 		sess.mu.Lock()
 		it := sess.items[n]
 		sess.mu.Unlock()
-		if it == nil || it.doc == nil && it.photo == nil {
+		if it == nil || it.doc == nil && it.photo == nil && it.cachedID == 0 {
 			errs = append(errs, fmt.Sprintf("第 %s 条消息不在扫描结果里", id))
 			continue
 		}
@@ -123,7 +126,7 @@ func (m *Manager) TaskRequests(sessionID string, ids []string, saveDir string) (
 			SaveDir: saveDir, Size: it.Size, Due: it.due(sess.peer, time.Now())})
 	}
 	if !m.sessionActive(sess) {
-		return nil, nil, errChooseAgain
+		return nil, nil, sess.expired()
 	}
 	return reqs, errs, nil
 }

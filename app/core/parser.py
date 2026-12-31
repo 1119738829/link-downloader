@@ -298,16 +298,16 @@ class Parser:
                 return
         if info.get('_type') == 'playlist':
             full, refs = collection.split_playlist(info.get('entries'))
-            if not full and not refs:
+            col = collection.from_playlist(dict(info, entries=refs)) if refs or info.get('vd_sources') else None
+            if not full and not refs and not col:
                 on_error(url, '播放列表为空', '')
                 return
             videos = [self._make(url, core.yt().YoutubeDL.sanitize_info(e, True), settings) for e in full]
-            if refs:                        # 还要弹出选集的，每次都重新读
+            if refs or col:                 # 还要弹出选集的，每次都重新读
                 cache = None
             given = videos and done(videos)
-            col = collection.from_playlist(dict(info, entries=refs)) if refs else None
             if col:
-                col['platform'] = core.platform_name(info)
+                col.setdefault('platform', core.platform_name(info))
             if col and on_expand:
                 on_expand(url, col)         # 交给界面弹出选集窗口，用户勾选后再逐个解析
             elif not refs and not given:

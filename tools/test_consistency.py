@@ -489,6 +489,7 @@ class EngineTest(unittest.TestCase):
 # 没带上，但只在电脑上走得到的：哪个函数里 → 用到谁
 PC_ONLY = {
     ('douyin_posts._Page.__init__', 'webpage'),  # 手机上的同一页由 PageFetcher 管理
+    ('ks_lists._Session.__init__', 'webpage'),
     ('douyin_comments.fetch', 'webpage'),        # 作品网页也是
     ('douyin_comments.open_tab', 'webpage'),
     ('douyin_comments._ffmpeg_jpg', 'ffmpeg_runner'),    # 手机用系统自带的解码（PageFetcher.toJpeg）

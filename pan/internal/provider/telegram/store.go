@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -31,11 +32,13 @@ type User struct {
 
 // Peer 是缓存的频道 / 群组 / 机器人：查一次用户名后记住 ID 和 access_hash，避免反复查（Telegram 对查用户名限制得很严）。
 type Peer struct {
-	Kind     string `json:"k"`           // channel 频道 / group 超级群 / chat 普通群 / bot 机器人 / saved 收藏夹（不缓存）
-	ID       int64  `json:"id"`          // 频道 ID（不带 -100）；机器人、收藏夹是用户 ID
-	Hash     int64  `json:"h,omitempty"` // access_hash
-	Username string `json:"u,omitempty"`
-	Title    string `json:"t,omitempty"`
+	Kind      string `json:"k"`           // channel 频道 / group 超级群 / chat 普通群 / bot 机器人 / saved 收藏夹（不缓存）
+	ID        int64  `json:"id"`          // 频道 ID（不带 -100）；机器人、收藏夹是用户 ID
+	Hash      int64  `json:"h,omitempty"` // access_hash
+	Username  string `json:"u,omitempty"`
+	Title     string `json:"t,omitempty"`
+	Joined    bool   `json:"joined,omitempty"`    // 打开时已加入的频道，退出后旧列表和任务要失效
+	FromCache bool   `json:"fromCache,omitempty"` // 来自缓存的任务还需复核保存条件
 }
 
 // state 是加密保存到磁盘的内容。
@@ -44,7 +47,8 @@ type state struct {
 	APIHash string          `json:"apiHash,omitempty"`
 	Session []byte          `json:"session,omitempty"` // gotd 的会话（含 auth key）：等于登录凭证，必须加密
 	User    *User           `json:"user,omitempty"`
-	Peers   map[string]Peer `json:"peers,omitempty"` // "u:<小写用户名>"、"id:<频道ID>" 或 "user:<机器人ID>" → 对话
+	Peers   map[string]Peer `json:"peers,omitempty"`  // "u:<小写用户名>"、"id:<频道ID>" 或 "user:<机器人ID>" → 对话
+	ScanID  string          `json:"scanId,omitempty"` // 区分同一个账号在不同时间的登录
 }
 
 // store 保存 Telegram 的登录信息（Windows 用 DPAPI，安卓用 Keystore 管理的密钥加密）。
@@ -53,11 +57,12 @@ type store struct {
 	path string
 	prot account.Protector
 
-	mu         sync.Mutex
-	st         state
-	generation uint64
-	loggingOut bool
-	choices    map[int64]directChoice // 不写入 state
+	mu              sync.Mutex
+	st              state
+	generation      uint64
+	cacheGeneration uint64
+	loggingOut      bool
+	choices         map[int64]directChoice // 不写入 state
 }
 
 func openStore(path string, prot account.Protector) (*store, error) {
@@ -135,6 +140,8 @@ func (s *store) setUser(u *User) error {
 	if s.st.User != nil && (u == nil || s.st.User.ID != u.ID) {
 		s.st.Peers = nil
 	}
+	_ = s.clearScansLocked()
+	s.st.ScanID = rand.Text()
 	s.choices = nil
 	s.loggingOut = false
 	s.generation++
@@ -150,6 +157,8 @@ func (s *store) clearLogin() error {
 }
 
 func (s *store) clearLoginLocked() error {
+	_ = s.clearScansLocked()
+	s.st.ScanID = ""
 	s.st.Session = nil
 	s.st.User = nil
 	s.st.Peers = nil
@@ -180,12 +189,15 @@ func (s *store) peer(key string) (Peer, bool) {
 }
 
 // putPeers 记住一批频道（按用户名和 ID 各存一份），一次写盘。
-func (s *store) putPeers(ps ...Peer) {
-	if len(ps) == 0 {
-		return
-	}
+func (s *store) putPeers(login loginStamp, ps ...Peer) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.loggingOut || s.st.User == nil || s.st.User.ID != login.user || s.generation != login.generation {
+		return false
+	}
+	if len(ps) == 0 {
+		return true
+	}
 	if s.st.Peers == nil {
 		s.st.Peers = map[string]Peer{}
 	}
@@ -208,12 +220,15 @@ func (s *store) putPeers(ps ...Peer) {
 	if len(s.st.Peers) > maxPeers*2 { // 太多了就清空重来（只是缓存）
 		s.st.Peers = map[string]Peer{}
 		for _, p := range ps {
-			s.st.Peers[p.cacheKey()] = p
+			if p.Kind != kindDirect && p.ID != 0 && (p.Hash != 0 || p.Kind == kindChat) {
+				s.st.Peers[p.cacheKey()] = p
+			}
 		}
 	}
 	if changed {
 		_ = s.saveLocked()
 	}
+	return true
 }
 
 func peerIDKey(id int64) string { return fmt.Sprintf("id:%d", id) }

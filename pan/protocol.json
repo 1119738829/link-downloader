@@ -50,10 +50,11 @@
     {"request": {"id": 46, "method": "tgLogout", "params": {}}, "reply": {"id": 46, "result": null}},
     {"request": {"id": 47, "method": "tgDialogs", "params": {"kind": ""}}, "reply": {"id": 47, "result": [{"id": 7, "title": "demo", "url": "https://t.me/example"}]}},
     {"request": {"id": 48, "method": "tgOpen", "params": {"url": "https://t.me/example", "token": ""}}, "reply": {"id": 48, "result": {"sessionId": "s1", "url": "https://t.me/example", "counts": {"video": 2, "photo": 6}}}},
-    {"request": {"id": 49, "method": "tgScan", "params": {"kind": "video", "limit": 5, "sessionId": "s1"}}, "reply": {"id": 49, "result": {"kind": "video", "items": [{"id": "43", "msgId": 43, "kind": "video", "title": "Preview", "size": 512, "protected": true}, {"id": "42", "msgId": 42, "kind": "video", "title": "Sample", "size": 1024, "name": "test.mp4"}], "loaded": 2, "scanned": 2, "total": 2, "done": true}}},
+    {"request": {"id": 49, "method": "tgScan", "params": {"kind": "video", "limit": 5, "sessionId": "s1", "force": false}}, "reply": {"id": 49, "result": {"kind": "video", "items": [{"id": "43", "msgId": 43, "kind": "video", "title": "Preview", "size": 512, "protected": true}, {"id": "42", "msgId": 42, "kind": "video", "title": "Sample", "size": 1024, "name": "test.mp4"}], "loaded": 2, "scanned": 2, "total": 2, "done": true, "cached": false}}},
     {"request": {"id": 50, "method": "tgThumbs", "params": {"ids": ["42"], "sessionId": "s1"}}, "reply": {"id": 50, "result": {"42": "dGVzdA=="}}},
     {"request": {"id": 51, "method": "tgDownload", "params": {"ids": ["42"], "saveDir": "test", "sessionId": "s1", "repeatBatch": ""}}, "reply": {"id": 51, "result": {"added": [{"id": "t2", "provider": "telegram", "name": "test.mp4", "status": "queued", "batchId": "t2", "batchSize": 1}], "errors": []}}},
-    {"request": {"id": 52, "method": "tgClose", "params": {"sessionId": "s1"}}, "reply": {"id": 52, "result": null}}
+    {"request": {"id": 52, "method": "tgClose", "params": {"sessionId": "s1"}}, "reply": {"id": 52, "result": null}},
+    {"request": {"id": 53, "method": "tgClearCache", "params": {}}, "reply": {"id": 53, "result": null}}
   ],
   "events": [
     {"event": "xunleiWeb", "data": {"id": "reply1", "op": "list", "shareId": "Example"}},

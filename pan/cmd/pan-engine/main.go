@@ -525,7 +525,10 @@ var methods = map[string]method{
 		return s.core.Telegram.Open(ctx, l)
 	}},
 	"tgScan": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
-		return s.core.Telegram.Scan(ctx, p.SessionID, p.Kind, p.Limit)
+		return s.core.Telegram.Scan(ctx, p.SessionID, p.Kind, p.Limit, p.Force)
+	}},
+	"tgClearCache": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
+		return nil, s.core.Telegram.ClearScanCache()
 	}},
 	"tgThumbs": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.Telegram.Thumbs(ctx, p.SessionID, p.IDs)

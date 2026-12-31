@@ -222,19 +222,30 @@ def _rounded_tri(pts, radius):
     return p
 
 
-def spark_paths(T, t=None):
-    """图标里的星芒 + 下载箭头（与 app 图标同一图形），T 为图块边长。t 不为 None 时按时间做呼吸动画。"""
+def spark_hover(t):
+    """指针移到标志上时的样子，t 是秒：箭头先往下轻轻一点、慢慢收回，光芒再一根跟一根地伸缩两轮多，最后停回原样。
+    节奏照机主宣传片开头那一段逐帧量的：点下去约 0.15 秒，伸缩 1 秒一轮，相邻两根错开 0.85 弧度。幅度略放大，小图标上才看得清。
+    返回（每根光芒的长度倍数，箭头往下多少）。"""
+    dip = .052 * (max(0., t / .15) ** 2.6 if t < .15 else math.exp((.15 - t) / .085))
+    env = min(1., max(0., (t - .22) / .4)) * min(1., max(0., (2.7 - t) / .6))
+    env *= env * (3 - 2 * env)
+    return [1 + .165 * env * math.sin(2 * math.pi * t - i * .85 - .3) for i in range(len(_LENGTHS))], dip
+
+
+def spark_paths(T, t=None, pose=None):
+    """图标里的星芒 + 下载箭头（与 app 图标同一图形），T 为图块边长。t 不为 None 时按时间做呼吸动画；
+    pose 是 spark_hover() 算好的样子。"""
     cx, cy = 0.5 * T, 0.415 * T
     out = []
     for i, L in enumerate(_LENGTHS):
         if not L:
             continue
-        k = 1.0 if t is None else 1 + 0.17 * math.sin(t * 2 * math.pi / 1.3 - i * 0.85)
+        k = pose[0][i] if pose else 1.0 if t is None else 1 + 0.17 * math.sin(t * 2 * math.pi / 1.3 - i * 0.85)
         out.append(QTransform().translate(cx, cy).rotate(-90 + 36 * i).map(_ray(L * T * k, 0.092 * T, 0.068 * T)))
     hub = QPainterPath()
     hub.addEllipse(QPointF(cx, cy), 0.094 * T, 0.094 * T)
     out.append(hub)
-    dy = 0 if t is None else 0.03 * T * (0.5 - 0.5 * math.cos(t * 2 * math.pi / 1.3))
+    dy = pose[1] * T if pose else 0 if t is None else 0.03 * T * (0.5 - 0.5 * math.cos(t * 2 * math.pi / 1.3))
     stem = QPainterPath()
     sw = 0.080 * T
     stem.addRoundedRect(QRectF(cx - sw / 2, cy, sw, 0.242 * T + dy), sw / 2, sw / 2)
@@ -245,15 +256,21 @@ def spark_paths(T, t=None):
 
 
 class Spark(QWidget):
-    """应用标志。set_busy(True) 时星芒按顺序伸缩、箭头上下轻点，像在「思考」。"""
+    """应用标志。set_busy(True) 时星芒按顺序伸缩、箭头上下轻点，像在「思考」。
+    lively=True 的（侧边栏、首页问候语旁边）指针移上去也动一次，见 spark_hover。"""
 
-    def __init__(self, size=28, parent=None, color_role='brand'):
+    def __init__(self, size=28, parent=None, color_role='brand', lively=False):
         super().__init__(parent)
         self.setFixedSize(size, size)
         self.role = color_role
         self._busy = False
         self._t0 = time.monotonic()
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, not lively)
+
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        if not self._busy:
+            icon_motion.start(self, icon_motion.SPARK)
 
     def set_busy(self, on):
         if on == self._busy:
@@ -275,7 +292,9 @@ class Spark(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(c(self.role))
         t = (time.monotonic() - self._t0) if self._busy else None
-        for path in spark_paths(T, t):
+        at = None if self._busy else icon_motion.progress(self, icon_motion.SPARK)
+        pose = None if at is None else spark_hover(at * icon_motion.SPARK_MS / 1000)
+        for path in spark_paths(T, t, pose):
             p.drawPath(path)
 
 
@@ -290,8 +309,7 @@ class _HoverButton(QAbstractButton):
 
     def enterEvent(self, e):
         super().enterEvent(e)
-        if not getattr(self, 'platform', None):
-            icon_motion.start(self, getattr(self, '_icon', None))
+        icon_motion.start(self, getattr(self, '_icon', None))
 
     def _hov(self):
         return self.underMouse() and self.isEnabled()
@@ -491,7 +509,7 @@ class NavItem(_HoverButton):
         fade = getattr(self, '_fade', None)
         t = fade.currentValue() if fade and fade.state() == QAbstractAnimation.Running else float(hov)
         if t < 1:
-            icons.paint(p, self._icon, rect, fg)
+            icon_motion.paint(self, p, self._icon, rect, fg)
         if t > 0:
             color = QColor(PLATFORM_COLORS.get(self.platform, c('brand')))
             if self.platform == '抖音':
@@ -500,7 +518,7 @@ class NavItem(_HoverButton):
                 color = color.lighter(135)
             p.save()
             p.setOpacity(t)
-            icons.paint(p, self._icon, rect, color)
+            icon_motion.paint(self, p, self._icon, rect, color)
             p.restore()
 
     def set_badge(self, text):

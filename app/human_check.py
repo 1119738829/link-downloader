@@ -20,7 +20,7 @@ SITES = {DOUYIN: (DOUYIN, 'iesdouyin.com', 'snssdk.com'),
 # 抖音给每个访客的编号，几个域名上是同一个人：缺的用刚验证过的那个域名上的补。登录着的只接这两条，别的里面有登录，不能带到本来不带登录的请求里
 VISITOR = 'ttwid', 's_v_web_id'
 _STALE = '__ac_', 'msToken'             # 网站随时换新的，存下来的马上就过时
-# 像是登录的一条都不接：快手没有专门的登录标志，在网页里顺手登录了也认不出来
+# 验证窗口只接收访客信息。快手的登录标志也在 _st 这一类里。
 _LOGIN = re.compile(r'(?i)^(b?userid|passtoken|sessionid\w*|s?sid_\w+|uid_tt\w*|passport_\w+)$|_(st|ph)$')
 _GOOD, _SOON = 3600, 600                # 验证过一次，多久里算数；多久里又被拦，要说「刚才验证过了」
 _lock = threading.Lock()

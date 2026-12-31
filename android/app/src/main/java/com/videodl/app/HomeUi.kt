@@ -509,6 +509,9 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
     val pickTorrent = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { vm.openTorrentFile(it) }
     }
+    val pickKsCatalog = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.importKsCatalog(it) }
+    }
     val photos = remember { ActivityResultContracts.OpenMultipleDocuments() }
     val pickMotion = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         vm.motionImport.start(photos.parseResult(result.resultCode, result.data))
@@ -553,8 +556,14 @@ private fun Composer(vm: MainViewModel, focus: FocusRequester) {
                         MenuItem(LineIcons.Settings, "下载选项") { plusMenu = false; sheet = true }
                         MenuItem(LineIcons.Globe, "网站登录信息") { plusMenu = false; vm.showCookieManager = true }
                         MenuItem(LineIcons.BrandTelegram, "我的 Telegram 对话") { plusMenu = false; vm.tg.openPicker() }
+                        MenuItem(LineIcons.BrandDouyin, "我的抖音收藏夹") { plusMenu = false; vm.openFavorites(douyin = true) }
+                        MenuItem(LineIcons.BrandKuaishou, "导入快手选集清单") {
+                            plusMenu = false
+                            runCatching { pickKsCatalog.launch(arrayOf("text/plain")) }
+                                .onFailure { vm.toast("无法打开系统文件选择器") }
+                        }
                         if (vm.bili?.loggedIn == true)
-                            MenuItem(LineIcons.BrandBilibili, "我的 B站 收藏夹") { plusMenu = false; vm.openBiliFavorites() }
+                            MenuItem(LineIcons.BrandBilibili, "我的 B站 收藏夹") { plusMenu = false; vm.openFavorites(douyin = false) }
                         MenuItem(LineIcons.Magnet, "打开种子文件（.torrent）") {
                             plusMenu = false
                             pickTorrent.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*"))

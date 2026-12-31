@@ -123,6 +123,12 @@ object PyBridge {
     fun collectionMore(key: String, source: String, cursor: String, urls: String): JSONObject =
         JSONObject(module.callAttr("collection_more", key, source, cursor, urls).toString())
 
+    fun acceptSources(key: String, source: String, items: JSONArray): List<EpisodeSource> =
+        episodeSources(JSONArray(module.callAttr("accept_sources", key, source, items.toString()).toString()))
+
+    fun acceptSeriesPage(key: String, source: String, previous: Int, result: JSONObject) =
+        module.callAttr("accept_series_page", key, source, previous, result.toString()).toBoolean()
+
     fun collectionSwitch(key: String, source: String): JSONObject =
         JSONObject(module.callAttr("collection_switch", key, source).toString())
 
@@ -131,6 +137,9 @@ object PyBridge {
 
     /** 我的 B站 收藏夹（要登录）：{playlist} 或 {error} */
     fun biliFavorites(): JSONObject = JSONObject(module.callAttr("bili_favorites").toString())
+    fun importKsCatalog(text: String): JSONObject = JSONObject(module.callAttr("import_ks_catalog", text).toString())
+    fun douyinFavorites(): JSONObject = JSONObject(module.callAttr("douyin_favorites").toString())
+    fun verifyDouyinFavorites(key: String): JSONObject = JSONObject(module.callAttr("verify_douyin_favorites", key).toString())
 
     /** 新手帮助（app/help_guide.py，和电脑版共用）：{qq, qq_text, tour, usage, faq}，每条是 [标题, 正文] */
     fun helpJson(): JSONObject = JSONObject(module.callAttr("help_json").toString())

@@ -207,6 +207,12 @@ private fun TgShareBody(s: TgShare, vm: MainViewModel) {
     val list = s.list()
     val scan = s.scans[s.kind]
     val busy = s.scanning.isNotEmpty()
+    if (!busy && scan != null && scan.cached > 0) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("已从缓存恢复 ${scan.cached} 个", fontSize = 12.sp, color = P.text3, modifier = Modifier.weight(1f))
+            TextButton(onClick = { tg.open(s, refresh = true) }, enabled = !s.adding) { Text("刷新", color = P.accent) }
+        }
+    }
     val locked = list.count { it.isProtected }
     if (locked > 0) Text("有 $locked 条消息受保护，Telegram 不允许保存附件。", fontSize = 13.sp,
         lineHeight = 19.sp, color = P.text2, modifier = Modifier.padding(top = 10.dp))
@@ -474,13 +480,19 @@ fun TgLoginDialog(l: TgLogin, vm: MainViewModel) {
 
 @Composable
 fun TgPickerDialog(p: TgPicker, vm: MainViewModel) {
+    var confirmClear by remember(p) { mutableStateOf(false) }
     Dialog(onDismissRequest = { vm.tg.dismissPicker() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = P.bg) {
             Column(Modifier.fillMaxSize().systemBarsPadding()) {
                 TopBar("我的 Telegram 对话", { vm.tg.dismissPicker() })
-                Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TgChip("频道与群组", !p.direct) { vm.tg.showPicker(false) }
                     TgChip("私聊", p.direct) { vm.tg.showPicker(true) }
+                    if (!p.direct) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { confirmClear = true }) { Text("清除缓存", color = P.text2) }
+                    }
                 }
                 Text(if (p.direct) "选择已有的一对一对话。私聊不记解析历史，附件只存本机。不支持秘密聊天，受保护的附件不能保存。"
                     else "这里还包括用过的机器人和收藏夹（Saved Messages）。切换到「私聊」才会列出个人对话。",
@@ -488,7 +500,7 @@ fun TgPickerDialog(p: TgPicker, vm: MainViewModel) {
                 OutlinedTextField(p.search, { p.search = it }, singleLine = true, shape = RoundedCornerShape(12.dp),
                     placeholder = { Text("搜索名称或 @用户名") }, leadingIcon = { LIcon(LineIcons.Search, P.text3, 18.dp) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp))
-                val list = p.dialogs
+                val list = p.dialogs.takeUnless { p.loading }
                 val q = p.search.trim().lowercase().removePrefix("@")
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when {
@@ -519,7 +531,7 @@ fun TgPickerDialog(p: TgPicker, vm: MainViewModel) {
                                     Column(Modifier.weight(1f)) {
                                         Text(d.optString("title"), fontSize = 15.sp, color = P.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val user = d.optString("username")
-                                        val bits = listOfNotNull(peerLabel(d.optString("kind"), user),
+                                        val bits = listOfNotNull("置顶".takeIf { d.optBoolean("pinned") }, peerLabel(d.optString("kind"), user),
                                             d.optInt("members").takeIf { it > 0 }?.let { "${TgModel.fmtCount(it)} 人" },
                                             if (user.isNotEmpty()) "@$user" else null)
                                         Text(bits.joinToString(" · "), fontSize = 12.sp, color = P.text3, maxLines = 1,
@@ -532,13 +544,21 @@ fun TgPickerDialog(p: TgPicker, vm: MainViewModel) {
                 }
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (list != null) "共 ${list.size} 个" else "", fontSize = 13.sp, color = P.text3, modifier = Modifier.weight(1f))
-                    PrimaryButton(if (p.checked.size > 1) "打开 ${p.checked.size} 个" else "打开", enabled = p.checked.isNotEmpty()) {
+                    TextButton(onClick = { vm.tg.refreshPicker(p) }, enabled = !p.loading) { Text("刷新列表") }
+                    Spacer(Modifier.width(8.dp))
+                    PrimaryButton(if (!p.loading && p.checked.size > 1) "打开 ${p.checked.size} 个" else "打开",
+                        enabled = !p.loading && p.checked.isNotEmpty()) {
                         vm.tg.openPicked(p)
                     }
                 }
             }
         }
     }
+    if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, containerColor = P.surface,
+        title = { Text("清除 Telegram 频道缓存？", color = P.text, fontSize = 18.sp) },
+        text = { Text("清除本机保存的频道和超级群扫描结果。已打开的列表、解析历史、下载和登录都会保留。", color = P.text2, fontSize = 14.sp) },
+        confirmButton = { TextButton(onClick = { confirmClear = false; vm.tg.clearCache() }) { Text("清除", color = P.err) } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消", color = P.text2) } })
 }
 
 // ================================================================ 设置：Telegram 账号

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,15 +68,19 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
     val ctx = LocalContext.current
     CardBox(padding = 12.dp) {
         Row {
-            Box(Modifier.size(width = 124.dp, height = 70.dp).clip(RoundedCornerShape(10.dp)).background(P.subtle)
-                .border(1.dp, P.border, RoundedCornerShape(10.dp))
-                .clickable(enabled = item.state == "ok" && !item.isText && item.thumbnail.isNotEmpty()) {
-                    if (item.platform == "Pixiv" && item.images.isNotEmpty()) vm.galleryItem = item
+            val profile = item.state == "list" && item.sheet?.isProfile == true
+            val shape = if (profile) CircleShape else RoundedCornerShape(10.dp)
+            Box(Modifier.size(width = if (profile) 70.dp else 124.dp, height = 70.dp).clip(shape).background(P.subtle)
+                .border(1.dp, P.border, shape)
+                .clickable(enabled = profile || item.state == "ok" && !item.isText && item.thumbnail.isNotEmpty()) {
+                    if (profile) vm.openList(item)
+                    else if (item.platform == "Pixiv" && item.images.isNotEmpty()) vm.galleryItem = item
                     else vm.coverItem = item
                 },
                 contentAlignment = Alignment.Center) {
                 when {
                     item.state == "paused" -> Text("已暂停", color = P.text3, fontSize = 12.sp)
+                    profile -> AuthorAvatar(item.title, item.thumbnail, 70.dp)
                     item.thumbnail.isNotEmpty() -> AsyncImage(previewImage(item.thumbnail), null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
                     item.state == "parsing" -> Spark(30.dp, busy = true)
@@ -227,7 +232,7 @@ internal fun VideoCard(item: VideoItem, vm: MainViewModel, doors: CardDoors) {
                 // 屏幕窄、字体大时一行放不下：换行
                 FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlineButton(if (item.again) "继续解析" else "重新解析", icon = if (item.again) LineIcons.Play else LineIcons.Refresh) { vm.lookAgain(listOf(item)) }
-                    PrimaryButton(if (item.sheet?.hasOpus == true || item.sheet?.isPixiv == true) "选择作品" else "选择视频",
+                    PrimaryButton(if (item.sheet?.hasOpus == true || item.sheet?.isPixiv == true || item.sheet?.isProfile == true) "选择作品" else "选择视频",
                         icon = LineIcons.List) { vm.openList(item) }
                 }
             }

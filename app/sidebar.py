@@ -32,7 +32,8 @@ class SidebarMixin:
         top = QHBoxLayout()
         top.setContentsMargins(6, 0, 10, 0)
         top.setSpacing(8)
-        self.side_spark = Spark(24)
+        self.side_spark = Spark(24, lively=True)
+        self.side_spark.setProperty('titlebarInteractive', True)     # 在标题栏那一行里，不说明的话系统收走鼠标，移上去没反应
         self.brand = ElidedLabel(APP_NAME, 'brandName')      # 侧边栏窄、字号大时显示省略号，不被硬切掉
         self.collapse_btn = IconButton('sidebar', '收起侧边栏', size=32, icon_size=18)
         self.collapse_btn.clicked.connect(lambda: self._set_collapsed(not self.settings.sidebar_collapsed, save=True))
@@ -357,6 +358,7 @@ class SidebarMixin:
         a = m.addAction(icons.icon('settings', c('text2')), '设置', self._open_settings)
         a.setShortcut(QKeySequence('Ctrl+,'))
         a.setShortcutVisibleInContextMenu(True)
+        m.addAction(icons.icon('brand_douyin', c('text2')), '我的抖音收藏夹…', self._douyin_favorites)
         if logged:
             m.addAction(icons.icon('star', c('text2')), '我的 B站 收藏夹…', self._bili_favorites)
             m.addAction(icons.icon('tv', c('text2')), '重新扫码登录 B站', lambda: self._bili_login(True))

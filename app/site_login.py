@@ -49,13 +49,14 @@ SITES = [Site(key, login_check.SITES[key][0], url, *login_check.SITES[key][1:], 
     ('pixiv.net', 'https://accounts.pixiv.net/login', ''),
     ('weibo.com', 'https://weibo.com/login.php', ''),
     ('xiaohongshu.com', 'https://www.xiaohongshu.com/explore', ''),
-    ('douyin.com', 'https://www.douyin.com/', ''),
+    ('douyin.com', 'https://www.douyin.com/', '作者主页、收藏夹和评论'),
+    ('kuaishou.com', 'https://www.kuaishou.com/', '作者主页和公开收藏夹'),
     ('reddit.com', 'https://www.reddit.com/login/', ''),
     # 微信视频号要借腾讯元宝的网页来解析（extractors.WeixinChannelsIE）
     ('tencent.com', 'https://yuanbao.tencent.com/', '解析视频号用'),
 )]
 _CHANNELS_RE = re.compile(r'https?://(?:weixin\.qq\.com/sph/|channels\.weixin\.qq\.com/)', re.I)
-COMMON = ('youtube.com', 'tiktok.com', 'x.com', 'instagram.com', 'vimeo.com', 'tencent.com')      # 设置页里固定列出的
+COMMON = ('douyin.com', 'kuaishou.com', 'youtube.com', 'tiktok.com', 'x.com', 'instagram.com', 'vimeo.com', 'tencent.com')      # 设置页里固定列出的
 _BY_KEY = {s.key: s for s in SITES}
 _lock = threading.RLock()
 _refresh_lock = threading.Lock()     # 同时只让一个线程去读浏览器，其余的等它读完（读完就是新的了，不用再读）

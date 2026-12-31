@@ -33,7 +33,7 @@ from yt_dlp.utils import (
     url_or_none,
 )
 
-from . import douyin_source, human_check, ks_live, pacing
+from . import douyin_lists, douyin_source, human_check, ks_lists, ks_live, pacing
 from .core.quality import short_side
 from .song_tags import PREVIEW
 
@@ -457,7 +457,8 @@ def _keep_douyin_item(a):
             'author': only(a.get('author'), 'nickname', 'unique_id', 'short_id'),
             'statistics': only(a.get('statistics'), 'digg_count', 'comment_count'),
             'mix_info': {**only(mix, 'mix_id', 'mix_name'), 'statis': only(mix.get('statis'), 'current_episode', 'updated_to_episode')},
-            'playlet_info': {**only(drama, 'total_episode'), 'statis': only(drama.get('statis'), 'current_episode')},
+            'playlet_info': {**only(drama, 'playlet_id', 'playlet_name', 'type', 'total_episode'),
+                             'statis': only(drama.get('statis'), 'current_episode')},
             'music': only(a.get('music'), 'title', 'duration', 'play_url'),
             'images': [{**only(i, 'uri', 'url_list', 'download_url_list', 'origin_url_list', 'width', 'height'),
                         'video': {'play_addr': only((i.get('video') or {}).get('play_addr'), 'url_list')}}
@@ -598,15 +599,22 @@ class DouyinShareIE(InfoExtractor):
             'comment_count': int_or_none(traverse_obj(item, ('statistics', 'comment_count'))),
             'webpage_url': f'https://www.douyin.com/video/{aweme_id}',
         }
-        no = int_or_none(traverse_obj(item, ('playlet_info', 'statis', 'current_episode')))
-        if no and no > 0 and str(item.get('aweme_id')) == aweme_id:
+        play = traverse_obj(item, ('playlet_info', {dict})) or {}
+        kind, title = douyin_lists.playlet_heading(play)
+        no = int_or_none(traverse_obj(play, ('statis', 'current_episode')))
+        total = int_or_none(play.get('total_episode'))
+        pid = str(play.get('playlet_id') or '')
+        belongs = str(item.get('aweme_id')) == aweme_id
+        if belongs and kind == '短剧' and no and no > 0:
             from .collection import playlet_title
-            total = int_or_none(item['playlet_info'].get('total_episode'))
             info.update(title=playlet_title(info['title'], no, total), episode_number=no, episode_count=total)
-        mix = item.get('mix_info') or {}
-        if mix.get('mix_id'):
+        mix = traverse_obj(item, ('mix_info', {dict})) or {}
+        mid = str(mix.get('mix_id') or '')
+        if belongs and re.fullmatch('[1-9][0-9]{0,23}', pid) and total != 1:
+            info['douyin_mix'] = dict(route='playlet', kind=kind, title=title, id=pid, no=no, total=total)
+        elif belongs and re.fullmatch('[1-9][0-9]{0,23}', mid):
             # 这个视频属于某个合集：卡片上显示「合集 2/120 · 选集」，点开再去读整个合集（见 collection.py）
-            info['douyin_mix'] = {'id': str(mix['mix_id']), 'title': mix.get('mix_name') or '',
+            info['douyin_mix'] = {'route': 'mix', 'kind': '合集', 'id': mid, 'title': mix.get('mix_name') or '',
                                   'no': int_or_none(traverse_obj(mix, ('statis', 'current_episode'))),
                                   'total': int_or_none(traverse_obj(mix, ('statis', 'updated_to_episode')))}
 
@@ -1089,22 +1097,28 @@ class DouyinUserIE(InfoExtractor):
 
     @classmethod
     def canonical(cls, url):
-        return 'https://www.douyin.com/user/' + cls._match_id(url)
+        from . import douyin_posts
+        uid = cls._match_id(url)
+        if uid.lower() == 'self':
+            raise ExtractorError(douyin_posts.SELF_TIP, expected=True)
+        return douyin_posts.HOME + uid
 
     def _real_extract(self, url):
         from . import douyin_posts
+        target = self.canonical(url)
         _look_around()
         uid = self._match_id(url)
         _douyin_pace.wait(page=True)
         human_check.sent(self.cookiejar)
         try:
-            rows, page = douyin_posts.first(uid, self.cookiejar.get_cookies_for_url(self.canonical(url)))
+            rows, page = douyin_posts.first(uid, self.cookiejar.get_cookies_for_url(target))
         except RuntimeError as e:
             raise ExtractorError(str(e), expected=True) from None
         title = page.get('name') or '抖音作者'
         entries = [self.url_result(row['url'], DouyinShareIE, row['id'], row['title'], vd_paid=row.get('paid'), **{
             k: row[k] for k in ('duration', 'thumbnail', 'date', 'image')}) for row in rows]
-        return self.playlist_result(entries, uid, title, uploader=title, vd_kind='抖音主页', vd_posts=page)
+        return self.playlist_result(entries, uid, title, uploader=title, vd_kind='抖音主页',
+                                    vd_avatar=page.pop('avatar', ''), vd_sources=page.pop('sources', []), vd_posts=page)
 
 
 class DouyinMixIE(InfoExtractor):
@@ -1151,29 +1165,51 @@ class DouyinMixIE(InfoExtractor):
                                     playlist_count=int_or_none(traverse_obj(mi, ('statis', 'updated_to_episode'))))
 
     def _playlet(self, pid):
-        detail = self._ask('/web/api/playlet/detail/', 'playlet', pid, '读取短剧信息', {'playlet_id': pid, 'aid': 1128}, fatal=False) or {}
-        pi = detail.get('playlet_info') or {}
-        entries = self._pages(pid, 'playlet', '短剧', '/web/api/playlet/item/list/', {'playlet_id': pid, 'aid': 1128},
-                              lambda a, data: traverse_obj(a, ('playlet_info', 'statis', 'current_episode')))
-        # 名字是「合集 · 丝丝小课堂」这样的，类型卡片上已经写了
-        title = re.sub(r'^(?:合集|短剧)\s*·\s*', '', pi.get('playlet_name') or '') or f'抖音短剧_{pid}'
-        return self.playlist_result(entries, pid, title, pi.get('desc'), vd_kind='短剧',
+        detail = self._ask('/web/api/playlet/detail/', 'playlet', pid, '读取选集信息', {'playlet_id': pid, 'aid': 1128}, fatal=False) or {}
+        pi = dict(traverse_obj(detail, ('playlet_info', {dict})) or {})
+        if str(pi.get('playlet_id') or pid) != pid:
+            pi = {}
+
+        def episode(item, _data):
+            row = traverse_obj(item, ('playlet_info', {dict})) or {}
+            if str(row.get('playlet_id')) == pid:
+                for k in ('playlet_name', 'type', 'total_episode'):
+                    if not pi.get(k) and row.get(k):
+                        pi[k] = row[k]
+            return traverse_obj(row, ('statis', 'current_episode'))
+
+        entries = self._pages(pid, 'playlet', '选集', '/web/api/playlet/item/list/', {'playlet_id': pid, 'aid': 1128}, episode)
+        kind, title = douyin_lists.playlet_heading(pi)
+        return self.playlist_result(entries, pid, title or f'抖音{kind}_{pid}', pi.get('desc'), vd_kind=kind,
                                     uploader=traverse_obj(pi, ('author', 'nickname')),
                                     playlist_count=int_or_none(pi.get('total_episode')))
 
     def _pages(self, list_id, kind, what, path, query, episode_of):
         entries, seen, cursor = [], set(), 0
+        membership = ('playlet_info', 'playlet_id') if kind == 'playlet' else ('mix_info', 'mix_id')
         for page in itertools.count(1):
             if page > 20:           # 几百个视频的大合集：后面的慢一点读，免得被当成机器
                 pacing.wait(1, time.sleep)
             data = self._ask(path, kind, list_id, f'读取{what}第 {page} 页', {**query, 'cursor': cursor, 'count': 20})
-            items = [a for a in data.get('aweme_list') or [] if a.get('aweme_id') and a['aweme_id'] not in seen]
-            for a in items:
-                seen.add(a['aweme_id'])
+            before = len(entries)
+            for a in data.get('aweme_list') or []:
+                if not isinstance(a, dict):
+                    continue
+                aid = str(a.get('aweme_id') or '')
+                if aid in seen or not re.fullmatch(r'[1-9][0-9]{0,23}', aid):
+                    continue
+                status = traverse_obj(a, ('status', {dict})) or {}
+                if a.get('is_ads') or any(status.get(k) for k in ('is_delete', 'is_prohibited', 'private_status', 'part_see')):
+                    continue
+                if str(traverse_obj(a, membership) or list_id) != list_id:
+                    continue
+                seen.add(aid)
+                if aid != a['aweme_id']:
+                    a = {**a, 'aweme_id': aid}
                 _keep_douyin_item(a)
                 entries.append(self._entry(a, int_or_none(episode_of(a, data))))
             nxt = int_or_none(data.get('cursor'))
-            if not data.get('has_more') or not items or nxt is None or nxt <= cursor or len(entries) >= self.MAX_ENTRIES:
+            if not data.get('has_more') or len(entries) == before or nxt is None or nxt <= cursor or len(entries) >= self.MAX_ENTRIES:
                 break
             cursor = nxt
         if not entries:
@@ -1194,13 +1230,14 @@ class KuaishouShareIE(InfoExtractor):
     IE_DESC = '快手'
     _VALID_URL = r'''(?x)https?://(?:
         (?:v\.kuaishou\.com|v\.kuaishouapp\.com)/[\w-]+|
-        (?:www\.)?kuaishou\.com/(?:f/[\w-]+|short-video/\w+)|
-        [\w.-]+\.(?:chenzhongtech|gifshow|kuaishou)\.com/fw/(?:photo|long-video)/\w+
-    )'''
+        (?:www\.)?kuaishou\.com/(?:f/[\w-]+|short-video/[A-Za-z0-9_-]{1,64}/?(?=[?#]|$))|
+        [\w.-]+\.(?:chenzhongtech|gifshow|kuaishou)\.com/fw/(?:photo|long-video)/[A-Za-z0-9_-]{1,64}/?(?=[?#]|$)|
+    ''' + ks_lists.PROFILE + ')'
     _HEADERS = {'User-Agent': DESKTOP_UA, 'Referer': 'https://www.kuaishou.com/'}
-    _SHARE_PAGE = re.compile(r'https://(?:v\.m\.chenzhongtech\.com|[mc]\.kuaishou\.com|m\.gifshow\.com)/fw/photo/\w+(?:[?#]|$)', re.I)
-    _DESKTOP_PAGE = re.compile(r'https://(?:www\.)?kuaishou\.com/short-video/[\w-]+/?(?:[?#]|$)')
-    _ID_RE = (r'/short-video/(\w+)', r'/(?:photo|long-video)/(\w+)', r'[?&]photoId=(\w+)')
+    _SHARE_PAGE = re.compile(r'https://(?:v\.m\.chenzhongtech\.com|[mc]\.kuaishou\.com|m\.gifshow\.com)/fw/photo/[a-z0-9_-]{1,64}/?(?:[?#]|$)', re.I)
+    _DESKTOP_PAGE = re.compile(r'https://(?:www\.)?kuaishou\.com/short-video/[A-Za-z0-9_-]{1,64}/?(?:[?#]|$)')
+    _ID_RE = (r'/short-video/([A-Za-z0-9_-]{1,64})/?(?=[?#]|$)',
+              r'/(?:photo|long-video)/([A-Za-z0-9_-]{1,64})/?(?=[?#]|$)', r'[?&]photoId=([A-Za-z0-9_-]{1,64})(?=[&#]|$)')
 
     def _desktop_photo(self, photo_id, body):
         if not body:
@@ -1225,9 +1262,37 @@ class KuaishouShareIE(InfoExtractor):
             return next(iter(authors.values()))
         return {}
 
+    def _profile(self, uid, original, landing=''):
+        if self.get_param('simulate'):
+            raise ExtractorError('请使用单个快手作品链接', expected=True)
+        sent = human_check.sent(self.cookiejar)
+        if ks_lists.challenge(landing):
+            _kuaishou_pace.captcha(original, sent)
+        # 桌面短链一般转到直播站的空壳。保留原短链的上下文再读手机页，核对作者别名和公开权限。
+        if 'window.INIT_STATE' not in landing and ('/fw/user/' in original or not ks_lists.profile_id(original)):
+            landing = self._download_webpage(Request(original, extensions={'timeout': 8}), uid, '读取快手分享主页',
+                                             headers=self._MOBILE_HEADERS, fatal=False) or ''
+            if ks_lists.challenge(landing):
+                _kuaishou_pace.captcha(original, sent)
+        state = self._search_json(r'window\.INIT_STATE\s*=', landing, 'init state', uid, default={})
+        try:
+            author = ks_lists.profile(uid, state)
+            uid = author['uid']
+            cookies = self.cookiejar.get_cookies_for_url(ks_lists.HOME + uid)
+            rows, page, sources = ks_lists.first(author, cookies, self.get_param('proxy'))
+        except RuntimeError as e:
+            raise ExtractorError(str(e), expected=True) from None
+        entries = [self.url_result(row['url'], KuaishouShareIE, row['id'], row['title'], vd_paid=row.get('paid'),
+                                   **{k: row[k] for k in ('duration', 'thumbnail', 'date', 'image')}) for row in rows]
+        title = author.get('name') or '快手作者'
+        return self.playlist_result(entries, uid, title, uploader=title, vd_kind='快手主页', vd_posts=page,
+                                    vd_avatar=author.get('avatar', ''), vd_sources=sources)
+
     def _real_extract(self, url):
         _look_around()
         _kuaishou_pace.wait()
+        if uid := ks_lists.profile_id(url):
+            return self._profile(uid, url)
         page_url, reached = url, True
         landing = ''
         sent = human_check.sent(self.cookiejar)
@@ -1235,7 +1300,7 @@ class KuaishouShareIE(InfoExtractor):
         def read_share(target, response):
             nonlocal landing
             # 只保留这一次可信分享页的正文，重定向地址中的分享参数不写入媒体地址或缓存。
-            if self._SHARE_PAGE.match(target) or self._DESKTOP_PAGE.match(target):
+            if self._SHARE_PAGE.match(target) or self._DESKTOP_PAGE.match(target) or ks_lists.profile_id(target):
                 try:
                     landing = response.read(4 << 20).decode('utf8', 'replace')
                 except (OSError, TransportError):
@@ -1243,7 +1308,9 @@ class KuaishouShareIE(InfoExtractor):
 
         if not (photo_id := self._search_regex(self._ID_RE, url, 'photo id', default=None)):
             page_url, reached = self._patiently(lambda: _open_share(
-                self, url, timeout=8, halfway=self._ID_RE, on_landing=read_share, headers=self._HEADERS))
+                self, url, timeout=8, halfway=(*self._ID_RE, ks_lists.PROFILE_URL), on_landing=read_share, headers=self._HEADERS))
+            if uid := ks_lists.profile_id(page_url):
+                return self._profile(uid, url, landing)
             photo_id = self._search_regex(self._ID_RE, page_url, 'photo id', default=None)
         if not photo_id:
             raise ExtractorError('这个快手链接不是作品，请粘贴视频或图集的链接', expected=True)
@@ -1256,12 +1323,17 @@ class KuaishouShareIE(InfoExtractor):
         if self._DESKTOP_PAGE.match(page_url):
             landing_client, landing_photo = self._desktop_photo(photo_id, landing)
         shared = self._mobile_data(photo_id, landing) if landing else None
-        if not shared and 'captcha' in landing.lower() and 'window.INIT_STATE' not in landing:
+        serial = (shared or {}).get('ks_series')
+        if not shared and ks_lists.challenge(landing):
             _kuaishou_pace.captcha(f'https://m.gifshow.com/fw/photo/{photo_id}', sent)
         if shared and not (self._atlas_data(shared) or shared.get('manifest') or shared.get('mainMvUrls')
                            or (self._covers(shared) and (shared.get('photoType') == 'SINGLE_PICTURE'
                                                          or self._single_data(shared)))):
             shared = None  # 落地页只有标题等信息，仍需从作品页读取媒体
+        # 短链的落地页和标准页有时各缺一部分，补到的视频必须仍属于这位作者。
+        if (shared and not serial and page_url != f'https://m.gifshow.com/fw/photo/{photo_id}'
+                and (shared.get('manifest') or shared.get('mainMvUrls')) and not self._atlas_data(shared)):
+            serial = self._series_detail(photo_id, shared.get('userEid'))
         page_url = f'https://www.kuaishou.com/short-video/{photo_id}'
 
         # 网络出口在国外时（开着代理），电脑网页多半不回话：别等太久，去手机分享页拿
@@ -1271,7 +1343,7 @@ class KuaishouShareIE(InfoExtractor):
         if not photo:
             client, photo, landing_photo = landing_client, landing_photo, {}
         if not photo:
-            return self._from_mobile(photo_id, shared)
+            return self._from_mobile(photo_id, shared, serial=serial)
         if landing_photo:
             # 不把没有列表的一页的实况数组套到另一页上。各自按原始下标配好再比图片路径。
             for key in ('videoResource', 'photoUrl', 'photoH265Url'):
@@ -1339,8 +1411,26 @@ class KuaishouShareIE(InfoExtractor):
                     break
         if not formats or self._atlas_data(shared or {}) or 'ATLAS' in str(photo.get('photoType')) or (
                 shared and self._single_clip(shared, self._single_data(shared))):
-            return self._from_mobile(photo_id, shared, desktop if formats else None)
+            return self._from_mobile(photo_id, shared, desktop if formats else None, serial)
+        # 电脑作品页可以播放，但短剧编号和总集数往往只出现在手机分享页。
+        if not shared and not serial:
+            serial = self._series_detail(photo_id, author.get('id'))
+        if serial and (not author.get('id') or serial['uid'] == author['id']):
+            desktop['ks_series'] = serial
         return desktop
+
+    def _series_detail(self, photo_id, author):
+        if self.get_param('simulate') or self.get_param('vd_more'):
+            return None
+        url = f'https://m.gifshow.com/fw/photo/{photo_id}'
+        sent = human_check.sent(self.cookiejar)
+        page = self._download_webpage(Request(url, extensions={'timeout': 8}), photo_id, '核对快手短剧信息',
+                                      headers=self._MOBILE_HEADERS, fatal=False) or ''
+        if ks_lists.challenge(page):
+            _kuaishou_pace.captcha(url, sent)
+        serial = (self._mobile_data(photo_id, page) or {}).get('ks_series')
+        if serial and (not author or serial['uid'] == author):
+            return serial
 
     _MOBILE_HEADERS = {'User-Agent': ANDROID_UA, 'Referer': 'https://m.gifshow.com/'}
 
@@ -1364,7 +1454,7 @@ class KuaishouShareIE(InfoExtractor):
             entry = row['photo']
             raw = str(entry.get('photoId') or '')
             share = entry.get('share_info')
-            aliases = urllib.parse.parse_qs(share.lstrip('?')).get('photoId', []) if isinstance(share, str) else []
+            aliases = urllib.parse.parse_qs(share.lstrip('?'), keep_blank_values=True).get('photoId', []) if isinstance(share, str) else []
             if raw == photo_id or photo_id in aliases or (
                     not aliases and len(rows) == 1 and raw.isdecimal() and not photo_id.isdecimal()):
                 detail = row
@@ -1372,12 +1462,17 @@ class KuaishouShareIE(InfoExtractor):
         if not detail:
             return None
         photo = detail['photo']
+        if 'ks_series' in photo:
+            photo = dict(photo)
+            del photo['ks_series']
+        if (aliases == [photo_id] or not aliases and raw == photo_id) and (serial := ks_lists.series_info(photo, detail.get('serialInfo'))):
+            photo = dict(photo, ks_series=serial)
         outer = self._object(detail.get('atlas'))
         if outer:
             return dict(photo, _share_atlas=self._with_slots(outer, detail))
         return self._with_slots(photo, detail)
 
-    def _from_mobile(self, photo_id, photo=None, desktop=None):
+    def _from_mobile(self, photo_id, photo=None, desktop=None, serial=None):
         if not photo:
             url = f'https://m.gifshow.com/fw/photo/{photo_id}'
             page, sent = Request(url, extensions={'timeout': 8}), []
@@ -1389,7 +1484,7 @@ class KuaishouShareIE(InfoExtractor):
             webpage = self._patiently(ask) or ''
             photo = self._mobile_data(photo_id, webpage)
             if not photo:
-                if 'captcha' in webpage.lower():
+                if ks_lists.challenge(webpage):
                     _kuaishou_pace.captcha(url, *sent)
                 if desktop:
                     return desktop
@@ -1407,6 +1502,9 @@ class KuaishouShareIE(InfoExtractor):
             'webpage_url': f'https://www.kuaishou.com/short-video/{photo_id}',
         }
         formats = []
+        serial = photo.get('ks_series') or serial
+        if serial and (not photo.get('userEid') or photo['userEid'] == serial['uid']):
+            meta['ks_series'] = serial
         if str(photo.get('photoId') or '').isdecimal():
             meta['vd_ks_photo_id'] = str(photo['photoId'])  # 核对单图的实况清单。与短链接编号不同。
         for group, rep in self._video_reps(photo):

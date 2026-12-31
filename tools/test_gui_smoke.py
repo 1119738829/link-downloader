@@ -842,6 +842,307 @@ class SnapshotTextTest(unittest.TestCase):
 
 @needs('PySide6')
 class DialogTest(kit.Smoke):
+    def test_author_catalog_opens_in_order_without_auto_download(self):
+        from pathlib import Path
+        from app import ks_catalog
+        data = dict(uid='demo', id='series1', total=2, title='茶园')
+        with tempfile.TemporaryDirectory() as folder, mock.patch('app.config.data_root', return_value=folder):
+            file = Path(folder) / '测试.txt'
+            text = ks_catalog.dumps(data, ['a', 'b'])
+            with mock.patch.object(kit.QFileDialog, 'getOpenFileName', return_value=(str(file), '')), \
+                    mock.patch.object(WIN, '_choose_episodes') as choose, mock.patch.object(WIN, '_submit_text') as submit, \
+                    mock.patch.object(WIN, 'notify') as notify:
+                file.write_text(text.replace('kuaishou.com', 'example.org'), encoding='utf8')
+                WIN._import_links()
+                notify.assert_called_once()
+                choose.assert_not_called()
+                file.write_text(text, encoding='utf-8-sig')
+                WIN._import_links()
+                submit.assert_not_called()
+                choose.assert_called_once()
+            col = choose.call_args.args[0]
+            self.assertIn('本机选集清单', col['note'])
+            d = episode_dialog.EpisodeDialog(col, parent=WIN)
+            try:
+                self.assertFalse(d.auto.isChecked())
+                self.assertIn('第02集', d.list.item(1).text())
+            finally:
+                d.reject()
+                d.deleteLater()
+
+    def test_author_series_order_must_come_from_the_publisher(self):
+        rows = [dict(url='https://a/1', title='茶园', date='2026-01-02'),
+                dict(url='https://a/2', title='茶园', date='2026-01-01'),
+                dict(url='https://a/3', title='第99集 茶园', episode='第02集', no=2)]
+        src = dict(key='ksseries:1', label='短剧 · 茶园', kind='短剧', count=8)
+        col = dict(kind='短剧', title='茶园', platform='快手', ks_series=dict(total=8),
+                   source=src['key'], sources=[src], current=0, entries=rows,
+                   posts=dict(next=2, total=8, note='快手未标明集号'))
+        d = episode_dialog.EpisodeDialog(col, parent=WIN)
+        try:
+            d.show()
+            self.assertFalse(d.after_btn.isVisibleTo(d))
+            self.assertIsNotNone(d._thumbs)
+            self.assertIn('当前', d.list.item(0).text())
+            self.assertIn('2026-01-01', d.list.item(1).text())
+            self.assertNotIn('第2集', d.list.item(1).text())
+            self.assertNotIn('第02集', d.list.item(1).text())
+            self.assertTrue(d.list.item(2).text().startswith('第02集'))
+        finally:
+            d.reject()
+            d.deleteLater()
+
+    def _series_dialog(self, page, *, profile=False):
+        src = dict(key='ksseries:1', label='短剧 · 茶园', kind='短剧', count=5)
+        col = dict(kind='快手主页' if profile else '短剧', title='茶园', platform='快手',
+                   ks_series=None if profile else dict(total=5), source=src['key'], sources=[src],
+                   current=-1 if profile else 0, entries=[dict(url='https://a/1', title='茶园')],
+                   posts=dict(next=2, total=5, numbered=1, note='已核对第1集'))
+        d = episode_dialog.EpisodeDialog(col, parent=WIN, post_loader=page)
+        self.addCleanup(d.deleteLater)
+        self.addCleanup(d.reject)
+        d.show()
+        return d
+
+    def test_author_series_quick_find_then_read_all(self):
+        calls = []
+
+        def page(source, state, seen):
+            n = state['next']
+            calls.append((n, len(seen)))
+            rows = [] if n == 2 else [dict(url=f'https://a/{n}', title='茶园')]
+            return rows, dict(next=n + 1 if n < 5 else 0, total=5, numbered=len(seen) + len(rows),
+                              note='保留查找进度', quick_pause=n >= 3)
+
+        d = self._series_dialog(page)
+        self.assertEqual(d.more.text(), '快速查找')
+        self.assertTrue(d.all_posts.isVisibleTo(d))
+        with mock.patch.object(episode_dialog, 'QTimer', wraps=episode_dialog.QTimer) as timer:
+            d.more.click()
+            kit.spin(lambda: d._reading is None, why='遇到建议暂停的批次')
+            self.assertEqual(calls, [(2, 1), (3, 1)])
+            self.assertIn('已暂停', d.posts.text())
+            self.assertIn('读取剩余全部', d.posts.text())
+            self.assertIn('保留查找进度', d.posts.text())
+            self.assertEqual(d.col['posts']['next'], 4)
+            d._set_all(True)
+            d.all_posts.click()
+            kit.spin(lambda: d._reading is None, why='读取剩余全部忽略快速查找的暂停标记')
+            self.assertEqual(calls, [(2, 1), (3, 1), (4, 2), (5, 3)])
+            self.assertEqual([c.args[0] for c in timer.singleShot.call_args_list if c.args[0]], [50, 50])
+        self.assertEqual(d.list.item(1).checkState(), Qt.Checked)
+        self.assertFalse(d.more.isVisibleTo(d))
+        self.assertNotIn('已暂停', d.posts.text())
+
+    def test_author_series_quick_find_time_limit_and_resume(self):
+        now = [10.]
+        calls = []
+
+        def page(source, state, seen):
+            n = state['next']
+            calls.append(n)
+            now[0] += 60
+            return [dict(url=f'https://a/{n}', title='茶园')], dict(next=n + 1 if n < 5 else 0, total=5)
+
+        d = self._series_dialog(page, profile=True)
+        self.assertEqual(d.more.text(), '快速查找')
+        with mock.patch.object(episode_dialog, 'monotonic', side_effect=lambda: now[0]):
+            d.more.click()
+            kit.spin(lambda: d._reading is None, why='快速查找达到三分钟')
+            self.assertEqual(calls, [2, 3, 4])
+            self.assertIn('已暂停', d.posts.text())
+            self.assertEqual(d.list.count(), 4)
+            d.more.click()
+            kit.spin(lambda: d._reading is None, why='新一轮从暂停处继续')
+            self.assertEqual(calls, [2, 3, 4, 5])
+            self.assertEqual(d.list.count(), 5)
+            self.assertNotIn('已暂停', d.posts.text())
+
+    def test_author_series_quick_find_stop_ignores_late_page(self):
+        def page(source, state, seen):
+            return [dict(url='https://a/2', title='茶园')], dict(next=3, total=5, quick_pause=True)
+
+        d = self._series_dialog(page)
+        d.more.click()
+        self.assertTrue(d.stop.isVisibleTo(d))
+        d.stop.click()
+        kit.spin()
+        self.assertEqual(d.col['posts']['next'], 2)
+        self.assertEqual(d.list.count(), 1)
+        self.assertIn('已停止', d.posts.text())
+        d.more.click()
+        kit.spin(lambda: d._reading is None, why='停止后重读上一批')
+        self.assertEqual(d.list.count(), 2)
+        self.assertIn('已暂停', d.posts.text())
+
+    def test_author_series_quick_find_keeps_first_page_retry(self):
+        calls = []
+
+        def page(source, state, seen):
+            calls.append(state['next'])
+            return [], dict(next=2, total=5)
+
+        d = self._series_dialog(page)
+        d.col['posts']['next'] = 1
+        d._post_status()
+        self.assertEqual(d.more.text(), '重试')
+        self.assertFalse(d.all_posts.isVisibleTo(d))
+        d.more.click()
+        kit.spin(lambda: d._reading is None, why='只重试第一页')
+        self.assertEqual(calls, [1])
+        self.assertEqual(d.more.text(), '快速查找')
+
+    def test_author_switch_back_keeps_page_and_selection(self):
+        rows = [dict(url='https://a/1', title='花园', image=True)]
+        series = [dict(url='https://a/2', title='寻茶', episode='第03集', no=3)]
+        folder = dict(key='ksseries:2', kind='短剧', label='短剧 · 寻茶')
+        src = dict(key='ks:1', label='作品', kind='作者作品', count=4)
+        col = dict(kind='快手主页', platform='快手', title='桂花', source='ks:1', sources=[src, folder],
+                   posts=dict(next=2, total=4, note=''), entries=rows)
+        def switch(snapshot, key):
+            if key == 'ks:1':
+                return collection.switch(snapshot, key, WIN.settings)
+            snapshot.update(source=key, posts=None)
+            return series
+        def page(source, state, seen):
+            return [dict(url='https://a/3', title='泉水')], dict(next=3, total=4, note='')
+        d = episode_dialog.EpisodeDialog(col, parent=WIN, loader=switch, post_loader=page)
+        try:
+            d.show()
+            self.assertTrue(d.more.isVisibleTo(d))
+            self.assertEqual(d.more.text(), '继续读')
+            kit.look(d, 'author-home')
+            d.more.click()
+            kit.spin(lambda: d._reading is None, why='作者第二页')
+            d.search.setText('泉水')
+            d._set_all(True)
+            d.sources.setCurrentIndex(1)
+            kit.spin(lambda: d._loading is None, why='打开短剧')
+            self.assertEqual(d.search.text(), '')
+            self.assertFalse(d.more.isVisibleTo(d))
+            self.assertIn('第03集', d.list.item(0).text())
+            d._set_all(True)
+            d.sources.setCurrentIndex(0)
+            kit.spin(lambda: d._loading is None, why='回到作者作品')
+            self.assertEqual(d.list.count(), 2)
+            self.assertEqual(col['posts']['next'], 3)
+            self.assertEqual([e['title'] for e in d._checked()], ['泉水', '寻茶'])
+        finally:
+            d.reject()
+            d.deleteLater()
+
+    def test_author_new_series_from_the_second_page(self):
+        src = dict(key='ks:1', label='作品', kind='作者作品', count=4)
+        new = dict(key='ksseries:2', label='短剧 · 在山间', kind='短剧', count=8)
+        col = dict(kind='快手主页', platform='快手', title='桂花', source='ks:1', sources=[src],
+                   posts=dict(next=2, total=4, note=''), entries=[dict(url='https://a/1', title='树木')])
+        def page(source, state, seen):
+            return [], dict(next=0, total=4, note='', sources=[new, new])
+        d = episode_dialog.EpisodeDialog(col, parent=WIN, post_loader=page)
+        try:
+            d.show()
+            self.assertFalse(d.sources is not None and d.sources.isVisibleTo(d))
+            d.more.click()
+            kit.spin(lambda: d._reading is None, why='新短剧选项')
+            self.assertTrue(d.sources.isVisibleTo(d))
+            self.assertEqual(d.sources.count(), 2)
+            self.assertEqual(d.sources.itemData(1), 'ksseries:2')
+            self.assertIn('在山间', d.sources.itemText(1))
+        finally:
+            d.reject()
+            d.deleteLater()
+
+    def test_author_login_changed_during_first_page(self):
+        from app import douyin_lists
+        started, finish = threading.Event(), threading.Event()
+        def read(_settings):
+            started.set()
+            finish.wait(3)
+            return dict(private=True, platform='抖音', session='old')
+        with mock.patch.object(douyin_lists, 'mine', read), mock.patch.object(douyin_lists, 'close') as close, \
+                mock.patch.object(douyin_lists, 'verify_mine'), mock.patch.object(WIN, '_choose_episodes') as show:
+            WIN._douyin_favorites()
+            self.assertTrue(started.wait(2))
+            with mock.patch.object(WIN, '_forget_parsed'):
+                WIN.setting_changed('cookie_mode')
+            finish.set()
+            kit.spin(lambda: close.called, why='换号后丢弃旧收藏')
+            show.assert_not_called()
+
+    def test_author_categories_and_read_only_tracks(self):
+        sources = [dict(key='dyfav:' + key, label=k, kind=k) for key, k in
+                   [('all', '视频'), ('music', '音乐'), ('mix', '合集'), ('series', '短剧')]]
+        sources.insert(1, dict(key='dyfolder:1', kind='收藏夹', label='收藏夹 · 自然'))
+        sources.insert(2, dict(key='dyfolder:2', kind='收藏夹', label='收藏夹 · 美食'))
+        col = dict(kind='我的收藏', platform='抖音', title='我的抖音收藏夹', private=True, source='dyfav:all',
+                   sources=sources, posts=dict(next=0, total=1, note=''), entries=[dict(url='https://a/1', title='树木')])
+        def change(snapshot, key):
+            snapshot.update(source=key)
+            if key == 'dyfav:music':
+                return [dict(url='', id='23', title='风声', subtitle='田野', metadata_only=True)]
+            return [dict(url='https://a/2', title='山泉')]
+        d = episode_dialog.EpisodeDialog(col, parent=WIN, loader=change)
+        try:
+            d.show()
+            self.assertEqual(set(d.categories), {'视频', '收藏夹', '音乐', '合集', '短剧'})
+            self.assertFalse(d.sources.isVisibleTo(d))
+            d.categories['收藏夹'].click()
+            kit.spin(lambda: d._loading is None, why='收藏分类')
+            self.assertTrue(d.sources.isVisibleTo(d))
+            self.assertEqual(d.sources.count(), 2)
+            kit.look(d, 'author-my-folders')
+            d.categories['音乐'].click()
+            kit.spin(lambda: d._loading is None, why='音乐分类')
+            d._set_all(True)
+            self.assertFalse(d._checked())
+            self.assertNotIn('视频', d.list.item(0).text())
+            self.assertIn('田野', d.list.item(0).text())
+            d.search.setText('田野')
+            self.assertFalse(d.list.item(0).isHidden())
+            kit.look(d, 'author-music')
+        finally:
+            d.reject()
+            d.deleteLater()
+
+    def test_author_private_folders_require_explicit_selection(self):
+        col = dict(kind='我的收藏', platform='抖音', title='我的抖音收藏夹', private=True,
+                   source='dyfav:1', sources=[dict(key='dyfav:1', label='默认收藏', kind='收藏夹')],
+                   posts=dict(next=0, total=1, note=''), entries=[dict(url='https://a/1', title='一只猫')])
+        d = episode_dialog.EpisodeDialog(col, parent=WIN)
+        try:
+            self.assertFalse(d.auto.isChecked())
+            d._set_all(True)
+            self.assertEqual(d.ok.text(), '加入解析（1）')
+            d.reject()
+            self.assertFalse(d.picked)
+            self.assertFalse(d.list.count())
+            self.assertFalse(col['entries'])
+        finally:
+            d.deleteLater()
+
+    def test_author_join_cannot_switch_categories_mid_account_check(self):
+        from app import douyin_lists
+        sources = [dict(key='dyfav:all', kind='视频', label='视频'), dict(key='dyfav:mix', kind='合集', label='合集')]
+        col = dict(platform='抖音', kind='我的收藏', title='我的抖音收藏夹', private=True, source='dyfav:all',
+                   sources=sources, entries=[dict(url='https://a/1', title='茶')], posts=dict(next=0, total=1))
+        end = threading.Event()
+        d = episode_dialog.EpisodeDialog(col, parent=WIN)
+        try:
+            d.show()
+            d._set_all(True)
+            with mock.patch.object(douyin_lists, 'verify_mine', side_effect=lambda *_: end.wait(3)):
+                d.ok.click()
+                self.assertFalse(d.categories['合集'].isEnabled())
+                self.assertFalse(d.search.isEnabled())
+                self.assertFalse(any(b.isEnabled() for b in d.bulk_buttons))
+                end.set()
+                kit.spin(lambda: not d.isVisible(), why='提交前完成账号检查')
+                self.assertEqual(len(d.selected), 1)
+        finally:
+            end.set()
+            d.reject()
+            d.deleteLater()
+
     def test_episode_original_positions_in_filtered_list(self):
         """前面有失效和单独出卡的作品，选集、搜索和下载用同一个编号。"""
         def ref(number, title):
@@ -1923,7 +2224,7 @@ class CardTest(kit.Smoke):
         more = {'song': kit.SONG, 'series': {**kit.VIDEO, 'id': 's', 'collection': kit.collection_info()},
                 'lazy': {**kit.VIDEO, 'id': 'z', 'collection': kit.collection_info(entries=None, current=-1)}}
         with (mock.patch.dict(kit.INFOS, more),
-              mock.patch.object(collection, 'load_lazy', lambda col, _flat: col.update(entries=kit.collection_info()['entries']))):
+              mock.patch.object(collection, 'load_lazy', lambda col, _flat, settings=None: col.update(entries=kit.collection_info()['entries']))):
             for key in kit.INFOS:
                 def make():
                     row, = kit.parse(key)
@@ -2231,7 +2532,7 @@ class CardTest(kit.Smoke):
         lazy = 'https://www.iesdouyin.com/share/mix/detail/7/'
         col, said, held, asked = kit.collection_info(entries=None, lazy=lazy, no=2, episodes=8, current=-1), ['抖音要求人机验证（这个网络解析得太频繁了）'], [], []
 
-        def load(col, _flat):
+        def load(col, _flat, settings=None):
             for e in held:
                 e.wait(10)
             if said:
@@ -5598,13 +5899,144 @@ class CardTest(kit.Smoke):
             with self.subTest(why):
                 self.check(f'tg-{why}', make)
 
+    def test_telegram_cached_scan(self):
+        original = ENGINE.do_tgScan
+
+        def scan(sessionId, kind, limit, force=False):
+            return dict(original(sessionId, kind, limit), cached=not force)
+
+        with mock.patch.object(ENGINE, 'do_tgScan', scan):
+            card = kit.tg_card()
+            self.assertIn('缓存', card.scan_label.text())
+            self.assertTrue(card.more_btn.isVisible())
+            self.assertEqual(8, card.list.topLevelItemCount())
+            self.assertFalse(card.picked())
+            kit.tap(card.refresh_btn)
+            kit.spin(lambda: len([m for m, _ in ENGINE.calls if m == 'tgScan']) == 2 and not card.scan_req, why='手动刷新跳过缓存')
+            self.assertNotIn('缓存', card.scan_label.text())
+            self.assertEqual([False, True], [p['force'] for m, p in ENGINE.calls if m == 'tgScan'])
+            card.open()
+            kit.spin(lambda: card.state == 'list' and not card.scan_req and card.scans, why='重新打开后复用扫描结果')
+            ENGINE.event('tgAuthLost', {})
+            kit.spin(lambda: not WIN.tg_cards, why='失效后移除缓存的频道结果')
+
+    def test_telegram_lost_channel_access_clears_cached_card(self):
+        original = ENGINE.do_tgScan
+        with mock.patch.object(ENGINE, 'do_tgScan', lambda *a, **k: dict(original(*a, **k), cached=True)):
+            card = kit.tg_card()
+            card.only('video1')
+            self.assertTrue(card.picked())
+            self.assertIn('缓存', card.scan_label.text())
+            ENGINE.hold = 'tgScan'
+            try:
+                card._switch('file')
+                kit.spin(lambda: ENGINE.held, why='等待分类读取')
+                reply = ENGINE.held.pop()
+            finally:
+                ENGINE.hold = ''
+            WIN.pan._message.emit({'id': reply['id'], 'error': '此频道已不可见', 'code': 'tg_access_revoked'})
+            kit.spin(least=25)
+            self.assertFalse(card.by_id)
+            self.assertFalse(card.checked)
+            self.assertFalse(card._thumbs)
+            self.assertFalse(card.session)
+            self.assertNotIn(card.state, ['opening', 'list'])
+            self.assertEqual(1, sum(m == 'tgOpen' for m, _ in ENGINE.calls))
+
+    def test_telegram_login_resumes_request_after_account_status(self):
+        card = kit.tg_card()
+        card.close_share()
+        card.state = 'login'
+        ENGINE.status = {'loggedIn': False}
+        WIN.tg_status = {'loggedIn': False}
+
+        def login():
+            ENGINE.status = {'loggedIn': True, 'user': {'id': 909}}
+            return True
+
+        dlg = types.SimpleNamespace(user={'id': 909}, exec=login)
+        ENGINE.hold = 'tgOpen'
+        try:
+            with mock.patch.object(tg_ui, 'TgLoginDialog', return_value=dlg):
+                WIN.tg_login()
+                kit.spin(lambda: bool(ENGINE.held), why='登录后重开')
+                kit.spin(least=40)
+            self.assertIn(card, WIN.tg_cards.values())
+            reply = ENGINE.held.pop()
+        finally:
+            ENGINE.hold = ''
+        WIN.pan._message.emit(reply)
+        kit.spin(lambda: card.state == 'list', why='恢复登录前等待的频道')
+
+    def test_telegram_late_cached_scan_after_account_loss(self):
+        ENGINE.hold = 'tgScan'
+        try:
+            card = kit.tg_card()
+            kit.spin(lambda: bool(ENGINE.held), why='等首屏回执')
+            reply = ENGINE.held.pop()
+            reply['result']['cached'] = True
+        finally:
+            ENGINE.hold = ''
+        WIN._tg_auth_lost()
+        WIN.pan._message.emit(reply)
+        kit.spin(least=30)
+        self.assertNotIn(card, WIN.tg_cards.values())
+        self.assertFalse(card.by_id or card.checked or card.session or card._thumbs or card.res)
+
+    def test_telegram_cache_clear(self):
+        def choose(d):
+            kit.spin(lambda: d.tree.topLevelItemCount() == 5, why='列出频道')
+            with mock.patch.object(ui, 'confirm', return_value=False):
+                d.clear_btn.click()
+            self.assertNotIn(('tgClearCache', {}), ENGINE.calls)
+            with mock.patch.object(ui, 'confirm', return_value=True):
+                d.clear_btn.click()
+            kit.spin(lambda: '已清除' in d.status.text(), why='频道缓存已清除')
+            self.assertEqual(5, d.tree.topLevelItemCount())
+            d.reject()
+
+        kit.step(WIN.tg_pick_channel, (tg_ui.TgPickerDialog, choose))
+        self.assertEqual(1, ENGINE.calls.count(('tgClearCache', {})))
+        self.assertNotIn(('tgLogout', {}), ENGINE.calls)
+
+    def test_telegram_refresh_dialogs(self):
+        def channel(num, name, pinned=False):
+            return dict(kind='channel', id=num, title=name, pinned=pinned, url=f'https://t.me/{name}')
+
+        def choose(d):
+            kit.spin(lambda: d.tree.topLevelItemCount() == 2, why='首次读取频道列表')
+            d.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+            d.tree.topLevelItem(1).setCheckState(0, Qt.Checked)
+            d.search.setText('next')
+            d.refresh_btn.click()
+            kit.spin(lambda: d.dialogs and d.dialogs[0]['id'] == 3, why='加入和置顶后刷新频道')
+            self.assertIn('置顶', d.tree.topLevelItem(0).text(1))
+            self.assertEqual('next', d.search.text())
+            self.assertEqual(['https://t.me/next'], d._checked())
+            d.private_tab.click()
+            kit.spin(lambda: len(d.dialogs) == 1, why='切换私聊')
+            d.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+            d.refresh_btn.click()
+            kit.spin(lambda: len(d.dialogs) == 2, why='刷新后显示新私聊')
+            self.assertEqual('刚联系', d.tree.topLevelItem(0).text(0))
+            self.assertEqual(['one'], d._checked())
+            d.reject()
+
+        private = dict(kind='private', token='one', title='原有联系人')
+        with mock.patch.object(ENGINE, 'do_tgDialogs', side_effect=[
+                [channel(1, 'first'), channel(2, 'left')],
+                [channel(3, 'left', True), channel(1, 'next')],
+                [private], [dict(kind='private', token='two', title='刚联系', pinned=True), private]]):
+            kit.step(WIN.tg_pick_channel, (tg_ui.TgPickerDialog, choose))
+        self.assertEqual(['', '', 'private', 'private'], [p['kind'] for m, p in ENGINE.calls if m == 'tgDialogs'])
+
     def test_telegram_protected_results(self):
         """机器人只给受保护的消息时仍有列表；混合结果只能勾选可下载项。"""
         def open_bot(url, token=''):
             return {'sessionId': 'tg1', 'title': '活动机器人', 'kind': 'bot', 'url': url, 'username': 'example_bot',
                     'counts': {'video': 13, 'photo': 9, 'audio': 3}}
 
-        def scan(sessionId, kind, limit):
+        def scan(sessionId, kind, limit, force=False):
             blocked = {'id': '73', 'msgId': 73, 'kind': kind, 'title': '活动说明', 'caption': '活动说明\n首场',
                        'duration': 45, 'date': 1700000000, 'size': 123456, 'protected': True}
             if kind == 'video':
@@ -5664,7 +6096,7 @@ class CardTest(kit.Smoke):
             self.assertFalse(any(m == 'tgThumbs' for m, _ in ENGINE.calls))
 
     def test_telegram_protection_changed_between_tabs(self):
-        def scan(sessionId, kind, limit):
+        def scan(sessionId, kind, limit, force=False):
             rows = [{'id': str(i), 'kind': kind, 'title': '说明', 'protected': True} for i in (3, 2)] if kind == 'video' else []
             rows.append({'id': '1', 'kind': kind, 'title': '预告', 'name': '预告.mp4', 'protected': kind == 'file'})
             return {'items': rows, 'loaded': len(rows), 'total': len(rows), 'done': True}

@@ -9,6 +9,7 @@ import base64
 import logging
 import os
 import queue
+import re
 import threading
 import time
 
@@ -140,7 +141,7 @@ def _cookie(c, url):
 
 
 class PostsTab:
-    """单个抖音网页，在独立的临时浏览器环境中打开、翻页，不改登录窗口或其他网页的会话。
+    """单个作者或作品网页，在独立的临时浏览器环境中打开、翻页，不改登录窗口或其他网页的会话。
     observer：网页打开前先放进去的脚本。watch：想看的接口（网址里的路径），网页自己请求到的内容用 next() 一份一份取。"""
     def __init__(self, url, cookies, observer='', watch=()):
         self.watch, self.asked, self.done, self.sid = watch, {}, queue.Queue(), ''
@@ -150,7 +151,12 @@ class PostsTab:
             _posts.add(self.context)
         try:
             if cookies:
-                values = [_cookie(c, url) for c in cookies if c.domain.lstrip('.') in ('douyin.com', 'www.douyin.com') and (c.name or c.value)]
+                domain = ''
+                if url.startswith('https://www.douyin.com/'):
+                    domain = 'douyin.com'
+                elif re.fullmatch(r'https://www\.kuaishou\.com/(?:profile|short-video)/[a-zA-Z0-9_-]+/?(?:[?#].*)?', url):
+                    domain = 'kuaishou.com'
+                values = [_cookie(c, url) for c in cookies if domain and c.domain.lstrip('.') in (domain, 'www.' + domain) and (c.name or c.value)]
                 if values:
                     self._put(values)
             tid = self.cdp.call('Target.createTarget', {'url': 'about:blank', 'browserContextId': self.context})['targetId']

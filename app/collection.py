@@ -15,6 +15,8 @@ from . import bilibili
 MAX_ENTRIES = 1000
 MAX_PAGES = 3000        # B站 合集里每集的分P都展开时，最多列这么多行
 
+PROFILES = {'抖音主页': ('抖音', 'douyin'), '快手主页': ('快手', 'ks')}
+
 
 def asks(info):
     """所属的合集要不要另外去问网站：B站、YouTube 要；抖音的就写在作品里，别的网站没有"""
@@ -32,6 +34,15 @@ def probe(info, url, flat_extract):
             return _youtube(info, url, flat_extract)
         if key == 'DouyinShare':
             return _douyin(info)
+        if key == 'KuaishouShare' and (series := info.get('ks_series')):
+            if series.get('id') and series.get('uid') and info.get('id'):
+                from . import ks_catalog
+                no = _number(series.get('episode'))
+                if data := ks_catalog.find(series, info['id']):
+                    no = data['ids'].index(info['id']) + 1
+                return dict(kind='短剧', title=series.get('title') or '', current=-1, entries=None,
+                            ks_series=series, video_id=info['id'], episodes=series.get('total'),
+                            no=no, lazy=f'https://www.kuaishou.com/short-video/{info["id"]}')
     except Exception:  # noqa: BLE001
         return False
     return None
@@ -48,12 +59,12 @@ def outdated(col):
     return col.get('entries') is not None and bool(col.get('read')) and not 0 <= time.time() - col['read'] < 3600
 
 
-def renew(col, info, flat_extract):
+def renew(col, info, flat_extract, settings=None):
     """再查一次所属的合集，直接改 col。没查成的照旧用原来的"""
     new = probe(info, col['link'], flat_extract)
     if new and new['entries'] is None:          # 抖音合集、YouTube 频道：里面有哪些视频要另外去读，不能拿空的换掉已经读好的
         try:
-            load_lazy(new, flat_extract)
+            load_lazy(new, flat_extract, settings)
         except Exception:  # noqa: BLE001
             return
     if new:
@@ -128,14 +139,20 @@ def _douyin(info):
     mix = info.get('douyin_mix') or {}
     if not mix.get('id') or (mix.get('total') or 0) == 1:
         return None
-    return {'kind': '合集', 'title': mix.get('title') or '', 'current': -1, 'entries': None,
-            'lazy': f'https://www.iesdouyin.com/share/mix/detail/{mix["id"]}/', 'video_id': info.get('id'),
+    route = 'playlet' if mix.get('route') == 'playlet' else 'mix'
+    return {'kind': mix.get('kind') or '合集', 'title': mix.get('title') or '', 'current': -1, 'entries': None,
+            'lazy': f'https://www.iesdouyin.com/share/{route}/detail/{mix["id"]}/', 'video_id': info.get('id'),
             'no': mix.get('no'), 'episodes': mix.get('total')}
 
 
 def position(col):
     """卡片上的位置：「5/51」，合集里有分P时「4/32 · P4」（第几集 / 一共几集）；没有当前视频时「51 个」。
     还没读的列表（'entries' 为 None）：知道第几集就是「2/120」，不知道是空的"""
+    if col.get('ks_series'):
+        no, total = col.get('no'), col.get('episodes')
+        if no and total:
+            return f'{no}/{total}'
+        return f'{total} 集' if total else ''
     if col.get('entries') is None:
         no, n = col.get('no'), col.get('episodes')
         return f'{no}/{n}' if no and n else (f'{n} 个' if n else '')
@@ -166,11 +183,28 @@ def _youtube(info, url, flat_extract):
     return col
 
 
-def load_lazy(col, flat_extract):
+def load_lazy(col, flat_extract, settings=None):
     """获取「频道视频」这类延迟加载的列表，填好 entries / current。"""
-    full = from_playlist(flat_extract(col['lazy']), col['kind'])
+    if series := col.get('ks_series'):
+        from . import ks_lists
+        full = ks_lists.load_series(series, col['video_id'], settings)
+        if not full or not full.get('entries'):
+            raise RuntimeError('快手网页没有返回这部短剧的选集')
+        number_entries(full['entries'], '短剧', full.get('episodes') or series.get('total'))
+        col.update(full)
+        if col.get('read'):
+            col['read'] = time.time()
+        return col
+    playlist = flat_extract(col['lazy'])
+    full = from_playlist(playlist, (playlist or {}).get('vd_kind') or col['kind'])
     if not full:
         raise RuntimeError('没有获取到视频列表')
+    if full['kind'] in ('合集', '短剧'):
+        col['kind'] = full['kind']
+        if full.get('title'):
+            col['title'] = full['title']
+        if full.get('episodes'):
+            col['episodes'] = full['episodes']
     col['entries'] = full['entries']
     col['current'] = next((i for i, e in enumerate(full['entries']) if e['id'] == col.get('video_id')), -1)
     if col.get('read'):                 # 早先解析时只记着属于哪个合集，里面有哪些是现在才读的（outdated）
@@ -197,6 +231,18 @@ def summary(col):
             return title
         total = (col.get('posts') or {}).get('total')
         return f'{title}已读 {len(entries)}' + (f' / {total}' if total else '') + ' 个'
+    if col.get('kind') in PROFILES:
+        selected = next((s for s in srcs if s['key'] == col.get('source')), {})
+        name = selected.get('label') or '作品'
+        total = (col.get('posts') or {}).get('total') or selected.get('count')
+        if (col.get('posts') or {}).get('numbered', 0) not in (0, len(entries)):
+            total = 0
+        count = f'已读 {len(entries)}' + (f' / {total}' if total else '') if col.get('posts') else f' {len(entries)}'
+        parts = [name + count + ' 个']
+        for kind in ('合集', '短剧', '收藏夹'):
+            if n := sum(s.get('kind') == kind for s in srcs):
+                parts.append(f'{kind} {n}')
+        return ' · '.join(parts)
     if col.get('posts') and col.get('source', '').startswith(('douyin:', 'up:', 'opus:')):
         total = col['posts']['total']
         what = {'douyin': '作品', 'up': '投稿视频', 'opus': '图文投稿'}[col['source'].partition(':')[0]]
@@ -225,14 +271,53 @@ def paid_part(entries):
     return '第 ' + '、'.join(f'{a}～{b}' if a < b else str(a) for a, b in spans) + ' 集'
 
 
+def switch(col, key, settings):
+    """切换时调用方传入独立副本。只接受当前页面实际列出的来源。"""
+    src = next((s for s in col.get('sources') or [] if s['key'] == key), None)
+    if src is None:
+        raise RuntimeError('列表已过期，请重新解析')
+    platform = col.get('platform')
+    if platform == 'Pixiv':
+        from . import pixiv_lists
+        return pixiv_lists.switch(col, key, settings)
+    if platform in ('抖音', '快手'):
+        col.pop('note', None)
+        if src.get('posts') and 'post_entries' in src:
+            if platform == '抖音' and col.get('private'):
+                from . import douyin_lists
+                douyin_lists.verify_mine(col, settings)
+            col.update(source=key, entries=src['post_entries'], posts=src['posts'], note=src['posts'].get('note', ''))
+            return col['entries']
+        if platform == '抖音':
+            from . import douyin_lists as lists
+        else:
+            from . import ks_lists as lists
+        rows = lists.switch(col, key, settings)
+        if not col.get('private'):
+            number_entries(rows, src.get('kind'), src.get('count'))
+        if col.get('posts'):
+            src.update(posts=col['posts'], post_entries=rows)
+        return rows
+    from . import bili_lists
+    return bili_lists.switch(col, key, settings.proxy)
+
+
 def post_page(source, cursor, seen, proxy=None):
     """选集只接收当前这一页，调用方确认没有停止后再追加。"""
     if source['key'].startswith('pixiv:'):
         from . import pixiv_lists
         return pixiv_lists.post_page(source, cursor, seen, proxy=proxy)
-    if source['key'].startswith('douyin:'):
+    if source['key'].startswith('douyin:') and source.get('kind') == '作者作品':
         from . import douyin_posts
         return douyin_posts.more(source['uid'], cursor, seen)
+    if source['key'].startswith(('dy', 'douyin:')):
+        from . import douyin_lists
+        return douyin_lists.post_page(source, cursor, seen, proxy=proxy)
+    if source['key'].startswith('ks'):
+        from . import ks_lists
+        rows, state = ks_lists.post_page(source, cursor, seen, proxy=proxy)
+        number_entries(rows, source.get('kind'), state.get('total') or source.get('count'))
+        return rows, state
     from . import bili_lists
     return bili_lists.post_page(source, cursor, seen, proxy=proxy)
 
@@ -270,7 +355,7 @@ def number_entries(entries, kind, total=0):
             continue  # 恢复存下来的列表时保留原来的补零宽度
         if kind == '分P':
             e['episode'] = _episode(0, 0, no, count)
-        elif kind != '短剧' or e.get('playlet') and _number(e.get('no')):
+        elif kind != '短剧' or _number(e.get('no')) and (e.get('playlet') or str(e.get('url')).startswith('https://www.kuaishou.com/short-video/')):
             e['episode'] = _episode(no, count, _number(e.get('p')), parts.get(no, 0))
 
 
@@ -323,6 +408,70 @@ def split_playlist(entries):
     return videos, refs
 
 
+def merge_sources(col, items):
+    """只接纳本次读取的作者公开列表。按来源编号合并，旧来源的翻页进度和已选项都不动。"""
+    if col.get('kind') not in PROFILES or col.get('private'):
+        return
+    allowed = ({'dymix': {'合集', '短剧'}, 'dyplaylet': {'合集', '短剧'}} if col['platform'] == '抖音'
+               else {'ksseries': {'短剧'}, 'ksfav': {'收藏夹'}, 'ksmix': {'合集'}})
+    sources = col['sources']
+    by_key = {src['key']: src for src in sources}
+    # 作品页用 mix，目录页可能用 playlet 表示同一编号。保留原 key，已勾选的行也跟着它。
+    douyin = {key.split(':')[1]: s for key, s in by_key.items() if key.startswith(('dymix:', 'dyplaylet:'))}
+    for item in items or ():
+        if not isinstance(item, dict) or not item.get('label') or item.get('private'):
+            continue
+        key = item.get('key')
+        if not isinstance(key, str) or not re.fullmatch(r'[a-z]+:[a-zA-Z0-9_-]+', key):
+            continue
+        if item.get('kind') not in allowed.get(key.partition(':')[0], ()):
+            continue
+        if key.startswith(('dymix:', 'dyplaylet:')):
+            ident = key.partition(':')[2]
+            other = douyin.get(ident)
+            if other:
+                if other.get('resolved') or (key.startswith('dymix:') and
+                                             (other.get('playlet') or other['key'].startswith('dyplaylet:'))):
+                    continue
+                if key.startswith('dyplaylet:'):
+                    other.update(kind=item['kind'], playlet=True)
+                key = other['key']
+        if key in by_key:
+            src = by_key[key]
+            if src.get('local_catalog') and key.startswith('ksseries:') and not item.get('local_catalog'):
+                if src.get('uid') != item.get('uid'):
+                    continue
+                # 新增的剧集或不同的作品编号都需要用最新分享页重新核对。
+                src.pop('local_catalog', None)
+                src['session'] = item.get('session', '')
+                src['count'] = item.get('count') or 0
+            for field in ('label', 'title', 'count', 'video_id'):
+                if item.get(field):
+                    src[field] = item[field]
+        else:
+            by_key[key] = dict(item)
+            sources.append(by_key[key])
+            if key.startswith(('dymix:', 'dyplaylet:')):
+                douyin[key.partition(':')[2]] = by_key[key]
+    if len(sources) > 1 and col.get('source') == sources[0]['key'] and col.get('posts'):
+        sources[0].update(posts=col['posts'], post_entries=col['entries'])
+
+
+def _profile(col, pl):
+    platform, code = PROFILES[col['kind']]
+    uid, state = pl['id'], pl['vd_posts']
+    key = f'{code}:{uid}'
+    src = dict(key=key, uid=uid, kind='作者作品', label='作品', count=state.get('total') or 0)
+    col.update(platform=platform, source=key, sources=[src], posts=state)
+    merge_sources(col, pl.get('vd_sources'))
+    avatar = pl.get('vd_avatar')
+    hosts = ('douyin|douyinpic|douyinstatic|douyincdn|byteimg|pstatp' if platform == '抖音'
+             else 'kuaishou|kwimgs|yximgs|kwaicdn')
+    if isinstance(avatar, str) and len(avatar) <= 4096 and re.fullmatch(
+            rf'https://(?:[a-z0-9-]+\.)*(?:{hosts})\.com(?::443)?/[^\s\\]+', avatar, re.I):
+        col['avatar'] = avatar
+
+
 def from_playlist(pl, kind=None):
     """把 yt-dlp 平铺的播放列表 info 转成选集格式。类型默认用提取器给的 vd_kind（抖音的「合集」「短剧」），没有就是「播放列表」；
     每一项带 episode_number 时记成 'no'（选集窗口里显示真正的集数）"""
@@ -344,7 +493,7 @@ def from_playlist(pl, kind=None):
             u = f'https://www.youtube.com/watch?v={u}'
         entries.append({'url': u, 'id': e.get('id') or u, 'title': e.get('title') or e.get('id') or u,
                         'duration': e.get('duration')})
-        if kind == '抖音主页':
+        if kind in PROFILES:
             entries[-1].update({k: e.get(k) for k in ('date', 'image', 'thumbnail')})
         if no := _number(e.get('episode_number')):
             entries[-1]['no'] = no
@@ -355,14 +504,11 @@ def from_playlist(pl, kind=None):
             entries[-1]['paid'] = True
         if len(entries) >= MAX_ENTRIES:
             break
-    if len(entries) < 1:
-        return None
     col = {'kind': kind, 'title': pl.get('title') or '', 'current': -1, 'entries': entries}
-    if kind == '抖音主页' and pl.get('vd_posts'):
-        key = 'douyin:' + pl['id']
-        state = pl['vd_posts']
-        src = dict(key=key, uid=pl['id'], kind='作者作品', label='作品', count=state['total'])
-        col.update(platform='抖音', source=key, sources=[src], posts=state)
+    if kind in PROFILES and pl.get('vd_posts') and pl.get('id'):
+        _profile(col, pl)
+    if not entries and len(col.get('sources', ())) <= 1:
+        return None
     if kind == '短剧':
         total = pl.get('playlist_count')
         if type(total) is not int or total < 1:

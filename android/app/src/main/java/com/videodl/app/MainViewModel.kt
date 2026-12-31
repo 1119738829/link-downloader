@@ -3,6 +3,7 @@ package com.videodl.app
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -104,6 +105,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 用户自己做完了人机验证：停在这个网站的验证上的卡片、下载都接着来 */
     fun onVerified(data: android.content.Intent?) {
         val key = data?.getStringExtra("key").orEmpty()
+        if (key == "douyin.com") closeDouyinFavorites()
         stops.verified(key)
         kept.whenShown {
             val cards = items.filter { it.afterVerify(key) }
@@ -131,6 +133,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (wasPrivate) updateListInfo(it)
                 PyBridge.release(it.key)
             }
+            value?.showSeriesProgress()
             shownSheet = value
         }
     var loadingEpisodes by mutableStateOf(false)
@@ -1180,9 +1183,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         items.firstOrNull { it.sheet === sheet }?.listInfo = sheet.summary()
     }
 
-    private fun invalidatePixivLogin(sheet: EpisodeSheet, result: JSONObject): Boolean {
-        if (!sheet.isPixiv || !result.optBoolean("login_changed")) return false
-        clearPixivResults()
+    private val favoriteRequest = FavoriteRequest()
+
+    internal fun closeDouyinFavorites() {
+        favoriteRequest.invalidate()
+        if (episodeSheet?.myDouyin == true) episodeSheet = null
+    }
+
+    private fun invalidateListLogin(sheet: EpisodeSheet, result: JSONObject): Boolean {
+        if (!result.optBoolean("login_changed")) return false
+        when {
+            sheet.isPixiv -> clearPixivResults()
+            sheet.myDouyin -> closeDouyinFavorites()
+            else -> return false
+        }
         toast(result.optString("error"))
         return true
     }
@@ -1192,29 +1206,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (episodeSheet !== sheet || sheet.switching || key == sheet.source || sheet.key.isEmpty()) return
         sheet.stopReading()
         sheet.postMessage = ""
-        if (sheet.restorePosts(key)) {
+        if (!sheet.myDouyin && sheet.restorePosts(key)) {
             updateListInfo(sheet)
             return
         }
         val token = Any()
         sheet.loading = token
+        val resume = sheet.myDouyin && key in sheet.pages
         viewModelScope.launch(Dispatchers.IO) {
-            val r = runCatching { PyBridge.collectionSwitch(sheet.key, key) }.getOrElse { JSONObject().put("error", it.message) }
+            val r = runCatching {
+                if (resume) PyBridge.verifyDouyinFavorites(sheet.key) else PyBridge.collectionSwitch(sheet.key, key)
+            }.getOrElse { JSONObject().put("error", "暂时无法读取这个列表，请重试") }
             withContext(Dispatchers.Main) {
                 if (episodeSheet !== sheet || sheet.loading !== token) return@withContext
                 sheet.loading = null
-                if (invalidatePixivLogin(sheet, r)) return@withContext
+                if (invalidateListLogin(sheet, r)) return@withContext
                 if (r.has("error")) { toast("读取列表失败：${r.optString("error")}"); return@withContext }
+                if (resume) {
+                    if (r.optBoolean("ok")) sheet.restorePosts(key) else closeDouyinFavorites()
+                    return@withContext
+                }
+                if (sheet.isProfile) r.optJSONArray("resolved")?.let {
+                    val sources = PyBridge.acceptSources(sheet.key, key, it)
+                    if (sources.isNotEmpty()) sheet.sources = sources
+                }
                 sheet.selectSource(key, episodesOf(r.optJSONArray("entries") ?: JSONArray()), r.optJSONObject("posts"))
+                sheet.note = r.optString("note")
                 updateListInfo(sheet)
             }
         }
     }
 
     /** 一次只读一页。离开选集、换来源或停止后，正在返回的这一页不再写入。 */
-    fun readPosts(sheet: EpisodeSheet, all: Boolean) {
+    internal fun readPosts(sheet: EpisodeSheet, mode: PostReadMode) {
         if (episodeSheet !== sheet || sheet.reader != null || sheet.switching || !sheet.isPosts) return
+        if (mode == PostReadMode.QUICK && !sheet.isKuaishouSeries) return
+        val started = SystemClock.elapsedRealtime()
         val source = sheet.source
+        var seriesChanged = false
         sheet.postMessage = ""
         val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
@@ -1223,23 +1252,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (cursor.optInt("next") <= 0) break
                     val rows = sheet.episodes
                     val (result, more) = withContext(Dispatchers.IO) {
-                        val r = PyBridge.collectionMore(sheet.key, source, cursor.toString(), rows.joinToString("\n") { it.url })
+                        val r = PyBridge.collectionMore(sheet.key, source, cursor.toString(), rows.joinToString("\n") { it.seenKey })
                         r to (r.optJSONArray("entries")?.let { episodesOf(it, rows.size) } ?: emptyList())
                     }
                     if (episodeSheet !== sheet || sheet.source != source || sheet.reader !== coroutineContext[kotlinx.coroutines.Job]) break
-                    if (invalidatePixivLogin(sheet, result)) break
+                    if (invalidateListLogin(sheet, result)) break
                     if (result.has("error")) {
                         sheet.postMessage = result.optString("error")
+                        if (sheet.isKuaishouSeries && sheet.postMessage.isBlank()) sheet.postMessage = "读取失败，请重试"
                         break
                     }
                     val state = result.getJSONObject("posts")
+                    if (sheet.isProfile) (state.remove("sources") as? JSONArray)?.takeIf { it.length() > 0 }?.let {
+                        val found = PyBridge.acceptSources(sheet.key, source, it)
+                        if (found.isNotEmpty()) sheet.sources = found
+                    }
+                    if (sheet.isKuaishouSeries) {
+                        val previous = cursor.getInt("next")
+                        val accepted = sheet.acceptSeriesPage(previous, state) {
+                            PyBridge.acceptSeriesPage(sheet.key, source, previous, result)
+                        }
+                        if (!accepted) break
+                        if (!sheet.isProfile) seriesChanged = true
+                    }
+                    if (sheet.isKuaishou) sheet.note = state.optString("note")
                     sheet.episodes = rows + more
                     sheet.posts = state
                     updateListInfo(sheet)
-                    if (!all || state.optInt("next") == 0 || (sheet.isOpus && more.isEmpty())) break
+                    if (mode == PostReadMode.PAGE || state.optInt("next") == 0 || (sheet.isOpus && more.isEmpty())) break
+                    if (sheet.pauseQuickSearch(mode, SystemClock.elapsedRealtime() - started)) break
+                    if ((sheet.isKuaishou || sheet.isDouyin) && state.optInt("next") <= cursor.optInt("next")) break
                     // Pixiv 的某页可能全是同一系列的后续章节。只要翻页位置向前就继续。
                     if (sheet.isPixiv && state.optInt("offset") <= cursor.optInt("offset")) break
-                    delay(if (sheet.isDouyin) 4000L else 500L)
+                    delay(sheet.postDelayMillis)
                 } while (true)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1247,23 +1292,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 sheet.postMessage = "读取失败，请重试"
             } finally {
                 if (sheet.reader === coroutineContext[kotlinx.coroutines.Job]) sheet.reader = null
+                if (seriesChanged) items.firstOrNull { it.key == sheet.key }?.let { kept.again(it) }
             }
         }
         sheet.reader = job
         job.start()
     }
 
-    /** 我的 B站 收藏夹：自己的全部收藏夹（含私密）、收藏的合集、稍后再看 */
-    fun openBiliFavorites() {
-        if (loadingEpisodes) return
+    fun importKsCatalog(uri: Uri) {
+        if (loadingEpisodes || episodeSheet != null) return
         loadingEpisodes = true
-        toast("正在读取 B站 收藏夹…")
         viewModelScope.launch(Dispatchers.IO) {
             if (!awaitReady { loadingEpisodes = false }) return@launch
-            val r = runCatching { PyBridge.biliFavorites() }.getOrElse { JSONObject().put("error", it.message) }
+            val r = runCatching {
+                require(uri.scheme == "content")
+                val text = getApplication<Application>().contentResolver.openInputStream(uri)!!.use(::readSharedText)
+                PyBridge.importKsCatalog(text)
+            }.getOrElse { JSONObject().put("error", "无法读取快手选集清单，请选择有效的文本文件") }
             try {
                 withContext(Dispatchers.Main) {
                     loadingEpisodes = false
+                    val list = r.optJSONObject("playlist")
+                    if (list == null) toast(r.optString("error"))
+                    else if (episodeSheet == null) episodeSheet = sheetOf(list)
+                }
+            } finally {
+                PyBridge.releaseParsed(r)
+            }
+        }
+    }
+
+    fun openFavorites(douyin: Boolean) {
+        if (loadingEpisodes) return
+        loadingEpisodes = true
+        val token = if (douyin) favoriteRequest.begin() else null
+        toast(if (douyin) "正在读取我的抖音收藏夹…" else "正在读取 B站 收藏夹…")
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!awaitReady { loadingEpisodes = false }) return@launch
+            val r = runCatching { if (douyin) PyBridge.douyinFavorites() else PyBridge.biliFavorites() }
+                .getOrElse { JSONObject().put("error", "请检查网站登录后重试") }
+            try {
+                withContext(Dispatchers.Main) {
+                    loadingEpisodes = false
+                    if (token != null && !favoriteRequest.isCurrent(token)) return@withContext
                     val p = r.optJSONObject("playlist")
                     if (p == null) toast("读取收藏夹失败：${r.optString("error")}") else episodeSheet = sheetOf(p)
                 }
@@ -1275,29 +1346,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addEpisodes(selected: List<Episode>, autoDownload: Boolean, res: Int) {
         val sheet = episodeSheet ?: return
-        if (sheet.switching || selected.isEmpty()) return
+        if (sheet.switching || selected.isEmpty() || selected.any { it.off }) return
         fun submit(ticket: String) {
             episodeSheet = null
             submitUrls(selected.map { it.url }, fromCollection = true, autoRes = if (autoDownload) res else null,
                 episodes = selected.associateBy { it.url }, privatePick = ticket,
                 note = paidPart(sheet.episodes).let { if (it.isEmpty()) "" else "。${it}是付费内容，跳过了" })
         }
-        if (!sheet.isPrivatePixiv) {
+        if (!sheet.isPrivatePixiv && !sheet.myDouyin) {
             if (selected.none { it.privatePixiv }) submit("")
             return
         }
-        if (!sheet.canSubmitPrivate(selected)) return
+        if (sheet.isPrivatePixiv && !sheet.canSubmitPrivate(selected)) return
         sheet.stopReading()
         val token = Any()
         val source = sheet.source
         sheet.loading = token
         viewModelScope.launch(Dispatchers.IO) {
-            val result = runCatching { PyBridge.verifyPrivatePixiv(sheet.key, source) }
-                .getOrElse { JSONObject().put("error", "未能确认 Pixiv 登录账号，请重试") }
+            val result = runCatching {
+                if (sheet.myDouyin) PyBridge.verifyDouyinFavorites(sheet.key) else PyBridge.verifyPrivatePixiv(sheet.key, source)
+            }.getOrElse { JSONObject().put("error", "未能确认登录账号，请重试") }
             withContext(Dispatchers.Main) {
                 if (episodeSheet !== sheet || sheet.loading !== token) return@withContext
                 sheet.loading = null
-                if (invalidatePixivLogin(sheet, result)) return@withContext
+                if (sheet.myDouyin) {
+                    if (result.optBoolean("ok") && sheet.source == source && selected.none { it.privatePixiv }) {
+                        submit("")
+                    } else {
+                        episodeSheet = null
+                        toast(result.optString("error", "抖音登录已变化，请重新打开收藏夹"))
+                    }
+                    return@withContext
+                }
+                if (invalidateListLogin(sheet, result)) return@withContext
                 val ticket = result.optString("ticket")
                 if (result.has("error") || ticket.isBlank() || sheet.source != source || !sheet.canSubmitPrivate(selected)) {
                     toast(result.optString("error", "私密收藏已变化，请重新选择"))

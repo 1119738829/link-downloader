@@ -62,13 +62,21 @@ class TgScan {
     var loaded by mutableIntStateOf(0)
     var total by mutableIntStateOf(0)
     var done by mutableStateOf(false)
+    var cached by mutableIntStateOf(0)
+
+    fun update(result: JSONObject) {
+        loaded = result.optInt("scanned", result.optInt("loaded"))
+        total = result.optInt("total")
+        done = result.optBoolean("done")
+        if (result.optBoolean("cached")) cached = loaded
+    }
 }
 
 /** 首页里的一个 Telegram 频道（或其中的一条消息）。state：opening / login 要先登录 / error / list */
 class TgShare(val seq: Long, val link: JSONObject, override val batch: Int) : ResultCard {
     override val cardKey get() = "t$seq"
-    val token: String = link.optString("token")
-    val isDirect get() = token.isNotEmpty()
+    val token: String get() = link.optString("token")
+    val isDirect = token.isNotEmpty()
     val url: String = if (isDirect) "" else link.optString("url")
     var state by mutableStateOf("opening")
     internal var retry by mutableStateOf(false)
@@ -81,6 +89,10 @@ class TgShare(val seq: Long, val link: JSONObject, override val batch: Int) : Re
     val items = mutableStateMapOf<String, SnapshotStateList<TgItem>>()
     val byId = HashMap<String, TgItem>()
     val scans = mutableStateMapOf<String, TgScan>()
+    // 首次打开或首屏扫描未返回时还不知道是否包含私有数据，换号时也要撤下。
+    val accountBound get() = isDirect || req != 0L || scanReq != 0L || scans.values.any { it.cached > 0 } ||
+        res?.let { it.optString("kind") in TgModel.PRIVATE_KINDS || it.optString("username").isEmpty() } == true
+    var forceScan = false
     var kind by mutableStateOf("")
     var scanning by mutableStateOf("")
     var scanNote by mutableStateOf("")
@@ -95,6 +107,24 @@ class TgShare(val seq: Long, val link: JSONObject, override val batch: Int) : Re
     val key get() = TgModel.linkKey(link)
 
     fun list(kind: String = this.kind): List<TgItem> = items[kind] ?: emptyList()
+
+    /** 已移除的卡片可能还被下载回执引用，不能继续保留预览、私聊标识或勾选。 */
+    internal fun discard() {
+        state = "error"
+        res = null
+        avatar = null
+        title = if (isDirect) "私聊" else url
+        link.remove("token")
+        filter = ""
+        saveDir = ""
+        repeatBatch = ""
+        byId.values.forEach { it.checked = false; it.open = false }
+        items.values.forEach { it.clear() }
+        items.clear()
+        byId.clear()
+        counts.clear()
+        scans.clear()
+    }
 
     fun selectKind(next: String) {
         // 少于 31 项的分类不显示筛选框，不能继续套用上一分类的筛选词。
@@ -214,6 +244,7 @@ class TgLogin(mode: String) {
 /** 「我的 Telegram 对话」窗口 */
 class TgPicker(val direct: Boolean = false) {
     var request = 0L
+    var loading by mutableStateOf(false)
     var dialogs by mutableStateOf<List<JSONObject>?>(null)
     var error by mutableStateOf("")
     var search by mutableStateOf("")
@@ -221,10 +252,17 @@ class TgPicker(val direct: Boolean = false) {
 
     fun value(d: JSONObject): String = d.optString(if (direct) "token" else "url")
 
+    // 频道和群组可能改名，私聊的临时标识不能跨账号使用。
+    private fun identity(d: JSONObject) = d.optString("kind") to if (direct) value(d) else d.optString("id").ifEmpty { value(d) }
+
     fun load(rows: JSONArray) {
+        val old = checked.toSet()
+        val keep = dialogs.orEmpty().filter { value(it) in old }.map { identity(it) }.toSet()
         dialogs = List(rows.length()) { rows.getJSONObject(it) }
             .filter { (it.optString("kind") == "private") == direct && value(it).isNotBlank() }
             .distinctBy { value(it) }
+        checked.clear()
+        checked.addAll(dialogs.orEmpty().filter { identity(it) in keep }.map { value(it) })
     }
 
     fun selected(): List<JSONObject> {
@@ -316,7 +354,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun onReady() {
-        clearPrivate()
+        clearAccountCards()
         refreshStatus()
     }
 
@@ -325,7 +363,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
             (r as? JSONObject)?.let {
                 if (!it.optBoolean("loggedIn") ||
                     status.optJSONObject("user")?.optLong("id") != it.optJSONObject("user")?.optLong("id")) {
-                    clearPrivate()
+                    clearAccountCards()
                 }
                 status = it
             }
@@ -367,8 +405,9 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         return n + again
     }
 
-    fun open(s: TgShare) {
+    fun open(s: TgShare, refresh: Boolean = false) {
         if (s !in shares || s.deferOpen()) return
+        s.forceScan = refresh
         s.repeatBatch = ""
         s.filter = ""
         PanEngine.retryIfNeeded()
@@ -411,7 +450,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                 markFiles(s, l)
                 l.forEach { if (!it.isProtected && it.state != TaskStatus.DONE) it.checked = true }
                 s.selectKind("post")
-            } else {
+            } else if (!refresh || (s.counts[s.kind] ?: 0) == 0) {
                 s.selectKind(TG_KINDS.firstOrNull { (s.counts[it] ?: 0) > 0 } ?: "video")
             }
             s.state = "list"
@@ -450,22 +489,29 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     fun remove(s: TgShare) {
         close(s)
         shares.remove(s)
+        s.discard()
     }
 
     fun clear() = shares.toList().forEach { remove(it) }
 
-    private fun clearPrivate() {
+    private fun clearAccountCards() {
         dismissPicker()
-        shares.filter { it.isDirect }.forEach { remove(it) }
+        shares.filter { it.accountBound }.forEach { remove(it) }
     }
 
     fun onAuthLost() {
-        clearPrivate()
+        clearAccountCards()
         status = JSONObject(status.toString()).put("loggedIn", false).apply { remove("user") }
     }
 
     private fun privateExpired(s: TgShare, e: EngineError): Boolean {
+        if (e.code == "tg_access_revoked") {
+            remove(s)
+            vm.toast("对话权限已变化，已移除原列表。请重新选择对话")
+            return true
+        }
         if (e.login) onAuthLost()
+        if (!s.isDirect && s !in shares) return true
         if (!s.isDirect || (!e.login && !e.expired)) return false
         if (e.expired) {
             remove(s)
@@ -481,12 +527,13 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         if (s.scanReq != 0L || s.session.isEmpty() || kind == "post") return
         s.scanning = kind
         s.scanNote = ""
-        s.scanReq = PanEngine.call("tgScan", JSONObject().put("sessionId", s.session).put("kind", kind)
-            .put("limit", maxOf(0, limit))) { r, e ->
+        val session = s.session
+        s.scanReq = PanEngine.call("tgScan", JSONObject().put("sessionId", session).put("kind", kind)
+            .put("limit", maxOf(0, limit)).put("force", s.forceScan)) { r, e ->
+            if (s !in shares || session != s.session) return@call
             s.scanReq = 0
             s.scanning = ""
             s.scanNote = ""
-            if (s !in shares) return@call
             if (e.isNotEmpty()) {
                 if (privateExpired(s, e)) return@call
                 if (e.expired) { vm.toast("打开太久了，已重新打开"); open(s) }
@@ -510,11 +557,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
             }
             markFiles(s, added)
             list.addAll(added)
-            s.scans.getOrPut(kind) { TgScan() }.apply {
-                loaded = res.optInt("scanned", res.optInt("loaded"))
-                total = res.optInt("total")
-                done = res.optBoolean("done")
-            }
+            s.scans.getOrPut(kind) { TgScan() }.update(res)
             // 在上一类请求完成前切了标签，继续加载最后选中的分类。
             if (s.kind != kind && s.kind !in s.scans) scan(s, s.kind, TG_BATCH)
         }
@@ -740,11 +783,14 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                 login = null
                 val who = st.optJSONObject("user")?.optString("name").orEmpty()
                 vm.toast("✓ 已登录 Telegram" + if (who.isNotEmpty()) "：$who" else "")
-                clearPrivate()
-                refreshStatus()
-                shares.filter { it.state == "login" && !it.isDirect }.forEach { open(it) }
-                afterLogin?.invoke()
+                clearAccountCards()
+                val after = afterLogin
                 afterLogin = null
+                // 先处理账号变化，否则状态回执会撤下刚为新账号重开的卡片。
+                refreshStatus {
+                    shares.filter { it.state == "login" && !it.isDirect }.forEach { open(it) }
+                    after?.invoke()
+                }
                 return
             }
             "error" -> { l.status = st.optString("error").ifEmpty { "登录失败" }; l.error = true }
@@ -759,7 +805,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun logout() {
-        clearPrivate()
+        clearAccountCards()
         PanEngine.call("tgLogout") { _, e ->
             vm.toast(if (e.isNotEmpty()) "退出登录出错：$e" else "已退出 Telegram 登录")
             refreshStatus()
@@ -767,6 +813,12 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     // ---------------------------------------------------------------- 我的 Telegram 对话
+    fun clearCache() {
+        PanEngine.call("tgClearCache") { _, e ->
+            vm.toast(if (e.isNotEmpty()) "清除失败：$e" else "已清除频道缓存，下次打开会重新扫描")
+        }
+    }
+
     fun openPicker() {
         if (!PanEngine.alive) { vm.toast(PanEngine.error.ifEmpty { "解析组件还没启动好，请稍后再试" }); return }
         refreshStatus { st ->
@@ -789,9 +841,17 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
         dismissPicker()
         val p = TgPicker(direct)
         picker = p
-        p.request = PanEngine.call("tgDialogs", JSONObject().put("kind", if (direct) "private" else "")) { r, e ->
+        refreshPicker(p)
+    }
+
+    fun refreshPicker(p: TgPicker) {
+        if (picker !== p || p.loading) return
+        p.loading = true
+        p.error = ""
+        p.request = PanEngine.call("tgDialogs", JSONObject().put("kind", if (p.direct) "private" else "")) { r, e ->
             if (picker !== p) return@call
             p.request = 0
+            p.loading = false
             val arr = r as? JSONArray
             if (e.isNotEmpty() || arr == null) {
                 if (e.login) {
@@ -799,6 +859,8 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
                     vm.toast("Telegram 登录已失效，请重新登录")
                     return@call
                 }
+                p.dialogs = null
+                p.checked.clear()
                 p.error = "读取失败：$e"
                 return@call
             }
@@ -807,7 +869,7 @@ class TgModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun openPicked(p: TgPicker) {
-        if (picker !== p) return
+        if (picker !== p || p.loading) return
         val links = p.selected()
         dismissPicker()
         if (links.isNotEmpty()) vm.openTelegramLinks(links)

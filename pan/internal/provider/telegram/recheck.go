@@ -52,10 +52,16 @@ func (m *Manager) checkChats(ctx context.Context, api *tg.Client, p Peer, chats 
 			}
 			return true, nil
 		case *tg.Channel:
-			if p.Kind == kindChat {
+			if p.Kind == kindChat || v.Min {
 				return false, nil
 			}
-			return !v.Min, nil
+			if v.BannedRights.ViewMessages || p.Joined && v.Left {
+				return true, errInaccessible
+			}
+			if p.FromCache && !cacheChannel(v) {
+				return true, errProtected
+			}
+			return true, nil
 		case *tg.ChatForbidden:
 			if p.Kind == kindChat {
 				return true, errInaccessible
@@ -187,9 +193,8 @@ type messageChecks struct {
 	pending map[checkKey]*checkBatch
 }
 type checkKey struct {
-	login    loginStamp
-	kind     string
-	id, hash int64
+	login loginStamp
+	peer  Peer // 仅合并账号、对话和复核条件都相同的任务
 }
 type checkBatch struct {
 	done    chan struct{}
@@ -218,7 +223,7 @@ func (m *Manager) recheck(ctx context.Context, api *tg.Client, login loginStamp,
 	if login.user == 0 || m.store.currentLogin() != login || (src.Peer.Kind == kindDirect && src.Owner != login.user) {
 		return taskSource{}, ErrNotLoggedIn
 	}
-	key := checkKey{login, src.Peer.Kind, src.Peer.ID, src.Peer.Hash}
+	key := checkKey{login, src.Peer}
 	q := &m.checks
 	q.mu.Lock()
 	if q.pending == nil {

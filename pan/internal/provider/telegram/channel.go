@@ -13,11 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/telegram/thumbnail"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+
+	"pandl/internal/problem"
 )
 
 // 打开的频道多久没用就丢弃。
@@ -72,6 +75,8 @@ type chanSession struct {
 	title    string
 	url      string
 	lastUsed time.Time
+	cache    *scanScope
+	revoked  atomic.Bool // 仍在返回的扫描、预览和添加请求也不能继续使用旧会话
 
 	mu       sync.Mutex
 	items    map[int]*Item       // 消息号 → 文件
@@ -82,11 +87,14 @@ type chanSession struct {
 }
 
 type scanPos struct {
-	offset int // 下一页从哪条消息往前读（0 = 从最新的开始）
-	loaded int // 扫到的文件数
-	msgs   int // 扫过的消息数（和 Telegram 给的总数比，判断扫完没有）
-	total  int
-	done   bool
+	offset  int // 下一页从哪条消息往前读（0 = 从最新的开始）
+	loaded  int // 扫到的文件数
+	msgs    int // 扫过的消息数（和 Telegram 给的总数比，判断扫完没有）
+	total   int
+	done    bool
+	running bool
+	force   bool
+	ids     []int // 按此分类的搜索顺序保存连续、可缓存的消息号
 }
 
 func (s *chanSession) inputPeer() tg.InputPeerClass { return inputPeer(s.peer) }
@@ -159,6 +167,10 @@ func (m *Manager) Open(ctx context.Context, l Link) (*OpenResult, error) {
 }
 
 func (m *Manager) open(ctx context.Context, api *tg.Client, l Link) (*OpenResult, error) {
+	login := m.store.currentLogin()
+	if login.user == 0 {
+		return nil, ErrNotLoggedIn
+	}
 	t, err := m.resolve(ctx, api, l)
 	if err != nil {
 		return nil, err
@@ -172,6 +184,7 @@ func (m *Manager) open(ctx context.Context, api *tg.Client, l Link) (*OpenResult
 	var photo tg.ChatPhotoClass
 	switch c := t.chat.(type) {
 	case *tg.Channel:
+		p.Joined = !c.Min && !c.Left
 		res.Noforwards = c.Noforwards
 		if v, ok := c.GetParticipantsCount(); ok {
 			res.Members = v
@@ -182,7 +195,7 @@ func (m *Manager) open(ctx context.Context, api *tg.Client, l Link) (*OpenResult
 		res.Members = c.ParticipantsCount
 		photo = c.Photo
 	}
-	m.fullInfo(ctx, api, p, res)
+	full := m.fullInfo(ctx, api, p, res)
 	if ph, ok := photo.(*tg.ChatPhoto); ok {
 		res.Avatar = m.avatar(ctx, p, ph.PhotoID, ph.DCID, ph.StrippedThumb)
 	} else if t.user != nil {
@@ -195,6 +208,11 @@ func (m *Manager) open(ctx context.Context, api *tg.Client, l Link) (*OpenResult
 	}
 	res.Note = openNote(p, l, res.Counts)
 	sess := m.newSession(p, res.URL)
+	if sess.login != login {
+		m.CloseSession(sess.id)
+		return nil, ErrSessionExpired
+	}
+	sess.cache = m.store.scope(t, full, res.Counts, login)
 	res.SessionID = sess.id
 	if l.Post > 0 {
 		items, err := m.postItems(ctx, api, sess, l.Post)
@@ -202,6 +220,10 @@ func (m *Manager) open(ctx context.Context, api *tg.Client, l Link) (*OpenResult
 			res.PostError = friendly(err).Error()
 		}
 		res.PostItems = items
+	}
+	if !m.sessionActive(sess) {
+		m.CloseSession(sess.id)
+		return nil, ErrSessionExpired
 	}
 	return res, nil
 }
@@ -260,8 +282,9 @@ func (m *Manager) savedPeer() Peer {
 }
 
 func (m *Manager) resolveUsername(ctx context.Context, api *tg.Client, name string) (target, error) {
+	login := m.store.currentLogin()
 	if p, ok := m.store.peer(peerNameKey(name)); ok {
-		if t, err := m.fetch(ctx, api, p); err == nil {
+		if t, err := m.fetch(ctx, api, p); err == nil && strings.EqualFold(t.Username, name) {
 			return t, nil
 		}
 	}
@@ -275,14 +298,14 @@ func (m *Manager) resolveUsername(ctx context.Context, api *tg.Client, name stri
 	case *tg.PeerChannel:
 		for _, c := range r.Chats {
 			if np, ok := peerFromChat(c); ok && np.ID == pp.ChannelID {
-				m.store.putPeers(np)
+				m.store.putPeers(login, np)
 				return target{Peer: np, chat: c}, nil
 			}
 		}
 	case *tg.PeerUser:
 		for _, u := range r.Users {
 			if np, ok := peerFromUser(u); ok && np.ID == pp.UserID {
-				m.store.putPeers(np)
+				m.store.putPeers(login, np)
 				return target{Peer: np, user: u.(*tg.User)}, nil
 			}
 		}
@@ -314,6 +337,7 @@ func (m *Manager) resolveChannelID(ctx context.Context, api *tg.Client, id int64
 }
 
 func (m *Manager) resolveInvite(ctx context.Context, api *tg.Client, hash string) (target, error) {
+	login := m.store.currentLogin()
 	inv, err := api.MessagesCheckChatInvite(ctx, hash)
 	if err != nil {
 		return target{}, err
@@ -344,12 +368,13 @@ func (m *Manager) resolveInvite(ctx context.Context, api *tg.Client, hash string
 	if !ok {
 		return target{}, errors.New(rpcMessages["CHANNEL_PRIVATE"])
 	}
-	m.store.putPeers(p)
+	m.store.putPeers(login, p)
 	return target{Peer: p, chat: chat}, nil
 }
 
 // fetch 用缓存的 ID / access_hash 取对话的最新信息（标题、头像可能改过）。用 ID 查不受用户名查询的次数限制。
 func (m *Manager) fetch(ctx context.Context, api *tg.Client, p Peer) (target, error) {
+	login := m.store.currentLogin()
 	if p.Kind == kindBot {
 		us, err := api.UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUser{UserID: p.ID, AccessHash: p.Hash}})
 		if err != nil {
@@ -357,7 +382,7 @@ func (m *Manager) fetch(ctx context.Context, api *tg.Client, p Peer) (target, er
 		}
 		for _, u := range us {
 			if np, ok := peerFromUser(u); ok && np.ID == p.ID {
-				m.store.putPeers(np)
+				m.store.putPeers(login, np)
 				return target{Peer: np, user: u.(*tg.User)}, nil
 			}
 		}
@@ -371,7 +396,7 @@ func (m *Manager) fetch(ctx context.Context, api *tg.Client, p Peer) (target, er
 	if !ok {
 		return target{}, errors.New(rpcMessages["CHANNEL_PRIVATE"])
 	}
-	m.store.putPeers(np)
+	m.store.putPeers(login, np)
 	return target{Peer: np, chat: chat}, nil
 }
 
@@ -444,9 +469,9 @@ func activeUsername(name string, names []tg.Username) string {
 }
 
 // fullInfo 读频道简介和成员数（读不到不影响使用）。
-func (m *Manager) fullInfo(ctx context.Context, api *tg.Client, p Peer, res *OpenResult) {
+func (m *Manager) fullInfo(ctx context.Context, api *tg.Client, p Peer, res *OpenResult) *tg.ChannelFull {
 	if p.Kind == kindSaved {
-		return
+		return nil
 	}
 	fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -454,7 +479,7 @@ func (m *Manager) fullInfo(ctx context.Context, api *tg.Client, p Peer, res *Ope
 		u, err := api.UsersGetFullUser(fctx, &tg.InputUser{UserID: p.ID, AccessHash: p.Hash})
 		if err != nil {
 			log.Printf("读取机器人信息失败：%v", err)
-			return
+			return nil
 		}
 		res.Noforwards = u.FullUser.NoforwardsMyEnabled || u.FullUser.NoforwardsPeerEnabled
 		about := u.FullUser.About
@@ -462,7 +487,7 @@ func (m *Manager) fullInfo(ctx context.Context, api *tg.Client, p Peer, res *Ope
 			about = u.FullUser.BotInfo.Description
 		}
 		res.About = limitRunes(strings.TrimSpace(about), 300)
-		return
+		return nil
 	}
 	var full *tg.MessagesChatFull
 	var err error
@@ -473,7 +498,7 @@ func (m *Manager) fullInfo(ctx context.Context, api *tg.Client, p Peer, res *Ope
 	}
 	if err != nil {
 		log.Printf("读取频道信息失败：%v", err)
-		return
+		return nil
 	}
 	switch f := full.FullChat.(type) {
 	case *tg.ChannelFull:
@@ -481,9 +506,18 @@ func (m *Manager) fullInfo(ctx context.Context, api *tg.Client, p Peer, res *Ope
 		if v, ok := f.GetParticipantsCount(); ok && v > 0 {
 			res.Members = v
 		}
+		for _, chat := range full.Chats {
+			if chat.GetID() == p.ID {
+				if c, ok := chat.(*tg.Channel); !ok || !cacheChannel(c) {
+					return nil
+				}
+			}
+		}
+		return f
 	case *tg.ChatFull:
 		res.About = limitRunes(strings.TrimSpace(f.About), 300)
 	}
+	return nil
 }
 
 // avatar 下载头像的小图（160×160），下载不了就用模糊的缩略图 blur。
@@ -616,7 +650,7 @@ func (m *Manager) session(id string) (*chanSession, error) {
 	}
 	if !m.sessionActive(s) {
 		delete(m.sessions, id)
-		return nil, errChooseAgain
+		return nil, s.expired()
 	}
 	s.mu.Lock()
 	s.lastUsed = time.Now()
@@ -625,7 +659,17 @@ func (m *Manager) session(id string) (*chanSession, error) {
 }
 
 func (m *Manager) sessionActive(s *chanSession) bool {
-	return s.peer.Kind != kindDirect || s.login.user != 0 && s.login == m.store.currentLogin()
+	return !s.revoked.Load() && s.login.user != 0 && s.login == m.store.currentLogin()
+}
+
+func (s *chanSession) expired() error {
+	if s.revoked.Load() {
+		return problem.With("tg_access_revoked", errInaccessible)
+	}
+	if s.peer.Kind == kindDirect {
+		return errChooseAgain
+	}
+	return ErrSessionExpired
 }
 
 // CloseSession 关掉打开的频道（界面移除卡片时调用）。
@@ -724,6 +768,7 @@ type ScanResult struct {
 	Scanned int      `json:"scanned,omitempty"` // 累计读过的消息数，含被过滤的消息
 	Total   int      `json:"total"`             // 这一类一共有多少条（Telegram 给的数）
 	Done    bool     `json:"done"`              // 已经扫完了
+	Cached  bool     `json:"cached,omitempty"`
 }
 
 // 按消息顺序合入本页，同时用实际读过的消息推进分页。
@@ -765,6 +810,9 @@ func (s *chanSession) collectPage(pos *scanPos, res *ScanResult, r tg.MessagesMe
 		}
 	}
 	s.addLocked(items)
+	if s.cache != nil {
+		s.cache.track(pos, res.Kind, r, items)
+	}
 	res.Items = append(res.Items, items...)
 	pos.loaded += len(items)
 	pos.msgs += len(msgs)
@@ -782,13 +830,13 @@ func (s *chanSession) collectPage(pos *scanPos, res *ScanResult, r tg.MessagesMe
 	return len(msgs)
 }
 
-// Scan 继续扫描某一类文件（从最新的往前），limit 是这次最多读多少条（0 表示读完为止）。
-func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int) (*ScanResult, error) {
+// Scan 首次可恢复上次的列表，force 表示手动刷新。limit 限制本次向服务器读取的条数，0 表示读完为止。
+func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int, force bool) (*ScanResult, error) {
 	sess, err := m.session(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	filter, ok := kindFilters[kind]
+	_, ok := kindFilters[kind]
 	if !ok {
 		return nil, fmt.Errorf("不支持的分类：%s", kind)
 	}
@@ -796,69 +844,29 @@ func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int) (
 		limit = maxScanItems
 	}
 	sess.mu.Lock()
-	sess.scanned++
 	pos := sess.scans[kind]
 	if pos == nil {
-		pos = &scanPos{}
+		pos = &scanPos{force: force}
 		sess.scans[kind] = pos
 	}
+	if pos.running {
+		sess.mu.Unlock()
+		return nil, errors.New("正在扫描这个分类")
+	}
+	sess.scanned++
+	pos.running = true
 	sess.mu.Unlock()
 	defer func() {
 		sess.mu.Lock()
 		sess.scanned--
+		pos.running = false
 		sess.lastUsed = time.Now()
 		sess.mu.Unlock()
 	}()
 
 	res := &ScanResult{Kind: kind, Items: []*Item{}}
 	err = m.call(ctx, func(api *tg.Client) error {
-		if sess.peer.Kind == kindDirect || sess.peer.Kind == kindBot {
-			if !m.sessionActive(sess) {
-				return errChooseAgain
-			}
-			if _, err := checkUser(ctx, api, sess.peer); err != nil {
-				return err
-			}
-		}
-		for got := 0; got < limit; {
-			if !m.sessionActive(sess) {
-				return errChooseAgain
-			}
-			sess.mu.Lock()
-			offset, done := pos.offset, pos.done
-			sess.mu.Unlock()
-			if done {
-				break
-			}
-			n := min(scanPage, limit-got)
-			r, err := api.MessagesSearch(ctx, &tg.MessagesSearchRequest{
-				Peer: sess.inputPeer(), Filter: filter, OffsetID: offset, Limit: n,
-			})
-			if err != nil {
-				if d, ok := tgerr.AsFloodWait(err); ok && got > 0 {
-					log.Printf("扫描频道被限速（%v），先返回已扫到的", d)
-					return nil
-				}
-				return err
-			}
-			if mm, ok := r.AsModified(); ok {
-				if err := m.checkChats(ctx, api, sess.peer, mm.GetChats()); err != nil {
-					return err
-				}
-			}
-			got += sess.collectPage(pos, res, r, n)
-			if limit > scanPage && !res.Done {
-				m.reportScan(ScanProgress{SessionID: sessionID, Kind: kind, Loaded: res.Scanned, Total: res.Total})
-				t := time.NewTimer(350 * time.Millisecond) // 慢一点，免得被限速
-				select {
-				case <-t.C:
-				case <-ctx.Done():
-					t.Stop()
-					return ctx.Err()
-				}
-			}
-		}
-		return nil
+		return m.scanPages(ctx, api, sess, pos, res, limit)
 	})
 	sess.mu.Lock()
 	res.Loaded, res.Scanned, res.Total, res.Done = pos.loaded, pos.msgs, pos.total, pos.done
@@ -866,17 +874,94 @@ func (m *Manager) Scan(ctx context.Context, sessionID, kind string, limit int) (
 		res.Total = res.Scanned
 	}
 	sess.mu.Unlock()
-	if !m.sessionActive(sess) {
-		return nil, errChooseAgain
-	}
 	if err != nil && accessDenied(err) {
-		m.CloseSession(sessionID)
 		return nil, err
+	}
+	if !m.sessionActive(sess) {
+		return nil, sess.expired()
 	}
 	if err != nil && len(res.Items) == 0 && len(res.Removed) == 0 {
 		return nil, err
 	}
 	return res, nil
+}
+
+func (m *Manager) scanPages(ctx context.Context, api *tg.Client, sess *chanSession, pos *scanPos, res *ScanResult, limit int) (err error) {
+	defer func() {
+		if accessDenied(err) && !errors.Is(err, ErrNotLoggedIn) {
+			sess.revoked.Store(true)
+			m.CloseSession(sess.id)
+			err = problem.With("tg_access_revoked", err)
+		}
+	}()
+	if sess.cache != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !pos.force && pos.msgs == 0 {
+			if err := m.restoreScan(ctx, api, sess, pos, res); err != nil {
+				return err
+			}
+			if res.Cached && (limit != maxScanItems || res.Done) {
+				return nil
+			}
+		}
+		start := len(pos.ids)
+		defer func() {
+			if len(pos.ids) > start && (err == nil || errors.Is(err, context.Canceled)) {
+				m.store.saveScan(sess, pos, res.Kind)
+			}
+		}()
+	}
+	if sess.peer.Kind == kindDirect || sess.peer.Kind == kindBot {
+		if !m.sessionActive(sess) {
+			return sess.expired()
+		}
+		if _, err := checkUser(ctx, api, sess.peer); err != nil {
+			return err
+		}
+	}
+	for got := 0; got < limit; {
+		if !m.sessionActive(sess) {
+			return sess.expired()
+		}
+		sess.mu.Lock()
+		offset, done := pos.offset, pos.done
+		sess.mu.Unlock()
+		if done {
+			break
+		}
+		n := min(scanPage, limit-got)
+		r, err := api.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+			Peer: sess.inputPeer(), Filter: kindFilters[res.Kind], OffsetID: offset, Limit: n,
+		})
+		if err != nil {
+			if d, ok := tgerr.AsFloodWait(err); ok && got > 0 {
+				log.Printf("扫描频道被限速（%v），先返回已扫到的", d)
+				return nil
+			}
+			return err
+		}
+		if mm, ok := r.AsModified(); ok {
+			peer := sess.peer
+			peer.FromCache = sess.cache != nil // 打开时允许缓存，续页时权限可能已经收紧
+			if err := m.checkChats(ctx, api, peer, mm.GetChats()); err != nil {
+				return err
+			}
+		}
+		got += sess.collectPage(pos, res, r, n)
+		if limit > scanPage && !res.Done {
+			m.reportScan(ScanProgress{SessionID: sess.id, Kind: res.Kind, Loaded: res.Scanned, Total: res.Total})
+			t := time.NewTimer(350 * time.Millisecond) // 慢一点，免得被限速
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			}
+		}
+	}
+	return nil
 }
 
 func (m *Manager) reportScan(p ScanProgress) {
@@ -906,6 +991,7 @@ func searchMessages(r tg.MessagesMessagesClass) (msgs []tg.MessageClass, total i
 // Dialog 是账号里的一个对话，私聊只用短期 token 来选择。
 type Dialog struct {
 	Token    string `json:"token,omitempty"`
+	Pinned   bool   `json:"pinned,omitempty"`
 	ID       int64  `json:"id"`
 	Kind     string `json:"kind"`
 	Title    string `json:"title"`
@@ -916,7 +1002,7 @@ type Dialog struct {
 	Date     int64  `json:"date,omitempty"`   // 最后一条消息的时间
 }
 
-// Dialogs 列出收藏夹、账号加入的频道和群组、用过的机器人（收藏夹在最前面，其它按最近有消息的排在前面）。
+// Dialogs 每次都在线读取。收藏夹固定在最前面，其后按 Telegram 返回的置顶顺序和最近对话排列。
 func (m *Manager) Dialogs(ctx context.Context) ([]Dialog, error) {
 	var out []Dialog
 	err := m.call(ctx, func(api *tg.Client) error {
@@ -940,17 +1026,20 @@ func (m *Manager) dialogsFor(ctx context.Context, api *tg.Client, direct bool) (
 	}
 	initial := len(out)
 	seen := map[string]bool{}
+	pinned := 0
 	var peers []Peer
-	req := &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: 100}
-	for page := 0; page < maxDialogs/100; page++ {
-		if direct && (login.user == 0 || login != m.store.currentLogin()) {
-			return nil, errChooseAgain
+	req := &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}}
+	expired := ErrSessionExpired
+	if direct {
+		expired = errChooseAgain
+	}
+	for len(seen) < maxDialogs {
+		if login.user == 0 || login != m.store.currentLogin() {
+			return nil, expired
 		}
+		req.Limit = min(100, maxDialogs-len(seen))
 		r, err := api.MessagesGetDialogs(ctx, req)
 		if err != nil {
-			if len(out) > initial {
-				break
-			}
 			return nil, err
 		}
 		md, ok := r.AsModified()
@@ -976,27 +1065,36 @@ func (m *Manager) dialogsFor(ctx context.Context, api *tg.Client, direct bool) (
 				dates[peerKey(ms.PeerID)+"/"+strconv.Itoa(ms.ID)] = ms.Date
 			}
 		}
-		var last *tg.Dialog
+		before := len(seen)
+		next := &tg.MessagesGetDialogsRequest{ExcludePinned: true, OffsetPeer: &tg.InputPeerEmpty{}}
 		for _, dc := range dialogs {
 			d, ok := dc.(*tg.Dialog)
-			if !ok {
+			if !ok || seen[peerKey(d.Peer)] {
 				continue
 			}
-			last = d
+			seen[peerKey(d.Peer)] = true
+			if d.Pinned {
+				pinned++
+			}
 			date := int64(dates[peerKey(d.Peer)+"/"+strconv.Itoa(d.TopMessage)])
+			// 游标取自过滤前最后一个可定位的普通对话。置顶的最后发言可能早于整页其它对话。
+			if !d.Pinned && date > 0 && d.TopMessage > 0 {
+				if peer := dialogOffset(d.Peer, users, chats); peer != nil {
+					next.OffsetID, next.OffsetDate, next.OffsetPeer = d.TopMessage, int(date), peer
+				}
+			}
 			if direct {
 				id, ok := d.Peer.(*tg.PeerUser)
-				if !ok || seen[peerKey(d.Peer)] {
+				if !ok {
 					continue
 				}
 				u := users[id.UserID]
 				if dl, ok := m.store.rememberChoice(login, u); ok {
-					dl.Date = date
+					dl.Date, dl.Pinned = date, d.Pinned
 					if ph, ok := u.Photo.(*tg.UserProfilePhoto); ok {
 						dl.Avatar = blurred(ph.StrippedThumb)
 					}
 					out = append(out, dl)
-					seen[peerKey(d.Peer)] = true
 				}
 				continue
 			}
@@ -1012,13 +1110,12 @@ func (m *Manager) dialogsFor(ctx context.Context, api *tg.Client, direct bool) (
 					continue
 				}
 				if u.Self {
-					out[0].Date = date
+					out[0].Date, out[0].Pinned = date, d.Pinned
 				}
 				// 没有用户名的机器人打不开（没有链接可以用来标识它），实际上机器人都有用户名
-				if bp, ok := peerFromUser(u); ok && bp.Username != "" && !seen[bp.cacheKey()] {
-					seen[bp.cacheKey()] = true
+				if bp, ok := peerFromUser(u); ok && bp.Username != "" {
 					peers = append(peers, bp)
-					dl := Dialog{ID: bp.ID, Kind: bp.Kind, Title: bp.Title, Username: bp.Username, URL: bp.url(), Date: date}
+					dl := Dialog{ID: bp.ID, Kind: bp.Kind, Title: bp.Title, Username: bp.Username, URL: bp.url(), Date: date, Pinned: d.Pinned}
 					if ph, ok := u.Photo.(*tg.UserProfilePhoto); ok {
 						dl.Avatar = blurred(ph.StrippedThumb)
 					}
@@ -1029,7 +1126,7 @@ func (m *Manager) dialogsFor(ctx context.Context, api *tg.Client, direct bool) (
 				continue
 			}
 			p, ok := peerFromChat(chat)
-			if !ok || seen[p.cacheKey()] {
+			if !ok {
 				continue
 			}
 			if c, ok := chat.(*tg.Chat); ok && (c.Left || c.MigratedTo != nil) {
@@ -1038,9 +1135,8 @@ func (m *Manager) dialogsFor(ctx context.Context, api *tg.Client, direct bool) (
 			if c, ok := chat.(*tg.Channel); ok && c.Left {
 				continue
 			}
-			seen[p.cacheKey()] = true
 			peers = append(peers, p)
-			dl := Dialog{ID: p.ID, Kind: p.Kind, Title: p.Title, Username: p.Username, URL: p.url(), Date: date}
+			dl := Dialog{ID: p.ID, Kind: p.Kind, Title: p.Title, Username: p.Username, URL: p.url(), Date: date, Pinned: d.Pinned}
 			var photo tg.ChatPhotoClass
 			switch c := chat.(type) {
 			case *tg.Channel:
@@ -1055,34 +1151,42 @@ func (m *Manager) dialogsFor(ctx context.Context, api *tg.Client, direct bool) (
 			}
 			out = append(out, dl)
 		}
-		if _, complete := md.(*tg.MessagesDialogs); complete || len(dialogs) < req.Limit || last == nil {
+		// 返回的这一页即便少于 limit，也可能只是一个分片。
+		part, more := md.(*tg.MessagesDialogsSlice)
+		if !more || len(seen) == before || req.ExcludePinned && next.OffsetID == 0 {
 			break
 		}
-		// 下一页从这一页最后一个对话之后开始
-		next := &tg.MessagesGetDialogsRequest{Limit: 100, OffsetID: last.TopMessage,
-			OffsetDate: dates[peerKey(last.Peer)+"/"+strconv.Itoa(last.TopMessage)]}
-		switch p := last.Peer.(type) {
-		case *tg.PeerUser:
-			if u := users[p.UserID]; u != nil {
-				next.OffsetPeer = &tg.InputPeerUser{UserID: u.ID, AccessHash: u.AccessHash}
-			}
-		case *tg.PeerChat:
-			next.OffsetPeer = &tg.InputPeerChat{ChatID: p.ChatID}
-		case *tg.PeerChannel:
-			if c, ok := chats[p.ChannelID].(*tg.Channel); ok {
-				next.OffsetPeer = &tg.InputPeerChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
-			}
+		received := len(seen)
+		if req.ExcludePinned {
+			received -= pinned
 		}
-		if next.OffsetPeer == nil {
+		if part.Count > 0 && received >= part.Count {
 			break
 		}
 		req = next
 	}
-	if direct && (login != m.store.currentLogin() || ctx.Err() != nil) {
-		return nil, errChooseAgain
+	if ctx.Err() != nil || !m.store.putPeers(login, peers...) {
+		return nil, expired
 	}
-	m.store.putPeers(peers...)
+	rows := out[initial:]
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Pinned && !rows[j].Pinned })
 	return out, nil
+}
+
+func dialogOffset(p tg.PeerClass, users map[int64]*tg.User, chats map[int64]tg.ChatClass) tg.InputPeerClass {
+	switch id := p.(type) {
+	case *tg.PeerUser:
+		if u := users[id.UserID]; u != nil {
+			return &tg.InputPeerUser{UserID: u.ID, AccessHash: u.AccessHash}
+		}
+	case *tg.PeerChat:
+		return &tg.InputPeerChat{ChatID: id.ChatID}
+	case *tg.PeerChannel:
+		if c, ok := chats[id.ChannelID].(*tg.Channel); ok {
+			return &tg.InputPeerChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
+		}
+	}
+	return nil
 }
 
 func peerKey(p tg.PeerClass) string {
@@ -1107,11 +1211,13 @@ func (m *Manager) Thumbs(ctx context.Context, sessionID string, ids []string) (m
 	}
 	selected := map[int]taskSource{}
 	var wanted []int
+	peer := sess.peer
 	sess.mu.Lock()
 	for _, id := range ids {
 		n, _ := strconv.Atoi(id)
 		if it := sess.items[n]; it != nil {
 			selected[n] = it.source(sess.peer, sess.login.user)
+			peer.FromCache = peer.FromCache || it.cachedID != 0
 			wanted = append(wanted, n)
 		}
 	}
@@ -1124,10 +1230,10 @@ func (m *Manager) Thumbs(ctx context.Context, sessionID string, ids []string) (m
 	var msgs []tg.MessageClass
 	if err := m.call(ctx, func(api *tg.Client) error {
 		if !m.sessionActive(sess) {
-			return errChooseAgain
+			return sess.expired()
 		}
 		var err error
-		msgs, err = m.getMessages(ctx, api, sess.peer, wanted)
+		msgs, err = m.getMessages(ctx, api, peer, wanted)
 		return err
 	}); err != nil {
 		return nil, err
@@ -1140,7 +1246,7 @@ func (m *Manager) Thumbs(ctx context.Context, sessionID string, ids []string) (m
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 	for _, mc := range msgs {
-		it := itemFromMessage(sess.peer, mc)
+		it := itemFromMessage(peer, mc)
 		if it == nil || !selected[it.MsgID].sameAttachment(it.source(sess.peer, sess.login.user)) {
 			continue
 		}
@@ -1177,7 +1283,7 @@ func (m *Manager) Thumbs(ctx context.Context, sessionID string, ids []string) (m
 	}
 	wg.Wait()
 	if !m.sessionActive(sess) {
-		return nil, errChooseAgain
+		return nil, sess.expired()
 	}
 	return out, nil
 }

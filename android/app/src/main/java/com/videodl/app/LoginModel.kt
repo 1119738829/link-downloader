@@ -13,6 +13,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+/** 主线程只接受当前登录发起的收藏请求。换号、清除登录后丢弃迟到的首屏。 */
+internal class FavoriteRequest {
+    private var token: Any? = null
+    fun begin(): Any = Any().also { token = it }
+    fun invalidate() { token = null }
+    fun isCurrent(candidate: Any) = token === candidate
+}
+
 internal class LoginModel(private val vm: MainViewModel) {
     var bili by mutableStateOf<BiliAccount?>(null)
 
@@ -116,6 +124,7 @@ internal class LoginModel(private val vm: MainViewModel) {
                 cookieSites = parseCookies(r)
                 val names = r.optJSONArray("imported")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
                 if (PIXIV.name in names || PIXIV.key in names) vm.clearPixivResults()
+                if (DOUYIN.name in names || DOUYIN.key in names) vm.closeDouyinFavorites()
                 retryAfterLogin("已导入 ${if (names.size > 3) "${names.size} 个网站" else names.joinToString("、")} 的登录信息",
                     r.optJSONArray("added")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty())
                 checkLogins(force = true)
@@ -129,6 +138,7 @@ internal class LoginModel(private val vm: MainViewModel) {
             withContext(Dispatchers.Main) {
                 r?.let { cookieSites = parseCookies(it) }
                 if (site.site == PIXIV.key) vm.clearPixivResults()
+                if (site.site == DOUYIN.key) vm.closeDouyinFavorites()
                 // App 里网页登录留下的登录状态也清掉（下次登录从头来）
                 CookieManager.getInstance().removeAllCookies(null)
                 CookieManager.getInstance().flush()
@@ -140,6 +150,7 @@ internal class LoginModel(private val vm: MainViewModel) {
     /** 在 App 里网页登录好了。said：登录成功没有（SiteLoginActivity 问过网站了） */
     fun onSiteLoggedIn(said: String, site: String) {
         if (site == PIXIV.key) vm.clearPixivResults()
+        if (site == DOUYIN.key) vm.closeDouyinFavorites()
         refreshCookies()
         loginStates.clear()
         if (checkingLogins) checkAfterSave = true else if (showCookieManager) checkLogins()

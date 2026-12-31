@@ -30,13 +30,14 @@ SITES = {
     'weibo.com': ('微博', ('weibo.com', 'weibo.cn', 'sina.com.cn'), ('SUB',)),
     'xiaohongshu.com': ('小红书', ('xiaohongshu.com',), ('web_session',)),
     'douyin.com': ('抖音', ('douyin.com',), ('sessionid',)),
+    'kuaishou.com': ('快手', ('kuaishou.com',), ('kuaishou.server.webday7_st', 'kuaishou.server.web_st')),
     'reddit.com': ('Reddit', ('reddit.com',), ('reddit_session',)),
     # 微信视频号要借腾讯元宝的网页来解析（extractors.WeixinChannelsIE）
     'tencent.com': ('腾讯元宝', ('tencent.com',), ('hy_token',)),
     'bilibili.com': ('B站', ('bilibili.com',), ('SESSDATA',)),
 }
 # 不用登录、或者没有单独处理登录的网站：只是为了说话时用它的名字
-_NAMES = {'kuaishou.com': '快手', 'pinterest.com': 'Pinterest', 'threads.net': 'Threads', 'threads.com': 'Threads', 'zhihu.com': '知乎',
+_NAMES = {'pinterest.com': 'Pinterest', 'threads.net': 'Threads', 'threads.com': 'Threads', 'zhihu.com': '知乎',
           'baidu.com': '百度', 'ixigua.com': '西瓜视频', 'acfun.cn': 'AcFun', 'dailymotion.com': 'Dailymotion',
           'soundcloud.com': 'SoundCloud', 'google.com': '谷歌', 'bsky.app': 'Bluesky', 'tumblr.com': 'Tumblr', 'qq.com': 'QQ'}
 _SHORT = {'youtu.be': 'youtube.com', 'b23.tv': 'bilibili.com', 'bili2233.cn': 'bilibili.com', 'bilibili.tv': 'bilibili.com',
