@@ -22,6 +22,9 @@ _PHOTO = 'http://p3-reading-sign.fqnovelpic.com/demo.jpeg?secret=notpublic'
 _ILLUSTRATED = ('<p>甲</p><div data-fanqie-type="image" source="user"><p class="picture" group-id="1">'
                 f'<img src="{_PHOTO}" width="50" height="60" alt=""/></p>'
                 '<p class="pictureDesc" group-id="1">图注</p></div><p>乙</p>')
+_VISIBLE_IMAGE = ("<p>甲</p><div data-fanqie-type='image' source='user'><p class='picture' group-id='1'>"
+                  f"<img src='{_PHOTO}' width='50' height='60' alt /></p>"
+                  "<p class='pictureDesc' group-id='1'>图注</p></div><p>乙</p>")
 
 
 class FanqieTest(unittest.TestCase):
@@ -161,6 +164,33 @@ class FanqieTest(unittest.TestCase):
         text = Path(task.filepath).read_text(encoding='utf-8').partition('章节21')[2]
         self.assertEqual(['甲', '图注', '乙', '［插图］'], [line for line in text.splitlines() if line.strip()])
         self.assertEqual({_SINGLE}, set(self.urls))
+
+    def test_illustration_with_single_quotes_and_bare_alt_in_second_chapter(self):
+        self.chapters['12']['content'] = _ILLUSTRATED * 2
+
+        def read(url, **kwargs):
+            page = self.read(url)
+            page.content = page.content.replace(_ILLUSTRATED.encode(), _VISIBLE_IMAGE.encode())
+            return page
+
+        task = self.task()
+        with mock.patch('requests.Session.get', side_effect=read):
+            self.manager._download(task)
+        self.assertEqual(core.DONE, task.status, task.error)
+        text = Path(task.filepath).read_text(encoding='utf-8').partition('章节12')[2]
+        self.assertEqual(['甲', '图注', '乙'] * 2, [line for line in text.splitlines() if line.strip()])
+
+    def test_illustration_quote_compatibility_preserves_text_and_source_checks(self):
+        visible = _VISIBLE_IMAGE.replace('图注', "图'注")
+        content = _ILLUSTRATED.replace('图注', "图'注")
+        page = '<div class="muye-reader-content"><div>' + visible + '</div></div>'
+        photos = {}
+        self.assertEqual("甲\n\n［插图］\n\n图'注\n\n乙", fanqie._body(page, content, '', photos))
+        self.assertEqual({1: _PHOTO}, photos)
+        for other in (content.replace("图'注", '图"注'), content.replace(_PHOTO, _PHOTO + '2'),
+                      content.replace('乙', '丙'), content.replace('alt=""', 'alt="丙"')):
+            with self.subTest(other=other), self.assertRaises(fanqie.FanqieError):
+                fanqie._body(page, other, '')
 
     def test_illustration_epub_restores_inline_photo_before_caption_without_refetch(self):
         from .pixiv_epub import Book, PNG
