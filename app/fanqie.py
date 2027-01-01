@@ -423,6 +423,12 @@ _BLOCK = re.compile(
     r'<img src="(?P<src>[^"<>]+)"(?: (?:width|height|alt)="[^"<>]*")*\s*/?>\s*</p>\s*'
     r'(?:<p class="pictureDesc"(?: group-id="[0-9]+")?>(?P<caption>[^<]*)</p>\s*)?</div>)')
 _END = re.compile(r'\s*</div>')
+_IMAGE_TAG = re.compile(r"""<(?:div data-fanqie-type|p class|img src)='[^'"<>]*'(?: [a-z-]+='[^'"<>]*')*(?: alt)?\s*/?>""")
+
+
+def _image_markup(source):
+    """阅读页有时用单引号和无值 alt，章节数据用双引号和空 alt。只统一标签，保留图注和正文。"""
+    return _IMAGE_TAG.sub(lambda m: m[0].replace("'", '"').replace(' alt />', ' alt=""/>'), source)
 
 
 def _body(page, content, css, pictures=None):
@@ -430,9 +436,10 @@ def _body(page, content, css, pictures=None):
     mismatch = '番茄小说网页未显示与本章一致的正文'
     if not visible or not isinstance(content, str) or not content:
         raise FanqieError(mismatch)
-    start = pos = visible.end()
+    body = _image_markup(page[visible.end():])
+    pos = 0
     lines, images = [], {}
-    while block := _BLOCK.match(page, pos):
+    while block := _BLOCK.match(body, pos):
         pos = block.end()
         if block['src']:
             images[len(lines)] = html.unescape(block['src'])
@@ -440,9 +447,9 @@ def _body(page, content, css, pictures=None):
         paragraph = html.unescape(block['text'] or block['caption'] or '').strip()
         if paragraph:
             lines.extend(line for line in paragraph.splitlines() if line.strip())
-    if not _END.match(page, pos):
+    if not _END.match(body, pos):
         raise FanqieError('番茄小说正文格式已变化，无法完整保存文字')
-    if html.unescape(page[start:pos]) != html.unescape(content).rstrip():
+    if html.unescape(body[:pos]) != html.unescape(_image_markup(content)).rstrip():
         raise FanqieError(mismatch)
     if pictures is not None:
         pictures.update(images)
